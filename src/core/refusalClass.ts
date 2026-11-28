@@ -1,7 +1,7 @@
 import {isIP} from 'node:net';
 import {normalizeMetric} from '../handlers/onchainMetric';
 import {dateAgeBucket} from './dateAgeBucket';
-import {gridRefusalClass} from '../handlers/gridPrice';
+import {gridRefusalClass,gridLiveFailureFields} from '../handlers/gridPrice';
 import {PAST_WEATHER_BINDINGS} from '../handlers/weatherWired';
 import {TOKEN_CONTRACTS,ADDRESS_RE} from '../handlers/tokenContracts';
 import {liquidityChain,liquidityPair} from './liquiditySelectors';
@@ -296,11 +296,11 @@ function balanceChainRaw(query:unknown):string|undefined{
  return a===undefined?undefined:/^\S+\s+on\s+(.+)$/i.exec(a.trim().slice(0,300))?.[1];
 }
 /** The extra fields of a refusal_param_class line for this route and error, or null when the route/error has no class. */
-export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string):Record<string,unknown>|null{
+export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string,errorFields?:unknown):Record<string,unknown>|null{
  if(route==='/v1/gas-price'&&errorCode==='CHAIN_NOT_SERVED'){const chain=ownString(query,'chain');return {chain_class:chainClass(chain),...chainShape(chain)};}
  if(route==='/v1/threat-indicator'||route==='/v1/malware-hash')return {indicator_type:indicatorType(ownString(query,'indicator'))};
  if(route==='/v1/macro'&&errorCode==='UNSUPPORTED_INDICATOR')return {...macroTokens(ownString(query,'indicator')),country_class:countryClass(ownString(query,'country')),year_class:yearClass(ownString(query,'year'))};
- if(route==='/v1/grid-price')return gridRefusalClass(ownString(query,'node_or_zone'));
+ if(route==='/v1/grid-price')return {...gridRefusalClass(ownString(query,'node_or_zone')),...(errorCode==='GRID_CACHE_MISS'?gridLiveFailureFields(errorFields):{})};
  if(route==='/v1/liquidity')return {pool_class:poolClass(ownString(query,'pool')),chain_class:chainClass(liquidityChain(ownString(query,'chain')??''))};
  if(route==='/v1/token-holders')return {token_class:tokenClass(ownString(query,'token')),chain_class:chainClass(ownString(query,'chain'))};
  if(route==='/v1/tvl')return tvlProtocolClass(ownString(query,'protocol'));

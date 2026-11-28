@@ -26,6 +26,9 @@ import { sha256Hex } from "../src/core/receipt";
 import { getDb, getGridRevalidate, saveGridPrice } from "../src/core/db";
 import {
   handleGridPrice,
+  gridIntervalAge,
+  caisoNodeClass,
+  gridLiveFailureFields,
   CAISO_SYSTEM_MARKET,
   CAISO_SYSTEM_NODE,
   resolveCaisoHubAlias,
@@ -56,7 +59,8 @@ import {
 // Round-2 pinning-test-only imports (additive; no existing test touched).
 import { vi } from "vitest";
 import { getGridPrice, purgeGridCacheOverflow } from "../src/core/db";
-import { saveGridPriceBatch } from "../src/jobs/gridIngester";
+import { saveGridPriceBatch, caisoLiveDiagnosticsOf } from "../src/jobs/gridIngester";
+import { refusalParamClass } from "../src/core/refusalClass";
 import {
   CAISO_CORRECTION_BUSINESS_DAYS,
   CAISO_DAM_PROVISIONAL_BUSINESS_DAYS,
@@ -4535,5 +4539,148 @@ describe("handleGridPrice question zone precedence + ambiguity", () => {
     });
     expect(res.node_or_zone).toBe("EE");
     expect(res.lmp_usd_per_mwh).toBe(47.6);
+  });
+});
+
+describe("Brief L: closed failure labels for the on-demand CAISO fetch (logging only)", () => {
+  const NODE = "TH_SP15_GEN-APND";
+  const HOUR = "2026-09-13T20:00:00.000Z";
+  const HDR = "INTERVALSTARTTIME_GMT,INTERVALENDTIME_GMT,OPR_DT,OPR_HR,OPR_INTERVAL,NODE_ID_XML,NODE_ID,NODE,MARKET_RUN_ID,LMP_TYPE,XML_DATA_ITEM,PNODE_RESMRID,GRP_TYPE,POS,MW,GROUP";
+  const oasisErr = (code: number, desc: string) =>
+    '<?xml version="1.0"?><OASISERROR><ERR_CODE>' + code + "</ERR_CODE><ERR_DESC>" + desc + "</ERR_DESC></OASISERROR>";
+  const zipOf = (name: string, body: string) => new Response(new Uint8Array(makeCaisoZip(name, body)), { status: 200 });
+  const emptyZip = () => {
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    return new Response(new Uint8Array(eocd), { status: 200 });
+  };
+  afterEach(() => {
+    resetCaisoLiveInflightForTests();
+  });
+  // The response bodies are shaped like the real OASIS ones (error document from the existing
+  // fixtures above, CSV header from the PRC_LMP report); the transport is a synthetic stub, not a capture.
+  async function run(respond: () => Response | Promise<Response>, timeoutMs?: number) {
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async (url: unknown) => {
+      if (!String(url).includes("oasis.caiso.com")) throw new Error("stubbed upstream failure");
+      calls++;
+      return respond();
+    }) as typeof fetch;
+    try {
+      const p = fetchCaisoDamLmp(NODE, HOUR, timeoutMs);
+      let out: unknown = "unset";
+      try { out = await p; } catch (e) { out = e; }
+      return { p, out, calls };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  it("empty archive: class empty_archive, 2 attempts", async () => {
+    const r = await run(emptyZip);
+    expect(caisoLiveDiagnosticsOf(r.p)).toEqual({ failure: "empty_archive", attempts: 2 });
+  }, 8000);
+  it("OASIS error document (transient code): class oasis_error_doc, 3 attempts", async () => {
+    const r = await run(() => zipOf("ERROR.xml", oasisErr(1003, "Timed out waiting for query response.")));
+    expect(caisoLiveDiagnosticsOf(r.p)).toEqual({ failure: "oasis_error_doc", attempts: 3 });
+  }, 8000);
+  it("OASIS error 1000 (genuine miss, null result): class oasis_error_doc, 1 attempt", async () => {
+    const r = await run(() => zipOf("ERROR.xml", oasisErr(1000, "No data returned for the specified selection.")));
+    expect(r.out).toBeNull();
+    expect(caisoLiveDiagnosticsOf(r.p)).toEqual({ failure: "oasis_error_doc", attempts: 1 });
+  });
+  it("header-only CSV (null result): class no_lmp_row, 1 attempt", async () => {
+    const r = await run(() => zipOf("PRC_LMP.csv", HDR + "\n"));
+    expect(r.out).toBeNull();
+    expect(caisoLiveDiagnosticsOf(r.p)).toEqual({ failure: "no_lmp_row", attempts: 1 });
+  });
+  it("CSV with rows for other nodes only (null result): class no_lmp_row", async () => {
+    const r = await run(() => zipOf("PRC_LMP.csv", HDR + "\n" + caisoLmpRow("TH_NP15_GEN-APND", "2026-09-13T20:00:00-00:00", "2026-09-13T21:00:00-00:00", 31.2) + "\n"));
+    expect(r.out).toBeNull();
+    expect(caisoLiveDiagnosticsOf(r.p)?.failure).toBe("no_lmp_row");
+  });
+  it("503: class http_5xx, 3 attempts", async () => {
+    const r = await run(() => new Response("Service Unavailable", { status: 503 }));
+    expect(r.calls).toBe(3);
+    expect(caisoLiveDiagnosticsOf(r.p)).toEqual({ failure: "http_5xx", attempts: 3 });
+  }, 8000);
+  it("404: class http_4xx", async () => {
+    const r = await run(() => new Response("Not Found", { status: 404 }));
+    expect(caisoLiveDiagnosticsOf(r.p)?.failure).toBe("http_4xx");
+  }, 8000);
+  it("timeout: class timeout", async () => {
+    const r = await run(() => new Promise<Response>(() => {}), 300);
+    expect(caisoLiveDiagnosticsOf(r.p)?.failure).toBe("timeout");
+  }, 8000);
+  it("CSV missing required columns: class parse", async () => {
+    const r = await run(() => zipOf("PRC_LMP.csv", "A,B,C\n1,2,3\n"));
+    expect(caisoLiveDiagnosticsOf(r.p)?.failure).toBe("parse");
+  }, 8000);
+  it("unclassified network error: class other", async () => {
+    const r = await run(() => { throw new Error("socket hang up"); });
+    expect(caisoLiveDiagnosticsOf(r.p)?.failure).toBe("other");
+  }, 8000);
+  it("a success leaves no diagnostics", async () => {
+    const r = await run(() => zipOf("PRC_LMP.csv", HDR + "\n" + caisoLmpRow(NODE, "2026-09-13T20:00:00-00:00", "2026-09-13T21:00:00-00:00", 31.2) + "\n"));
+    expect(r.out).toMatchObject({ lmp: 31.2 });
+    expect(caisoLiveDiagnosticsOf(r.p)).toBeUndefined();
+  });
+  it("the thrown error message is unchanged (class is never added to message text)", async () => {
+    const r = await run(() => new Response("x", { status: 503 }));
+    expect((r.out as Error).message).toMatch(/^HTTP 503 from https:\/\/oasis\.caiso\.com\//);
+  }, 8000);
+
+  it("age buckets at their boundaries", () => {
+    const now = Date.parse("2026-09-14T12:00:00.000Z"), H = 3_600_000;
+    const at = (ageMs: number) => gridIntervalAge(new Date(now - ageMs).toISOString(), now);
+    expect(at(-1)).toBe("future");
+    expect(at(0)).toBe("lt_6h");
+    expect(at(6 * H - 1)).toBe("lt_6h");
+    expect(at(6 * H)).toBe("6_24h");
+    expect(at(24 * H - 1)).toBe("6_24h");
+    expect(at(24 * H)).toBe("24_72h");
+    expect(at(72 * H - 1)).toBe("24_72h");
+    expect(at(72 * H)).toBe("gt_72h");
+    expect(gridIntervalAge("not a date", now)).toBeUndefined();
+  });
+  it("node classes", () => {
+    expect(["TH_NP15_GEN-APND", "TH_SP15_GEN-APND", "TH_ZP26_GEN-APND", "LAPLMG1_7_B2"].map(caisoNodeClass)).toEqual(["np15", "sp15", "zp26", "other"]);
+  });
+
+  it("handler: logs one grid_live_fetch_failed line and the same keys reach the GRID_CACHE_MISS refusal fields, with no node or interval text", async () => {
+    const lines: string[] = [];
+    const realWarn = console.warn;
+    console.warn = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown) => {
+      if (!String(url).includes("oasis.caiso.com")) throw new Error("stubbed upstream failure");
+      return new Response("Service Unavailable", { status: 503 });
+    }) as typeof fetch;
+    const interval = "2026-09-10T20:00:00.000Z";
+    try {
+      const err = await handleGridPrice({ node_or_zone: NODE, interval_start: interval }).catch((e) => e);
+      expect(err.code).toBe("GRID_CACHE_MISS");
+      expect(err.status).toBe(502);
+      const mine = lines.filter((l) => l.includes("grid_live_fetch_failed"));
+      expect(mine).toHaveLength(1);
+      const parsed = JSON.parse(mine[0]);
+      expect(parsed).toMatchObject({ event: "grid_live_fetch_failed", market: "CAISO", failure: "http_5xx", attempts: 3, node_class: "sp15", interval_age: "gt_72h" });
+      expect(Object.keys(parsed).sort()).toEqual(["attempts", "event", "failure", "interval_age", "market", "node_class"]);
+      const cls = refusalParamClass("/v1/grid-price", "GRID_CACHE_MISS", { node_or_zone: NODE, interval_start: interval }, undefined, err.logFields);
+      expect(cls).toMatchObject({ failure: "http_5xx", attempts: 3, node_class: "sp15", interval_age: "gt_72h" });
+      const all = mine.join("\n") + JSON.stringify(cls) + JSON.stringify(err.logFields);
+      expect(all).not.toMatch(/SP15_GEN|APND|2026-09-10|20:00/i);
+      expect(JSON.stringify(err.responseBody ?? {})).not.toMatch(/http_5xx/);
+    } finally {
+      console.warn = realWarn;
+      globalThis.fetch = realFetch;
+    }
+  }, 10000);
+  it("refusal fields: foreign or malformed logFields are dropped", () => {
+    expect(gridLiveFailureFields({ failure: "NODE_X", attempts: 3, node_class: "sp15", interval_age: "lt_6h" })).toEqual({});
+    expect(gridLiveFailureFields({ failure: "parse", attempts: 9, node_class: "sp15", interval_age: "lt_6h" })).toEqual({});
+    expect(gridLiveFailureFields({ failure: "parse", attempts: 2, node_class: "sp15", interval_age: "lt_6h", node: "PRIVATE" })).toEqual({ failure: "parse", attempts: 2, node_class: "sp15", interval_age: "lt_6h" });
+    expect(refusalParamClass("/v1/grid-price", "GRID_CACHE_STALE", {}, undefined, { failure: "parse", attempts: 2, node_class: "sp15", interval_age: "lt_6h" })).not.toHaveProperty("failure");
   });
 });

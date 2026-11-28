@@ -59,6 +59,8 @@ import {
 import {
   SUPPORTED_ZONES,
   fetchCaisoDamLmp,
+  caisoLiveDiagnosticsOf,
+  type CaisoLiveDiagnostics,
   fetchErcotDamSpp,
   fetchMisoDaLmp,
   fetchNyisoRtLbmp,
@@ -236,6 +238,40 @@ export function resolveNaturalZoneAlias(spelling: string): string | undefined {
   return Object.hasOwn(GRID_NATURAL_ZONE_ALIASES, key)
     ? GRID_NATURAL_ZONE_ALIASES[key]
     : undefined;
+}
+
+const LIVE_FAILURES=["empty_archive","oasis_error_doc","http_4xx","http_5xx","timeout","parse","no_lmp_row","other"];
+const LIVE_NODE_CLASSES=["np15","sp15","zp26","other"];
+const LIVE_AGES=["future","lt_6h","6_24h","24_72h","gt_72h"];
+/** CAISO node family for logging only: a fixed label, never the node id. */
+export function caisoNodeClass(node: string): string {
+  const k = node.toLowerCase();
+  return /np15/.test(k) ? "np15" : /sp15/.test(k) ? "sp15" : /zp26/.test(k) ? "zp26" : "other";
+}
+/** Age of the requested interval start against now, as a fixed bucket: [0,6h), [6h,24h), [24h,72h), then 72h and over. Undefined when the interval does not parse. */
+export function gridIntervalAge(intervalStart: string, nowMs: number): string | undefined {
+  const start = Date.parse(intervalStart);
+  if (!Number.isFinite(start)) return undefined;
+  const age = nowMs - start, H = 3_600_000;
+  return age < 0 ? "future" : age < 6 * H ? "lt_6h" : age < 24 * H ? "6_24h" : age < 72 * H ? "24_72h" : "gt_72h";
+}
+/** Closed-label fields of a failed live CAISO fetch; undefined when the fetch left no diagnostics. */
+export function caisoLiveFailureFields(p: unknown, node: string, intervalStart: string, nowMs: number, fallback?: CaisoLiveDiagnostics): Record<string, string | number> | undefined {
+  const d = caisoLiveDiagnosticsOf(p) ?? fallback;
+  const age = gridIntervalAge(intervalStart, nowMs);
+  if (!d || age === undefined) return undefined;
+  return { failure: d.failure, attempts: d.attempts, node_class: caisoNodeClass(node), interval_age: age };
+}
+/** Re-validates logFields against the closed lists; anything else is dropped. */
+export function gridLiveFailureFields(raw: unknown): Record<string, string | number> {
+  if (raw === null || typeof raw !== "object") return {};
+  const r = raw as Record<string, unknown>;
+  if (!LIVE_FAILURES.includes(r.failure as string) || !LIVE_NODE_CLASSES.includes(r.node_class as string) || !LIVE_AGES.includes(r.interval_age as string) || ![1, 2, 3].includes(r.attempts as number)) return {};
+  return { failure: r.failure as string, attempts: r.attempts as number, node_class: r.node_class as string, interval_age: r.interval_age as string };
+}
+function logGridLiveFetchFailed(fields: Record<string, string | number> | undefined): void {
+  if (!fields) return;
+  try { console.warn(JSON.stringify({ event: "grid_live_fetch_failed", market: "CAISO", ...fields })); } catch {}
 }
 
 /**
@@ -714,12 +750,18 @@ export async function handleGridPrice(
   // failed live fetch (or an OASIS answer with no price for the hour)
   // falls through to the 502 GRID_CACHE_MISS below — never a guess.
   let fetchedLive = false;
+  let liveFailureFields: Record<string, string | number> | undefined;
   if (!row && zone.market === "CAISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
+    const livePromise = fetchCaisoDamLmp(normalizedZone, intervalStart);
     try {
-      fetched = await fetchCaisoDamLmp(normalizedZone, intervalStart);
+      fetched = await livePromise;
     } catch {
       fetched = null;
+    }
+    if (!fetched) {
+      liveFailureFields = caisoLiveFailureFields(livePromise, normalizedZone, intervalStart, Date.now());
+      logGridLiveFetchFailed(liveFailureFields);
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -795,6 +837,7 @@ export async function handleGridPrice(
       if(!oldest&&!newest)position='empty';
       else if(oldest&&newest&&Number.isFinite(Date.parse(oldest))&&Number.isFinite(Date.parse(newest)))position=Date.parse(intervalStart)<Date.parse(oldest)?'older':Date.parse(intervalStart)>Date.parse(newest)?'newer':'within';
     }catch{} // Diagnostics must not replace the original refusal.
+    if(liveFailureFields)error.logFields=liveFailureFields;
     withAnswerClass(error,'GRID_POWER_PRICE_GENERAL',{grid_market:zone.market.startsWith('Elering ')?'Elering':['CAISO','NYISO','MISO','ERCOT'].includes(zone.market)?zone.market:'unknown',grid_interval_position:position});
     throw error;
   }
@@ -814,7 +857,13 @@ export async function handleGridPrice(
       const generation=demoGeneration;
       inflight=(async()=>{
         let fetched: { lmp: number; upstreamUrl: string } | null = null;
-        try{ fetched=await gridDemoDeadline(fetchCaisoDamLmp(normalizedZone,intervalStart,15_000)); }catch{ fetched=null; }
+        const livePromise=fetchCaisoDamLmp(normalizedZone,intervalStart,15_000);
+        let deadlineHit=false;
+        try{ fetched=await gridDemoDeadline(livePromise); }catch{ fetched=null; deadlineHit=true; }
+        if(!fetched){
+          liveFailureFields=caisoLiveFailureFields(livePromise,normalizedZone,intervalStart,Date.now(),deadlineHit?{failure:"timeout",attempts:1}:undefined);
+          logGridLiveFetchFailed(liveFailureFields);
+        }
         if(generation!==demoGeneration)return null;
         if(fetched){
           const ingestedAt=new Date().toISOString();

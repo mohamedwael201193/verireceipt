@@ -7,6 +7,8 @@ export class ApiError extends Error {
    * literals in this codebase, never from request or upstream text, and never
    * serialized into the response: errorBody picks its fields explicitly. */
   logLabel?: string;
+  /** Internal closed-vocabulary key/values for the refusal_param_class log line only; never serialized. Re-validated against fixed lists before logging. */
+  logFields?: Record<string, string | number>;
   /** When set, the server sends this body verbatim instead of errorBody
    * (used by the ROUTE unavailable-envelope path, 2026-11-22). */
   responseBody?: Record<string, unknown>;

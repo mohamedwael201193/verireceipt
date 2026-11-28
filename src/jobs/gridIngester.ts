@@ -1590,6 +1590,27 @@ export interface CaisoDamLmp {
   upstreamUrl: string;
 }
 
+/** Closed failure classes of an on-demand CAISO OASIS fetch, for logging only. */
+export type CaisoLiveFailure = "empty_archive" | "oasis_error_doc" | "http_4xx" | "http_5xx" | "timeout" | "parse" | "no_lmp_row" | "other";
+export interface CaisoLiveDiagnostics { failure: CaisoLiveFailure; attempts: number }
+/** Reduce a thrown error to the closed class set. The message is read here and never returned or logged. */
+export function caisoLiveFailureOf(err: unknown): CaisoLiveFailure {
+  if (err instanceof CaisoEmptyArchiveError) return "empty_archive";
+  const m = err instanceof Error ? err.message : "";
+  if (/^CAISO OASIS: error \d+ /.test(m)) return "oasis_error_doc";
+  const http = /^HTTP (\d{3}) from /.exec(m);
+  if (http) return /^4/.test(http[1]) ? "http_4xx" : /^5/.test(http[1]) ? "http_5xx" : "other";
+  if (/^fetch timed out|budget exhausted/.test(m)) return "timeout";
+  if (/^CAISO zip:|^CAISO OASIS: (?:empty CSV|unexpected CSV header)|^fetchCaisoDamLmp: unparseable/.test(m)) return "parse";
+  return "other";
+}
+// Diagnostics of each live fetch, keyed by the promise fetchCaisoDamLmp returned. Read only by the handler's failure log.
+const caisoLiveDiagnostics = new WeakMap<object, { v?: CaisoLiveDiagnostics }>();
+/** Diagnostics of a finished live fetch that returned null or threw; undefined for a success or an unknown promise. */
+export function caisoLiveDiagnosticsOf(p: unknown): CaisoLiveDiagnostics | undefined {
+  try { return p !== null && typeof p === "object" ? caisoLiveDiagnostics.get(p)?.v : undefined; } catch { return undefined; }
+}
+
 /** Default attempts for a live OASIS fetch (1 + 2 retries). */
 export const CAISO_LIVE_ATTEMPTS = 3;
 /** Backoff between retryable OASIS failures, inside the 120 s budget. */
@@ -1624,6 +1645,7 @@ async function fetchCaisoDamLmpOnce(
   intervalStartIso: string,
   startMs: number,
   timeoutMs: number,
+  note?: { nullReason?: CaisoLiveFailure },
 ): Promise<CaisoDamLmp | null> {
   const url = gridFallbackUrl(node, intervalStartIso);
   if (!url) {
@@ -1632,7 +1654,7 @@ async function fetchCaisoDamLmpOnce(
   const csv = unzipSingleFile(await fetchBuffer(url, timeoutMs));
   const errCode = oasisErrorCodeFromPayload(csv);
   if (errCode !== null) {
-    if (OASIS_GENUINE_MISS_CODES.has(errCode)) return null;
+    if (OASIS_GENUINE_MISS_CODES.has(errCode)) { if (note) note.nullReason = "oasis_error_doc"; return null; }
     throw new Error("CAISO OASIS: error " + errCode + " from " + url);
   }
   const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
@@ -1642,6 +1664,7 @@ async function fetchCaisoDamLmpOnce(
   // (genuine miss, not retried). An empty payload or a file that is
   // not a PRC_LMP header is not that class (unexpected / transient).
   if (lines.length === 1 && headerHasPrcLmpColumns(lines[0])) {
+    if (note) note.nullReason = "no_lmp_row";
     return null;
   }
   if (lines.length < 2) {
@@ -1680,7 +1703,7 @@ async function fetchCaisoDamLmpOnce(
   return null;
 }
 
-export async function fetchCaisoDamLmp(
+export function fetchCaisoDamLmp(
   node: string,
   intervalStartIso: string,
   timeoutMs: number = 120_000,
@@ -1692,14 +1715,18 @@ export async function fetchCaisoDamLmp(
   // validates first), but this function must not roll over on its own.
   const startMs = parseCaisoIntervalStart(intervalStartIso);
   if (startMs === null) {
-    throw new Error("fetchCaisoDamLmp: unparseable interval " + intervalStartIso);
+    // Not async, so the returned promise is the single-flight promise the diagnostics are keyed on.
+    return Promise.reject(new Error("fetchCaisoDamLmp: unparseable interval " + intervalStartIso));
   }
   // Canonical key so "…14:00:00Z" and "…14:00:00.000Z" share one flight.
   const key = node + "|" + new Date(startMs).toISOString();
   const existing = caisoLiveInflight.get(key);
   if (existing) return existing;
   const started = Date.now();
-  const work = (async (): Promise<CaisoDamLmp | null> => {
+  const diag: { v?: CaisoLiveDiagnostics } = {};
+  let attemptsMade = 0;
+  const note: { nullReason?: CaisoLiveFailure } = {};
+  const loop = async (): Promise<CaisoDamLmp | null> => {
     let lastErr: unknown;
     for (let attempt = 1; attempt <= CAISO_LIVE_ATTEMPTS; attempt++) {
       const remaining = timeoutMs - (Date.now() - started);
@@ -1708,11 +1735,12 @@ export async function fetchCaisoDamLmp(
           ? lastErr
           : new Error("fetchCaisoDamLmp: budget exhausted for " + node);
       }
+      attemptsMade = attempt;
       try {
         // A well-formed CSV with no LMP_PRC row, a header-only PRC_LMP
         // CSV, or an official OASIS 1000/1014 error document is a
         // genuine miss: do NOT retry it (that would only delay a 502).
-        return await fetchCaisoDamLmpOnce(node, intervalStartIso, startMs, remaining);
+        return await fetchCaisoDamLmpOnce(node, intervalStartIso, startMs, remaining, note);
       } catch (err) {
         lastErr = err;
         const emptyArchive = err instanceof CaisoEmptyArchiveError;
@@ -1724,9 +1752,20 @@ export async function fetchCaisoDamLmp(
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error("fetchCaisoDamLmp: retries exhausted");
+  };
+  const work = (async (): Promise<CaisoDamLmp | null> => {
+    try {
+      const v = await loop();
+      if (v === null) diag.v = { failure: note.nullReason ?? "no_lmp_row", attempts: Math.min(3, Math.max(1, attemptsMade)) };
+      return v;
+    } catch (err) {
+      diag.v = { failure: caisoLiveFailureOf(err), attempts: Math.min(3, Math.max(1, attemptsMade)) };
+      throw err;
+    }
   })().finally(() => {
     if (caisoLiveInflight.get(key) === work) caisoLiveInflight.delete(key);
   });
+  caisoLiveDiagnostics.set(work, diag);
   caisoLiveInflight.set(key, work);
   return work;
 }
