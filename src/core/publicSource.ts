@@ -4,6 +4,9 @@ import { upstreamUnavailable } from './errors';
 const publicFailures=new WeakMap<object,string>();
 export function publicSourceFailure(error:unknown):string {try{return error!==null&&typeof error==='object'?publicFailures.get(error)??'unknown':'unknown';}catch{return 'unknown';}}
 // Retry-After on a 429, reduced to a fixed bucket. The header value itself is never stored or logged.
+// Exact HTTP status of a failed read, kept privately for callers that must tell 401 from 404. Never logged.
+const publicStatuses=new WeakMap<object,number>();
+export function publicSourceStatus(error:unknown):number|undefined {try{return error!==null&&typeof error==='object'?publicStatuses.get(error):undefined;}catch{return undefined;}}
 export type RetryAfterBucket='absent'|'le_60s'|'le_900s'|'gt_900s'|'unparseable';
 const retryAfterBuckets=new WeakMap<object,RetryAfterBucket>();
 export function retryAfterBucketOf(header:string|null):RetryAfterBucket{
@@ -42,7 +45,7 @@ export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutM
   let retryBucket:RetryAfterBucket|undefined,scope:LimitScope|undefined;
   try {
     const response = await fetch(url, { signal: controller.signal, redirect: 'error', headers: { accept, 'user-agent': userAgent } });
-    if (!response.ok) { if(response.status===429){retryBucket=retryAfterBucketOf(response.headers.get('retry-after'));scope=await readLimitScope(response);} failure=response.status===403?'http_403':response.status===429?'http_429':response.status>=400&&response.status<500?'http_4xx':response.status>=500?'http_5xx':'http_other'; throw upstreamUnavailable('PUBLIC_SOURCE_HTTP', `public source returned HTTP ${response.status}`); }
+    if (!response.ok) { if(response.status===429){retryBucket=retryAfterBucketOf(response.headers.get('retry-after'));scope=await readLimitScope(response);} failure=response.status===403?'http_403':response.status===429?'http_429':response.status>=400&&response.status<500?'http_4xx':response.status>=500?'http_5xx':'http_other'; const failed=upstreamUnavailable('PUBLIC_SOURCE_HTTP', `public source returned HTTP ${response.status}`); try{publicStatuses.set(failed,response.status);}catch{} throw failed; }
     failure="body_read";
     const size = response.headers.get('content-length');
     if (size && Number(size) > maxBytes) { await response.body?.cancel(); throw new Error('source body exceeds limit'); }

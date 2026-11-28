@@ -51,6 +51,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
+import { handleTokenPoolLiquidity, tokenLiquidityRequest } from './tokenPoolLiquidity';
 import { saveReceipt } from '../core/storage';
 
 export const INTENT = 'TVL_LOOKUP_GENERAL';
@@ -2688,6 +2689,12 @@ export async function handleTvl(
       'Query parameter "protocol" must not exceed 512 characters',
     );
   }
+
+  // A token contract plus a supported chain ("the token at contract 0x... on base, how deep is its
+  // trading liquidity") is answered from GeckoTerminal token-side pool liquidity, not DeFiLlama.
+  // Inputs without exactly one address and one supported chain never reach this branch.
+  const tokenLiquidity = tokenLiquidityRequest(protocol);
+  if (tokenLiquidity !== null) return handleTokenPoolLiquidity(tokenLiquidity);
 
   // Cache-only lists load (TVL-LATENCY fix): the request path never fetches
   // the lists — see loadListsFromCache. The only request-time upstream
