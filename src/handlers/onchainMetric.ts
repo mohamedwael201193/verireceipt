@@ -119,6 +119,16 @@ async function call(url: string, method: string, params: unknown[], deadline: nu
     }
 
 }
+const METRIC_ALIASES:Record<string,'balance'|'tx_count'>={
+    balance:'balance',native_balance:'balance',eth_balance:'balance',pol_balance:'balance',native_coin_balance:'balance',balance_of:'balance',
+    tx_count:'tx_count',transaction_count:'tx_count',nonce:'tx_count',tx_nonce:'tx_count',transactions:'tx_count',txcount:'tx_count',
+};
+/** Closed-table normalisation of the metric parameter: trim, lowercase, runs of spaces, hyphens and underscores become one underscore.
+ * Returns the canonical metric, or null when the value is not in the table. Never returns the input text. */
+export function normalizeMetric(raw:string):'balance'|'tx_count'|null{
+    const k=raw.trim().toLowerCase().replace(/[\s_-]+/g,'_');
+    return Object.hasOwn(METRIC_ALIASES,k)?METRIC_ALIASES[k]:null;
+}
 const qty = (x: unknown): bigint => { if (typeof x !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(x))
     throw new Error('invalid hex quantity'); return BigInt(x); };
 // Diagnostics only: track questions without joining, blocking or changing their work.
@@ -137,8 +147,8 @@ export async function handleOnchainMetric(query: Record<string, string | undefin
     const chain = normalizeChain(query.chain?.trim().toLowerCase()==='bnb'?'bsc':query.chain ?? 'ethereum');
     if (!chain || !IDS[chain])
         throw badRequest('UNSUPPORTED_CHAIN', 'supported chains: ethereum, polygon, arbitrum, base, optimism, bsc, avalanche, gnosis');
-    const metric = query.metric ?? 'balance';
-    if (!['balance', 'tx_count'].includes(metric))
+    const metric = normalizeMetric(query.metric ?? 'balance');
+    if (metric === null)
         throw badRequest('INVALID_METRIC', 'metric must be balance or tx_count');
     const key=JSON.stringify([address.toLowerCase(),block.toString(),chain,metric]);
     const group=metricOverlaps.get(key)??{active:0,sawOverlap:false};

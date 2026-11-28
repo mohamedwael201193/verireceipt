@@ -1,4 +1,5 @@
 import {isIP} from 'node:net';
+import {normalizeMetric} from '../handlers/onchainMetric';
 import {dateAgeBucket} from './dateAgeBucket';
 import {gridRefusalClass} from '../handlers/gridPrice';
 import {PAST_WEATHER_BINDINGS} from '../handlers/weatherWired';
@@ -210,7 +211,10 @@ export function txLengthBucket(raw:string|undefined):string{return lengthBucket(
 /** Fixed-label class of an onchain-metric `metric` value. Never the value. */
 export function metricClass(raw:string|undefined):string{
  if(raw===undefined)return 'absent';
- return raw.trim().toLowerCase()==='balance'?'balance':'other';
+ if(raw==='balance')return 'balance';
+ if(raw==='tx_count')return 'tx_count';
+ const m=normalizeMetric(raw);
+ return m==='balance'?'balance_alias':m==='tx_count'?'tx_alias':'other';
 }
 /** Fixed-label class of an onchain-metric `block` value. Never the value. */
 export function blockClass(raw:string|undefined):string{
