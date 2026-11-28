@@ -427,6 +427,15 @@ export function parsePeriod(periodRaw: string): Period {
     return { start, end, label };
   }
 
+  // A lone ISO date is a one-day inclusive range, disclosed in the label.
+  const one = /^(\d{4}-\d{2}-\d{2})$/.exec(period);
+  if (one) {
+    if (!isValidDateString(one[1])) {
+      throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+    }
+    return { start: one[1], end: one[1], label: `${label} (filed on that exact date ${one[1]})` };
+  }
+
   throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
 }
 
