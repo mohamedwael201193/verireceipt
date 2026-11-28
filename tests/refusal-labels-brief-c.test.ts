@@ -46,7 +46,7 @@ it.each([['2024','year4'],['Q3 2024','quarter_like'],['2024 Q3','quarter_like'],
 it('refusalParamClass branches',()=>{
  expect(refusalParamClass('/v1/weather-forecast','PLACE_NOT_FOUND',{location:'Zzyzx',window_hours:'48'})).toEqual({location_class:'ascii_place',window_class:'25-72'});
  expect(refusalParamClass('/v1/transaction-risk','TX_NOT_FOUND',{transaction:'0x'+'b'.repeat(64)})).toEqual({tx_shape:'hash_0x64',length_bucket:'17-66'});
- expect(refusalParamClass('/v1/onchain-metric','UNSUPPORTED_CHAIN',{chain:'ethereum',metric:'balance',block:'12'})).toEqual({chain_class:'ethereum',metric_class:'balance',block_class:'numeric',has_free_text_query:false});
+ expect(refusalParamClass('/v1/onchain-metric','UNSUPPORTED_CHAIN',{chain:'ethereum',metric:'balance',block:'12'})).toEqual({chain_class:'ethereum',metric_class:'balance',metric_has_space:false,metric_len_bucket:'<=8',block_class:'numeric',has_free_text_query:false});
  expect(refusalParamClass('/v1/onchain-metric','UNSUPPORTED_CHAIN',{chain:'Weirdchain'})).toMatchObject({chain_class:'other',metric_class:'absent',block_class:'absent'});
  expect(refusalParamClass('/v1/onchain-metric','INVALID_ADDRESS',{chain:'base'})).toMatchObject({chain_class:'base'});
  expect(refusalParamClass('/v1/onchain-metric','RPC_CONFIG',{chain:'base'})).toBeNull();
@@ -66,7 +66,7 @@ it('no log line contains the raw input',()=>{
  const r=parsed().filter(o=>o.event==='refusal_param_class');
  expect(r).toHaveLength(5);
  expect(r[0]).toMatchObject({intent:'WEATHER_FORECAST_GENERAL',error_code:'UPSTREAM_UNREACHABLE',status:'502',location_class:'ascii_place',window_class:'invalid'});
- expect(r[3]).toMatchObject({intent:'ONCHAIN_METRIC_VERIFY_GENERAL',chain_class:'other',metric_class:'other',block_class:'other'});
+ expect(r[3]).toMatchObject({intent:'ONCHAIN_METRIC_VERIFY_GENERAL',chain_class:'other',metric_class:'other_text',block_class:'other'});
  expect(r[4]).toMatchObject({intent:'REGULATORY_FILING_MONITOR_GENERAL',period_shape:'other_text',period_len_bucket:'11-30',has_form_type:true});
 });
 

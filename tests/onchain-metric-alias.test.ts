@@ -43,7 +43,7 @@ it('the free-text query path is unchanged',async()=>{
  stub();const r=await handleOnchainMetric({query:`nonce of ${address} at block 100`});expect(r.tx_count).toBe(3);
 });
 it('metricClass labels',()=>{
- for(const [v,c] of [[undefined,'absent'],['balance','balance'],['tx_count','tx_count'],['Balance ','balance_alias'],['native_balance','balance_alias'],['nonce','tx_alias'],['NONCE','tx_alias'],['token_balance','other'],['gas','other'],['','other']] as const)expect(metricClass(v)).toBe(c);
+ for(const [v,c] of [[undefined,'absent'],['balance','balance'],['tx_count','tx_count'],['Balance ','balance_alias'],['native_balance','balance_alias'],['nonce','tx_alias'],['NONCE','tx_alias'],['token_balance','other_balance_word'],['gas','other_text'],['','other_text']] as const)expect(metricClass(v)).toBe(c);
  expect(refusalParamClass('/v1/onchain-metric','INVALID_BLOCK',{chain:'arbitrum',metric:'nonce',block:'latest'})).toMatchObject({chain_class:'arbitrum',metric_class:'tx_alias',block_class:'tag_word'});
 });
 it('canary: a rejected metric value and alias values never appear in any log line',async()=>{
@@ -54,5 +54,5 @@ it('canary: a rejected metric value and alias values never appear in any log lin
  recordRequestCompletion('/v1/onchain-metric',400,3,{query:{address,block:'latest',metric:'Native Balance '},errorCode:'INVALID_BLOCK',rawErrorCode:'INVALID_BLOCK'});
  const all=info.join('\n');for(const bad of ['Canary','7731','Token-Balance','Native Balance'])expect(all).not.toContain(bad);
  const r=info.map(l=>JSON.parse(l)).filter(o=>o.event==='refusal_param_class');
- expect(r.map(o=>o.metric_class)).toEqual(['other','balance_alias']);
+ expect(r.map(o=>o.metric_class)).toEqual(['other_balance_word','balance_alias']);
 });

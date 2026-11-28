@@ -216,8 +216,16 @@ export function metricClass(raw:string|undefined):string{
  if(raw==='balance')return 'balance';
  if(raw==='tx_count')return 'tx_count';
  const m=normalizeMetric(raw);
- return m==='balance'?'balance_alias':m==='tx_count'?'tx_alias':'other';
+ if(m!==null)return m==='balance'?'balance_alias':'tx_alias';
+ const v=raw.trim().toLowerCase().slice(0,100);
+ if(v.includes('balance'))return 'other_balance_word';
+ if(/count|nonce|txn|tx/.test(v))return 'other_count_word';
+ if(v.startsWith('eth_')||v.includes('get'))return 'other_rpc_name';
+ if(/usdc|usdt|dai|weth|token|erc20/.test(v))return 'other_token_word';
+ return 'other_text';
 }
+/** Fixed length bucket of an onchain-metric `metric` value. Never the value. */
+export function metricLenBucket(raw:string|undefined):string{const n=(raw??'').trim().length;return n<=8?'<=8':n<=16?'9-16':n<=32?'17-32':'>32';}
 /** Fixed-label class of an onchain-metric `block` value. Never the value. */
 export function blockClass(raw:string|undefined):string{
  if(raw===undefined||raw.trim()==='')return 'absent';
@@ -272,6 +280,21 @@ export function routePlaceClass(raw:string|undefined):string{
  if(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*,\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v))return 'latlon';
  return /^[\x00-\x7f]*$/.test(v)?'ascii_place':'non_ascii';
 }
+/** Fixed-label class of a /v1/balance `address` value (the part before any " on <chain>"): ens_name, evm_address, other or absent. Never the value. */
+export function balanceAddressClass(raw:string|undefined):string{
+ const v=(raw??'').trim().split(/\s+on\s+/i)[0].trim();
+ if(v==='')return 'absent';
+ if(ADDRESS_RE.test(v))return 'evm_address';
+ if(v.length<=255&&/^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$/i.test(v))return 'ens_name';
+ return 'other';
+}
+/** The chain a /v1/balance refusal asked for: the chain parameter, else the " on <x>" suffix of the address. Never logged raw. */
+function balanceChainRaw(query:unknown):string|undefined{
+ const chain=ownString(query,'chain');
+ if(chain!==undefined&&chain.trim()!=='')return chain;
+ const a=ownString(query,'address');
+ return a===undefined?undefined:/^\S+\s+on\s+(.+)$/i.exec(a.trim().slice(0,300))?.[1];
+}
 /** The extra fields of a refusal_param_class line for this route and error, or null when the route/error has no class. */
 export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string):Record<string,unknown>|null{
  if(route==='/v1/gas-price'&&errorCode==='CHAIN_NOT_SERVED'){const chain=ownString(query,'chain');return {chain_class:chainClass(chain),...chainShape(chain)};}
@@ -303,14 +326,18 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
   return cls;
  }
  if(route==='/v1/route-eta'){const o=ownString(query,'origin'),d=ownString(query,'destination');return {origin_place_class:routePlaceClass(o),origin_has_comma:(o??'').includes(','),destination_place_class:routePlaceClass(d),destination_has_comma:(d??'').includes(',')};}
+ if(route==='/v1/balance'&&['UNSUPPORTED_CHAIN','MISSING_PARAM','UNSUPPORTED_TOKEN','INVALID_ADDRESS'].includes(errorCode)){
+  const tokenRaw=ownString(query,'token'),token_class=supplyTokenClass(tokenRaw);
+  return {chain_shape:chainShape(balanceChainRaw(query)),address_class:balanceAddressClass(ownString(query,'address')),has_token:(tokenRaw??'').trim()!=='',...(token_class===undefined?{}:{token_class})};
+ }
  if(route==='/v1/weather-history')return {location_class:weatherLocationClass(ownString(query,'location')),date_age_bucket:dateAgeBucket(ownString(query,'date'))};
  if(route==='/v1/weather-forecast')return {location_class:forecastLocationClass(ownString(query,'location')),window_class:forecastWindowClass(ownString(query,'window_hours'))};
  if(route==='/v1/transaction-risk'){const t=ownString(query,'transaction');return {tx_shape:txShapeClass(t),length_bucket:txLengthBucket(t)};}
  if(route==='/v1/onchain-metric'&&(errorCode==='UNSUPPORTED_CHAIN'||errorCode.startsWith('INVALID_'))){
   const chain=ownString(query,'chain');
-  return {chain_class:chain===undefined?'absent':chainClass(chain),metric_class:metricClass(ownString(query,'metric')),block_class:blockClass(ownString(query,'block')),has_free_text_query:ownString(query,'query')!==undefined};
+  return {chain_class:chain===undefined?'absent':chainClass(chain),metric_class:metricClass(ownString(query,'metric')),metric_has_space:/\s/.test((ownString(query,'metric')??'').trim()),metric_len_bucket:metricLenBucket(ownString(query,'metric')),block_class:blockClass(ownString(query,'block')),has_free_text_query:ownString(query,'query')!==undefined};
  }
  if(route==='/v1/filings'&&(errorCode==='INVALID_PERIOD'||errorCode==='PERIOD_TOO_BROAD'))return {period_shape:periodShape(ownString(query,'period')),period_len_bucket:periodLenBucket(ownString(query,'period')),has_form_type:(ownString(query,'form_type')??ownString(query,'form')??'').trim()!==''};
  return null;
 }
-export const REFUSAL_INTENTS:Record<string,string>={'/v1/gas-price':'GAS_PRICE_GENERAL','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL'};
+export const REFUSAL_INTENTS:Record<string,string>={'/v1/gas-price':'GAS_PRICE_GENERAL','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL'};
