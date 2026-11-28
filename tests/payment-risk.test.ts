@@ -1,0 +1,120 @@
+// Payment-context chargeback rubric on /v1/transaction-risk free text. No network is used.
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+const scratch = mkdtempSync("/tmp/payment-risk-tests-");
+process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+import { handleTransactionRisk } from "../src/handlers/transactionRisk";
+import { assessPayment, PAYMENT_RUBRIC } from "../src/handlers/paymentRisk";
+import { getReceiptEvidence } from "../src/core/storage";
+import { sha256Hex } from "../src/core/receipt";
+
+const EX = "Score the chargeback risk of a $2,400 electronics purchase on a card that made 6 attempts in 10 minutes.";
+let logs: string[] = [];
+beforeEach(() => {
+  logs = [];
+  for (const m of ["info", "log", "warn", "error"] as const) vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { logs.push(a.map(String).join(" ")); });
+  vi.stubGlobal("fetch", async () => { throw new Error("no network expected"); });
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const run = (t: string) => handleTransactionRisk({ transaction: t }) as Promise<any>;
+
+describe("contract example", () => {
+  it("scores 0.65 HIGH with three signals, the rubric, no probability value, and a receipt over the evidence", async () => {
+    const out = await run(EX);
+    expect(out.risk_score).toBe(0.65);
+    expect(out.risk_level).toBe("HIGH");
+    expect(out.assessment_mode).toBe("payment_context");
+    expect(out.signals).toEqual(["AMOUNT: +0.20: 2,400 USD", "VELOCITY: +0.30: 6 attempts in 10 minutes", "MERCHANT_CATEGORY: +0.15: electronics"]);
+    expect(out.not_assessed).toEqual([]);
+    expect(out.rubric).toBe(PAYMENT_RUBRIC);
+    expect(out.verdict).toBe("unverified");
+    expect(out.confidence).toBe(0);
+    expect(out.sanctions_screened).toBe(false);
+    expect(out.answer.startsWith("Chargeback risk score 0.65 of 1.00 (HIGH): amount 2,400 USD +0.20; ")).toBe(true);
+    expect(out.answer).toContain("merchant category electronics +0.15");
+    expect(out.answer).toContain("6 attempts in 10 minutes +0.30");
+    expect(out.answer).toContain("NOT a calibrated chargeback probability");
+    expect(JSON.stringify(out)).not.toMatch(/"probability|%/);
+    expect(out.receipt.upstream_url).toBe("local:payment-risk-disclosed-rubric");
+    const ev = await getReceiptEvidence(out.receipt.receipt_id);
+    expect(sha256Hex(String(ev.evidence))).toBe(out.receipt.raw_response_sha256);
+    const j = JSON.parse(String(ev.evidence));
+    expect(j).toMatchObject({ mode: "payment_context", input: EX, rubric: PAYMENT_RUBRIC, risk_score: 0.65 });
+  });
+  it("no log line contains the input", async () => {
+    await run(EX);
+    for (const l of logs) expect(l).not.toContain("electronics");
+  });
+});
+
+describe("scoring", () => {
+  it("$45 grocery with no velocity is still assessed: LOW 0.00", async () => {
+    const out = await run("Score the chargeback risk of a $45 grocery purchase");
+    expect(out.assessment_mode).toBe("payment_context");
+    expect([out.risk_score, out.risk_level]).toEqual([0, "LOW"]);
+  });
+  it("a bare count needs an attempt word", () => {
+    expect(assessPayment("$40 grocery, 7 purchases")!.signals.map((s) => s.signal)).toEqual(["AMOUNT", "MERCHANT_CATEGORY"]);
+    expect(assessPayment("$40 grocery, 7 authorizations")!.signals.some((s) => s.signal === "VELOCITY")).toBe(true);
+  });
+  it("amount tiers", () => {
+    const pts = (a: string) => assessPayment(`$${a} grocery`)!.signals[0].hundredths;
+    expect(["99.99", "100", "499", "500", "999", "1,000", "2,499", "2,500", "10000"].map(pts)).toEqual([0, 5, 5, 10, 10, 20, 20, 30, 30]);
+    expect(assessPayment("1200 dollars of jewelry")!.signals[0].hundredths).toBe(20);
+  });
+  it("velocity windows", () => {
+    const v = (s: string) => assessPayment(`$50 grocery, ${s}`)!.signals.find((x) => x.signal === "VELOCITY")?.hundredths;
+    expect([v("5 attempts in 60 minutes"), v("3 attempts within 20 minutes"), v("2 attempts in 5 minutes"), v("1 attempts in 5 minutes")]).toEqual([30, 15, 5, 0]);
+    expect([v("5 attempts in 2 hours"), v("4 attempts in 2 hours"), v("9 attempts in 1 day"), v("9 attempts in 3 days"), v("7 attempts")]).toEqual([10, 0, 10, 0, 10]);
+  });
+  it("chargeback history: none scores 0 and is listed; 2 previous scores 0.30; 1 scores 0.20", async () => {
+    const none = await run("$300 grocery purchase, no prior chargebacks");
+    expect(none.risk_score).toBe(0.05);
+    expect(none.signals).toContain("CHARGEBACK_HISTORY: +0.00: 0 prior chargebacks");
+    expect((await run("$300 grocery, 2 previous chargebacks")).risk_score).toBe(0.35);
+    expect(assessPayment("$40 grocery, 2 previous chargebacks")!.score).toBe(0.3);
+    expect(assessPayment("$40 grocery, 1 chargeback")!.score).toBe(0.2);
+    expect(assessPayment("$40 grocery, clean chargeback history")!.signals.find((s) => s.signal === "CHARGEBACK_HISTORY")).toMatchObject({ signal: "CHARGEBACK_HISTORY", hundredths: 0 });
+    expect(assessPayment("$40 grocery, chargeback history is on file")!.signals.find((s) => s.signal === "CHARGEBACK_HISTORY")!.value).toBe("mentioned without a count");
+  });
+  it("category lists: first mention wins", () => {
+    expect(assessPayment("$40 hotel and electronics")!.signals.find((s) => s.signal === "MERCHANT_CATEGORY")).toMatchObject({ hundredths: 5, value: "hotel" });
+    expect(assessPayment("$40 gift cards")!.signals.at(-1)!.hundredths).toBe(15);
+    expect(assessPayment("$40 pharmacy")!.signals.at(-1)!.hundredths).toBe(0);
+  });
+  it("flags score when asserted, not when negated; 3DS is recorded without subtraction", () => {
+    expect(assessPayment("$40, card not present")!.score).toBe(0.05);
+    expect(assessPayment("$40, card is not online and first purchase")!.score).toBe(0.05);
+    expect(assessPayment("$40 grocery, card is not online")!.signals.map((s) => s.signal)).toEqual(["AMOUNT", "MERCHANT_CATEGORY"]);
+    expect(assessPayment("$40, cross-border, billing and shipping addresses do not match, high-risk country")!.score).toBe(0.25);
+    const s3 = assessPayment("$40 grocery, 3DS passed")!;
+    expect(s3.score).toBe(0);
+    expect(s3.signals.at(-1)).toMatchObject({ signal: "THREE_DS_OR_AVS_PASSED", hundredths: 0 });
+  });
+  it("caps at 1.0", async () => {
+    const out = await run("$9,000 crypto purchase, 9 attempts in 5 minutes, 4 chargebacks, card not present, new customer, cross-border, billing and shipping mismatch, high-risk country");
+    expect(out.risk_score).toBe(1);
+    expect(out.risk_level).toBe("CRITICAL");
+    expect(out.answer).toContain("1.00 of 1.00");
+  });
+  it("unparsed clauses are listed as not assessed, capped at 5 and trimmed to 80 chars", () => {
+    const a = assessPayment(`$900 electronics; the customer likes cats; ${"x".repeat(120)}; a; b; c; d; e`)!;
+    expect(a.notAssessed.length).toBe(5);
+    expect(a.notAssessed[0]).toBe("the customer likes cats");
+    expect(a.notAssessed[1].length).toBe(80);
+  });
+});
+
+describe("fall-through keeps today's behaviour", () => {
+  it("amount-only, non-dollar amount and no-amount text stay scenario risk", async () => {
+    for (const t of ["$500 purchase", "Score the chargeback risk of a $500 purchase", "Score a EUR 2,400 electronics purchase with 6 attempts in 10 minutes", "electronics purchase, 6 attempts in 10 minutes", "the transaction reverted"]) {
+      const out = await run(t);
+      expect(out.assessment_mode, t).toBe("scenario");
+    }
+  });
+  it("hash and address inputs are unaffected", async () => {
+    expect((await run("1234")).assessment_mode).toBe("incomplete_hash");
+  });
+});

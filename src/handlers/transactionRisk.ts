@@ -38,6 +38,7 @@ import { saveReceipt } from "../core/storage";
 import { transactionQuorum } from "../core/transactionQuorum";
 import { receiptQuorum } from "../core/receiptQuorum";
 import { CHAIN_RPCS } from "../config/chains";
+import { assessPayment, formatPoints, PAYMENT_RUBRIC } from './paymentRisk';
 
 const RPC_TIMEOUT_MS = 12000;
 const SDN_TIMEOUT_MS = 15000;
@@ -143,6 +144,28 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
     {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'});
 }
 
+/** Payment-context chargeback score for free text, or null when the text is not payment context. */
+export async function paymentRisk(input: string): Promise<Record<string, unknown> | null> {
+  const a = assessPayment(input);
+  if (a === null) return null;
+  const level = riskLevel(a.score);
+  const now = new Date().toISOString();
+  const lines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
+  const parts = a.signals.map(s => {
+    const label = s.signal === 'AMOUNT' ? 'amount' : s.signal === 'MERCHANT_CATEGORY' ? 'merchant category' : s.signal === 'VELOCITY' ? '' : s.signal === 'CHARGEBACK_HISTORY' ? 'chargeback history' : s.signal.toLowerCase().replace(/_/g, ' ');
+    return `${label ? label + ' ' : ''}${s.value} ${formatPoints(s.hundredths)}`;
+  });
+  const notice = 'This is a rule-based heuristic score on a 0 to 1 scale, NOT a calibrated chargeback probability: no issuer, network or historical data was consulted, and the weights are a disclosed rubric. Details not covered by the rubric were not assessed.';
+  const answer = `Chargeback risk score ${a.score.toFixed(2)} of 1.00 (${level}): ${parts.join('; ')}. ${notice}`;
+  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: a.score, risk_level: level, assessed_at: now });
+  const receipt = makeReceipt(INTENT, 'local:payment-risk-disclosed-rubric', evidence, 'No external source; user-supplied payment context and disclosed rubric only');
+  receipt.fetched_at = now;
+  try { await saveReceipt(receipt, evidence); }
+  catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
+  return envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: false }, receipt,
+    { answer, verdict: 'unverified', confidence: 0, source: 'Supplied payment context + disclosed local rubric; no external evidence' });
+}
+
 /** Incomplete hash/address screening never pretends to assess a transaction. */
 async function incompleteTransaction(input:string):Promise<Record<string,unknown>>{
  const normalized=input.toLowerCase().replace(/^0x/,'');
@@ -173,6 +196,8 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   if (!txHash) {
     // Hash-shaped input is disclosed as unassessed, never a narrative rubric.
     if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input)) return incompleteTransaction(input);
+    const payment = await paymentRisk(input);
+    if (payment !== null) return payment;
     return scenarioRisk(input);
   }
   const fetchedAt = new Date().toISOString();

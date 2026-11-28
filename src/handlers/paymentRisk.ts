@@ -1,0 +1,143 @@
+// Payment-context chargeback rubric for TRANSACTION_RISK_GENERAL free text.
+// Pure, deterministic regex parsing. Nothing is guessed: text no rule covers is listed as not assessed.
+// Points are kept in integer hundredths so sums never carry float noise.
+
+export const PAYMENT_RUBRIC = [
+  'Rule-based heuristic on a 0 to 1 scale, NOT a calibrated chargeback probability. Score = min(1.00, sum of points), 2 decimals.',
+  'Amount (USD): under 100 = 0.00; 100 to 499 = 0.05; 500 to 999 = 0.10; 1,000 to 2,499 = 0.20; 2,500 and above = 0.30.',
+  'Velocity with a window: window up to 60 minutes: 5 or more = 0.30, 3 to 4 = 0.15, 2 = 0.05; window over 60 minutes up to 24 hours: 5 or more = 0.10, else 0; window over 24 hours = 0. No window given: 5 or more = 0.10, else 0.',
+  'Chargeback history: 2 or more prior = 0.30; 1 prior = 0.20; none = 0; mentioned without a count = 0.',
+  'Merchant category (closed lists): high-risk goods (electronics, jewelry, gift or prepaid cards, crypto, digital goods, video games, gaming credits, money or wire transfer, gambling, casino, luxury, watches) = 0.15; medium (travel, airline, flights, hotel, tickets, apparel, clothing, sneakers, furniture, online marketplace) = 0.05; low (grocery, utilities, pharmacy, restaurant, fuel, subscription, insurance, tuition, donation) = 0.00.',
+  'Flags, each only when asserted and not negated: card not present, online or e-commerce = 0.05; first-time or new customer, new account, first purchase = 0.05; cross-border, international or foreign = 0.05; billing and shipping mismatch = 0.10; high-risk country = 0.10; 3-D Secure or AVS match = 0.00 (recorded as mitigating context, nothing subtracted).',
+  'Levels: under 0.25 LOW, under 0.50 MEDIUM, under 0.75 HIGH, otherwise CRITICAL. Inputs without a dollar amount and at least one other payment signal are not scored by this rubric.',
+].join('\n');
+
+export interface PaymentSignal { signal: string; hundredths: number; value: string }
+export interface PaymentAssessment {
+  score: number; // 0..1, two decimals
+  signals: PaymentSignal[];
+  notAssessed: string[];
+  parsed: Record<string, unknown>;
+}
+
+const pts = (h: number): string => '+' + (h / 100).toFixed(2);
+export function formatPoints(h: number): string { return pts(h); }
+
+const HIGH = ['electronics', 'jewelry', 'jewellery', 'gift cards?', 'prepaid cards?', 'crypto', 'cryptocurrency', 'digital goods', 'video games?', 'gaming credits', 'money transfer', 'wire transfer', 'gambling', 'casino', 'luxury', 'watches'];
+const MEDIUM = ['travel', 'airline', 'flights?', 'hotel', 'tickets?', 'apparel', 'clothing', 'sneakers', 'furniture', 'online marketplace'];
+const LOW = ['groceries', 'grocery', 'utilities', 'utility bill', 'pharmacy', 'restaurant', 'fuel', 'gas station', 'subscription', 'insurance', 'tuition', 'donation'];
+const catRe = (words: string[]) => new RegExp('\\b(?:' + words.join('|') + ')\\b', 'i');
+const CATS: { re: RegExp; h: number }[] = [{ re: catRe(HIGH), h: 15 }, { re: catRe(MEDIUM), h: 5 }, { re: catRe(LOW), h: 0 }];
+
+const AMOUNT_SYMBOL = /\$\s?([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?/;
+const AMOUNT_WORD = /(?<![0-9,.$])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]{1,2}))?\s*(?:usd|dollars?)\b/i;
+const VELOCITY = /(?<![0-9,.$])(\d+)\s+(?:attempts?|transactions?|purchases?|authori[sz]ations?|tries)\s+(?:in|within|over)\s+(?:the\s+(?:last|past)\s+)?(\d+)\s*(minutes?|mins?|hours?|hrs?|days?)/i;
+// Bare counts need an attempt word: "$500 purchase" must never read as 500 purchases.
+const VELOCITY_BARE = /(?<![0-9,.$])(\d+)\s+(?:attempts?|authori[sz]ations?|tries)\b/i;
+const CB_COUNT = /(?<![0-9,.$])(\d+)\s+(?:(?:prior|previous|past)\s+)?chargebacks?/i;
+const CB_ZERO = /\b(?:no\s+(?:prior\s+|previous\s+|past\s+)?chargebacks?|zero\s+(?:prior\s+|previous\s+|past\s+)?chargebacks?|clean\s+chargeback\s+history)\b/i;
+const CB_HISTORY = /\bchargebacks?\s+history\b|\bhistory\s+of\s+chargebacks?\b|\b(?:prior|previous|past)\s+chargebacks?\b/i;
+const NEGATION = /\b(?:not|no|without|never|unless)\b/i;
+
+interface Flag { name: string; h: number; re: RegExp; mitigating?: boolean }
+const FLAGS: Flag[] = [
+  { name: 'CARD_NOT_PRESENT_ONLINE', h: 5, re: /\bcnp\b|\bonline\b|\be-?commerce\b/i },
+  { name: 'NEW_CUSTOMER', h: 5, re: /\b(?:first-?time customer|new customer|new account|first purchase)\b/i },
+  { name: 'CROSS_BORDER', h: 5, re: /\b(?:cross-?border|international|foreign)\b/i },
+  { name: 'BILLING_SHIPPING_MISMATCH', h: 10, re: /\b(?:billing|shipping)\b.*\b(?:mismatch(?:ed)?|differs?|different|mismatch)\b|\bmismatch(?:ed)?\b.*\b(?:billing|shipping)\b/i },
+  { name: 'HIGH_RISK_COUNTRY', h: 10, re: /\bhigh-?risk countr(?:y|ies)\b/i },
+  { name: 'THREE_DS_OR_AVS_PASSED', h: 0, re: /\b(?:3-?d secure passed|3ds passed|avs match(?:ed)?)\b/i, mitigating: true },
+];
+
+function amountHundredths(text: string): { usd: number; display: string } | null {
+  const m = AMOUNT_SYMBOL.exec(text) ?? AMOUNT_WORD.exec(text);
+  if (!m) return null;
+  const whole = m[1].replace(/,/g, '');
+  if (whole.length > 12) return null;
+  const usd = Number(whole + (m[2] ? '.' + m[2].padEnd(2, '0') : ''));
+  const shown = Number(whole).toLocaleString('en-US') + (m[2] ? '.' + m[2].padEnd(2, '0') : '');
+  return { usd, display: shown };
+}
+function amountPoints(usd: number): number { return usd < 100 ? 0 : usd < 500 ? 5 : usd < 1000 ? 10 : usd < 2500 ? 20 : 30; }
+const UNIT_MIN: [RegExp, number][] = [[/^m/i, 1], [/^h/i, 60], [/^d/i, 1440]];
+function velocityPoints(count: number, windowMin: number | null): number {
+  if (windowMin === null) return count >= 5 ? 10 : 0;
+  if (windowMin <= 60) return count >= 5 ? 30 : count >= 3 ? 15 : count === 2 ? 5 : 0;
+  if (windowMin <= 1440) return count >= 5 ? 10 : 0;
+  return 0;
+}
+
+/** Null unless the text has a dollar amount AND at least one more payment signal group. */
+export function assessPayment(text: string): PaymentAssessment | null {
+  const amount = amountHundredths(text);
+  if (!amount) return null;
+  const signals: PaymentSignal[] = [];
+  const parsed: Record<string, unknown> = { amount_usd: amount.usd };
+  let other = false;
+  const covered = (clause: string) => clause.length > 0;
+  void covered;
+
+  // velocity
+  let vText: string | null = null;
+  const vm = VELOCITY.exec(text);
+  if (vm) {
+    const count = Number(vm[1]), n = Number(vm[2]);
+    const unit = vm[3], minutes = n * (UNIT_MIN.find(([r]) => r.test(unit))?.[1] ?? 1);
+    const h = velocityPoints(count, minutes);
+    vText = `${count} attempts in ${n} ${unit.toLowerCase()}`;
+    signals.push({ signal: 'VELOCITY', hundredths: h, value: vText });
+    parsed.velocity = { count, window_minutes: minutes };
+    other = true;
+  } else {
+    const bm = VELOCITY_BARE.exec(text);
+    if (bm) {
+      const count = Number(bm[1]);
+      vText = `${count} attempts, no window given`;
+      signals.push({ signal: 'VELOCITY', hundredths: velocityPoints(count, null), value: vText });
+      parsed.velocity = { count, window_minutes: null };
+      other = true;
+    }
+  }
+  // chargeback history
+  const cz = CB_ZERO.exec(text), cc = CB_COUNT.exec(text);
+  if (cz || cc) {
+    const n = cz ? 0 : Number(cc![1]);
+    signals.push({ signal: 'CHARGEBACK_HISTORY', hundredths: n >= 2 ? 30 : n === 1 ? 20 : 0, value: `${n} prior chargebacks` });
+    parsed.chargebacks = n;
+    other = true;
+  } else if (CB_HISTORY.test(text)) {
+    signals.push({ signal: 'CHARGEBACK_HISTORY', hundredths: 0, value: 'mentioned without a count' });
+    parsed.chargebacks = 'unspecified';
+    other = true;
+  }
+  // merchant category: earliest mention across the closed lists
+  let best: { idx: number; h: number; word: string } | null = null;
+  for (const c of CATS) { const m = c.re.exec(text); if (m && (best === null || m.index < best.idx)) best = { idx: m.index, h: c.h, word: m[0].toLowerCase() }; }
+  if (best) { signals.push({ signal: 'MERCHANT_CATEGORY', hundredths: best.h, value: best.word }); parsed.merchant_category = best.word; other = true; }
+  // flags, clause by clause
+  const clauses = text.split(/(?:[;!\n]+|\.(?=\s|$)|,\s+|\s+(?:and|but)\s+)/i).map(x => x.trim()).filter(Boolean);
+  const flagsHit = new Set<string>();
+  for (const clause of clauses) {
+    let c = clause.replace(/\bcard[- ]not[- ]present\b/gi, 'cnp').replace(/\b(?:do|does) not match\b/gi, 'mismatch');
+    if (NEGATION.test(c)) continue;
+    for (const f of FLAGS) {
+      if (flagsHit.has(f.name) || !f.re.test(c)) continue;
+      flagsHit.add(f.name);
+      signals.push({ signal: f.name, hundredths: f.h, value: f.mitigating ? 'mitigating context, no subtraction' : 'asserted' });
+      other = true;
+    }
+  }
+  if (!other) return null;
+  signals.unshift({ signal: 'AMOUNT', hundredths: amountPoints(amount.usd), value: amount.display + ' USD' });
+  parsed.flags = [...flagsHit];
+  // clauses no rule touched
+  const notAssessed: string[] = [];
+  for (const clause of clauses) {
+    const c = clause.replace(/\bcard[- ]not[- ]present\b/gi, 'cnp');
+    const touched = AMOUNT_SYMBOL.test(c) || AMOUNT_WORD.test(c) || VELOCITY_BARE.test(c) || CB_COUNT.test(c) || CB_ZERO.test(c) || CB_HISTORY.test(c)
+      || CATS.some(x => x.re.test(c)) || FLAGS.some(f => f.re.test(c.replace(/\b(?:do|does) not match\b/gi, 'mismatch')));
+    if (!touched && notAssessed.length < 5) notAssessed.push(clause.length > 80 ? clause.slice(0, 80) : clause);
+  }
+  const total = Math.min(100, signals.reduce((n, s) => n + s.hundredths, 0));
+  return { score: total / 100, signals, notAssessed, parsed };
+}
