@@ -41,7 +41,7 @@ it('onchain labels',()=>{
  expect(metricClass('balance')).toBe('balance');expect(metricClass('nonce')).toBe('tx_alias');expect(metricClass(undefined)).toBe('absent');
  expect(blockClass('19000000')).toBe('numeric');expect(blockClass('latest')).toBe('other');expect(blockClass(undefined)).toBe('absent');
 });
-it.each([['2024','year4'],['Q3 2024','quarter_like'],['2024 Q3','quarter_like'],['FY2023','fiscal_like'],['fiscal year 2023','fiscal_like'],['last 6 months','relative_months'],['6 months','relative_months'],['2023-2024','range'],['2023 to 2024','range'],['March 2024','month_name'],['Jan 2023','month_name'],['whatever the latest is','other'],['','other']])('periodShape(%s)=%s',(v,c)=>{expect(periodShape(v)).toBe(c);});
+it.each([['2024','year4'],['Q3 2024','quarter_like'],['2024 Q3','quarter_like'],['FY2023','fiscal_like'],['fiscal year 2023','fiscal_like'],['last 6 months','relative_months'],['6 months','relative_months'],['2023-2024','range'],['2023 to 2024','range'],['March 2024','month_name'],['Jan 2023','month_name'],['whatever the latest is','word_latest'],['','empty_or_symbol']])('periodShape(%s)=%s',(v,c)=>{expect(periodShape(v)).toBe(c);});
 
 it('refusalParamClass branches',()=>{
  expect(refusalParamClass('/v1/weather-forecast','PLACE_NOT_FOUND',{location:'Zzyzx',window_hours:'48'})).toEqual({location_class:'ascii_place',window_class:'25-72'});
@@ -50,8 +50,8 @@ it('refusalParamClass branches',()=>{
  expect(refusalParamClass('/v1/onchain-metric','UNSUPPORTED_CHAIN',{chain:'Weirdchain'})).toMatchObject({chain_class:'other',metric_class:'absent',block_class:'absent'});
  expect(refusalParamClass('/v1/onchain-metric','INVALID_ADDRESS',{chain:'base'})).toMatchObject({chain_class:'base'});
  expect(refusalParamClass('/v1/onchain-metric','RPC_CONFIG',{chain:'base'})).toBeNull();
- expect(refusalParamClass('/v1/filings','INVALID_PERIOD',{period:'Q3 2024',form_type:'10-K'})).toEqual({period_shape:'quarter_like',has_form_type:true});
- expect(refusalParamClass('/v1/filings','PERIOD_TOO_BROAD',{period:'2023-2024'})).toEqual({period_shape:'range',has_form_type:false});
+ expect(refusalParamClass('/v1/filings','INVALID_PERIOD',{period:'Q3 2024',form_type:'10-K'})).toEqual({period_shape:'quarter_like',period_len_bucket:'<=10',has_form_type:true});
+ expect(refusalParamClass('/v1/filings','PERIOD_TOO_BROAD',{period:'2023-2024'})).toEqual({period_shape:'range',period_len_bucket:'<=10',has_form_type:false});
  expect(refusalParamClass('/v1/filings','ENTITY_NOT_FOUND',{period:'2024'})).toBeNull();
 });
 it('no log line contains the raw input',()=>{
@@ -67,7 +67,7 @@ it('no log line contains the raw input',()=>{
  expect(r).toHaveLength(5);
  expect(r[0]).toMatchObject({intent:'WEATHER_FORECAST_GENERAL',error_code:'UPSTREAM_UNREACHABLE',status:'502',location_class:'ascii_place',window_class:'invalid'});
  expect(r[3]).toMatchObject({intent:'ONCHAIN_METRIC_VERIFY_GENERAL',chain_class:'other',metric_class:'other',block_class:'other'});
- expect(r[4]).toMatchObject({intent:'REGULATORY_FILING_MONITOR_GENERAL',period_shape:'other',has_form_type:true});
+ expect(r[4]).toMatchObject({intent:'REGULATORY_FILING_MONITOR_GENERAL',period_shape:'other_text',period_len_bucket:'11-30',has_form_type:true});
 });
 
 it('stage failure: geocoder 429 is logged once with a closed class and the client error is unchanged',async()=>{

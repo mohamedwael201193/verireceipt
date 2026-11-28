@@ -231,8 +231,27 @@ export function periodShape(raw:string|undefined):string{
  if(/^(?:fy|fiscal(?:[\s_-]*year)?)[\s_-]*\d{2,4}$/i.test(v)||/^\d{4}[\s_-]*(?:fy|fiscal(?:[\s_-]*year)?)$/i.test(v))return 'fiscal_like';
  if(/^(?:(?:last|past|previous|trailing)[\s_-]*)?\d{1,4}[\s_-]*months?$/i.test(v))return 'relative_months';
  if(new RegExp('^(?:'+MONTHS+')[a-z]*\\.?[\\s,_-]*\\d{4}$','i').test(v)||new RegExp('^\\d{4}[\\s,_-]*(?:'+MONTHS+')[a-z]*\\.?$','i').test(v))return 'month_name';
- return 'other';
+ return periodTextShape(v);
 }
+const MONTH_WORD='(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const MONTH_DAY_RE=new RegExp('\\b'+MONTH_WORD+'\\b\\.?\\s*\\d{1,2}(?:st|nd|rd|th)?(?!\\d)|(?<!\\d)\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?'+MONTH_WORD+'\\b','i');
+const QUARTER_TOKEN_RE=/\bquarter\b|\bq[1-4](?!\d)/i;
+/** Second-level vocabulary for a period that matched no first-level shape. Checked in this order on the same trimmed, capped value; first match wins. Never the value. */
+function periodTextShape(v:string):string{
+ if(/\b(?:latest|recent|current|newest)|\blast\s+filing\b/i.test(v))return 'word_latest';
+ // A quarter token wins over a fiscal word: "Q3 FY2026 ended" is a quarter phrase.
+ if(!QUARTER_TOKEN_RE.test(v)&&/\bfiscal\b|\bfy(?:\d|\b)/i.test(v))return 'fiscal_word';
+ if(QUARTER_TOKEN_RE.test(v))return 'quarter_word';
+ if(MONTH_DAY_RE.test(v))return 'month_day';
+ if(/^\d{4}-\d{2}-\d{2}$/.test(v))return 'iso_date';
+ if(/\d\s*\/\s*\d/.test(v))return 'slash_date';
+ if(/(?<!\d)(?:199[3-9]|20\d\d|2100)(?!\d)/.test(v))return 'year_in_text';
+ if(/\b(?:ago|since|past|last|previous|trailing)\b/i.test(v))return 'relative_word';
+ if(!/[\p{L}\p{N}]/u.test(v))return 'empty_or_symbol';
+ return 'other_text';
+}
+/** Fixed length bucket of a filings period value. Never the value. */
+export function periodLenBucket(raw:string|undefined):string{const n=(raw??'').trim().length;return n<=10?'<=10':n<=30?'11-30':n<=100?'31-100':'>100';}
 /** Fixed-label class of a route-eta endpoint value: latlon, ascii_place, non_ascii, long (over the handler's 250-char limit) or absent. Never the value. */
 export function routePlaceClass(raw:string|undefined):string{
  if(raw===undefined||raw.trim()==='')return 'absent';
@@ -273,7 +292,7 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
   const chain=ownString(query,'chain');
   return {chain_class:chain===undefined?'absent':chainClass(chain),metric_class:metricClass(ownString(query,'metric')),block_class:blockClass(ownString(query,'block')),has_free_text_query:ownString(query,'query')!==undefined};
  }
- if(route==='/v1/filings'&&(errorCode==='INVALID_PERIOD'||errorCode==='PERIOD_TOO_BROAD'))return {period_shape:periodShape(ownString(query,'period')),has_form_type:(ownString(query,'form_type')??ownString(query,'form')??'').trim()!==''};
+ if(route==='/v1/filings'&&(errorCode==='INVALID_PERIOD'||errorCode==='PERIOD_TOO_BROAD'))return {period_shape:periodShape(ownString(query,'period')),period_len_bucket:periodLenBucket(ownString(query,'period')),has_form_type:(ownString(query,'form_type')??ownString(query,'form')??'').trim()!==''};
  return null;
 }
 export const REFUSAL_INTENTS:Record<string,string>={'/v1/gas-price':'GAS_PRICE_GENERAL','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL'};
