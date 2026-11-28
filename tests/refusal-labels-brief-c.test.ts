@@ -39,7 +39,7 @@ it('transaction labels',()=>{
 });
 it('onchain labels',()=>{
  expect(metricClass('balance')).toBe('balance');expect(metricClass('nonce')).toBe('tx_alias');expect(metricClass(undefined)).toBe('absent');
- expect(blockClass('19000000')).toBe('numeric');expect(blockClass('latest')).toBe('other');expect(blockClass(undefined)).toBe('absent');
+ expect(blockClass('19000000')).toBe('numeric');expect(blockClass('latest')).toBe('tag_word');expect(blockClass(undefined)).toBe('absent');
 });
 it.each([['2024','year4'],['Q3 2024','quarter_like'],['2024 Q3','quarter_like'],['FY2023','fiscal_like'],['fiscal year 2023','fiscal_like'],['last 6 months','relative_months'],['6 months','relative_months'],['2023-2024','range'],['2023 to 2024','range'],['March 2024','month_name'],['Jan 2023','month_name'],['whatever the latest is','word_latest'],['','empty_or_symbol']])('periodShape(%s)=%s',(v,c)=>{expect(periodShape(v)).toBe(c);});
 

@@ -44,7 +44,7 @@ it('the free-text query path is unchanged',async()=>{
 });
 it('metricClass labels',()=>{
  for(const [v,c] of [[undefined,'absent'],['balance','balance'],['tx_count','tx_count'],['Balance ','balance_alias'],['native_balance','balance_alias'],['nonce','tx_alias'],['NONCE','tx_alias'],['token_balance','other'],['gas','other'],['','other']] as const)expect(metricClass(v)).toBe(c);
- expect(refusalParamClass('/v1/onchain-metric','INVALID_BLOCK',{chain:'arbitrum',metric:'nonce',block:'latest'})).toMatchObject({chain_class:'arbitrum',metric_class:'tx_alias',block_class:'other'});
+ expect(refusalParamClass('/v1/onchain-metric','INVALID_BLOCK',{chain:'arbitrum',metric:'nonce',block:'latest'})).toMatchObject({chain_class:'arbitrum',metric_class:'tx_alias',block_class:'tag_word'});
 });
 it('canary: a rejected metric value and alias values never appear in any log line',async()=>{
  stub();

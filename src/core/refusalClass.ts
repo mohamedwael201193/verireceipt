@@ -128,6 +128,8 @@ export function supplyTokenClass(raw:string|undefined):string|undefined{
  if(/^[A-Za-z0-9]{2,10}$/.test(v))return 'symbol';
  return 'name';
 }
+/** Fixed length bucket of a token-supply token value. Never the value. */
+export function supplyTokenLenBucket(raw:string|undefined):string{const n=(raw??'').trim().length;return n<=4?'<=4':n<=6?'5-6':n<=12?'7-12':n<=20?'13-20':'>20';}
 /** The token a /v1/token-supply refusal asked for: the structured token
  * parameter, or the free-text query with any " on <chain>" suffix removed
  * (the same split tokenSupplyChainRaw uses for the chain side). */
@@ -219,7 +221,17 @@ export function metricClass(raw:string|undefined):string{
 /** Fixed-label class of an onchain-metric `block` value. Never the value. */
 export function blockClass(raw:string|undefined):string{
  if(raw===undefined||raw.trim()==='')return 'absent';
- return /^\d{1,20}$/.test(raw.trim())?'numeric':'other';
+ const full=raw.trim();
+ // Over 100 chars, or a pure digit run longer than 20: nothing more is looked at.
+ if(full.length>100||/^\d{21,}$/.test(full))return 'too_long';
+ const v=full.slice(0,100);
+ if(/^\d{14,20}$/.test(v))return 'numeric_over_13';
+ if(/^\d{1,13}$/.test(v))return 'numeric';
+ if(/^0x[0-9a-f]+$/i.test(v))return 'hex';
+ if(/^(?:latest|earliest|pending|safe|finalized)$/i.test(v))return 'tag_word';
+ if(/^[\d.,_ ]+$/.test(v)||/^\d+(?:\.\d+)?e\d+$/i.test(v))return 'comma_or_dot';
+ if(/^[+-]\d/.test(v))return 'signed';
+ return 'other';
 }
 const MONTHS='jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec';
 /** Fixed-label shape of a filings `period` value by a fixed regex vocabulary. Checked in listed order; never the value. */
@@ -274,6 +286,12 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
   if(errorCode==='UNSUPPORTED_TOKEN'){
    const token_class=supplyTokenClass(tokenSupplyTokenRaw(query));
    return token_class===undefined?{chain_class}:{chain_class,token_class};
+  }
+  if(errorCode==='MISSING_PARAM'){
+   const rawToken=tokenSupplyTokenRaw(query),token_class=supplyTokenClass(rawToken);
+   if(token_class===undefined)return {chain_class};
+   const t=(rawToken??'').trim();
+   return {chain_class,token_class,token_len:supplyTokenLenBucket(t),ascii_only:/^[\x00-\x7f]*$/.test(t),has_dash_or_digit:/[-\d]/.test(t)};
   }
   return {chain_class};
  }
