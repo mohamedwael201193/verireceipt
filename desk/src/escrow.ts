@@ -159,9 +159,16 @@ export interface TelegraphReceipt {
  * and any decimal on-chain registration id is accepted; the payer and exact
  * signed amount still bind the receipt to this payment.
  */
-export function decodeReceipt(
+/**
+ * Every receipt field except the miner binding. Split out so a caller can
+ * resolve the serving miner's identity before asserting the binding (see
+ * assertReceiptMiner): the receipt names the on-chain registration id while
+ * the engine route takes the catalogue id, and only the registry can say
+ * whether a given registration id is the provider that was asked for.
+ */
+export function parseReceipt(
   header: string | null,
-  expect: { payer: string; miners?: readonly string[]; amountUusdc: string },
+  expect: { payer: string; amountUusdc: string },
 ): TelegraphReceipt {
   if (!header) throw new EscrowRefusal("served response carries no X-PAYMENT-RESPONSE header");
   let r: TelegraphReceipt;
@@ -174,21 +181,59 @@ export function decodeReceipt(
   if (!/^0x[0-9a-f]{64}$/.test(String(r.receipt_hash))) problems.push("receipt_hash");
   if (r.rail !== "escrow") problems.push(`rail=${r.rail}`);
   if (String(r.payer).toLowerCase() !== expect.payer.toLowerCase()) problems.push(`payer=${r.payer}`);
+  if (String(r.amount_uusdc) !== expect.amountUusdc) problems.push(`amount_uusdc=${r.amount_uusdc}`);
+  if (!Number.isInteger(r.epoch_id)) problems.push("epoch_id");
+  if (r.settlement !== "epoch") problems.push(`settlement=${r.settlement}`);
+  if (r.chain !== "telegraph") problems.push(`chain=${r.chain}`);
+  if (problems.length) throw new EscrowRefusal(`receipt does not match the payment: ${problems.join(", ")}`);
+  return r;
+}
+
+export interface ReceiptMinerExpectation {
+  /** Every id that denotes the miner the caller asked for. */
+  miners?: readonly string[];
+  /** The asked provider's registry slug; the fallback identity check. */
+  expectedSlug?: string;
+  /** Resolves a registration id to its registry slug (null when unknown). */
+  slugOf?: (minerId: string) => Promise<string | null>;
+}
+
+/**
+ * Binds the receipt to the provider that was actually asked for. A receipt
+ * naming one of `miners` passes directly. Otherwise the serving registration
+ * id must resolve to exactly `expectedSlug`; an unresolved or different slug
+ * is refused, so the check never widens to "any miner". An auto-routed ask
+ * passes no miners and no slug: the network chose the provider, so the receipt
+ * must simply name a decimal registration id, which the caller records.
+ */
+export async function assertReceiptMiner(r: TelegraphReceipt, expect: ReceiptMinerExpectation): Promise<void> {
+  if (expect.miners?.includes(String(r.miner))) return;
+  if (expect.expectedSlug && expect.slugOf) {
+    const served = await expect.slugOf(String(r.miner));
+    if (typeof served === "string" && served.trim().toLowerCase() === expect.expectedSlug.trim().toLowerCase()) return;
+    throw new EscrowRefusal(
+      `receipt does not match the payment: miner=${r.miner} served slug ${served ?? "unresolved"} is not ${expect.expectedSlug}`,
+    );
+  }
+  if (!expect.miners && !expect.expectedSlug && /^\d+$/.test(String(r.miner))) return;
+  throw new EscrowRefusal(`receipt does not match the payment: miner=${r.miner}`);
+}
+
+export function decodeReceipt(
+  header: string | null,
+  expect: { payer: string; miners?: readonly string[]; amountUusdc: string },
+): TelegraphReceipt {
+  const r = parseReceipt(header, { payer: expect.payer, amountUusdc: expect.amountUusdc });
   // The live node names the miner by its on-chain registration id (6152)
   // in the receipt, while the engine route takes the catalogue id (774921);
   // the caller passes every id that denotes the miner it paid. An auto-routed
   // ask passes no list: the network chose the provider, so the receipt must
   // simply name a decimal registration id, which the caller records.
   if (expect.miners) {
-    if (!expect.miners.includes(String(r.miner))) problems.push(`miner=${r.miner}`);
+    if (!expect.miners.includes(String(r.miner))) throw new EscrowRefusal(`receipt does not match the payment: miner=${r.miner}`);
   } else if (!/^\d+$/.test(String(r.miner))) {
-    problems.push(`miner=${r.miner}`);
+    throw new EscrowRefusal(`receipt does not match the payment: miner=${r.miner}`);
   }
-  if (String(r.amount_uusdc) !== expect.amountUusdc) problems.push(`amount_uusdc=${r.amount_uusdc}`);
-  if (!Number.isInteger(r.epoch_id)) problems.push("epoch_id");
-  if (r.settlement !== "epoch") problems.push(`settlement=${r.settlement}`);
-  if (r.chain !== "telegraph") problems.push(`chain=${r.chain}`);
-  if (problems.length) throw new EscrowRefusal(`receipt does not match the payment: ${problems.join(", ")}`);
   return r;
 }
 
