@@ -65,6 +65,15 @@ export function indicatorType(raw:string|undefined):string{
  if(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/i.test(v))return 'domain';
  return 'other';
 }
+const OTHER_LEN_EDGES:[number,string][]=[[0,'0'],[15,'1-15'],[31,'16-31'],[32,'32'],[39,'33-39'],[40,'40'],[63,'41-63'],[64,'64'],[127,'65-127'],[128,'128'],[256,'129-256']];
+/** Closed-vocabulary sub-class of an indicator that indicatorType() called "other". Labels and booleans only; never the value or any part of it. */
+export function indicatorOtherClass(raw:string|undefined):Record<string,unknown>{
+ const v=(raw??'').trim();
+ const len_bucket=OTHER_LEN_EDGES.find(([max])=>v.length<=max)?.[1]??'>256';
+ const charset=/^[0-9a-f]+$/i.test(v)?'hex':/^0x[0-9a-f]+$/i.test(v)?'hex_with_prefix':/^[a-z][a-z0-9+.-]*:\/\//i.test(v)?'has_scheme':/\s/.test(v)?'has_space':v.includes('/')?'has_slash':v.includes(':')?'has_colon':v.includes('.')?'has_dot':/^[A-Za-z0-9]+$/.test(v)?'alnum':/^[A-Za-z0-9_-]+$/.test(v)?'base64url':'mixed';
+ const prefix_class=/^0x/i.test(v)?'0x':/^cve-/i.test(v)?'cve':/^ghsa-/i.test(v)?'ghsa':/^sha(?:-?\d+)?[:_-]/i.test(v)?'sha_word':/^md5[:_-]/i.test(v)?'md5_word':/^(?:npm|pip|pypi):/i.test(v)?'npm_pip':/^[A-Za-z][A-Za-z0-9]*[:_-]/.test(v)?'other':'none';
+ return {len_bucket,charset,prefix_class,has_trailing_dot:v.endsWith('.'),has_upper:/[A-Z]/.test(v),defanged:v.includes('[.]')||/hxxp/i.test(v)};
+}
 export function macroTokens(raw:string|undefined):{indicator_tokens:string[];token_count:number}{
  const words=(raw??'').toLowerCase().match(/[a-z]+/g)??[];
  return {indicator_tokens:[...new Set(words.filter(w=>MACRO_TOKENS.has(w)))],token_count:words.length};
@@ -321,7 +330,7 @@ function vendorShape(query:unknown):Record<string,unknown>{
 }
 export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string,errorFields?:unknown):Record<string,unknown>|null{
  if(route==='/v1/gas-price'&&errorCode==='CHAIN_NOT_SERVED'){const chain=ownString(query,'chain');return {chain_class:chainClass(chain),...chainShape(chain)};}
- if(route==='/v1/threat-indicator'||route==='/v1/malware-hash')return {indicator_type:indicatorType(ownString(query,'indicator'))};
+ if(route==='/v1/threat-indicator'||route==='/v1/malware-hash'){const raw=ownString(query,'indicator'),indicator_type=indicatorType(raw);return indicator_type==='other'?{indicator_type,indicator_other_class:indicatorOtherClass(raw)}:{indicator_type};}
  if(route==='/v1/macro'&&errorCode==='UNSUPPORTED_INDICATOR')return {...macroTokens(ownString(query,'indicator')),country_class:countryClass(ownString(query,'country')),year_class:yearClass(ownString(query,'year'))};
  if(route==='/v1/academic-search')return academicShape(query);
  if(route==='/v1/sports-score')return sportsShape(query);

@@ -200,6 +200,18 @@ export function targetShapeOf(target: unknown): TargetShape {
   try { if (typeof target !== 'string') return 'other'; const t = parseSecurityTarget(target);
     return t.kind === 'package' ? (t.shape === 'other' ? 'other' : t.shape) : t.kind === 'id' ? t.shape : t.shape; } catch { return 'other'; }
 }
+const TARGET_LEN_EDGES: [number, string][] = [[0, '0'], [15, '1-15'], [31, '16-31'], [32, '32'], [39, '33-39'], [40, '40'], [63, '41-63'], [64, '64'], [127, '65-127'], [128, '128'], [256, '129-256']];
+/** Closed-vocabulary labels for a target whose shape is "other", for the INVALID_TARGET refusal log only. Never the value or any part of it. */
+export function targetOtherClass(target: unknown): Record<string, unknown> {
+  const v = typeof target === 'string' ? target : '';
+  const len_bucket = TARGET_LEN_EDGES.find(([max]) => v.length <= max)?.[1] ?? '>256';
+  const ats = (v.match(/@/g) ?? []).length, lastAt = v.lastIndexOf('@');
+  const ver = ats > 0 && lastAt > 0 ? v.slice(lastAt + 1) : null;
+  const version_shape = ver === null ? 'none' : /^\d+\.\d+\.\d+$/.test(ver) ? 'x.y.z' : /^\d+\.\d+$/.test(ver) ? 'x.y' : /^\d+$/.test(ver) ? 'x'
+    : /[\^~<>=*|,]/.test(ver) || / - /.test(ver) ? 'range_char' : /^[A-Za-z][A-Za-z0-9._-]*$/.test(ver) ? 'tag_word' : 'other';
+  const prefix_class = /^cve-/i.test(v) ? 'cve' : /^ghsa-/i.test(v) ? 'ghsa' : /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? 'scheme' : /^npm:/i.test(v) ? 'npm' : /^pip:/i.test(v) ? 'pip' : /^pypi:/i.test(v) ? 'pypi' : 'other';
+  return { len_bucket, has_at: ats > 0, at_count: ats === 0 ? '0' : ats === 1 ? '1' : '2+', has_colon: v.includes(':'), prefix_class, version_shape, has_slash: v.includes('/'), has_whitespace: /\s/.test(v) };
+}
 export async function handlePackageSecurity(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const t = parseSecurityTarget(q.target);
   if (t.kind === 'unsupported') return refuseUnsupported(t);

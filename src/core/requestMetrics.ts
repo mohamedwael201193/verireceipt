@@ -1,4 +1,4 @@
-import { targetShapeOf } from '../handlers/packageSecurity';
+import { targetShapeOf, targetOtherClass } from '../handlers/packageSecurity';
 import {sanitizeAnswerClass} from "./answerClass";
 import {refusalParamClass,requestShape,REFUSAL_INTENTS} from "./refusalClass";
 import { hostClassOf } from "./hostClass";
@@ -236,6 +236,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
       const answerClass=sanitizeAnswerClass(intent,details.answerClass??dnsClass??paymentClass??refused);
       console.info(JSON.stringify({ event: "request_complete", intent, path: route, param_keys, request_shape: requestShape(query),
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
+        ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
