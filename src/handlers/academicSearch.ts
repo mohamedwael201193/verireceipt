@@ -1,5 +1,8 @@
 import{academicDate,academicSortKey,academicDatePolicy}from'./academicDate';
 import {openAlexAnswer} from './openAlexAcademic';
+// Closed label for the openalex_failure log line only; the thrown error is tagged in openAlexAcademic.ts. Untagged is 'transport'.
+const OPENALEX_FAILURE_CLASSES=['http_429','http_402','http_403','http_5xx','http_other','timeout','body_limit','parse','transport'];
+const openAlexFailureClass=(error:unknown):string=>{const c=(error as any)?.openalexClass;return typeof c==='string'&&OPENALEX_FAILURE_CLASSES.includes(c)?c:'transport';};
 // ACADEMIC_SEARCH_GENERAL: DOI-bearing scholarly metadata.
 // OpenAlex primary, Crossref fallback. Each answer names exactly one index;
 // rankings, corpus counts and citation counts are never combined across indexes.
@@ -101,7 +104,7 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   const currentYear=new Date().getUTCFullYear();
   const recent=ACADEMIC_RECENT_RE.test(q)?{minYear:year??currentYear-3,maxYear:year??currentYear}:undefined;
   const lenClass=byteLenBucket(q);
-  try{const answered=await openAlexAnswer(q,year,recent);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;}
+  try{const answered=await openAlexAnswer(q,year,recent);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;console.warn(JSON.stringify({event:'openalex_failure',class:openAlexFailureClass(error),fell_back_to:'crossref'}));}
   const url = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(normalizeAcademicQuery(q))}&rows=${recent?20:ROWS}${recent?`&filter=from-pub-date:${recent.minYear}-01-01,until-pub-date:${recent.maxYear}-12-31&sort=published&order=desc`:year?`&filter=from-pub-date:${year}-01-01,until-pub-date:${year}-12-31`:""}`;
   const observation = await cachedAcademicBody(recent?`${q} recent:${recent.minYear}-${recent.maxYear} citations:1`:year?`${q} year:${year}`:q,url,UA,body=>{parseCrossrefWorks(body);}).catch((err:unknown)=>{
     if(err&&typeof err==='object'&&'code' in err)throw err;

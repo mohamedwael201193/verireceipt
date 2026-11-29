@@ -19,6 +19,9 @@ export function parseOpenAlex(raw:string,year?:number,recent?:{minYear:number;ma
  if(recent){papers.sort((a,b)=>academicSortKey(b).localeCompare(academicSortKey(a))||(b.openalex_citation_count??0)-(a.openalex_citation_count??0));}else papers.sort((a,b)=>Number(!!b.publication_year&&!!b.venue&&(['journal','conference'].includes(b.venue_type??'')||b.work_type==='proceedings-article'))-Number(!!a.publication_year&&!!a.venue&&(['journal','conference'].includes(a.venue_type??'')||a.work_type==='proceedings-article')));
  return{total:Math.min(j.meta.count,1e8),papers:papers.slice(0,5)};
 }
+export type OpenAlexFailureClass='http_429'|'http_402'|'http_403'|'http_5xx'|'http_other'|'timeout'|'body_limit'|'parse'|'transport';
+const tagged=(message:string,cls:OpenAlexFailureClass)=>Object.assign(Error(message),{openalexClass:cls});
+const statusClass=(status:number):OpenAlexFailureClass=>status===429?'http_429':status===402?'http_402':status===403?'http_403':status>=500&&status<=599?'http_5xx':'http_other';
 const cache=new Map<string,{raw:string;at:string}>(),active=new Map<string,Promise<{raw:string;at:string}>>();
 export function resetOpenAlexForTests(){cache.clear();active.clear();}
 async function read(url:string){
@@ -26,9 +29,9 @@ async function read(url:string){
  if(active.has(url))throw Error("OpenAlex same query in flight");
  if(active.size>=8)throw Error('OpenAlex capacity');
  const abort=new AbortController();
- const io=(async()=>{try{const response=await fetch(url,{signal:abort.signal,headers:{'User-Agent':'VeriReceipt/2.0 academic observer (+https://verireceipt.vercel.app)'}});if(!response.ok)throw Error('OpenAlex unavailable');const raw=await response.text();if(Buffer.byteLength(raw)>2000000)throw Error('OpenAlex body limit');parseOpenAlex(raw);const row={raw,at:new Date().toISOString()};if(!abort.signal.aborted){if(cache.size>=64)cache.delete(cache.keys().next().value!);cache.set(url,row);}return row;}finally{active.delete(url);}})();
+ const io=(async()=>{try{let response:Response;try{response=await fetch(url,{signal:abort.signal,headers:{'User-Agent':'VeriReceipt/2.0 academic observer (+https://verireceipt.vercel.app)'}});}catch(e){throw tagged('OpenAlex transport',abort.signal.aborted?'timeout':'transport');}if(!response.ok)throw tagged('OpenAlex unavailable',statusClass(response.status));let raw:string;try{raw=await response.text();}catch(e){throw tagged('OpenAlex transport',abort.signal.aborted?'timeout':'transport');}if(Buffer.byteLength(raw)>2000000)throw tagged('OpenAlex body limit','body_limit');try{parseOpenAlex(raw);}catch(e){throw Object.assign(e as Error,{openalexClass:'parse'});}const row={raw,at:new Date().toISOString()};if(!abort.signal.aborted){if(cache.size>=64)cache.delete(cache.keys().next().value!);cache.set(url,row);}return row;}finally{active.delete(url);}})();
  active.set(url,io);let timer:ReturnType<typeof setTimeout>|undefined;
- try{return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{abort.abort();reject(Error('OpenAlex deadline'));},2500);})]);}finally{clearTimeout(timer);}
+ try{return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{abort.abort();reject(tagged('OpenAlex deadline','timeout'));},2500);})]);}finally{clearTimeout(timer);}
 }
 export function academicSearchTerms(q:string):string {
  const stripped=q.trim().replace(/^(?:(?:what|which) (?:are|is) (?:the )?(?:best |top |most cited |recent )?(?:papers|research|studies|articles)(?: (?:on|about|for))?|(?:can you |could you )?(?:find|show|list)(?: me)?(?: (?:the |some )?(?:papers|research|studies|articles))?(?: (?:on|about|for))?)\s+/i,'').replace(/\?$/,'').trim();
@@ -43,7 +46,7 @@ export function academicLeadAuthor(authors:string[]):string {
 }
 export async function openAlexAnswer(q:string,year?:number,recent?:{minYear:number;maxYear:number}):Promise<Record<string,unknown>>{
  const url=`https://api.openalex.org/works?search=${encodeURIComponent(academicSearchTerms(q))}&per-page=10&select=id,display_name,doi,publication_year,primary_location,type,authorships,cited_by_count${recent?',publication_date':''}${recent?`&filter=publication_year:${recent.minYear}-${recent.maxYear},cited_by_count:>0&sort=publication_date:desc,cited_by_count:desc`:year?`&filter=publication_year:${year}`:''}`;
- const observation=await read(url);const {total,papers}=parseOpenAlex(observation.raw,year,recent);
+ const observation=await read(url);let parsed:{total:number;papers:Paper[]};try{parsed=parseOpenAlex(observation.raw,year,recent);}catch(e){throw Object.assign(e as Error,{openalexClass:'parse'});}const {total,papers}=parsed;
  const evidence=JSON.stringify({query:q,year_filter:year??null,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),papers,total_matches:total,raw_body:observation.raw,fetched_at:observation.at,source_policy:'OpenAlex keyless index; source citation counts, not quality or peer-review proof; records missing both year and venue omitted; '+(recent?'publication date order after citation floor; ':'journal/proceedings metadata preferred; ')+'DOI-bearing records only'});
  const receipt=makeReceipt('ACADEMIC_SEARCH_GENERAL',url,evidence,'OpenAlex index metadata, not a quality or peer-review verdict');receipt.fetched_at=observation.at;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
