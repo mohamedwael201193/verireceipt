@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {privateKeyToAccount} from 'viem/accounts';
 import {privateDirectory,privateFile} from '../src/privateEvidence.js';
 import {normalizePrivateKey,readSecret} from '../src/secrets.js';
-import {fetchCatalogueSlug} from '../src/client.js';
+import {fetchCatalogueSlugs} from '../src/client.js';
 import {spendLedgerFromFiles} from '../src/gate.js';
 import {VERIRECEIPT_MINER_ID} from '../src/constants.js';
 import {runHeartbeat,watchDefect,type Watch} from '../src/personalAgent.js';
@@ -41,7 +41,10 @@ const memosFile=join(dir,'memos.jsonl');privateFile(memosFile);
 // so the paid receipt can still be bound to the provider actually asked for;
 // an id with no slug refuses the run before anything is signed.
 const minerIds=[...new Set(watches.flatMap((w)=>[w.miner_id??VERIRECEIPT_MINER_ID,...(w.cross_check?[w.cross_check.miner_id]:[])]))];
+// One listing read for the whole run, never one per id: the node's miner
+// listing is rate-limited, and a refused listing fails the run closed.
+const resolved=await fetchCatalogueSlugs(minerIds);
 const minerSlugs:Record<string,string>={};
-for(const id of minerIds){const slug=await fetchCatalogueSlug(id);if(!slug)throw new Error(`registry has no slug for miner ${id}; refusing before any payment`);minerSlugs[id]=slug;console.log(`miner ${id} is ${slug}`);}
+for(const id of minerIds){const slug=resolved[id];if(!slug)throw new Error(`registry has no slug for miner ${id}; refusing before any payment`);minerSlugs[id]=slug;console.log(`miner ${id} is ${slug}`);}
 const memos=await runHeartbeat(payer,watches,{spend,memosFile,minerSlugs,log:(l)=>console.log(l)});
 for(const m of memos)console.log(`${m.watch_id}: ${m.status}${m.result?` ${m.result} (rule ${m.rule_outcome})`:''}${m.reason?` - ${m.reason}`:''} · day cost ${m.day_cost_uusdc} μUSDC`);

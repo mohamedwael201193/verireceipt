@@ -39,38 +39,86 @@ export async function readLedgerAccount(address: string, f: Fetch = fetch): Prom
   return (await res.json()) as LedgerAccount;
 }
 
+type MinerRow = { id?: unknown; slug?: unknown };
+
+const cleanSlug = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+// The node's registry listing is a shared, rate-limited read, so a process
+// reads it at most once and never retries a refused one (403/429/5xx stays
+// refused for the life of the process, which makes the caller fail closed).
+const listingCache = new WeakMap<Fetch, Promise<MinerRow[] | null>>();
+const slugCache = new WeakMap<Fetch, Map<string, Promise<string | null>>>();
+
+/** GET /api/miners, once per process per fetch implementation. */
+export function fetchMinerListing(f: Fetch = fetch): Promise<MinerRow[] | null> {
+  const hit = listingCache.get(f);
+  if (hit) return hit;
+  const pending = (async (): Promise<MinerRow[] | null> => {
+    try {
+      const res = await f(`${NODE_URL}/api/miners`);
+      if (!res.ok) return null;
+      const body = (await res.json()) as unknown;
+      return Array.isArray(body) ? (body as MinerRow[]) : null;
+    } catch {
+      return null;
+    }
+  })();
+  listingCache.set(f, pending);
+  return pending;
+}
+
+const slugFromListing = (list: MinerRow[] | null, id: string): string | null => {
+  const hit = list?.find((m) => String(m?.id) === String(id));
+  return cleanSlug(hit?.slug);
+};
+
 /**
- * The registry slug of a serving miner, read from its on-chain registration
- * record (GET /api/miners/{registration id}). Returns null when the node has
- * no such registration, so a caller can only refuse, never assume identity.
+ * The registry slug a catalogue id denotes, from the one cached listing, so a
+ * caller can state which provider it is asking for before any payment is
+ * signed. Null when the listing is unavailable or carries no such id.
  */
-export async function fetchMinerSlug(minerId: string, f: Fetch = fetch): Promise<string | null> {
-  try {
-    const res = await f(`${NODE_URL}/api/miners/${encodeURIComponent(String(minerId))}`);
-    if (!res.ok) return null;
-    const body = (await res.json()) as { miner?: { slug?: unknown } };
-    const slug = body?.miner?.slug;
-    return typeof slug === "string" && slug.trim() ? slug.trim() : null;
-  } catch {
-    return null;
-  }
+export async function fetchCatalogueSlug(catalogueId: string, f: Fetch = fetch): Promise<string | null> {
+  return slugFromListing(await fetchMinerListing(f), String(catalogueId));
+}
+
+/** Resolves several catalogue ids from a single listing read. */
+export async function fetchCatalogueSlugs(
+  catalogueIds: readonly string[],
+  f: Fetch = fetch,
+): Promise<Record<string, string | null>> {
+  const list = await fetchMinerListing(f);
+  const out: Record<string, string | null> = {};
+  for (const id of catalogueIds) out[id] = slugFromListing(list, String(id));
+  return out;
 }
 
 /**
- * The registry slug a catalogue id denotes (GET /api/miners), so a caller can
- * state which provider it is asking for before any payment is signed.
+ * The registry slug of a serving miner, read from its on-chain registration
+ * record (GET /api/miners/{registration id}) and cached per process. Returns
+ * null when the node has no such registration, so a caller can only refuse,
+ * never assume identity.
  */
-export async function fetchCatalogueSlug(catalogueId: string, f: Fetch = fetch): Promise<string | null> {
-  try {
-    const res = await f(`${NODE_URL}/api/miners`);
-    if (!res.ok) return null;
-    const list = (await res.json()) as Array<{ id?: unknown; slug?: unknown }>;
-    const hit = Array.isArray(list) ? list.find((m) => String(m?.id) === String(catalogueId)) : undefined;
-    const slug = hit?.slug;
-    return typeof slug === "string" && slug.trim() ? slug.trim() : null;
-  } catch {
-    return null;
+export async function fetchMinerSlug(minerId: string, f: Fetch = fetch): Promise<string | null> {
+  const id = String(minerId);
+  let perFetch = slugCache.get(f);
+  if (!perFetch) {
+    perFetch = new Map();
+    slugCache.set(f, perFetch);
   }
+  const hit = perFetch.get(id);
+  if (hit) return hit;
+  const pending = (async (): Promise<string | null> => {
+    try {
+      const res = await f(`${NODE_URL}/api/miners/${encodeURIComponent(id)}`);
+      if (!res.ok) return null;
+      const body = (await res.json()) as { miner?: { slug?: unknown } };
+      return cleanSlug(body?.miner?.slug);
+    } catch {
+      return null;
+    }
+  })();
+  perFetch.set(id, pending);
+  return pending;
 }
 
 export interface PaidAsk {
