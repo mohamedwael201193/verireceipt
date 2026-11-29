@@ -1,0 +1,9 @@
+{
+  "note": "Required request params of the intents the shipped example watches use. Captured from the live registry; refresh when the registry changes. tests/heartbeat-watches-example.test.ts asserts every shipped example watch carries each required param.",
+  "source": "https://devnode.telegraphprotocol.com/engine/v1/intents/<INTENT>",
+  "fetched_at": "2026-11-29T00:56:00Z",
+  "intents": {
+    "GRID_POWER_PRICE_GENERAL": { "required": ["node_or_zone", "interval_start"] },
+    "CRYPTO_PRICE_USD": { "required": ["symbol"] }
+  }
+}

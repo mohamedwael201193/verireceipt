@@ -2,12 +2,12 @@
   {
     "id": "caiso-np15-evening-dispatch",
     "intent": "GRID_POWER_PRICE_GENERAL",
-    "params": { "node_or_zone": "TH_NP15_GEN-APND" },
+    "params": { "node_or_zone": "TH_NP15_GEN-APND", "interval_start": "2026-11-29T00:00:00Z" },
     "field": "lmp_usd_per_mwh",
     "rule": { "op": "lte", "value": "120" },
     "max_age_seconds": 1800,
     "cross_check": { "miner_id": "OTHER_MINER_ENGINE_ID", "tolerance_bps": 200 },
-    "_comment": "OTHER_MINER_ENGINE_ID is a placeholder: the CLI refuses it. Replace it with a real second engine miner id before running.",
+    "_comment": "Two values need replacing before a run: OTHER_MINER_ENGINE_ID is a placeholder miner id (the CLI refuses it), and interval_start must be the current settlement interval start, because max_age_seconds rejects a stale one.",
     "rationale": "Only run the evening batch job while NP15 power is at or under $120/MWh; two providers must agree within 2% before the memo says so."
   },
   {
