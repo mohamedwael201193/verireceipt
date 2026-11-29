@@ -57,9 +57,11 @@ import {
   SUPPORTED_ZONES,
 } from "../src/jobs/gridIngester";
 // Round-2 pinning-test-only imports (additive; no existing test touched).
-import { vi } from "vitest";
+import { vi, beforeEach } from "vitest";
 import { getGridPrice, purgeGridCacheOverflow } from "../src/core/db";
-import { saveGridPriceBatch, caisoLiveDiagnosticsOf } from "../src/jobs/gridIngester";
+import { saveGridPriceBatch, caisoLiveDiagnosticsOf, resetOasisGateForTests } from "../src/jobs/gridIngester";
+// The process-wide OASIS gate (5200 ms between request starts) is covered in tests/caiso-oasis-gate.test.ts; here it is off so stubbed ingester runs stay fast.
+beforeEach(() => resetOasisGateForTests(0));
 import { refusalParamClass } from "../src/core/refusalClass";
 import {
   CAISO_CORRECTION_BUSINESS_DAYS,

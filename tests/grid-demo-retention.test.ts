@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 const dir = mkdtempSync('/tmp/grid-demo-');
@@ -6,7 +6,9 @@ process.env.SQLITE_PATH = join(dir, 'cache.sqlite');
 import { saveGridPrice, markGridRevalidateAttempt, closeDb, getDb } from '../src/core/db';
 import { handleGridPrice } from '../src/handlers/gridPrice';
 import { isConfiguredGridReference } from '../src/jobs/gridFinality';
-import { resetCaisoLiveInflightForTests, fetchBuffer } from '../src/jobs/gridIngester';
+import { resetCaisoLiveInflightForTests, fetchBuffer, resetOasisGateForTests } from '../src/jobs/gridIngester';
+// The OASIS gate (5200 ms between request starts) is covered in tests/caiso-oasis-gate.test.ts; off here.
+beforeEach(() => resetOasisGateForTests(0));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.restoreAllMocks(); resetCaisoLiveInflightForTests(); });
 afterAll(() => { closeDb(); rmSync(dir, { recursive: true, force: true }); });
 it.each(['2026-11-20T05:00:00.000Z', '2026-11-19T00:00:00.000Z'])('fixed demo hour is an NP15-only eviction reference %s', interval => {

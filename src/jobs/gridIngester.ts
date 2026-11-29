@@ -580,8 +580,112 @@ export async function fetchText(url: string, timeoutMs?: number): Promise<string
   }
 }
 
-export async function fetchBuffer(url: string, timeoutMs?: number): Promise<Buffer> {
-  const { res, release, deadlineMs } = await fetchAllowed(url, timeoutMs);
+/** Minimum gap between the STARTS of two requests to oasis.caiso.com, process-wide. */
+export const CAISO_OASIS_MIN_GAP_MS = 5200;
+/** Most an on-demand call waits in the OASIS gate, in total over its attempts. */
+export const CAISO_GATE_MAX_WAIT_MS = 10400;
+
+type OasisCaller = "on_demand" | "ingester";
+/** Per on-demand call: total gate wait so far and whether the previous attempt was a 429. */
+interface OasisGateCall { caller: OasisCaller; waitedMs: number; after429: boolean }
+interface OasisWaiter { caller: OasisCaller; grant: () => void }
+
+let oasisGapMs = CAISO_OASIS_MIN_GAP_MS;
+let oasisLastStart: number | null = null;
+let oasisPumpTimer: ReturnType<typeof setTimeout> | undefined;
+let oasisQueue: OasisWaiter[] = [];
+
+/** Thrown when an on-demand call has waited the cap in the gate. Reads as an HTTP 4xx to the failure classifier. */
+class OasisGateCappedError extends Error {}
+
+function oasisPump(): void {
+  if (oasisPumpTimer !== undefined) { clearTimeout(oasisPumpTimer); oasisPumpTimer = undefined; }
+  if (oasisQueue.length === 0) return;
+  const now = Date.now();
+  const due = oasisLastStart === null ? now : oasisLastStart + oasisGapMs;
+  if (now < due) {
+    oasisPumpTimer = setTimeout(oasisPump, due - now);
+    (oasisPumpTimer as { unref?: () => void }).unref?.();
+    return;
+  }
+  // On-demand jumps ahead of ingester requests; FIFO inside each class.
+  const i = oasisQueue.findIndex((w) => w.caller === "on_demand");
+  const [w] = oasisQueue.splice(i === -1 ? 0 : i, 1);
+  oasisLastStart = now;
+  w.grant();
+  if (oasisQueue.length > 0) {
+    oasisPumpTimer = setTimeout(oasisPump, oasisGapMs);
+    (oasisPumpTimer as { unref?: () => void }).unref?.();
+  }
+}
+
+function oasisWaitBucket(ms: number, capped: boolean): "lt_1s" | "1_5s" | "5_11s" | "capped" {
+  return capped ? "capped" : ms < 1000 ? "lt_1s" : ms < 5000 ? "1_5s" : "5_11s";
+}
+
+/** Wait for this request's turn. Closed-label log when it waited. No URL, node or interval in the log. */
+async function oasisGate(call: OasisGateCall, capMs: number): Promise<number> {
+  const t0 = Date.now();
+  const log = (capped: boolean, waited: number): void => {
+    if (waited <= 0 && !capped) return;
+    console.warn(JSON.stringify({ event: "oasis_gate_wait", wait_bucket: oasisWaitBucket(waited, capped), caller: call.caller, after_429: call.after429 }));
+  };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let capTimer: ReturnType<typeof setTimeout> | undefined;
+      const w: OasisWaiter = { caller: call.caller, grant: () => { if (capTimer !== undefined) clearTimeout(capTimer); resolve(); } };
+      if (call.caller === "on_demand") {
+        capTimer = setTimeout(() => {
+          oasisPump(); // a slot that is due right now still counts as inside the cap
+          const i = oasisQueue.indexOf(w);
+          if (i === -1) return;
+          oasisQueue.splice(i, 1);
+          reject(new OasisGateCappedError("capped"));
+        }, Math.max(0, capMs));
+      }
+      oasisQueue.push(w);
+      oasisPump();
+    });
+  } catch (err) {
+    const waited = Date.now() - t0;
+    call.waitedMs += waited;
+    log(true, waited);
+    throw err;
+  }
+  const waited = Date.now() - t0;
+  call.waitedMs += waited;
+  log(false, waited);
+  return waited;
+}
+
+/** Test seams: drop the gate state between cases; set the gap (undefined restores the default). */
+export function resetOasisGateForTests(gapMs?: number): void {
+  if (oasisPumpTimer !== undefined) { clearTimeout(oasisPumpTimer); oasisPumpTimer = undefined; }
+  oasisQueue = [];
+  oasisLastStart = null;
+  oasisGapMs = gapMs ?? CAISO_OASIS_MIN_GAP_MS;
+}
+
+export async function fetchBuffer(
+  url: string,
+  timeoutMs?: number,
+  gate?: OasisGateCall,
+): Promise<Buffer> {
+  let effTimeout = timeoutMs;
+  if (new URL(url).hostname === "oasis.caiso.com") {
+    const call = gate ?? { caller: "ingester" as const, waitedMs: 0, after429: false };
+    const capMs = Math.min(CAISO_GATE_MAX_WAIT_MS - call.waitedMs, timeoutMs ?? FETCH_TIMEOUT_MS);
+    let waited: number;
+    try {
+      waited = await oasisGate(call, capMs);
+    } catch (err) {
+      if (err instanceof OasisGateCappedError) throw new OasisGateCappedError("HTTP 429 from " + url);
+      throw err;
+    }
+    call.after429 = false;
+    if (timeoutMs !== undefined) effTimeout = Math.max(1, timeoutMs - waited);
+  }
+  const { res, release, deadlineMs } = await fetchAllowed(url, effTimeout);
   try {
     if (!res.ok) {
       if(new URL(url).hostname === "oasis.caiso.com")console.warn(JSON.stringify({event:"oasis_fetch_failure",status:res.status,body_class:(res.headers.get("content-type")??"").includes("html")?"html":(res.headers.get("content-type")??"").includes("xml")?"xml":"other"}));
@@ -1491,7 +1595,7 @@ async function ingestCaiso(): Promise<number> {
       "&resultformat=6";
     let csv: string;
     try {
-      const zip = await fetchBuffer(url);
+      const zip = await fetchBuffer(url, undefined, { caller: "ingester", waitedMs: 0, after429: false });
       csv = unzipSingleFile(zip);
     } catch (err) {
       errors.push(node + ": " + errMsg(err));
@@ -1646,12 +1750,13 @@ async function fetchCaisoDamLmpOnce(
   startMs: number,
   timeoutMs: number,
   note?: { nullReason?: CaisoLiveFailure },
+  gate?: OasisGateCall,
 ): Promise<CaisoDamLmp | null> {
   const url = gridFallbackUrl(node, intervalStartIso);
   if (!url) {
     throw new Error("fetchCaisoDamLmp: no OASIS URL for node " + node);
   }
-  const csv = unzipSingleFile(await fetchBuffer(url, timeoutMs));
+  const csv = unzipSingleFile(await fetchBuffer(url, timeoutMs, gate));
   const errCode = oasisErrorCodeFromPayload(csv);
   if (errCode !== null) {
     if (OASIS_GENUINE_MISS_CODES.has(errCode)) { if (note) note.nullReason = "oasis_error_doc"; return null; }
@@ -1726,6 +1831,7 @@ export function fetchCaisoDamLmp(
   const diag: { v?: CaisoLiveDiagnostics } = {};
   let attemptsMade = 0;
   const note: { nullReason?: CaisoLiveFailure } = {};
+  const gate: OasisGateCall = { caller: "on_demand", waitedMs: 0, after429: false };
   const loop = async (): Promise<CaisoDamLmp | null> => {
     let lastErr: unknown;
     for (let attempt = 1; attempt <= CAISO_LIVE_ATTEMPTS; attempt++) {
@@ -1740,15 +1846,18 @@ export function fetchCaisoDamLmp(
         // A well-formed CSV with no LMP_PRC row, a header-only PRC_LMP
         // CSV, or an official OASIS 1000/1014 error document is a
         // genuine miss: do NOT retry it (that would only delay a 502).
-        return await fetchCaisoDamLmpOnce(node, intervalStartIso, startMs, remaining, note);
+        return await fetchCaisoDamLmpOnce(node, intervalStartIso, startMs, remaining, note, gate);
       } catch (err) {
         lastErr = err;
         const emptyArchive = err instanceof CaisoEmptyArchiveError;
         const maxAttempts = emptyArchive ? CAISO_EMPTY_ARCHIVE_ATTEMPTS : CAISO_LIVE_ATTEMPTS;
         if (attempt >= maxAttempts) throw err;
+        if (err instanceof OasisGateCappedError) throw err;
         const wait = Math.min(CAISO_RETRY_DELAY_MS, timeoutMs - (Date.now() - started) - 1);
         if (wait <= 0) throw err;
-        await sleep(wait);
+        // A 429 still counts as an attempt, but the gate paces the retry: no 500 ms re-hit.
+        if (err instanceof Error && /^HTTP 429 from /.test(err.message)) gate.after429 = true;
+        else await sleep(wait);
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error("fetchCaisoDamLmp: retries exhausted");
