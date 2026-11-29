@@ -93,7 +93,7 @@ describe("VENDOR_VERIFY_GENERAL with a country derived from the vendor", () => {
     expect(String(out.answer)).toContain("No country prefix was supplied; ES was derived from the vendor's legal form (S.L.) and the number's format. VIES reply: valid.");
     expect(String(out.answer)).toContain("verifies the number only");
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass)
-      .toEqual({ vat_has_country_prefix: false, vat_length_bucket: "normal", vat_derivation: "derived" });
+      .toEqual({ vat_has_country_prefix: false, vat_length_bucket: "normal", vat_derivation: "derived", vies_outcome: "valid" });
     expect(JSON.stringify(out)).not.toContain("vat_derivation");
   });
   it("reports valid=false from the real VIES reply for the invalid number", async () => {
@@ -170,12 +170,12 @@ describe("VENDOR_VERIFY_GENERAL with a country derived from the vendor", () => {
     expect(prefixed.vat_country_derived).toBeUndefined();
     expect(requested).toHaveLength(1);
     expect(requested[0]).toContain("/ms/LU/vat/26375245");
-    expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", prefixed).answerClass).toBeUndefined();
+    expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", prefixed).answerClass).toEqual({ vat_has_country_prefix: true, vat_length_bucket: "normal", vies_outcome: "valid" });
 
     const malformed = await handleVendorVerify({ vendor: "Apple Inc.", vat_number: "DE!@bad" });
     expect(malformed.valid).toBeNull();
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", malformed).answerClass)
-      .toEqual({ vat_has_country_prefix: true, vat_length_bucket: "normal" });
+      .toEqual({ vat_has_country_prefix: true, vat_length_bucket: "normal", vies_outcome: "name_only" });
     expect(requested.filter((u) => u.includes("ec.europa.eu"))).toHaveLength(1);
   });
 });

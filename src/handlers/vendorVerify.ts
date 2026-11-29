@@ -250,8 +250,8 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     if (unique.size > 1) throw badRequest("AMBIGUOUS_VAT", "multiple VAT-shaped numbers found; supply vat_number explicitly");
     parsed = [...unique.values()][0] ?? null;
   }
-  if(invalidVat&&vendor&&!derivation)return withAnswerClass(await vendorNameChecks(vendor,inputClass.vat_has_country_prefix?'malformed':'missing_country_prefix'),INTENT,{...inputClass,...(derivationAttempt?{vat_derivation:derivationAttempt.label}:{})});
-  if (!parsed && vendor) return vendorNameChecks(vendor);
+  if(invalidVat&&vendor&&!derivation)return withAnswerClass(await vendorNameChecks(vendor,inputClass.vat_has_country_prefix?'malformed':'missing_country_prefix'),INTENT,{...inputClass,vies_outcome:'name_only',...(derivationAttempt?{vat_derivation:derivationAttempt.label}:{})});
+  if (!parsed && vendor) return withAnswerClass(await vendorNameChecks(vendor), INTENT, { ...inputClass, vies_outcome: "name_only" });
   if (!parsed) return {
     intent:INTENT,vendor:vendor||null,vat_number:null,valid:null,receipt:null,
     answer:`No VAT number was supplied (vendor: ${vendor || 'none given'}). VIES verifies EU VAT numbers only and a vendor name alone is never matched to a registration; no validity verdict is given.`,
@@ -268,8 +268,9 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     // the name-only research with valid:null and say so, rather than refusing
     // input that used to be answerable.
     if (derivation && vendor && e instanceof ApiError && e.code.startsWith("VIES_")) {
-      return withAnswerClass(await vendorNameChecks(vendor, "derived_unavailable"), INTENT, {...inputClass, vat_derivation: "derived"});
+      return withAnswerClass(await vendorNameChecks(vendor, "derived_unavailable"), INTENT, {...inputClass, vat_derivation: "derived", vies_outcome: "unavailable"});
     }
+    if (e !== null && typeof e === "object" && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) withAnswerClass(e, INTENT, { ...inputClass, vies_outcome: "unavailable" });
     throw e;
   }
   const { url, body, attempts, vies, fetchedAt } = lookup;
@@ -320,5 +321,5 @@ export async function handleVendorVerify(query: Record<string, string | undefine
       : `${parsed.cc}${parsed.num} not valid per VIES.`,
   }, receipt, { answer, verdict: "verified", confidence: 0.9,
     source: `European Commission VIES ${url} (fetched ${asOf}; exact body in receipt)` });
-  return derivation ? withAnswerClass(payload, INTENT, {...inputClass, vat_derivation: "derived"}) : payload;
+  return withAnswerClass(payload, INTENT, {...inputClass, ...(derivation ? { vat_derivation: "derived" } : {}), vies_outcome: valid ? "valid" : "invalid"});
 }

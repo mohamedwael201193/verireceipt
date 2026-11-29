@@ -1,6 +1,10 @@
 import {isIP} from 'node:net';
 import {normalizeMetric} from '../handlers/onchainMetric';
 import {dateAgeBucket} from './dateAgeBucket';
+import {byteLenBucket} from './answerClass';
+import {ACADEMIC_RECENT_RE} from '../handlers/academicSearch';
+import {FOOTBALL_WORD_RE} from '../handlers/sportsScore';
+import {vendorVatInputClass} from '../handlers/vendorVerify';
 import {gridRefusalClass,gridLiveFailureFields} from '../handlers/gridPrice';
 import {PAST_WEATHER_BINDINGS} from '../handlers/weatherWired';
 import {TOKEN_CONTRACTS,ADDRESS_RE} from '../handlers/tokenContracts';
@@ -296,10 +300,31 @@ function balanceChainRaw(query:unknown):string|undefined{
  return a===undefined?undefined:/^\S+\s+on\s+(.+)$/i.exec(a.trim().slice(0,300))?.[1];
 }
 /** The extra fields of a refusal_param_class line for this route and error, or null when the route/error has no class. */
+// Shapes of free-text inputs for the academic, sports and vendor refusal lines. Fixed labels and booleans only, never the text.
+const wordBucket=(n:number,edges:[number,number,number]):string=>n<=edges[0]?'1':n<=edges[1]?'2-3':n<=edges[2]?'4-8':'>8';
+function academicShape(query:unknown):Record<string,unknown>{
+ const q=(ownString(query,'query')??'').trim(),words=q.split(/\s+/).filter(Boolean).length;
+ return {query_len_bucket:byteLenBucket(q),query_word_bucket:wordBucket(words,[1,3,8]),has_non_ascii:/[^\x00-\x7f]/.test(q),has_year_param:ownString(query,'year')!==undefined,year_in_text:/\b(?:19|20)\d{2}\b/.test(q),has_recent_word:ACADEMIC_RECENT_RE.test(q)};
+}
+const SPORTS_DATE_RE=/\b\d{4}-\d{2}-\d{2}\b/g,SPORTS_FILLER_RE=/\b(?:what|was|is|the|score|of|game|result|today|yesterday|nhl|mlb|on|please)\b/g;
+function sportsShape(query:unknown):Record<string,unknown>{
+ const g=(ownString(query,'game')??'').trim(),lower=g.toLowerCase();
+ const dates=new Set([...(g.match(SPORTS_DATE_RE)??[]),...(/\byesterday\b/i.test(g)?['yesterday']:[]),...(/\btoday\b/i.test(g)?['today']:[])]);
+ const separator=/\s+(?:vs\.?|versus|v\.?)\s+/.test(lower)?'vs':/\s+at\s+|@/.test(lower)?'at':/\s[-\u2013\u2014]\s/.test(g)?'dash':'none';
+ const teamWords=lower.replace(SPORTS_DATE_RE,' ').replace(SPORTS_FILLER_RE,' ').split(/\s+(?:vs\.?|versus|v\.?|at)\s+|@|\s[-\u2013\u2014]\s/).join(' ').split(/[^a-z0-9]+/).filter(Boolean).length;
+ return {game_len_bucket:byteLenBucket(g),separator_class:separator,has_date_token:dates.size>0,has_second_date:dates.size>1,football_word:FOOTBALL_WORD_RE.test(g),team_word_count:teamWords<=1?'1':teamWords===2?'2':teamWords<=4?'3-4':'>4'};
+}
+function vendorShape(query:unknown):Record<string,unknown>{
+ const vendor=(ownString(query,'vendor')??'').trim(),vat=(ownString(query,'vat_number')??'').trim(),c=vendorVatInputClass(vat);
+ return {vendor_len_bucket:byteLenBucket(vendor),vat_has_country_prefix:c.vat_has_country_prefix,vat_len_bucket:c.vat_length_bucket,has_vendor:vendor!=='',has_vat:vat!==''};
+}
 export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string,errorFields?:unknown):Record<string,unknown>|null{
  if(route==='/v1/gas-price'&&errorCode==='CHAIN_NOT_SERVED'){const chain=ownString(query,'chain');return {chain_class:chainClass(chain),...chainShape(chain)};}
  if(route==='/v1/threat-indicator'||route==='/v1/malware-hash')return {indicator_type:indicatorType(ownString(query,'indicator'))};
  if(route==='/v1/macro'&&errorCode==='UNSUPPORTED_INDICATOR')return {...macroTokens(ownString(query,'indicator')),country_class:countryClass(ownString(query,'country')),year_class:yearClass(ownString(query,'year'))};
+ if(route==='/v1/academic-search')return academicShape(query);
+ if(route==='/v1/sports-score')return sportsShape(query);
+ if(route==='/v1/vendor-verify')return vendorShape(query);
  if(route==='/v1/grid-price')return {...gridRefusalClass(ownString(query,'node_or_zone')),...(errorCode==='GRID_CACHE_MISS'?gridLiveFailureFields(errorFields):{})};
  if(route==='/v1/liquidity')return {pool_class:poolClass(ownString(query,'pool')),chain_class:chainClass(liquidityChain(ownString(query,'chain')??''))};
  if(route==='/v1/token-holders')return {token_class:tokenClass(ownString(query,'token')),chain_class:chainClass(ownString(query,'chain'))};
@@ -340,4 +365,4 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
  if(route==='/v1/filings'&&(errorCode==='INVALID_PERIOD'||errorCode==='PERIOD_TOO_BROAD'))return {period_shape:periodShape(ownString(query,'period')),period_len_bucket:periodLenBucket(ownString(query,'period')),has_form_type:(ownString(query,'form_type')??ownString(query,'form')??'').trim()!==''};
  return null;
 }
-export const REFUSAL_INTENTS:Record<string,string>={'/v1/gas-price':'GAS_PRICE_GENERAL','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL'};
+export const REFUSAL_INTENTS:Record<string,string>={'/v1/academic-search':'ACADEMIC_SEARCH_GENERAL','/v1/sports-score':'SPORTS_SCORE_GENERAL','/v1/vendor-verify':'VENDOR_VERIFY_GENERAL','/v1/gas-price':'GAS_PRICE_GENERAL','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL'};

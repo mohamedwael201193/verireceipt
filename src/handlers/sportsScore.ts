@@ -18,6 +18,7 @@ import { footballLookup } from "./footballScores";
 import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
+import { withAnswerClass, byteLenBucket } from "../core/answerClass";
 
 const SOURCE_TIMEOUT_MS = 10000;
 const UA = "VeriReceipt/2.0 sports-score observer (+https://verireceipt.vercel.app)";
@@ -149,6 +150,14 @@ function candidateMatches(c:Candidate,game:string):boolean{
  return (home||away)&&remainder==='';
 }
 
+/** Fixed labels for the answer_class log field: league family, result kind, date mode, input length. Never team names or the input. */
+function sportsAnswerClass(league: string | null | undefined, kind: "final" | "not_final" | "not_found" | "ambiguous", explicit: boolean, game: string): Record<string, unknown> {
+  const l = typeof league === "string" ? league : "";
+  return { league_class: l === "NHL" ? "nhl" : l === "MLB" ? "mlb" : l ? "football" : "other", result_kind: kind, date_mode: explicit ? "explicit" : "implicit", game_len_bucket: byteLenBucket(game) };
+}
+/** Words that mark a football (soccer) request, for the refusal log label only. The handler has no word test of its own: it matches team names against the openfootball snapshot, which needs a fetch. */
+export const FOOTBALL_WORD_RE = /\b(?:football|soccer|premier league|la liga|bundesliga|serie a|ligue 1|epl)\b/i;
+
 export async function handleSportsScore(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const game = query.game?.trim();
   if (!game) throw badRequest("MISSING_PARAM", "game is required: free text naming the teams, e.g. 'Hurricanes at Rangers'");
@@ -177,7 +186,7 @@ export async function handleSportsScore(query: Record<string, string | undefined
     const answer=m?`${label}: ${m.league}, ${m.date}, ${m.away_team} ${m.away_score} at ${m.home_team} ${m.home_score} (Final).`:`No completed game between the two named teams found in the official ${pair.league} schedule within ${history.start} through ${history.end}; scores null, not zero.`;
     const evidence=JSON.stringify({matched:m??null,pair_ids:[pair.a,pair.b],league:pair.league,selection:'most_recent_completed',window_start:history.start,window_end:history.end,lookback_days:history.days,upstream_urls:history.urls,upstream_bodies:history.bodies,short_window_bodies:bodies,fetched_at:asOf,scope:label});
     const receipt=makeReceipt(INTENT,history.urls[0],evidence,'official schedule, exact named pair, bounded most recent Final, not a live score');receipt.fetched_at=asOf;try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
-    return envelope(INTENT,{...(m?{home_team:m.home_team,away_team:m.away_team,home_score:m.home_score,away_score:m.away_score,status:m.status,date:m.date,league:m.league}:{home_team:null,away_team:null,home_score:null,away_score:null,status:'not_found',date:null,league:pair.league}),found:!!m,data_status:m?'value':'no_match',reason_code:m?undefined:'no_match',selection:'most_recent_completed',lookback_days:history.days,summary:answer},receipt,{answer,verdict:m?'verified':'not_found',confidence:m?.85:0,source:'Official '+pair.league+' bounded team schedule; not live'});
+    return withAnswerClass(envelope(INTENT,{...(m?{home_team:m.home_team,away_team:m.away_team,home_score:m.home_score,away_score:m.away_score,status:m.status,date:m.date,league:m.league}:{home_team:null,away_team:null,home_score:null,away_score:null,status:'not_found',date:null,league:pair.league}),found:!!m,data_status:m?'value':'no_match',reason_code:m?undefined:'no_match',selection:'most_recent_completed',lookback_days:history.days,summary:answer},receipt,{answer,verdict:m?'verified':'not_found',confidence:m?.85:0,source:'Official '+pair.league+' bounded team schedule; not live'}),INTENT,sportsAnswerClass(pair.league,m?(/final/i.test(m.status)?'final':'not_final'):'not_found',Boolean(explicitDate),game));
   }
   if (matches.length === 0) {
     let football: Awaited<ReturnType<typeof footballLookup>>;
@@ -191,15 +200,15 @@ export async function handleSportsScore(query: Record<string, string | undefined
     const fields = m ?? {reason_code:"no_match",requested_date:explicitDate, home_team: null, away_team: null, home_score: null, away_score: null, status: "not_found", date: null, league: null };
     const selection=explicitDate?'Exact requested ISO date only.':m?.status==='final'?'Most recent completed scored fixture in current/prior-season snapshots; no date requested.':'No completed scored fixture found in covered current/prior-season snapshots; next scheduled fixture only, scores unknown.';
     const answer = m ? `${m.league}, ${m.date}: ${m.away_team} ${m.away_score ?? "no score"} at ${m.home_team} ${m.home_score ?? "no score"} (${m.status}). Source: openfootball football.json, CC0, community snapshot. ${scope}. ${selection}` : `No matching fixture in sources covered: ${scope}. Scores are null, not zero.`;
-    return envelope(INTENT, { ...fields, found: !!m, selection_scope:selection,requested_date:explicitDate, summary: answer }, receipt, { answer, verdict: m ? "verified" : "not_found", confidence: m ? 0.8 : 0, source: "openfootball football.json, CC0 public-domain current-season snapshots" });
+    return withAnswerClass(envelope(INTENT, { ...fields, found: !!m, selection_scope:selection,requested_date:explicitDate, summary: answer }, receipt, { answer, verdict: m ? "verified" : "not_found", confidence: m ? 0.8 : 0, source: "openfootball football.json, CC0 public-domain current-season snapshots" }),INTENT,sportsAnswerClass(m?.league,m?(m.status==='final'?'final':'not_final'):'not_found',Boolean(explicitDate),game));
   }
   if (matches.length > 1) {
     const listing = matches.map((m) => `${m.league} ${m.away_team} at ${m.home_team} (${m.date})`).join("; ");
-    throw badRequest("AMBIGUOUS_GAME", `"${game.slice(0, 80)}" matches ${matches.length} games: ${listing}. Name the teams more specifically`);
+    throw withAnswerClass(badRequest("AMBIGUOUS_GAME", `"${game.slice(0, 80)}" matches ${matches.length} games: ${listing}. Name the teams more specifically`), INTENT, sportsAnswerClass(null, "ambiguous", Boolean(explicitDate), game));
   }
   const m = matches[0];
   if (m.home_score === null || m.away_score === null) {
-    throw upstreamUnavailable("SCORE_NOT_FINAL", `${m.league} ${m.away_team} at ${m.home_team} (${m.date}) has no recorded score yet (status: ${m.status}); refusing to invent one`);
+    throw withAnswerClass(upstreamUnavailable("SCORE_NOT_FINAL", `${m.league} ${m.away_team} at ${m.home_team} (${m.date}) has no recorded score yet (status: ${m.status}); refusing to invent one`), INTENT, sportsAnswerClass(m.league, "not_final", Boolean(explicitDate), game));
   }
 
   const evidence = JSON.stringify({
@@ -221,7 +230,7 @@ export async function handleSportsScore(query: Record<string, string | undefined
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
   const answer = `${m.league}, ${m.date}: ${m.away_team} ${m.away_score} at ${m.home_team} ${m.home_score} (status: ${m.status}). This is the league's official scoreboard number; coverage is NHL and MLB only.`;
-  return envelope(INTENT, {
+  const finalResult = envelope(INTENT, {
     home_team: m.home_team,
     away_team: m.away_team,
     home_score: m.home_score,
@@ -231,4 +240,5 @@ export async function handleSportsScore(query: Record<string, string | undefined
     league: m.league,
     summary: `${m.league} ${m.date}: ${m.away_team} ${m.away_score} @ ${m.home_team} ${m.home_score} (${m.status}).`,
   }, receipt, { answer, verdict: "verified", confidence: 0.85, source: upstreamDesc });
+  return withAnswerClass(finalResult, INTENT, sportsAnswerClass(m.league, "final", Boolean(explicitDate), game));
 }

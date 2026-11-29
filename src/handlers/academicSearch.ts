@@ -8,10 +8,13 @@ import {openAlexAnswer} from './openAlexAcademic';
 import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
+import { withAnswerClass, byteLenBucket, resultBucket } from "../core/answerClass";
 
 import {cachedAcademicBody,normalizeAcademicQuery} from './academicSourceCache';
 export const INTENT = "ACADEMIC_SEARCH_GENERAL";
 const ROWS = 5;
+/** Words that switch the search to the recent-publication window. Also read by the refusal log label. */
+export const ACADEMIC_RECENT_RE = /\b(?:recent|latest|new|current|this\s+year)\b/i;
 /** Onchain request slot caps query at 256 bytes. */
 const MAX_QUERY_BYTES = 256;
 /** Public pool, no mailto (maintainer decision 2026-11-23: no
@@ -96,8 +99,9 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   let year:number|undefined;
   if(query.year!==undefined){year=Number(query.year);if(!/^\d{4}$/.test(query.year)||!Number.isInteger(year)||year<1000||year>new Date().getUTCFullYear())throw badRequest('INVALID_YEAR','year must be a four-digit publication year, not in the future');}
   const currentYear=new Date().getUTCFullYear();
-  const recent=/\b(?:recent|latest|new|current|this\s+year)\b/i.test(q)?{minYear:year??currentYear-3,maxYear:year??currentYear}:undefined;
-  try{return await openAlexAnswer(q,year,recent);}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;}
+  const recent=ACADEMIC_RECENT_RE.test(q)?{minYear:year??currentYear-3,maxYear:year??currentYear}:undefined;
+  const lenClass=byteLenBucket(q);
+  try{const answered=await openAlexAnswer(q,year,recent);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;}
   const url = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(normalizeAcademicQuery(q))}&rows=${recent?20:ROWS}${recent?`&filter=from-pub-date:${recent.minYear}-01-01,until-pub-date:${recent.maxYear}-12-31&sort=published&order=desc`:year?`&filter=from-pub-date:${year}-01-01,until-pub-date:${year}-12-31`:""}`;
   const observation = await cachedAcademicBody(recent?`${q} recent:${recent.minYear}-${recent.maxYear} citations:1`:year?`${q} year:${year}`:q,url,UA,body=>{parseCrossrefWorks(body);}).catch((err:unknown)=>{
     if(err&&typeof err==='object'&&'code' in err)throw err;
@@ -140,7 +144,7 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   }
   // The contract's "answer" response field is the envelope's own
   // answer (meta below); the fields object carries the off-chain lists.
-  return envelope(INTENT, {
+  const crossrefResult = envelope(INTENT, {
     papers,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),
     metadata_scope: "Crossref deposited metadata; work type is not proof of peer review; citation counts are Crossref-only",
     paper_titles: titles,
@@ -157,4 +161,5 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
     confidence: stale ? 0.5 : 0.9,
     source: `${url}; Crossref REST API single source, ${recent?'publication date order with citation floor':'Crossref relevance order'}; fetched ${fetchedAt}; acquired ${asOf}`,
   });
+  return withAnswerClass(crossrefResult, INTENT, { source: 'crossref', result_bucket: resultBucket(papers.length), query_len_bucket: lenClass });
 }
