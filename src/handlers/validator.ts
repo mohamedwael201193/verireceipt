@@ -451,7 +451,7 @@ export function resetValidatorCachesForTests(nowMs: number = Date.now()): void {
   finalizedRootCache = undefined;
   finalizedRootInflight = undefined;
   hostCooldownUntilMs.clear();
-  activeValidatorHosts.clear();slowCooldownUntil.clear();
+  activeValidatorHosts.clear();slowCooldownUntil.clear();validatorFlights.clear();
   chainsafeBucket = {
     tokens: CHAINSAFE_BUCKET_CAPACITY,
     lastRefillMs: nowMs,
@@ -1399,23 +1399,118 @@ async function handleValidatorObserved(
     }
   }
 
+  const key = String(index);
+  const shared = validatorFlights.get(key);
+  if (shared !== undefined) return shared;
+  const flight = runValidatorFlight(index, deps, requestStartedAt).finally(() => {
+    if (validatorFlights.get(key) === flight) validatorFlights.delete(key);
+  });
+  validatorFlights.set(key, flight);
+  return flight;
+}
+
+type ValidatorFailClass = "no_eligible_hosts" | "hosts_busy" | "hosts_cooling" | "legs_failed" | "no_agreement" | "other";
+// Class of a QUORUM_UNREACHABLE thrown by the quorum stage; only errors tagged here are retried. Logging and retry control only.
+const quorumFailClass = new WeakMap<object, ValidatorFailClass>();
+// Concurrent calls for one canonical validator share one verification (deleted when it settles, success or failure).
+const validatorFlights = new Map<string, Promise<Record<string, unknown>>>();
+export const VALIDATOR_RETRY_MAX_ELAPSED_MS = 1500;
+export const VALIDATOR_RETRY_DELAY_MS = 300;
+
+/** Sources that are neither busy nor cooling right now. */
+function freeHostCount(): number {
+  const now = Date.now();
+  return BEACON_SOURCE_CAPS.filter((cap) => !activeValidatorHosts.has(cap.base) && now >= (slowCooldownUntil.get(cap.base) ?? 0)).length;
+}
+
+/** Host gating at the start of an attempt, as a fixed class; undefined when no source was busy or cooling. */
+function hostDeficitClass(): ValidatorFailClass | undefined {
+  const now = Date.now();
+  let eligible = 0, busy = 0, cooling = 0;
+  for (const cap of BEACON_SOURCE_CAPS) {
+    if (activeValidatorHosts.has(cap.base)) busy++;
+    else if (now < (slowCooldownUntil.get(cap.base) ?? 0)) cooling++;
+    else eligible++;
+  }
+  if (busy === 0 && cooling === 0) return undefined;
+  if (eligible === 0) return "no_eligible_hosts";
+  return cooling === 0 ? "hosts_busy" : busy === 0 ? "hosts_cooling" : "no_eligible_hosts";
+}
+
+function logFirstAttemptFailure(failClass: ValidatorFailClass, retried: boolean, outcome: "ok" | "failed" | "not_attempted", elapsedMs: number): void {
+  try {
+    console.warn(JSON.stringify({
+      event: "validator_first_attempt_failure",
+      fail_class: failClass,
+      retried,
+      retry_outcome: outcome,
+      elapsed_bucket: elapsedMs < 1000 ? "lt_1s" : elapsedMs < 2000 ? "1_2s" : "gt_2s",
+    }));
+  } catch {}
+}
+
+/** One verification, plus at most one whole retry of a fast QUORUM_UNREACHABLE inside the same request deadline. */
+async function runValidatorFlight(index: ValidatorIdentifier, deps: ValidatorDeps, startedAt: number): Promise<Record<string, unknown>> {
+  const deadlineAt = startedAt + (deps.timeoutMs ?? VALIDATOR_TIMEOUT_MS);
+  try {
+    return await verifyValidatorAttempt(index, deps, startedAt);
+  } catch (first) {
+    const elapsed = Date.now() - startedAt;
+    const failClass = first !== null && typeof first === "object" ? quorumFailClass.get(first) : undefined;
+    const isQuorumUnreachable = first instanceof ApiError && first.code === "QUORUM_UNREACHABLE" && failClass !== undefined;
+    // Only a refusal in an attempt that started with a busy or cooling source is retried. A failure with every source free
+    // (legs_failed, no_agreement) is an upstream failure and fails as before, so a retry never doubles load on a failing source.
+    const hostGated = failClass === "no_eligible_hosts" || failClass === "hosts_busy" || failClass === "hosts_cooling";
+    if (!isQuorumUnreachable || !hostGated || elapsed >= VALIDATOR_RETRY_MAX_ELAPSED_MS) {
+      // One line per quorum-stage failure only; conflicts, receipt failures and the like log nothing new.
+      if (failClass !== undefined) logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
+      throw first;
+    }
+    // Retry only when the gating has already eased enough for a quorum to start; hosts still held by hung IO would just refuse again.
+    if (freeHostCount() < VALIDATOR_MIN_AGREEING) {
+      logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
+      throw first;
+    }
+    const wait = Math.min(VALIDATOR_RETRY_DELAY_MS, deadlineAt - Date.now());
+    if (wait <= 0) {
+      logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
+      throw first;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, wait));
+    try {
+      const result = await verifyValidatorAttempt(index, deps, startedAt);
+      logFirstAttemptFailure(failClass, true, "ok", elapsed);
+      return result;
+    } catch (second) {
+      logFirstAttemptFailure(failClass, true, "failed", elapsed);
+      // A retry that ends in a different refusal (e.g. a conflict) says so; a second unreachable keeps the original error.
+      throw second instanceof ApiError && second.code !== "QUORUM_UNREACHABLE" ? second : first;
+    }
+  }
+}
+
+async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: ValidatorDeps, startedAt: number): Promise<Record<string, unknown>> {
+  const requestStartedAt = startedAt;
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs ?? VALIDATOR_TIMEOUT_MS;
   const nowFn = deps.nowMs ?? Date.now;
   // One request budget shared by all legs (F6 round 2 + VR): every
   // attempt, retry and wait below ends by deadlineAt, so the whole
-  // request ends within ~timeoutMs even when a leg never settles.
-  // Budget timers always use wall-clock Date.now(); nowFn is only for
-  // the result / root caches and the rate-limit bucket.
-  const startedAt = Date.now();
+  // request (including the one flight-level retry) ends within ~timeoutMs
+  // of startedAt even when a leg never settles. Budget timers always use
+  // wall-clock Date.now(); nowFn is only for the result / root caches and
+  // the rate-limit bucket.
   const deadlineAt = startedAt + timeoutMs;
+  const hostDeficit = hostDeficitClass();
   const agreedRoot = await resolveFinalizedRoot(fetchImpl, timeoutMs, deadlineAt, nowFn());
   if (agreedRoot === undefined) {
-    throw new ApiError(
+    const rootError = new ApiError(
       502,
       "QUORUM_UNREACHABLE",
       "quorum unreachable: could not agree on a current finalized state root (fail closed; a last-known root is never presented as current)",
     );
+    quorumFailClass.set(rootError, hostDeficit ?? "legs_failed");
+    throw rootError;
   }
   const hit = takeVerified(index, agreedRoot);
   if (hit !== undefined) {
@@ -1591,11 +1686,13 @@ async function handleValidatorObserved(
         source:BEACON_SOURCES.filter((_,i)=>legAbsent[i]).join(" + "),
       },INTENT,{validator_outcome:"not_found",validator_state:"finalized",effective_balance:null});
     }
-    throw new ApiError(
+    const quorumError = new ApiError(
       502,
       "QUORUM_UNREACHABLE",
       `quorum unreachable: ${answeredCount} of ${n} sources answered and no ${VALIDATOR_MIN_AGREEING} agree [${perSource()}]`,
     );
+    quorumFailClass.set(quorumError, hostDeficit ?? (answeredCount === 0 ? "legs_failed" : "no_agreement"));
+    throw quorumError;
   }
   // Evidence = the exact raw body of the first-arrived leg of the
   // agreeing group; provenance names only the agreeing sources.
