@@ -135,3 +135,12 @@ export const MAINNET_RPCS: string[] = [
   "https://eth.drpc.org",
   "https://rpc.mevblocker.io",
 ];
+
+// Solana mainnet (WALLET_BALANCE_CHECK_GENERAL only). Two keyless sources, checked live 2026-11-29: both answer getBalance
+// at finalized commitment (same value) and getAccountInfo with jsonParsed (same token amount). The public node answers
+// getTokenAccountBalance with 403 "Indexed requests require a personal token", so SPL balances read the associated token
+// account with getAccountInfo instead. api.mainnet.solana.com limits 100 requests per 10 s per IP and 40 per 10 s per method.
+export const SOLANA_RPCS: readonly string[] = [
+  "https://api.mainnet.solana.com",
+  "https://solana-rpc.publicnode.com",
+];

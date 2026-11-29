@@ -144,7 +144,7 @@ describe("handleBalance validation (stubbed, no network use)", () => {
 
   it("rejects an unsupported chain with 400 UNSUPPORTED_CHAIN", async () => {
     await expectApiError(
-      handleBalance({ address: VITALIK, chain: "solana" }),
+      handleBalance({ address: VITALIK, chain: "bitcoin" }),
       400,
       "UNSUPPORTED_CHAIN",
     );

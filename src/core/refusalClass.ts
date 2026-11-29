@@ -284,11 +284,12 @@ export function routePlaceClass(raw:string|undefined):string{
  if(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*,\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(v))return 'latlon';
  return /^[\x00-\x7f]*$/.test(v)?'ascii_place':'non_ascii';
 }
-/** Fixed-label class of a /v1/balance `address` value (the part before any " on <chain>"): ens_name, evm_address, other or absent. Never the value. */
+/** Fixed-label class of a /v1/balance `address` value (the part before any " on <chain>"): ens_name, evm_address, solana_address, other or absent. Never the value. */
 export function balanceAddressClass(raw:string|undefined):string{
  const v=(raw??'').trim().split(/\s+on\s+/i)[0].trim();
  if(v==='')return 'absent';
  if(ADDRESS_RE.test(v))return 'evm_address';
+ if(v.length>=32&&v.length<=44&&/^[1-9A-HJ-NP-Za-km-z]+$/.test(v))return 'solana_address';
  if(v.length<=255&&/^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$/i.test(v))return 'ens_name';
  return 'other';
 }

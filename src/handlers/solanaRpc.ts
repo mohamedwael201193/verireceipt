@@ -1,0 +1,271 @@
+// Solana helpers for WALLET_BALANCE_CHECK_GENERAL: base58, the associated token
+// account (ATA) address, and keyless JSON-RPC reads at finalized commitment.
+// No dependency: node:crypto for SHA-256, BigInt for the ed25519 curve test.
+
+import { createHash } from "node:crypto";
+import { SOLANA_RPCS } from "../config/chains";
+import { upstreamUnavailable } from "../core/errors";
+
+export const SOLANA_SOURCES: readonly string[] = SOLANA_RPCS;
+
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const B58_INDEX = new Map([...B58].map((c, i) => [c, i]));
+
+/** Decode base58 to bytes; undefined when a character is outside the alphabet. */
+export function base58Decode(s: string): Uint8Array | undefined {
+  let n = 0n;
+  for (const ch of s) {
+    const v = B58_INDEX.get(ch);
+    if (v === undefined) return undefined;
+    n = n * 58n + BigInt(v);
+  }
+  const bytes: number[] = [];
+  while (n > 0n) { bytes.push(Number(n & 0xffn)); n >>= 8n; }
+  let zeros = 0;
+  for (const ch of s) { if (ch === "1") zeros++; else break; }
+  return Uint8Array.from([...new Array<number>(zeros).fill(0), ...bytes.reverse()]);
+}
+
+export function base58Encode(bytes: Uint8Array): string {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  let out = "";
+  while (n > 0n) { out = B58[Number(n % 58n)] + out; n /= 58n; }
+  for (const b of bytes) { if (b === 0) out = "1" + out; else break; }
+  return out;
+}
+
+/** A Solana account address: base58 text of 32 to 44 characters that decodes to exactly 32 bytes. */
+export function parseSolanaAddress(raw: string): Uint8Array | undefined {
+  if (raw.length < 32 || raw.length > 44) return undefined;
+  const bytes = base58Decode(raw);
+  return bytes !== undefined && bytes.length === 32 ? bytes : undefined;
+}
+
+const P = 2n ** 255n - 19n;
+const D = (-121665n * modPow(121666n, P - 2n, P)) % P;
+function modPow(base: bigint, exp: bigint, mod: bigint): bigint {
+  let r = 1n; let b = ((base % mod) + mod) % mod; let e = exp;
+  while (e > 0n) { if (e & 1n) r = (r * b) % mod; b = (b * b) % mod; e >>= 1n; }
+  return r;
+}
+
+/** True when 32 bytes decode to a point on the ed25519 curve (a real key, so never a program-derived address). */
+export function isOnEd25519Curve(bytes: Uint8Array): boolean {
+  if (bytes.length !== 32) return false;
+  let y = 0n;
+  for (let i = 31; i >= 0; i--) y = (y << 8n) | BigInt(i === 31 ? bytes[i] & 0x7f : bytes[i]);
+  y %= P;
+  const y2 = (y * y) % P;
+  const u = (y2 - 1n + P) % P;
+  const v = (D * y2 + 1n) % P;
+  const x2 = (u * modPow(v, P - 2n, P)) % P;
+  if (x2 === 0n) return true;
+  return modPow(x2, (P - 1n) / 2n, P) === 1n;
+}
+
+/** findProgramAddress: the first bump from 255 down whose hash is off the curve. */
+export function findProgramAddress(seeds: Uint8Array[], programId: Uint8Array): Uint8Array {
+  for (let bump = 255; bump >= 0; bump--) {
+    const h = createHash("sha256");
+    for (const s of seeds) h.update(s);
+    h.update(Uint8Array.of(bump));
+    h.update(programId);
+    h.update("ProgramDerivedAddress");
+    const out = new Uint8Array(h.digest());
+    if (!isOnEd25519Curve(out)) return out;
+  }
+  throw new Error("no program address found");
+}
+
+const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const TOKEN_PROGRAM = base58Decode(TOKEN_PROGRAM_ID)!;
+const ATA_PROGRAM = base58Decode("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")!;
+
+/** The owner's associated token account for a mint (classic Token program). */
+export function associatedTokenAddress(owner: Uint8Array, mint: Uint8Array): string {
+  return base58Encode(findProgramAddress([owner, TOKEN_PROGRAM, mint], ATA_PROGRAM));
+}
+
+/** Supported tokens. The mints are the issuers' published Solana mint addresses. */
+export const SOLANA_TOKENS: Record<string, { mint: string; decimals: number } | null> = {
+  SOL: null,
+  USDC: { mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6 },
+  USDT: { mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", decimals: 6 },
+};
+
+export type SolanaFailureClass = "rate_limited" | "http_error" | "mismatch" | "no_account" | "other";
+
+/** One source's answer: a base-unit amount, a confirmed missing token account, or a failure of a closed class. */
+export type SourceReading =
+  | { ok: true; amount: bigint; decimals: number | null; slot: number | null; notFound: false }
+  | { ok: true; amount: null; decimals: null; slot: null; notFound: true }
+  | { ok: false; failure: "rate_limited" | "http_error" | "other" };
+
+const HTTP_TIMEOUT_MS = 8000;
+
+export interface SplExpectation { owner: string; mint: string; decimals: number }
+
+/**
+ * One keyless read at finalized commitment. Native: getBalance. SPL: getAccountInfo (jsonParsed) of the derived
+ * associated token account, checked against the expected owner, mint, program and decimals. A null account value
+ * is the only thing that counts as "no token account"; every error is a failure, never a zero.
+ */
+export async function readSource(
+  url: string,
+  account: string,
+  spl: SplExpectation | null,
+  fetchImpl: typeof fetch,
+): Promise<SourceReading> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
+  try {
+    const params = spl === null ? [account, { commitment: "finalized" }] : [account, { commitment: "finalized", encoding: "jsonParsed" }];
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: spl === null ? "getBalance" : "getAccountInfo", params }),
+      signal: controller.signal,
+    });
+    if (res.status === 429 || res.status === 403) return { ok: false, failure: "rate_limited" };
+    if (!res.ok) return { ok: false, failure: "http_error" };
+    const body = JSON.parse(await res.text()) as Record<string, unknown>;
+    if (body.error !== undefined && body.error !== null) return { ok: false, failure: "other" };
+    const result = body.result as Record<string, unknown> | undefined;
+    const ctx = result?.context as Record<string, unknown> | undefined;
+    const slot = typeof ctx?.slot === "number" ? ctx.slot : null;
+    const value = result?.value;
+    if (spl === null) {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return { ok: false, failure: "other" };
+      return { ok: true, amount: BigInt(value), decimals: null, slot, notFound: false };
+    }
+    if (value === null) return { ok: true, amount: null, decimals: null, slot: null, notFound: true };
+    const v = value as Record<string, unknown> | undefined;
+    const data = v?.data as Record<string, unknown> | undefined;
+    const parsed = data?.parsed as Record<string, unknown> | undefined;
+    const info = parsed?.info as Record<string, unknown> | undefined;
+    const ta = info?.tokenAmount as Record<string, unknown> | undefined;
+    if (
+      v === undefined || v === null || v.owner !== TOKEN_PROGRAM_ID || data?.program !== "spl-token" || parsed?.type !== "account" ||
+      info?.mint !== spl.mint || info?.owner !== spl.owner || ta === undefined ||
+      typeof ta.amount !== "string" || !/^\d{1,20}$/.test(ta.amount) || ta.decimals !== spl.decimals
+    ) {
+      return { ok: false, failure: "other" };
+    }
+    return { ok: true, amount: BigInt(ta.amount), decimals: spl.decimals, slot, notFound: false };
+  } catch {
+    return { ok: false, failure: "other" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---- Two-source agreement -------------------------------------------------------------------------------------
+
+export const SOLANA_REPOLL_DELAY_MS = 800;
+/** One request per source per second; a call that would have to wait longer than this fails closed instead of queueing. */
+export const SOLANA_PACE_MS = 1000;
+export const SOLANA_MAX_PACE_WAIT_MS = 3000;
+const nextFreeAt = new Map<string, number>();
+export function resetSolanaPacingForTests(): void { nextFreeAt.clear(); }
+
+export interface SolanaDeps { fetchImpl?: typeof fetch; sleepFn?: (ms: number) => Promise<void>; nowFn?: () => number }
+export interface SolanaRead {
+  amount: bigint;
+  decimals: number;
+  repoll: boolean;
+  /** Derived associated token account for SPL reads, else null. */
+  tokenAccount: string | null;
+  account: string;
+  readings: { url: string; slot: number | null }[];
+  noAccount: boolean;
+}
+
+/** Closed-list label line. Never an address, mint, amount or URL. */
+function logSolanaOutcome(kind: "native" | "spl", agree: boolean, repoll: boolean, failure: SolanaFailureClass | undefined): void {
+  try {
+    console.warn(JSON.stringify({ event: "solana_balance_outcome", kind, agree, repoll, ...(failure === undefined ? {} : { failure_class: failure }) }));
+  } catch {}
+}
+
+class PaceExceeded extends Error {}
+
+async function paced(url: string, deps: Required<SolanaDeps>): Promise<void> {
+  const now = deps.nowFn();
+  const at = Math.max(now, nextFreeAt.get(url) ?? 0);
+  if (at - now > SOLANA_MAX_PACE_WAIT_MS) throw new PaceExceeded();
+  nextFreeAt.set(url, at + SOLANA_PACE_MS);
+  if (at > now) await deps.sleepFn(at - now);
+}
+
+type Poll = { kind: "failed"; failure: "rate_limited" | "http_error" | "other" } | { kind: "answers"; readings: SourceReading[] };
+
+async function pollBoth(account: string, spl: SplExpectation | null, deps: Required<SolanaDeps>): Promise<Poll> {
+  const readings = await Promise.all(
+    SOLANA_SOURCES.map(async (url): Promise<SourceReading> => {
+      try { await paced(url, deps); } catch { return { ok: false, failure: "other" }; }
+      return readSource(url, account, spl, deps.fetchImpl);
+    }),
+  );
+  const failed = readings.filter((r): r is { ok: false; failure: "rate_limited" | "http_error" | "other" } => !r.ok);
+  if (failed.length > 0) {
+    const order = ["rate_limited", "http_error", "other"] as const;
+    return { kind: "failed", failure: order.find((f) => failed.some((x) => x.failure === f))! };
+  }
+  return { kind: "answers", readings };
+}
+
+function sameAnswer(readings: SourceReading[]): boolean {
+  const [a, b] = readings;
+  if (!a.ok || !b.ok) return false;
+  if (a.notFound || b.notFound) return a.notFound && b.notFound;
+  return a.amount === b.amount && a.decimals === b.decimals;
+}
+
+/**
+ * Native SOL or one SPL token balance of one owner, finalized, from BOTH sources. Equal values serve. Unequal values get one
+ * re-poll of both after 800 ms. Anything else, including any error from either source, fails closed with 502
+ * QUORUM_UNREACHABLE. At most 4 requests. A single source never answers.
+ */
+export async function readSolanaBalance(owner: string, symbol: "SOL" | "USDC" | "USDT", deps: SolanaDeps = {}): Promise<SolanaRead> {
+  const d: Required<SolanaDeps> = {
+    fetchImpl: deps.fetchImpl ?? fetch,
+    sleepFn: deps.sleepFn ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))),
+    nowFn: deps.nowFn ?? Date.now,
+  };
+  const token = SOLANA_TOKENS[symbol];
+  const kind = token === null ? "native" : "spl";
+  const ata = token === null ? null : associatedTokenAddress(parseSolanaAddress(owner)!, base58Decode(token.mint)!);
+  const account = ata ?? owner;
+  const spl: SplExpectation | null = token === null ? null : { owner, mint: token.mint, decimals: token.decimals };
+  const fail = (failure: SolanaFailureClass, agree: boolean, repoll: boolean): never => {
+    logSolanaOutcome(kind, agree, repoll, failure);
+    throw upstreamUnavailable("QUORUM_UNREACHABLE", `quorum unreachable: the two Solana sources did not give one finalized ${symbol} balance`);
+  };
+  let repoll = false;
+  let poll = await pollBoth(account, spl, d);
+  if (poll.kind === "failed") return fail(poll.failure, false, false);
+  if (!sameAnswer(poll.readings)) {
+    repoll = true;
+    await d.sleepFn(SOLANA_REPOLL_DELAY_MS);
+    poll = await pollBoth(account, spl, d);
+    if (poll.kind === "failed") return fail(poll.failure, false, true);
+    if (!sameAnswer(poll.readings)) {
+      const oneMissing = poll.readings.some((r) => r.ok && r.notFound) && poll.readings.some((r) => r.ok && !r.notFound);
+      return fail(oneMissing ? "no_account" : "mismatch", false, true);
+    }
+  }
+  const first = poll.readings[0];
+  if (!first.ok) return fail("other", false, repoll);
+  logSolanaOutcome(kind, true, repoll, undefined);
+  return {
+    amount: first.notFound ? 0n : first.amount,
+    decimals: token === null ? 9 : token.decimals,
+    repoll,
+    tokenAccount: ata,
+    account,
+    readings: poll.readings.map((r, i) => ({ url: SOLANA_SOURCES[i], slot: r.ok ? r.slot : null })),
+    noAccount: first.notFound,
+  };
+}

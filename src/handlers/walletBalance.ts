@@ -24,6 +24,7 @@ import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
 import { HEX_QTY_RE } from "../core/evmRpc";
 import { normalizeChain } from "./txLookup";
+import { parseSolanaAddress, readSolanaBalance, SOLANA_TOKENS, type SolanaDeps } from "./solanaRpc";
 import {
   ADDRESS_RE,
   NATIVE_SYMBOL,
@@ -37,6 +38,73 @@ import {
 } from "./tokenContracts";
 
 export const INTENT = "WALLET_BALANCE_CHECK_GENERAL";
+
+/** Names that mean Solana mainnet, compared after trim and lowercase. */
+const SOLANA_CHAIN_NAMES = new Set(["solana", "sol", "solana-mainnet"]);
+function normalizeBalanceChain(raw: string | undefined): string | undefined {
+  const c = normalizeChain(raw);
+  return c !== undefined && SOLANA_CHAIN_NAMES.has(c) ? "solana" : c;
+}
+
+/** Solana: native SOL, USDC or USDT of a base58 address, from two sources that must agree at finalized commitment. */
+async function handleSolanaBalance(addressRaw: string, tokenRaw: string, deps: SolanaDeps): Promise<Record<string, unknown>> {
+  if (parseSolanaAddress(addressRaw) === undefined) {
+    throw badRequest("INVALID_ADDRESS", "address must be a base58 Solana address of 32 to 44 characters");
+  }
+  const symbol = tokenRaw === "" ? "SOL" : tokenRaw.toUpperCase();
+  if (!Object.prototype.hasOwnProperty.call(SOLANA_TOKENS, symbol)) {
+    throw unprocessable("UNSUPPORTED_TOKEN", `unsupported token: ${tokenRaw} on solana; pass one of: ${Object.keys(SOLANA_TOKENS).join(", ")}`);
+  }
+  const sym = symbol as "SOL" | "USDC" | "USDT";
+  const read = await readSolanaBalance(addressRaw, sym, deps);
+  const token = SOLANA_TOKENS[sym];
+  const balance = toWholeUnits(read.amount, read.decimals);
+  const asOf = new Date().toISOString();
+  const votes = "2/2 sources agreed";
+  const evidence = stableStringify({
+    address: addressRaw,
+    as_of: asOf,
+    balance_base_units: read.amount.toString(),
+    chain: "solana",
+    commitment: "finalized",
+    decimals: read.decimals,
+    method: token === null ? "getBalance" : "getAccountInfo jsonParsed of the associated token account",
+    repoll: read.repoll,
+    sources: read.readings,
+    token_account: read.tokenAccount,
+    token_account_exists: !read.noAccount,
+    token_mint: token === null ? null : token.mint,
+    token_symbol: sym,
+  });
+  const upstream = read.readings[0].url;
+  const receiptDoc: Receipt = makeReceipt(INTENT, upstream, evidence, votes);
+  try {
+    await saveReceipt(receiptDoc, evidence);
+  } catch {
+    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+  }
+  return envelope(
+    INTENT,
+    {
+      balance_base_units: read.amount.toString(),
+      funded: read.amount > 0n,
+      funding_status: read.amount > 0n ? "funded" : "zero_balance",
+      address: addressRaw,
+      chain: "solana",
+      balance,
+      token_symbol: sym,
+      token_mint: token === null ? null : token.mint,
+      as_of: asOf,
+    },
+    receiptDoc,
+    {
+      answer: `${addressRaw} holds ${balance} ${sym} on solana (finalized, ${votes}). ${read.amount > 0n ? "Funded" : "Zero balance"}.`,
+      verdict: "verified",
+      confidence: 1.0,
+      source: "Solana RPC, 2 independent keyless sources, finalized commitment",
+    },
+  );
+}
 
 const SUPPORTED_CHAINS = [
   "ethereum",
@@ -239,6 +307,7 @@ function agreeingPair(legs: BalanceLeg[]): { leg: BalanceLeg; count: number } | 
 
 export async function handleBalance(
   query: Record<string, string | undefined>,
+  solanaDeps: SolanaDeps = {},
 ): Promise<Record<string, unknown>> {
   let addressRaw = query.address?.trim();
   let chainRaw = query.chain?.trim();
@@ -248,7 +317,7 @@ export async function handleBalance(
   if (onChainMatch) {
     addressRaw = onChainMatch[1];
     if (chainRaw) {
-      if (normalizeChain(onChainMatch[2].trim()) !== normalizeChain(chainRaw)) {
+      if (normalizeBalanceChain(onChainMatch[2].trim()) !== normalizeBalanceChain(chainRaw)) {
         throw badRequest(
           "CHAIN_MISMATCH",
           `conflicting chain: address names '${onChainMatch[2].trim()}' but chain parameter is '${chainRaw}'`,
@@ -258,10 +327,11 @@ export async function handleBalance(
       chainRaw = onChainMatch[2].trim();
     }
   }
-  const chain = normalizeChain(chainRaw);
+  const chain = normalizeBalanceChain(chainRaw);
   if (!addressRaw || !chain) {
     throw badRequest("MISSING_PARAM", "address and chain are required query parameters");
   }
+  if (chain === "solana") return handleSolanaBalance(addressRaw, query.token?.trim() ?? "", solanaDeps);
   const rpcs = CHAIN_RPCS[chain];
   if (!rpcs || !SUPPORTED_CHAINS.includes(chain)) {
     throw badRequest(
