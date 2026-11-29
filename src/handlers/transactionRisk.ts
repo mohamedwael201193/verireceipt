@@ -39,6 +39,7 @@ import { transactionQuorum } from "../core/transactionQuorum";
 import { receiptQuorum } from "../core/receiptQuorum";
 import { CHAIN_RPCS } from "../config/chains";
 import { assessPayment, formatPoints, PAYMENT_RUBRIC } from './paymentRisk';
+import { withAnswerClass } from '../core/answerClass';
 
 const RPC_TIMEOUT_MS = 12000;
 const SDN_TIMEOUT_MS = 15000;
@@ -47,6 +48,65 @@ const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPrev
 const LARGE_VALUE_WEI = 100n * 10n ** 18n;
 
 export const INTENT = "TRANSACTION_RISK_GENERAL";
+
+/** Negated, conditional and prospective wording; the scenario clause filter and the answer-class flag use this one pattern. */
+const NEGATION_RE = /\b(?:not|no|never|without|if|unless|would|could|may|might|will|should|maybe|possibly|whether)\b|\?/i;
+
+// ---- Logging only: closed-list input classes for the answer_class line. Never a substring, number, address or name. ----
+const PROTOCOL_RE = /\b(?:uniswap|aave|curve|convex|lido|makerdao|maker|compound|balancer|sushi|sushiswap|1inch|yearn|binance|coinbase|kraken|tornado|opensea|pancakeswap|rocket ?pool|eigenlayer|ethena|morpho|frax|synthetix|dydx|gmx|chainlink|metamask|gnosis safe|safe)\b/i;
+const CHAIN_WORD_RE = /\b(?:ethereum|base|arbitrum|optimism|polygon|solana|bitcoin|bnb|avalanche)\b/i;
+const HEX_ADDRESS_RE = /0x[0-9a-fA-F]{40}/;
+const ACTIONS: [string, RegExp][] = [
+  ["stake", /\bstak(?:e|es|ed|ing)\b/i],
+  ["swap", /\b(?:swap|swaps|swapped|swapping|trade|trades|traded)\b/i],
+  ["transfer", /\b(?:transfer|transfers|transferred|transferring|send|sends|sent|sending|withdraw|withdraws|withdrew|withdrawal|deposit|deposits|deposited)\b/i],
+  ["pay", /\b(?:pay|pays|paid|paying|payment|payments|purchase|purchases|purchased|buy|buys|bought|checkout|charge|charges|charged)\b/i],
+  ["approve", /\b(?:approve|approves|approved|approval|allowance)\b/i],
+  ["bridge", /\b(?:bridge|bridges|bridged|bridging)\b/i],
+  ["mint", /\b(?:mint|mints|minted|minting)\b/i],
+  ["borrow_lend", /\b(?:borrow|borrows|borrowed|borrowing|lend|lends|lent|lending|loan|loans)\b/i],
+];
+const ACTION_OTHER_RE = /\b(?:claim|burn|vote|delegate|lock|unlock|wrap|unwrap|redeem|harvest|airdrop|connect|sign|call|interact|execute|invest|farm)\w*\b/i;
+const STABLE_UNITS = new Set(["USDC", "USDT", "DAI"]);
+const NATIVE_UNITS = new Set(["ETH", "BTC", "SOL", "MATIC"]);
+const USD_WORDS = new Set(["USD", "DOLLAR", "DOLLARS", "BUCKS"]);
+const UNIT_WORDS = new Set(["TOKEN", "TOKENS", "COIN", "COINS", "EUR", "GBP", "BNB", "AVAX", "WETH", "WBTC", "WEI", "GWEI"]);
+
+/** Fixed-label class of the first amount in free text: the unit class only, never the number. */
+function amountClass(text: string): { has_amount_token: boolean; amount_unit_class: string } {
+  if (/\$\s?\d/.test(text)) return { has_amount_token: true, amount_unit_class: "usd_sign" };
+  const re = /\d[\d,]*(?:\.\d+)?\s*[kKmM]?\s*([A-Za-z]{2,10})\b/g;
+  for (const m of text.matchAll(re)) {
+    const word = m[1], up = word.toUpperCase();
+    if (USD_WORDS.has(up)) return { has_amount_token: true, amount_unit_class: "usd_word" };
+    if (STABLE_UNITS.has(up)) return { has_amount_token: true, amount_unit_class: "stable_symbol" };
+    if (NATIVE_UNITS.has(up)) return { has_amount_token: true, amount_unit_class: "native_symbol" };
+    if (UNIT_WORDS.has(up) || (word === up && word.length <= 6)) return { has_amount_token: true, amount_unit_class: "other_symbol" };
+  }
+  return { has_amount_token: false, amount_unit_class: "none" };
+}
+
+function actionClass(text: string): string {
+  let best: [number, string] | undefined;
+  for (const [label, re] of ACTIONS) {
+    const i = text.search(re);
+    if (i >= 0 && (best === undefined || i < best[0])) best = [i, label];
+  }
+  if (best !== undefined) return best[1];
+  return ACTION_OTHER_RE.test(text) ? "other" : "none";
+}
+
+const signalBucket = (n: number): string => (n <= 0 ? "0" : n === 1 ? "1" : n === 2 ? "2" : "3+");
+const lenBucket = (n: number): string => (n <= 16 ? "<=16" : n <= 40 ? "17-40" : n <= 100 ? "41-100" : ">100");
+
+/** Answer-class values for a free-text answer (scenario or payment context). */
+export function riskTextClass(mode: "scenario" | "payment_context", text: string, level: string, signalCount: number): Record<string, unknown> {
+  return {
+    mode, risk_level_out: level, signal_count: signalBucket(signalCount), desc_len_bucket: lenBucket(text.length),
+    ...amountClass(text), action_word_class: actionClass(text), protocol_named: PROTOCOL_RE.test(text),
+    has_hex_address: HEX_ADDRESS_RE.test(text), has_chain_word: CHAIN_WORD_RE.test(text), has_negation: NEGATION_RE.test(text),
+  };
+}
 
 export const RUBRIC =
   "sanctioned counterparty (exact OFAC SDN Digital Currency Address match) = 1.0 CRITICAL; " +
@@ -120,7 +180,7 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   // Only complete declarative clauses are recognized. Negated, conditional and
   // prospective clauses are not positive signals; unsupported prose stays unassessed.
   const clauses = description.split(/(?:[;!\n]+|\.(?=\s|$))/).map(x => x.trim()).filter(Boolean);
-  const asserted = clauses.filter(x => !/\b(?:not|no|never|without|if|unless|would|could|may|might|will|should|maybe|possibly|whether)\b|\?/i.test(x));
+  const asserted = clauses.filter(x => !NEGATION_RE.test(x));
   const add = (signal: string, weight: number, match: string | undefined) => {if (match) signals.push({signal, weight, evidence: 'User-supplied assertion only: ' + match});};
   add('TX_REVERTED', .3, asserted.find(x => /^(?:the )?(?:tx|transaction|execution) (?:has |was )?(?:reverted|failed)$/i.test(x) || /^receipt status (?:is |was )?0x0$/i.test(x)));
   add('CONTRACT_CREATION', .1, asserted.find(x => /^(?:the )?(?:tx|transaction) (?:deploys|creates) (?:a |an |the )?(?:new )?(?:smart )?contract$/i.test(x) || /^contract (?:creation|deployment)$/i.test(x)));
@@ -140,8 +200,8 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   receipt.fetched_at = now;
   try {await saveReceipt(receipt,evidence);}
   catch {throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
-  return envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false},receipt,
-    {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'});
+  return withAnswerClass(envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false},receipt,
+    {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'}),INTENT,riskTextClass('scenario',description,level,signals.length));
 }
 
 /** Payment-context chargeback score for free text, or null when the text is not payment context. */
@@ -162,8 +222,8 @@ export async function paymentRisk(input: string): Promise<Record<string, unknown
   receipt.fetched_at = now;
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
-  return envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: false }, receipt,
-    { answer, verdict: 'unverified', confidence: 0, source: 'Supplied payment context + disclosed local rubric; no external evidence' });
+  return withAnswerClass(envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: false }, receipt,
+    { answer, verdict: 'unverified', confidence: 0, source: 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT, riskTextClass('payment_context', input, level, a.signals.length));
 }
 
 /** Incomplete hash/address screening never pretends to assess a transaction. */
@@ -182,7 +242,7 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
  const evidence=JSON.stringify({mode:address?'address_screening':'incomplete_hash',input,address,sanctions_screened:!!sdn,sanctions_match:matched,sdn_address_count:sdn?.addresses.length??null,raw_bodies:{sdn:sdn?.body??null},notice,assessed_at:now});
  const receipt=makeReceipt(INTENT,address?SDN_URL:'local:transaction-risk-incomplete-hash',evidence,address?'Exact SDN address screening only; transaction risk unassessed':'No external lookup; incomplete transaction hash');receipt.fetched_at=now;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- return envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'});
+ return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
 }
 
 export async function handleTransactionRisk(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -263,11 +323,12 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     : "no rubric signal fired";
   const summary = `Tx ${txHash.slice(0, 10)}… on ethereum: risk ${level} (score ${score}). Signals: ${signalText}. ` +
     `Only an exact OFAC SDN address match is ground truth; the rest are disclosed heuristics, and ${level === "LOW" ? "LOW means no listed signal fired, not that the transaction is safe" : "the rubric is published in the receipt"}.`;
-  return envelope(INTENT, {
+  return withAnswerClass(envelope(INTENT, {
     risk_level: level,
     risk_score: score,
     signals: signals.map((s) => `${s.signal}: ${s.evidence}`),
     summary,
   }, receipt_, { answer: summary, verdict: "verified", confidence: 0.9,
-    source: `ethereum RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; ethereum mainnet only; fetched ${fetchedAt}` });
+    source: `ethereum RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; ethereum mainnet only; fetched ${fetchedAt}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length) });
 }
