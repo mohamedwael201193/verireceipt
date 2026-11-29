@@ -13,7 +13,9 @@ import {fileURLToPath} from 'node:url';
 import {privateKeyToAccount} from 'viem/accounts';
 import {privateDirectory,privateFile} from '../src/privateEvidence.js';
 import {normalizePrivateKey,readSecret} from '../src/secrets.js';
+import {fetchCatalogueSlug} from '../src/client.js';
 import {spendLedgerFromFiles} from '../src/gate.js';
+import {VERIRECEIPT_MINER_ID} from '../src/constants.js';
 import {runHeartbeat,watchDefect,type Watch} from '../src/personalAgent.js';
 const [watchesArg,out,...extra]=process.argv.slice(2);
 if(!watchesArg||!out||extra.length)throw new Error('Usage: run-heartbeat.ts WATCHES_JSON OUT_DIR');
@@ -34,5 +36,12 @@ try{lstatSync(join(ledgerDir,'spend.lock'));throw new Error('existing spend lock
 const account=privateKeyToAccount(normalizePrivateKey(readSecret(secrets,'private_key')));if(account.address.toLowerCase()!==expected)throw new Error('payer binding mismatch');
 const payer={address:account.address,signMessage:(message:string)=>account.signMessage({message})};
 const memosFile=join(dir,'memos.jsonl');privateFile(memosFile);
-const memos=await runHeartbeat(payer,watches,{spend,memosFile,log:(l)=>console.log(l)});
+// The receipt names the serving miner's on-chain registration id, while a
+// watch names a catalogue id. Resolve each catalogue id's registry slug first
+// so the paid receipt can still be bound to the provider actually asked for;
+// an id with no slug refuses the run before anything is signed.
+const minerIds=[...new Set(watches.flatMap((w)=>[w.miner_id??VERIRECEIPT_MINER_ID,...(w.cross_check?[w.cross_check.miner_id]:[])]))];
+const minerSlugs:Record<string,string>={};
+for(const id of minerIds){const slug=await fetchCatalogueSlug(id);if(!slug)throw new Error(`registry has no slug for miner ${id}; refusing before any payment`);minerSlugs[id]=slug;console.log(`miner ${id} is ${slug}`);}
+const memos=await runHeartbeat(payer,watches,{spend,memosFile,minerSlugs,log:(l)=>console.log(l)});
 for(const m of memos)console.log(`${m.watch_id}: ${m.status}${m.result?` ${m.result} (rule ${m.rule_outcome})`:''}${m.reason?` - ${m.reason}`:''} · day cost ${m.day_cost_uusdc} μUSDC`);

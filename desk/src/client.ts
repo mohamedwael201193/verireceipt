@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto";
 import { DESK_MAX_CALL_UUSDC, ENGINE_URL, NODE_URL, ONE_CALL_UUSDC } from "./constants.js";
 import {
   assertBudget,
+  assertReceiptMiner,
   buildAuthorization,
   decodeReceipt,
   encodePayment,
   EscrowRefusal,
   fillTemplate,
   parseEscrowChallenge,
+  parseReceipt,
   type Authorization,
   type TelegraphReceipt,
 } from "./escrow.js";
@@ -37,6 +39,40 @@ export async function readLedgerAccount(address: string, f: Fetch = fetch): Prom
   return (await res.json()) as LedgerAccount;
 }
 
+/**
+ * The registry slug of a serving miner, read from its on-chain registration
+ * record (GET /api/miners/{registration id}). Returns null when the node has
+ * no such registration, so a caller can only refuse, never assume identity.
+ */
+export async function fetchMinerSlug(minerId: string, f: Fetch = fetch): Promise<string | null> {
+  try {
+    const res = await f(`${NODE_URL}/api/miners/${encodeURIComponent(String(minerId))}`);
+    if (!res.ok) return null;
+    const body = (await res.json()) as { miner?: { slug?: unknown } };
+    const slug = body?.miner?.slug;
+    return typeof slug === "string" && slug.trim() ? slug.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The registry slug a catalogue id denotes (GET /api/miners), so a caller can
+ * state which provider it is asking for before any payment is signed.
+ */
+export async function fetchCatalogueSlug(catalogueId: string, f: Fetch = fetch): Promise<string | null> {
+  try {
+    const res = await f(`${NODE_URL}/api/miners`);
+    if (!res.ok) return null;
+    const list = (await res.json()) as Array<{ id?: unknown; slug?: unknown }>;
+    const hit = Array.isArray(list) ? list.find((m) => String(m?.id) === String(catalogueId)) : undefined;
+    const slug = hit?.slug;
+    return typeof slug === "string" && slug.trim() ? slug.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface PaidAsk {
   status: number;
   body: unknown;
@@ -56,6 +92,14 @@ export interface AskOptions {
   f?: Fetch;
   /** Every id the node may use for this miner in the receipt (catalogue id, registration id). */
   minerIds?: readonly string[];
+  /**
+   * The asked provider's registry slug. When the receipt names a registration
+   * id that is not in `minerIds`, the serving registration must resolve to
+   * exactly this slug or the purchase is refused.
+   */
+  expectedSlug?: string;
+  /** Resolves a registration id to its registry slug; defaults to the node registry. */
+  resolveMinerSlug?: (minerId: string) => Promise<string | null>;
   /** Called with the raw served response BEFORE any check, so evidence is never lost. */
   onRawResponse?: (raw: RawResponse) => void | Promise<void>;
   /**
@@ -144,10 +188,14 @@ async function escrowPaidAsk(target: AskTarget, payer: Payer, opts: AskOptions):
     const reason = (parsed as { reason?: string; error?: string })?.reason ?? (parsed as { error?: string })?.error;
     throw new EscrowRefusal(`paid ask refused: HTTP ${paid.status} ${reason ?? text.slice(0, 300)} (not charged; header ${paid.headers.get("x-payment-response") ? "present" : "absent"})`);
   }
-  const receipt = decodeReceipt(paid.headers.get("x-payment-response"), {
+  const receipt = parseReceipt(paid.headers.get("x-payment-response"), {
     payer: authorization.from,
-    miners: target.expectMiners,
     amountUusdc: authorization.value,
+  });
+  await assertReceiptMiner(receipt, {
+    miners: target.expectMiners,
+    expectedSlug: opts.expectedSlug,
+    slugOf: opts.resolveMinerSlug ?? fetchMinerSlug,
   });
   return { status: paid.status, body: parsed, receipt, authorization, quotedUusdc: challenge.amountUusdc, signedMessage };
 }

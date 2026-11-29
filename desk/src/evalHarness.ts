@@ -201,6 +201,7 @@ export async function runEvalHarness(payer: Payer, set: EvalSet, providers: stri
           spentTodayUusdc: committedExposureUusdc(opts.spend, now),
           dailyCapUusdc: cap,
           minerIds: opts.minerIds?.[provider] ?? [provider],
+          expectedSlug: opts.registry?.[provider]?.slug,
           f: opts.f,
           onBeforeSign: ({ amountUusdc, authorization }) => {
             reserveSpend(opts.spend, "eval", amountUusdc, authorization.nonce, cap, now);

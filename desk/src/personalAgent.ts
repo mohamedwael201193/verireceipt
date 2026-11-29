@@ -220,6 +220,8 @@ export interface HeartbeatOptions {
   dailyCapUusdc?: bigint;
   /** Every id the node may use for the primary miner (catalogue id + registration id). */
   minerIds?: readonly string[];
+  /** Registry slug per catalogue id, so a receipt naming a registration id still binds to the asked provider. */
+  minerSlugs?: Record<string, string>;
   now?: () => Date;
   f?: Fetch;
   /** Injected verifier for unit tests; production uses the real end-to-end verifier. */
@@ -375,6 +377,7 @@ async function buyVerified(
       spentTodayUusdc: committedExposureUusdc(opts.spend, now),
       dailyCapUusdc: cap,
       minerIds: acceptedIds ?? [minerId],
+      expectedSlug: opts.minerSlugs?.[minerId],
       f: opts.f,
       onBeforeSign: ({ amountUusdc, authorization }) =>
         reserveSpend(opts.spend, "heartbeat", amountUusdc, authorization.nonce, cap, now),
