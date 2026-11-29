@@ -103,7 +103,7 @@ export type SourceReading =
   | { ok: true; amount: null; decimals: null; slot: null; notFound: true }
   | { ok: false; failure: "rate_limited" | "http_error" | "other" };
 
-const HTTP_TIMEOUT_MS = 8000;
+const HTTP_TIMEOUT_MS = 4500;
 
 export interface SplExpectation { owner: string; mint: string; decimals: number }
 
