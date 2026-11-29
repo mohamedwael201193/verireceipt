@@ -107,7 +107,7 @@ function firstWord(hex: string): bigint {
 export interface LiveMinerBond {
   /** minerBond(current registration), Test USDC base units. */
   registrationBond: bigint;
-  /** quoteMinerBond(58) first return value, base units. */
+  /** quoteMinerBond(BOND_INTENT_COUNT) first return value, base units. */
   quoteForIntents: bigint;
   /** Both live values equal the labelled constant. */
   matchesConstant: boolean;

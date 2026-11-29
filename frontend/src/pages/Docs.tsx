@@ -371,8 +371,7 @@ export default function Docs() {
           To verify, recompute the hash the miner actually hashed. The browser verifier
           (one verifier for the whole site, /receipts page + dashboard inspector + landing
           badge) fetches the stored raw bytes first —{' '}
-          <span className="vr-mono">GET /api/receipts/:id/raw</span> (served; live check
-          2026-11-21: HTTP 200 for all six intents) — and hashes them against the recorded
+          <span className="vr-mono">GET /api/receipts/:id/raw</span> (served) — and hashes them against the recorded
           digest. Only if that fetch fails does it fall back to a live re-check whose method
           differs per endpoint: tx replays the exact JSON-RPC{' '}
           <span className="vr-mono">eth_getTransactionReceipt</span> call against the
@@ -390,7 +389,7 @@ export default function Docs() {
 
       {/* ---- Endpoints ---- */}
       <div className="vr-kicker" style={{ marginTop: 8 }}>
-        // endpoints · six intents + liveness
+        // endpoints · sample intents + liveness
       </div>
       <section className="vr-card" aria-label="Health endpoint">
         <div className="vr-kicker">// liveness · no receipt block</div>

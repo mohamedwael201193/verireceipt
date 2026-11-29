@@ -3,7 +3,7 @@
 **Sourced answers. Re-checkable bytes. Explicit limits.**
 
 VeriReceipt is a deterministic keyless miner for the Miners / Providers
-track (58 intents registered on Sepolia, registration 6205) and a Mission
+track (59 intents registered on Sepolia, registration 6220) and a Mission
 Desk app for the Apps & Agents track, Telegraph Season II. The miner fetches data
 without a language model. Every successful answer includes the SHA-256 of its
 stored upstream bytes. The Desk agent buys answers through testnet escrow and
@@ -49,14 +49,14 @@ new input, failure mode or mission outcome.
 - **Still to prove:** paid purchases linked to explicit mission-policy outcomes,
   a second UTC-date run and real independent use. No first-place guarantee.
 
-![VeriReceipt production documentation with callable API information and registration6160](docs/images/docs-2026-11-21.png)
+![VeriReceipt production documentation with callable API information](docs/images/docs-2026-11-21.png)
 
-*Production docs screenshot, 2026-11-21 18:39 UTC. See the live docs for current
-state. Registration 6160 and YAML miner id 774921 are different identifiers.*
+*Production docs screenshot, 2026-11-21 18:39 UTC. It predates the current registration; see the live docs for current
+state. A registration id and the YAML miner id 774921 are different identifiers.*
 
 ## Selected intents
 
-58 intents are registered on Sepolia under registration 6205; the registered
+59 intents are registered on Sepolia under registration 6220; the registered
 set lives in the pinned `miner.yaml` (see /docs). Six of the served
 intents:
 
@@ -130,18 +130,19 @@ Field names vary per endpoint; `confidence`, `verdict`, `source`, and
 
 ## Registration facts
 
-- **registrationId:** `6205` on Ethereum Sepolia (chainId 11155111). Node status `active` at
-  `GET https://devnode.telegraphprotocol.com/api/miners/6205` (checked 2026-11-27 00:59 UTC).
-  Created by `updateMiner(6196, …)` in tx
-  [`0x0abb85de710b9b20a551d0676c8b005357786ed223c29dd9596409dcdf213ec7`](https://sepolia.etherscan.io/tx/0x0abb85de710b9b20a551d0676c8b005357786ed223c29dd9596409dcdf213ec7)
-  (block 12220050). The earlier registrations (6152, 6160, 6174, 6176, 6177, 6181, 6188, 6196) are superseded.
-- **Registered YAML:** [`miner.yaml` @ `fa71e619`](https://raw.githubusercontent.com/mohamedwael201193/verireceipt/fa71e619758b4efc8bd679b25e2018cf0e104003/miner.yaml),
-  SHA-256 `0x373438711810673d7e22f0d928352668a3bc882e9127a228e02b404c4a3747a2`
+- **registrationId:** `6220` on Ethereum Sepolia (chainId 11155111). Node status `active` at
+  `GET https://devnode.telegraphprotocol.com/api/miners/6220` (checked 2026-11-29 UTC).
+  Created by `updateMiner(6205, …)` in tx
+  [`0x083b6aa1d130e241bc8a57c82fb7098ef35b902d14fa1e0c24dee5fcdd7f7c24`](https://sepolia.etherscan.io/tx/0x083b6aa1d130e241bc8a57c82fb7098ef35b902d14fa1e0c24dee5fcdd7f7c24)
+  (block 12229044). Registration 6205 is now `deregistered` on the node. The earlier registrations
+  (6152, 6160, 6174, 6176, 6177, 6181, 6188, 6196) are superseded.
+- **Registered YAML:** [`miner.yaml` @ `30780baf`](https://raw.githubusercontent.com/mohamedwael201193/verireceipt/30780baf2526d4b1f74583d3e804a2f50019e072/miner.yaml),
+  SHA-256 `0xc334c69ccae79480fe5ff9726d91d3f0efee7b87d60bcc8edea2d5c6a5ab9ad9`
 - **Diamond (Telegraph):** `0x72a70e949362670Bf8bceAd24eFC5b8f950aa08b`
-- **Floor price (on-chain):** `minPriceUsdc = 10000` = $0.01, the protocol minimum (getMiner(6160)).
+- **Floor price (on-chain):** `minPriceUsdc = 10000` = $0.01, the protocol minimum (`min_price_usdc` on the node record for 6220).
   Telegraph docs (using/api-keys.md): a request costs "usually about $0.01" per miner call.
-- **Bond (on-chain):** $1.50 Test USDC = `minerBond(6160)` = `quoteMinerBond(6)` = 1,500,000 base units
-  ($1.00 first intent + 5 × $0.10, per `minerBondParams()`), read 2026-11-21.
+- **Bond (on-chain):** $5.30 Test USDC = `minerBond(6220)` = `quoteMinerBond(59)` = 5,300,000 base units
+  ($1.00 first intent + 8 × $0.10 + 50 × $0.07, per `minerBondParams()`), read 2026-11-28.
 - **Miner id / slug:** `774921` / `verireceipt`
 
 ## How it works

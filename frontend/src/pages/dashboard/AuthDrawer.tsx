@@ -2,8 +2,8 @@
 //
 // Replaces the auth drawer values (DESIGN-SPEC §6 D-14, §8 A3): the
 // fabricated "$1.84 / 184 checks" sponsored balance is NOT displayed. The
-// sponsored card shows the on-chain registration bond instead ($1.50 =
-// minerBond(6160), see lib/minerBond.ts), and
+// sponsored card shows the on-chain registration bond instead (see
+// lib/minerBond.ts for the figure and the registration it was read from), and
 // the 5/day per-IP limit is labelled as Desk config (render.yaml:
 // DESK_FREE_CHECKS_PER_IP_DAY=5). r9: src/ reads no DESK_* variable, so the
 // limit is labelled "not enforced yet". Desk Phase D: the Desk AGENT's own
@@ -23,6 +23,7 @@
 
 import { useRef, useState } from "react";
 import type { AuthMode } from "./types";
+import { BOND_INTENT_COUNT, BOND_REGISTRATION_ID, MINER_BOND_BASE_UNITS } from "../../lib/minerBond";
 import { copyText, DIAMOND_SHORT, MINER_BOND_USDC, useDrawerFocus } from "./utils";
 
 interface AuthDrawerProps {
@@ -76,7 +77,7 @@ export default function AuthDrawer({ open, authMode, onSelectMode, onClose, show
               <div className="card" style={{ padding: 12 }}>
                 <div className="kpi-lbl">Miner Bond</div>
                 <div className="mono" style={{ fontSize: 18, color: "var(--accent)" }}>{MINER_BOND_USDC}</div>
-                <div className="kpi-sub">on-chain minerBond(6160) · 6 intents</div>
+                <div className="kpi-sub">on-chain minerBond({BOND_REGISTRATION_ID}) · {BOND_INTENT_COUNT} registered intents</div>
               </div>
               <div className="card" style={{ padding: 12 }}>
                 <div className="kpi-lbl">Per-IP Limit</div>
@@ -86,8 +87,8 @@ export default function AuthDrawer({ open, authMode, onSelectMode, onClose, show
             </div>
             <div className="note-line">
               No live escrow balance is exposed by the miner API, so no runway figure is shown here. The {MINER_BOND_USDC} figure above is
-              the bond of registration 6160 as read on-chain on 2026-11-21 (minerBond(6160) = quoteMinerBond(6) =
-              1,500,000 base units); the Status page re-reads it live. Sepolia registration status is on the Status page and
+              the bond of registration {BOND_REGISTRATION_ID} as read on-chain on 2026-11-28 (minerBond({BOND_REGISTRATION_ID}) = quoteMinerBond({BOND_INTENT_COUNT}) =
+              {MINER_BOND_BASE_UNITS.toLocaleString("en-US")} base units); the Status page re-reads it live. Sepolia registration status is on the Status page and
               is not called active unless the live Telegraph node says so.
             </div>
             <button

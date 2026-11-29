@@ -1,7 +1,7 @@
 // /benchmarks — live latency benchmarks.
 //
 // REAL MEASUREMENTS ONLY. "Run benchmark" measures the actual round-trip
-// latency of all six intent endpoints + /health against the live API (3 runs each,
+// latency of the sample intent endpoints + /health against the live API (3 runs each,
 // sequential), then shows min / median / max per endpoint with timestamps.
 // Nothing is pre-filled: before the first run the table is an honest empty
 // state. No Math.random() latencies, no fixed cadence, no simulated suite.
@@ -238,7 +238,7 @@ export default function Benchmarks() {
           </div>
         )}
         <p className="vr-muted vr-small" style={{ margin: '12px 0 0' }}>
-          Measured population: /health plus all six intent endpoints. Sample calls are the
+          Measured population: /health plus the sample intent endpoints. Sample calls are the
           verified-live ones (Ethereum tx, Apple filings, aave-v3, ETH/USDC, CAISO TH_NP15_GEN-APND
           at a recent past hour, beacon validator 1). A first run after the service idles can
           include a Render cold start — that is real latency and is shown as measured.
@@ -250,7 +250,7 @@ export default function Benchmarks() {
           <div className="vr-empty">
             <p className="vr-empty-title">No benchmark has been run yet.</p>
             <p className="vr-muted">
-              Press “Run benchmark” to measure /health and all six intent endpoints live. No timings are shown until
+              Press “Run benchmark” to measure /health and the sample intent endpoints live. No timings are shown until
               they are measured — this page never ships pre-filled numbers.
             </p>
           </div>

@@ -1,4 +1,4 @@
-// Sticky scroll-driven IDE — "Six intents."
+// Sticky scroll-driven IDE — "Sample intents."
 //
 // The design's IDE showed canned payloads and a self-referential SHA-256
 // "verification". This port runs the LIVE API on every tab/mode change:
@@ -389,7 +389,7 @@ export function IntentIde() {
               Selected <span className="it">live demos.</span>
             </h2>
           </div>
-          <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>// six demos from {DECLARED_INTENT_COUNT} declared intents</div>
+          <div className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>// sample endpoints from {DECLARED_INTENT_COUNT} declared intents</div>
         </div>
 
         <div className="code-shell">

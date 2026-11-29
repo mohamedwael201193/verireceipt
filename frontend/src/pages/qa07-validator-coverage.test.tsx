@@ -66,6 +66,6 @@ describe("QA-07 /benchmarks measures the validator intent", () => {
   it("the measured population includes /v1/validator and is named", () => {
     const src = readFileSync("src/pages/Benchmarks.tsx", "utf8");
     expect(src).toContain("getValidator({ validator_index: '1' }, signal)");
-    expect(src).toContain("Measured population: /health plus all six intent endpoints.");
+    expect(src).toContain("Measured population: /health plus the sample intent endpoints.");
   });
 });

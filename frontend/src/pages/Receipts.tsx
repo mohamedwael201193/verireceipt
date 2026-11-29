@@ -1339,7 +1339,7 @@ export default function Receipts() {
 
       {/* ---- Try-it forms ---- */}
       <div className="vr-kicker" style={{ marginTop: 28 }}>
-        // try-it · six live endpoints · each call returns its real receipt
+        // try-it · sample live endpoints · each call returns its real receipt
       </div>
       <div id="try-forms" className="vr-tryit-grid">
         {(Object.keys(ENDPOINT_META) as EndpointKey[]).map((key) => (
@@ -1360,8 +1360,8 @@ export default function Receipts() {
         ))}
       </div>
       <p className="vr-muted vr-small" style={{ marginTop: 18 }}>
-        Miner <span className="vr-mono">774921 · verireceipt</span> · auth: none · all six
-        endpoints are GET — the forms above call the live API through the same-origin{' '}
+        Miner <span className="vr-mono">774921 · verireceipt</span> · auth: none · these
+        sample endpoints are GET — the forms above call the live API through the same-origin{' '}
         <span className="vr-mono">/api</span> proxy. Failed calls (e.g. a future grid interval, an
         unknown protocol) return the real error — nothing is fabricated.
       </p>
