@@ -15,7 +15,7 @@ import {queryFallback} from '../core/queryFallback';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { PublicBodyCache, StartBudget, readPublicBody } from "../core/publicSource";
+import { PublicBodyCache, StartBudget, readPublicBody, publicSourceFailure, retryAfterBucket } from "../core/publicSource";
 export const INTENT = "CVE_LOOKUP_CVSS";
 interface Assessment { score: number; version: string; vector: string; assessor: string }
 interface SourceRecord { url: string; raw: string; assessment: Assessment | null; description: string; published: string | null; references: string[]; fetchedAt?: string }
@@ -85,6 +85,30 @@ export function resetCveTransportForTests(): void {
   sourceCache = new PublicBodyCache(128, 60_000); nvdBudget = new StartBudget(5, 30_001);
   nextNvdStart = 0; nvdStoppedUntil = 0;
 }
+// Logging only: marks (never changes or wraps) an error thrown by a record parser, so the failure line can say "parse".
+const parseFailures = new WeakSet<object>();
+function tagParse<T>(run: () => T): T {
+  try { return run(); } catch (error) { try { if (error !== null && typeof error === "object") parseFailures.add(error); } catch { /* label only */ } throw error; }
+}
+const SOURCE_FAILURE_LABELS = new Set(["http_403", "http_429", "http_4xx", "http_5xx", "http_other", "timeout", "body_read", "transport"]);
+/** One closed-list line for a no-usable-record outcome. Labels only: no id, URL, body or status text. Never throws. */
+function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>, nvdEnabled: boolean): void {
+  try {
+    const mitre = outcomes[1];
+    let failure = "other", retry = "none";
+    if (mitre === undefined) failure = "wall";
+    else if (mitre.status === "rejected") {
+      const reason = mitre.reason;
+      const label = publicSourceFailure(reason);
+      if (reason instanceof Error && reason.message === "source concurrency capacity reached") failure = "capacity";
+      else if (reason !== null && typeof reason === "object" && parseFailures.has(reason)) failure = "parse";
+      else if (SOURCE_FAILURE_LABELS.has(label)) failure = label;
+      const bucket = retryAfterBucket(reason);
+      if (bucket !== undefined) retry = bucket;
+    }
+    console.info(JSON.stringify({ event: "cve_source_failure", source: "mitre", failure, retry_after_bucket: retry, nvd: nvdEnabled ? "enabled" : "disabled" }));
+  } catch { /* observability never changes a response */ }
+}
 async function fetchRecord(url: string, parse: (raw: string) => SourceRecord): Promise<SourceRecord> {
   const body = await sourceCache.get(url, async () => {
     if (url.startsWith('https://services.nvd.nist.gov/')) {
@@ -95,14 +119,14 @@ async function fetchRecord(url: string, parse: (raw: string) => SourceRecord): P
     try {
       const value = await readPublicBody(url, 1_000_000, 3500);
       // Do not cache a wrong-ID, rejected or malformed body.
-      parse(value.raw);
+      tagParse(() => parse(value.raw));
       return value;
     } catch (error) {
       if (url.startsWith('https://services.nvd.nist.gov/') && /HTTP (403|429)/.test(String(error))) nvdStoppedUntil = Date.now() + 30 * 60_000;
       throw error;
     }
   });
-  return { ...parse(body.raw), fetchedAt: body.fetchedAt };
+  return { ...tagParse(() => parse(body.raw)), fetchedAt: body.fetchedAt };
 }
 // Wait for both enabled sources up to their bounded transport deadline.
 // Returning early could hide a matching semantic REJECTED record.
@@ -149,7 +173,7 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
     throw unprocessable('CVE_REJECTED', `a matching source marks ${id} rejected; refusing another source's published score`);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`);
+  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
   const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null);
   if (!candidates.length) throw unprocessable("NO_CVSS_V3", `no published CVSS v3 assessment found for ${id}; v2/v4 scores are not substituted`);
   if (new Set(candidates.map(c => c.assessment.version)).size > 1) {
@@ -218,7 +242,7 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     throw unprocessable('CVE_REJECTED', `a matching source marks ${id} rejected; refusing another source's published score`);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`);
+  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
   // CVSS v3.1 only: the contract pins the version, so a v3.0 assessment
   // is not a valid answer here and is never substituted.
   const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null && r.assessment.version === "3.1");
