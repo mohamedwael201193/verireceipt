@@ -1416,6 +1416,16 @@ const quorumFailClass = new WeakMap<object, ValidatorFailClass>();
 const validatorFlights = new Map<string, Promise<Record<string, unknown>>>();
 export const VALIDATOR_RETRY_MAX_ELAPSED_MS = 1500;
 export const VALIDATOR_RETRY_DELAY_MS = 300;
+/** Longest the host-gated retry waits for busy hosts to free, polled at VALIDATOR_BUSY_POLL_MS. Never past the request deadline. */
+export const VALIDATOR_BUSY_WAIT_MAX_MS = 400;
+export const VALIDATOR_BUSY_POLL_MS = 50;
+type BusyWaitBucket = "none" | "lt_200ms" | "200_400ms";
+const busyWaitBucket = (ms: number): BusyWaitBucket => (ms <= 0 ? "none" : ms < 200 ? "lt_200ms" : "200_400ms");
+
+function coolingHostCount(): number {
+  const now = Date.now();
+  return BEACON_SOURCE_CAPS.filter((cap) => now < (slowCooldownUntil.get(cap.base) ?? 0)).length;
+}
 
 /** Sources that are neither busy nor cooling right now. */
 function freeHostCount(): number {
@@ -1437,7 +1447,7 @@ function hostDeficitClass(): ValidatorFailClass | undefined {
   return cooling === 0 ? "hosts_busy" : busy === 0 ? "hosts_cooling" : "no_eligible_hosts";
 }
 
-function logFirstAttemptFailure(failClass: ValidatorFailClass, retried: boolean, outcome: "ok" | "failed" | "not_attempted", elapsedMs: number): void {
+function logFirstAttemptFailure(failClass: ValidatorFailClass, retried: boolean, outcome: "ok" | "failed" | "not_attempted", elapsedMs: number, busyWaitMs = 0): void {
   try {
     console.warn(JSON.stringify({
       event: "validator_first_attempt_failure",
@@ -1445,6 +1455,7 @@ function logFirstAttemptFailure(failClass: ValidatorFailClass, retried: boolean,
       retried,
       retry_outcome: outcome,
       elapsed_bucket: elapsedMs < 1000 ? "lt_1s" : elapsedMs < 2000 ? "1_2s" : "gt_2s",
+      busy_wait_bucket: busyWaitBucket(busyWaitMs),
     }));
   } catch {}
 }
@@ -1466,23 +1477,50 @@ async function runValidatorFlight(index: ValidatorIdentifier, deps: ValidatorDep
       if (failClass !== undefined) logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
       throw first;
     }
-    // Retry only when the gating has already eased enough for a quorum to start; hosts still held by hung IO would just refuse again.
-    if (freeHostCount() < VALIDATOR_MIN_AGREEING) {
-      logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
-      throw first;
+    // Busy-only gating (hosts_busy, or every host busy and none cooling) waits a bounded time for hosts to free, then retries at once.
+    // Cooling or mixed gating never waits: it keeps the immediate free-host check and the fixed delay.
+    const busyOnly = failClass === "hosts_busy" || (failClass === "no_eligible_hosts" && coolingHostCount() === 0);
+    let waitedMs = 0;
+    if (busyOnly) {
+      const waitStart = Date.now();
+      const waitEnd = Math.min(waitStart + VALIDATOR_BUSY_WAIT_MAX_MS, deadlineAt);
+      while (freeHostCount() < VALIDATOR_MIN_AGREEING && Date.now() < waitEnd) {
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.max(1, Math.min(VALIDATOR_BUSY_POLL_MS, waitEnd - Date.now()))));
+      }
+      waitedMs = Date.now() - waitStart;
+      if (freeHostCount() < VALIDATOR_MIN_AGREEING || deadlineAt - Date.now() <= 0) {
+        logFirstAttemptFailure(failClass, false, "not_attempted", elapsed, waitedMs);
+        throw first;
+      }
+      // Hosts were already free at the failure instant (no wait): keep the fixed settle delay from the first retry rule.
+      // After a real wait the retry starts at once, so the two never stack.
+      if (waitedMs === 0) {
+        const settle = Math.min(VALIDATOR_RETRY_DELAY_MS, deadlineAt - Date.now());
+        if (settle <= 0) {
+          logFirstAttemptFailure(failClass, false, "not_attempted", elapsed, waitedMs);
+          throw first;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, settle));
+      }
+    } else {
+      // Retry only when the gating has already eased enough for a quorum to start; hosts still held by hung IO would just refuse again.
+      if (freeHostCount() < VALIDATOR_MIN_AGREEING) {
+        logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
+        throw first;
+      }
+      const wait = Math.min(VALIDATOR_RETRY_DELAY_MS, deadlineAt - Date.now());
+      if (wait <= 0) {
+        logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
+        throw first;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, wait));
     }
-    const wait = Math.min(VALIDATOR_RETRY_DELAY_MS, deadlineAt - Date.now());
-    if (wait <= 0) {
-      logFirstAttemptFailure(failClass, false, "not_attempted", elapsed);
-      throw first;
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, wait));
     try {
       const result = await verifyValidatorAttempt(index, deps, startedAt);
-      logFirstAttemptFailure(failClass, true, "ok", elapsed);
+      logFirstAttemptFailure(failClass, true, "ok", elapsed, waitedMs);
       return result;
     } catch (second) {
-      logFirstAttemptFailure(failClass, true, "failed", elapsed);
+      logFirstAttemptFailure(failClass, true, "failed", elapsed, waitedMs);
       // A retry that ends in a different refusal (e.g. a conflict) says so; a second unreachable keeps the original error.
       throw second instanceof ApiError && second.code !== "QUORUM_UNREACHABLE" ? second : first;
     }

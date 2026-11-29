@@ -16,9 +16,13 @@ function mk(opts:{rootDelay?:number;rootFails?:()=>boolean}={}){const calls:stri
 const call=(i:string,t:ReturnType<typeof mk>,now?:()=>number)=>handleValidator({validator_index:i},{fetchImpl:t.f,optionalReads:false,...(now?{nowMs:now}:{})} as any).then((r:any)=>r,(e:any)=>({error:e.code??String(e),msg:String(e.message)}));
 describe('finalized root single flight',()=>{
  it('concurrent calls share one root resolution',async()=>{
+  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
   const t=mk({rootDelay:60});const rs:any[]=await Promise.all([call('1',t),call('2',t),call('3',t)]);
+  const retries=warn.mock.calls.map(c=>String(c[0])).filter(l=>l.includes('validator_first_attempt_failure')).map(l=>JSON.parse(l)).filter(l=>l.retried===true).length;warn.mockRestore();
   resetValidatorCachesForTests();const seq=mk();for(const i of ['1','2','3'])await call(i,seq);
-  expect(t.rootCalls()).toBe(seq.rootCalls());
+  // Root resolution stays shared (a retry reuses the cached root). A retried attempt adds at most one finalized-root bind read per leg source, so 2 per retry at most (observed: 1).
+  expect(t.rootCalls()).toBeLessThanOrEqual(seq.rootCalls()+2*retries);
+  expect(t.rootCalls()).toBeGreaterThanOrEqual(seq.rootCalls());
   for(const r of rs){expect(String(r.msg??'')).not.toContain('finalized state root');if(!r.error)expect(r.effective_balance).toBe(34000000000);}
   expect(rs.filter(r=>!r.error).length).toBeGreaterThan(0);
  });
