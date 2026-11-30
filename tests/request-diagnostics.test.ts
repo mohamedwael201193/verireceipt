@@ -111,5 +111,5 @@ it.each([
 it('priority key names never cause getters or arbitrary labels to be logged',()=>{
  const log=vi.spyOn(console,'info').mockImplementation(()=>{});const query=Object.defineProperties({PRIVATE_KEY:'PRIVATE_VALUE'},Object.fromEntries(['vendor','vat_number','date'].map(key=>[key,{enumerable:true,get(){throw Error('PRIVATE_GETTER');}}])));
  recordRequestCompletion('/v1/vendor-verify',400,1,{query,errorCode:'INVALID_VAT'});recordRequestCompletion('/v1/weather-history',502,1,{query,errorCode:'APPROVED_SOURCES_UNAVAILABLE'});
- expect(log).toHaveBeenCalledTimes(2);expect(JSON.parse(log.mock.calls[0][0]).param_keys).toEqual(['vendor','vat_number','date']);expect(JSON.parse(log.mock.calls[1][0]).error_code).toBe('APPROVED_SOURCES_UNAVAILABLE');expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE');
+ const done=log.mock.calls.map(c=>JSON.parse(String(c[0]))).filter(o=>o.event==='request_complete');expect(done).toHaveLength(2);expect(done[0].param_keys).toEqual(['vendor','vat_number','date']);expect(done[1].error_code).toBe('APPROVED_SOURCES_UNAVAILABLE');expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE');
 });
