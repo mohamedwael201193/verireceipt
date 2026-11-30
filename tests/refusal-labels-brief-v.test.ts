@@ -94,14 +94,14 @@ it('security-review INVALID_TARGET line carries labels only for shape other',()=
  recordRequestCompletion('/v1/security-review',422,5,{query:{target:'CVE-2024-12345'},errorCode:'NO_ADVISORY_COVERAGE'});
  expect(events().find(e=>e.event==='request_complete')).not.toHaveProperty('target_other_class');
 });
-it('lines for unaffected routes are byte-identical',()=>{
+it('lines for unaffected routes keep their shape (only the error_code label of a now-listed code changes)',()=>{
  recordRequestCompletion('/v1/gas-price',422,5,{query:{chain:'Gnosis'},errorCode:'CHAIN_NOT_SERVED'});
  recordRequestCompletion('/v1/macro',422,5,{query:{indicator:'Real GDP of Atlantis',country:'FR',year:'2020'},errorCode:'UNSUPPORTED_INDICATOR'});
  recordRequestCompletion('/v1/academic-search',400,5,{query:{query:'deep learning 2020'},errorCode:'NO_RESULTS'});
  const normalized=lines.map(l=>l.replace(/"latency_ms":[\d.]+/,'"latency_ms":0'));
  expect(normalized).toEqual([
   '{"event":"refusal_param_class","intent":"GAS_PRICE_GENERAL","error_code":"CHAIN_NOT_SERVED","status":"422","chain_class":"gnosis","len_bucket":"4-8","has_space":false,"has_hyphen":false,"ascii":true,"first_token_known":"gnosis","has_network_word":false,"case_variant":"mixed"}',
-  '{"event":"request_complete","intent":"GAS_PRICE_GENERAL","path":"/v1/gas-price","param_keys":["chain"],"request_shape":{"param_count":1,"keys_in_closed_list":["chain"],"unknown_key_count":0},"error_code":"OTHER_ERROR","status":"422","latency_ms":0}',
+  '{"event":"request_complete","intent":"GAS_PRICE_GENERAL","path":"/v1/gas-price","param_keys":["chain"],"request_shape":{"param_count":1,"keys_in_closed_list":["chain"],"unknown_key_count":0},"error_code":"CHAIN_NOT_SERVED","status":"422","latency_ms":0}',
   '{"event":"refusal_param_class","intent":"MACRO_ECONOMIC_INDICATOR_GENERAL","error_code":"UNSUPPORTED_INDICATOR","status":"422","indicator_tokens":["real","gdp"],"token_count":4,"country_class":"iso2","year_class":"yyyy"}',
   '{"event":"request_complete","intent":"MACRO_ECONOMIC_INDICATOR_GENERAL","path":"/v1/macro","param_keys":["country","indicator","year"],"request_shape":{"param_count":"3+","keys_in_closed_list":["country","indicator","year"],"unknown_key_count":0},"error_code":"UNSUPPORTED_INDICATOR","status":"422","latency_ms":0}',
   '{"event":"refusal_param_class","intent":"ACADEMIC_SEARCH_GENERAL","error_code":"NO_RESULTS","status":"400","query_len_bucket":"17-64","query_word_bucket":"2-3","has_non_ascii":false,"has_year_param":false,"year_in_text":true,"has_recent_word":false}',
