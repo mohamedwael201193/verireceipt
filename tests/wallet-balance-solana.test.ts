@@ -257,7 +257,7 @@ it("EVM paths are unchanged: an EVM address on an EVM chain still goes to the EV
     expect(err).toMatchObject({ status: 400, code: "INVALID_ADDRESS" });
     const err2 = await fails(handleBalance({ address: OWNER, chain: "ethereum" }));
     expect(err2).toMatchObject({ status: 400, code: "INVALID_ADDRESS" });
-    const err3 = await fails(handleBalance({ address: EVM, chain: "bitcoin" }));
+    const err3 = await fails(handleBalance({ address: EVM, chain: "dogecoin" }));
     expect(err3).toMatchObject({ status: 400, code: "UNSUPPORTED_CHAIN" });
     expect(f).not.toHaveBeenCalled();
   } finally { globalThis.fetch = real; }

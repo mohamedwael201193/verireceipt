@@ -24,6 +24,7 @@ import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
 import { HEX_QTY_RE } from "../core/evmRpc";
 import { normalizeChain } from "./txLookup";
+import { parseBitcoinAddress, readBitcoinBalance, type BitcoinDeps } from "./bitcoinBalance";
 import { parseSolanaAddress, readSolanaBalance, SOLANA_TOKENS, type SolanaDeps } from "./solanaRpc";
 import {
   ADDRESS_RE,
@@ -41,9 +42,12 @@ export const INTENT = "WALLET_BALANCE_CHECK_GENERAL";
 
 /** Names that mean Solana mainnet, compared after trim and lowercase. */
 const SOLANA_CHAIN_NAMES = new Set(["solana", "sol", "solana-mainnet"]);
+/** Names that mean Bitcoin mainnet, compared after trim and lowercase. */
+const BITCOIN_CHAIN_NAMES = new Set(["bitcoin", "btc", "bitcoin-mainnet"]);
 function normalizeBalanceChain(raw: string | undefined): string | undefined {
   const c = normalizeChain(raw);
-  return c !== undefined && SOLANA_CHAIN_NAMES.has(c) ? "solana" : c;
+  if (c === undefined) return c;
+  return SOLANA_CHAIN_NAMES.has(c) ? "solana" : BITCOIN_CHAIN_NAMES.has(c) ? "bitcoin" : c;
 }
 
 /** Solana: native SOL, USDC or USDT of a base58 address, from two sources that must agree at finalized commitment. */
@@ -102,6 +106,58 @@ async function handleSolanaBalance(addressRaw: string, tokenRaw: string, deps: S
       verdict: "verified",
       confidence: 1.0,
       source: "Solana RPC, 2 independent keyless sources, finalized commitment",
+    },
+  );
+}
+
+/** Bitcoin mainnet: confirmed BTC balance of one address from two Esplora indexes that must agree. */
+async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: BitcoinDeps): Promise<Record<string, unknown>> {
+  const address = parseBitcoinAddress(addressRaw);
+  if (address === undefined) {
+    throw badRequest("INVALID_ADDRESS", "address must be a valid Bitcoin mainnet address (base58check starting with 1 or 3, or bech32/bech32m starting with bc1)");
+  }
+  if (tokenRaw !== "" && tokenRaw.toUpperCase() !== "BTC") {
+    throw unprocessable("UNSUPPORTED_TOKEN", `unsupported token: ${tokenRaw} on bitcoin; leave token empty or pass BTC`);
+  }
+  const read = await readBitcoinBalance(address, deps);
+  const balance = toWholeUnits(read.sats, 8);
+  const votes = "2/2 sources agreed";
+  const evidence = stableStringify({
+    address,
+    as_of: read.fetchedAt,
+    balance_base_units: read.sats.toString(),
+    chain: "bitcoin",
+    confirmations: "confirmed chain_stats only, mempool ignored",
+    decimals: 8,
+    method: "GET /address chain_stats.funded_txo_sum minus chain_stats.spent_txo_sum",
+    repoll: read.repoll,
+    sources: read.readings,
+    token_symbol: "BTC",
+  });
+  const receiptDoc: Receipt = makeReceipt(INTENT, read.readings[0].url, evidence, votes);
+  try {
+    await saveReceipt(receiptDoc, evidence);
+  } catch {
+    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+  }
+  return envelope(
+    INTENT,
+    {
+      balance_base_units: read.sats.toString(),
+      funded: read.sats > 0n,
+      funding_status: read.sats > 0n ? "funded" : "zero_balance",
+      address,
+      chain: "bitcoin",
+      balance,
+      token_symbol: "BTC",
+      as_of: read.fetchedAt,
+    },
+    receiptDoc,
+    {
+      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
+      verdict: "verified",
+      confidence: 1.0,
+      source: "Bitcoin Esplora API, 2 independent keyless sources, confirmed balance",
     },
   );
 }
@@ -308,6 +364,7 @@ function agreeingPair(legs: BalanceLeg[]): { leg: BalanceLeg; count: number } | 
 export async function handleBalance(
   query: Record<string, string | undefined>,
   solanaDeps: SolanaDeps = {},
+  bitcoinDeps: BitcoinDeps = {},
 ): Promise<Record<string, unknown>> {
   let addressRaw = query.address?.trim();
   let chainRaw = query.chain?.trim();
@@ -332,6 +389,7 @@ export async function handleBalance(
     throw badRequest("MISSING_PARAM", "address and chain are required query parameters");
   }
   if (chain === "solana") return handleSolanaBalance(addressRaw, query.token?.trim() ?? "", solanaDeps);
+  if (chain === "bitcoin") return handleBitcoinBalance(addressRaw, query.token?.trim() ?? "", bitcoinDeps);
   const rpcs = CHAIN_RPCS[chain];
   if (!rpcs || !SUPPORTED_CHAINS.includes(chain)) {
     throw badRequest(
