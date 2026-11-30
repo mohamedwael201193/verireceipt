@@ -9,8 +9,12 @@ let nextStart=0;let blocked=false;
 export function resetGleifForTests():void{cache.clear();flights.clear();nextStart=0;blocked=false;}
 export function gleifJurisdiction(input:string):string {
  const value=input.trim();if(/^[a-z]{2}(?:-[a-z0-9]{1,3})?$/i.test(value))return value.toUpperCase()==='UK'?'GB':value.toUpperCase();
- const aliases:Record<string,string>={'uk':'GB','united kingdom':'GB','great britain':'GB','england':'GB','usa':'US','united states of america':'US'};
- if(aliases[value.toLowerCase()])return aliases[value.toLowerCase()];
+ const aliases:Record<string,string>={'uk':'GB','united kingdom':'GB','great britain':'GB','england':'GB','usa':'US','united states of america':'US',
+  'czech republic':'CZ','turkey':'TR','hong kong':'HK','ivory coast':'CI','macau':'MO','myanmar':'MM','burma':'MM','macedonia':'MK','east timor':'TL',
+  'uae':'AE','u.a.e.':'AE','the netherlands':'NL','holland':'NL','korea':'KR','republic of korea':'KR','russian federation':'RU','viet nam':'VN',
+  'palestine':'PS','swaziland':'SZ','u.s.':'US','u.s.a.':'US','u.k.':'GB','democratic republic of the congo':'CD','republic of the congo':'CG'};
+ const aliasKey=value.toLowerCase();
+ if(Object.hasOwn(aliases,aliasKey))return aliases[aliasKey];
  const names=new Intl.DisplayNames(['en'],{type:'region'});
  for(let a=65;a<=90;a++)for(let b=65;b<=90;b++){const code=String.fromCharCode(a,b);if(names.of(code)?.toLowerCase()===value.toLowerCase())return new Intl.Locale('und-'+code).maximize().region!;}
  throw badRequest('INVALID_JURISDICTION','supply an ISO jurisdiction code or an unambiguous English country name');
