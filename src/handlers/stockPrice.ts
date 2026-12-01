@@ -30,6 +30,7 @@ import {fetchYahooBody} from './yahooTransport';
 // ETFs, crypto, indices and non-USD listings are 422 NOT_US_EQUITY,
 // because the contract scores a US equity share price and nothing else.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { withAnswerClass } from "../core/answerClass";
 import { envelope, makeReceipt } from "../core/receipt";
 import { cachedEquityQuote, assertYahooAllowed, noteYahooRateLimit } from "./equityQuoteCache";
 import { saveReceipt } from "../core/storage";
@@ -82,6 +83,24 @@ export function parseYahooChart(raw: string, wantSymbol: string, nowMs=Date.now(
 
 export const INTENT = "STOCK_PRICE_US_EQUITY";
 
+export type YahooFailureLabel = "http_403" | "http_429" | "http_5xx" | "timeout" | "network" | "parse" | "local_capacity" | "other";
+/** Reduce a failed Yahoo read to a closed label. Never the error text, status code text or URL. */
+export function yahooFailureLabel(err: unknown): YahooFailureLabel {
+  try {
+    const e = err as { status?: unknown; timeout?: unknown; localCapacity?: unknown; name?: unknown; message?: unknown; cause?: unknown } | null;
+    if (e === null || typeof e !== "object") return "other";
+    if (e.localCapacity === true) return "local_capacity";
+    if (e.timeout === true || e.name === "AbortError" || e.name === "TimeoutError") return "timeout";
+    if (e.status === 403) return "http_403";
+    if (e.status === 429) return "http_429";
+    if (typeof e.status === "number" && e.status >= 500 && e.status <= 599) return "http_5xx";
+    const m = typeof e.message === "string" ? e.message : "";
+    if (m === "Yahoo body missing" || m === "Yahoo body exceeds limit") return "parse";
+    if (err instanceof TypeError || (typeof e.cause === "object" && e.cause !== null && typeof (e.cause as { code?: unknown }).code === "string")) return "network";
+    return "other";
+  } catch { return "other"; }
+}
+
 export async function handleStockPrice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawTicker = query.ticker?.trim();
   if (!rawTicker) throw badRequest("MISSING_PARAM", "ticker is required");
@@ -91,7 +110,7 @@ export async function handleStockPrice(query: Record<string, string | undefined>
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
   const observation = await cachedEquityQuote(ticker, () => fetchText(url), body => { parseYahooChart(body, ticker); },{freshMs:55_000,maxAgeMs:60_000}).catch((err: unknown) => {
     if (err instanceof Error && "code" in err) throw err;
-    throw upstreamUnavailable("YAHOO_UNREACHABLE", `Yahoo chart fetch failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    throw withAnswerClass(upstreamUnavailable("YAHOO_UNREACHABLE", `Yahoo chart fetch failed: ${err instanceof Error ? err.message : "unknown error"}`), INTENT, { upstream_failure: yahooFailureLabel(err) });
   });
   const {body: raw, fetchedAt, staleReason} = observation;
   const quote = parseYahooChart(raw, ticker);
