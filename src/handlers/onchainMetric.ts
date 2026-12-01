@@ -44,7 +44,7 @@ interface Leg {
 // A timed-out caller does not release ownership of an abort-ignoring source.
 type ProviderFailure = 'not_finalized' | 'rate_limited' | 'timeout' | 'wrong_chain' | 'other';
 class MetricProviderFailure extends Error {
-    constructor(readonly failureClass: ProviderFailure, message: string) {super(message);}
+    constructor(readonly failureClass: ProviderFailure, message: string, readonly gap?: bigint) {super(message);}
 }
 class MetricDeadline extends MetricProviderFailure {
     constructor(message: string) {super('timeout',message);}
@@ -54,6 +54,14 @@ const FAILURE_ORDER: ProviderFailure[] = ['not_finalized','rate_limited','timeou
 function providerDiagnostics(failures: ProviderFailure[], fullLegCount: number) {
     const dominant = [...FAILURE_ORDER].sort((a,b) => failures.filter(x=>x===b).length-failures.filter(x=>x===a).length)[0];
     return {full_leg_count:fullLegCount,...(failures.length ? {provider_failure:dominant} : {})};
+}
+// Closed label for how far the requested block is ahead of the finalized head (smallest gap over responding providers).
+type FinalizedGap = 'le_32' | 'le_1000' | 'gt_1000' | 'unknown';
+function finalizedGapLabel(gaps: Array<bigint | undefined>): FinalizedGap {
+    const known = gaps.filter((g): g is bigint => typeof g === 'bigint');
+    if (!known.length) return 'unknown';
+    const min = known.reduce((a,b) => b < a ? b : a);
+    return min <= 32n ? 'le_32' : min <= 1000n ? 'le_1000' : 'gt_1000';
 }
 const activeMetricCalls = new Set<string>();
 export function resetMetricCallsForTests() { activeMetricCalls.clear(); }
@@ -179,6 +187,7 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
     const archiveEvidence:{url:string;raw:string}[]=[];
     let deadlineHit = false;
     const providerFailures: ProviderFailure[] = [];
+    const finalizedGaps: Array<bigint | undefined> = [];
     const diagnosticFailures:Array<{upstream_name:string;upstream_failure:FailureClass}>=[];
     for (const url of METRIC_RPCS[chain]) {
         try {
@@ -187,8 +196,10 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
             if (qty(await request('eth_chainId', [])) !== qty(IDS[chain]))
                 throw new MetricProviderFailure('wrong_chain','wrong chain');
             const finalized = await request('eth_getBlockByNumber', ['finalized', false]);
+            let finalizedNumber: bigint | undefined;
+            try { finalizedNumber = finalized ? qty(finalized.number) : undefined; } catch { finalizedNumber = undefined; }
             if (!finalized || qty(finalized.number) < block)
-                throw new MetricProviderFailure('not_finalized','block is not finalized');
+                throw new MetricProviderFailure('not_finalized','block is not finalized', finalizedNumber === undefined ? undefined : block - finalizedNumber);
             const before = await request('eth_getBlockByNumber', [tag, false]);
             if (!before || qty(before.number) !== block || !/^0x[0-9a-fA-F]{64}$/.test(before.hash))
                 throw new Error('wrong block identity');
@@ -205,6 +216,7 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
             if(err instanceof ArchiveUnavailable)archiveEvidence.push({url,raw:err.raw});
             if (err instanceof MetricDeadline) deadlineHit = true;
             try{diagnosticFailures.push({upstream_name:metricUpstream(url),upstream_failure:err instanceof MetricProviderFailure?err.failureClass==='rate_limited'?'rate_limited':err.failureClass==='timeout'?'unreachable':'other':failureKind(err)});}catch{}
+            if (err instanceof MetricProviderFailure && err.failureClass === 'not_finalized') finalizedGaps.push(err.gap);
             providerFailures.push(err instanceof MetricProviderFailure ? err.failureClass : 'other');
             errors.push(url);
         }
@@ -239,5 +251,5 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
             : new Set(legs.map(l => l.balance)).size > 1 ? 'balance_mismatch' : 'nonce_mismatch';
     }
     throw withAnswerClass(upstreamUnavailable('METRIC_QUORUM_UNAVAILABLE', 'two sources did not agree on the exact finalized block identity, balance and nonce'),
-        'ONCHAIN_METRIC_VERIFY_GENERAL', {...combineFailures(diagnosticFailures),metric_kind:metric,leg:'none',result:'refused',refusal_reason:refusalReason,...providerDiagnostics(providerFailures,legs.length)});
+        'ONCHAIN_METRIC_VERIFY_GENERAL', {...combineFailures(diagnosticFailures),metric_kind:metric,leg:'none',result:'refused',refusal_reason:refusalReason,...providerDiagnostics(providerFailures,legs.length),...(providerFailures.includes('not_finalized')?{block_ahead_of_finalized:finalizedGapLabel(finalizedGaps)}:{})});
 }
