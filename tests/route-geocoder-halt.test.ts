@@ -3,7 +3,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 const scratch=mkdtempSync('/tmp/route-halt-');process.env.SQLITE_PATH=join(scratch,'receipts.sqlite');
 import {handleRouteEta} from '../src/handlers/routeEta';
-import {resolveRoutePlace,resetRouteGeocoderForTests,PROVIDER_HALT_MS} from '../src/handlers/routeGeocoder';
+import {resolveRoutePlace,resetRouteGeocoderForTests,PROVIDER_HALT_MS,PHOTON_TIMEOUT_HALT_MS} from '../src/handlers/routeGeocoder';
 const raw=(n:string)=>readFileSync(join(__dirname,'fixtures/route-ranked',n+'.json'),'utf8');
 let warn:ReturnType<typeof vi.spyOn>;
 beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime('2026-11-26T12:00:00Z');resetRouteGeocoderForTests();warn=vi.spyOn(console,'warn').mockImplementation(()=>{});});
@@ -21,19 +21,18 @@ function stub(mode:{photon:Mode;om:Mode}){const calls:string[]=[];
   const mm=/driving\/([^;]+);([^?]+)\?/.exec(url.pathname+'?')!;const [a,b]=[mm[1],mm[2]].map(x=>x.split(',').map(Number));
   return new Response(JSON.stringify({code:'Ok',routes:[{duration:1000,distance:5000}],waypoints:[{location:a,distance:1},{location:b,distance:1}]}));});
  return calls;}
-const run=async<T>(p:Promise<T>,ms=3000)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
+const run=async<T>(p:Promise<T>,ms=4500)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
 it('a Photon timeout on a landmark does not stop Open-Meteo city pairs (the production Seattle-Portland failure)',async()=>{
  const calls=stub({photon:'hang',om:'ok'});
  const bad:any=await run(handleRouteEta({origin:'Space Needle',destination:'Seattle'}),5000);expect(bad.ok).toBe(false);expect(bad.e.code).toBe('GEOCODER_UNREACHABLE');expect(bad.e.status).toBe(502);
  const good:any=await run(handleRouteEta({origin:'Seattle',destination:'Portland'}),4000);expect(good.ok).toBe(true);expect(good.v.duration_seconds).toBe(1000);
  expect(calls.filter(c=>c.startsWith('PH')).length).toBe(1);
 });
-it('Photon stays halted for the halt window, then reads again; no retry inside the window',async()=>{
- const calls=stub({photon:'hang',om:'ok'});
- await run(resolveRoutePlace('Space Needle'));expect(calls.filter(c=>c.startsWith('PH')).length).toBe(1);
- await run(resolveRoutePlace('Pike Place'));await run(resolveRoutePlace('Ferry Building'));expect(calls.filter(c=>c.startsWith('PH')).length).toBe(1);
- await vi.advanceTimersByTimeAsync(PROVIDER_HALT_MS-8000);await run(resolveRoutePlace('Lumen Field'));expect(calls.filter(c=>c.startsWith('PH')).length).toBe(1);
- await vi.advanceTimersByTimeAsync(10000);await run(resolveRoutePlace('Gas Works Park'));expect(calls.filter(c=>c.startsWith('PH')).length).toBe(2);
+it('a Photon timeout halts Photon for 20 s only (not 5 min); no retry inside the window, reads again after it',async()=>{
+ const calls=stub({photon:'hang',om:'ok'});const ph=()=>calls.filter(c=>c.startsWith('PH')).length;
+ await run(resolveRoutePlace('Space Needle'));expect(ph()).toBe(1);
+ await run(resolveRoutePlace('Pike Place'),1000);await run(resolveRoutePlace('Ferry Building'),1000);expect(ph()).toBe(1);
+ await vi.advanceTimersByTimeAsync(PHOTON_TIMEOUT_HALT_MS+1000);await run(resolveRoutePlace('Gas Works Park'));expect(ph()).toBe(2);
 });
 it('an Open-Meteo timeout or 500 does not halt anything: the next city read goes out',async()=>{
  for(const om of ['hang','500'] as Mode[]){resetRouteGeocoderForTests();const calls=stub({photon:'ok',om});
@@ -45,10 +44,32 @@ it.each(['403','429'] as Mode[])('an explicit Open-Meteo HTTP %s refusal halts O
  stub({photon:'ok',om:'ok'});const still:any=await run(resolveRoutePlace('Cville'));expect(still.ok).toBe(false);
  await vi.advanceTimersByTimeAsync(PROVIDER_HALT_MS+1000);const after:any=await run(resolveRoutePlace('Dville'));expect(after.ok).toBe(true);
 });
-it('a failed read is logged with provider, error name, timeout flag and elapsed ms, without the query',async()=>{
+it('a failed read is logged with provider, error name, timeout flag, elapsed ms and closed halt reason, without the query',async()=>{
  stub({photon:'hang',om:'ok'});await run(resolveRoutePlace('Secret Street 12'));
  const lines=warn.mock.calls.map(c=>String(c[0])).filter(l=>l.includes('route_geocoder_read_failed'));expect(lines.length).toBe(1);
- const j=JSON.parse(lines[0]);expect(j.provider).toBe('Photon');expect(typeof j.error).toBe('string');expect(j.timeout).toBe(true);expect(j.elapsed_ms).toBeGreaterThanOrEqual(1100);expect(j.halts_provider_ms).toBe(PROVIDER_HALT_MS);expect(lines[0]).not.toContain('Secret');
+ const j=JSON.parse(lines[0]);expect(j.provider).toBe('Photon');expect(typeof j.error).toBe('string');expect(j.timeout).toBe(true);expect(j.elapsed_ms).toBeGreaterThanOrEqual(2400);expect(j.elapsed_ms).toBeLessThan(2700);
+ expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);expect(j.photon_halt_reason).toBe('timeout');expect(lines[0]).not.toContain('Secret');expect(lines[0]).not.toMatch(/photon\.komoot|http/i);
+ expect(Object.keys(j).sort()).toEqual(['elapsed_ms','error','event','halts_provider_ms','photon_halt_reason','provider','timeout']);
+});
+it.each([['403','http_403',PROVIDER_HALT_MS],['429','http_429',PROVIDER_HALT_MS],['500','other',PHOTON_TIMEOUT_HALT_MS],['hang','timeout',PHOTON_TIMEOUT_HALT_MS]] as const)('Photon %s is labelled %s and halts %i ms',async(mode,reason,ms)=>{
+ stub({photon:mode as Mode,om:'ok'});await run(resolveRoutePlace('Space Needle'));
+ const j=JSON.parse(warn.mock.calls.map(c=>String(c[0])).find(l=>l.includes('route_geocoder_read_failed'))!);expect(j.photon_halt_reason).toBe(reason);expect(j.halts_provider_ms).toBe(ms);
+});
+it('an Open-Meteo failure log carries no photon_halt_reason',async()=>{
+ stub({photon:'ok',om:'429'});await run(resolveRoutePlace('Aville'));
+ const j=JSON.parse(warn.mock.calls.map(c=>String(c[0])).find(l=>l.includes('route_geocoder_read_failed'))!);expect(j.provider).toBe('Open-Meteo');expect(j).not.toHaveProperty('photon_halt_reason');expect(j.halts_provider_ms).toBe(PROVIDER_HALT_MS);
+});
+it('Photon HTTP 429 and 403 still halt Photon for the full 5 minutes',async()=>{
+ for(const m of ['429','403'] as Mode[]){resetRouteGeocoderForTests();const calls=stub({photon:m,om:'ok'});const ph=()=>calls.filter(c=>c.startsWith('PH')).length;
+  await run(resolveRoutePlace('Space Needle'));await vi.advanceTimersByTimeAsync(PHOTON_TIMEOUT_HALT_MS+5000);await run(resolveRoutePlace('Pike Place'),1000);expect(ph()).toBe(1);
+  await vi.advanceTimersByTimeAsync(PROVIDER_HALT_MS);await run(resolveRoutePlace('Ferry Building'));expect(ph()).toBe(2);}
+});
+it('read timeouts are per provider: Photon waits up to 2.5 s, Open-Meteo still gives up at 1.2 s',async()=>{
+ const slow=(host:string,ms:number)=>{const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname!==host){calls.push('other');return new Response(url.hostname==='geocoding-api.open-meteo.com'?JSON.stringify({results:[]}):raw('photon-lincoln-memorial'));}
+   await new Promise((res,rej)=>{const t=setTimeout(res,ms);init?.signal?.addEventListener('abort',()=>{clearTimeout(t);rej(new Error('aborted'));});});return new Response(host==='photon.komoot.io'?raw('photon-lincoln-memorial'):city('Aville'));});return calls;};
+ slow('photon.komoot.io',2200);const ok:any=await run(resolveRoutePlace('Space Needle'));expect(ok.ok).toBe(true);expect(ok.v.hit.provider).toBe('Photon');
+ resetRouteGeocoderForTests();slow('photon.komoot.io',2800);const late:any=await run(resolveRoutePlace('Space Needle'));expect(late.ok).toBe(false);
+ resetRouteGeocoderForTests();slow('geocoding-api.open-meteo.com',1300);const om:any=await run(resolveRoutePlace('Aville'));expect(om.ok).toBe(false);
 });
 it('refusals stay non-200 with the same disclosed code when a halted Photon is needed',async()=>{
  stub({photon:'hang',om:'ok'});await run(resolveRoutePlace('Space Needle'));
@@ -61,17 +82,31 @@ it('a read refused because Photon is halted takes no start slot: the next city r
  const a=await run(resolveRoutePlace('Pike Place'),50);expect(a.ok).toBe(false);const b=await run(resolveRoutePlace('Qville'),3000);expect(b.ok).toBe(true);
  expect(t['Qville']-t['Pike Place']).toBe(1100);
 });
-it('the halt window is literally 5 minutes after the failed read: halted at +299.9 s, reads again at +300.1 s',async()=>{
- expect(PROVIDER_HALT_MS).toBe(300000);
- const calls=stub({photon:'500',om:'ok'});const inner=globalThis.fetch;let tf=0;
- vi.stubGlobal('fetch',async(u:unknown,i?:any)=>{if(new URL(String(u)).hostname==='photon.komoot.io')tf=Date.now();return (inner as any)(u,i);});
- await run(resolveRoutePlace('Space Needle'),5000);const ph=()=>calls.filter(c=>c.startsWith('PH')).length;expect(ph()).toBe(1);expect(tf).toBeGreaterThan(0);
- await vi.advanceTimersByTimeAsync(tf+299900-Date.now()-100);await run(resolveRoutePlace('Pike Place'),100);expect(ph()).toBe(1);
- await vi.advanceTimersByTimeAsync(tf+300100-Date.now());await run(resolveRoutePlace('Ferry Building'),3000);expect(ph()).toBe(2);
+it('the halt windows are literal: a Photon 500 halts until +19.9 s and reads again at +20.1 s; a 429 until +299.9 s and +300.1 s',async()=>{
+ expect(PROVIDER_HALT_MS).toBe(300000);expect(PHOTON_TIMEOUT_HALT_MS).toBe(20000);
+ for(const [mode,ms] of [['500',20000],['429',300000]] as const){resetRouteGeocoderForTests();
+  const calls=stub({photon:mode,om:'ok'});const inner=globalThis.fetch;let tf=0;
+  vi.stubGlobal('fetch',async(u:unknown,i?:any)=>{if(new URL(String(u)).hostname==='photon.komoot.io')tf=Date.now();return (inner as any)(u,i);});
+  await run(resolveRoutePlace('Space Needle'),5000);const ph=()=>calls.filter(c=>c.startsWith('PH')).length;expect(ph()).toBe(1);expect(tf).toBeGreaterThan(0);
+  await vi.advanceTimersByTimeAsync(tf+ms-100-Date.now()-100);await run(resolveRoutePlace('Pike Place'),100);expect(ph()).toBe(1);
+  await vi.advanceTimersByTimeAsync(tf+ms+100-Date.now());await run(resolveRoutePlace('Ferry Building'),4500);expect(ph()).toBe(2);}
 });
 it('a Photon read already queued for its slot re-checks the halt after the wait and does not fetch',async()=>{
  const calls=stub({photon:'500',om:'ok'});
  const a=run(resolveRoutePlace('Space Needle'),9000);const b=run(resolveRoutePlace('Pike Place'),9000);
  const [ra,rb]:any=await Promise.all([a,b]);expect(ra.ok).toBe(false);expect(rb.ok).toBe(false);
  expect(calls.filter(c=>c.startsWith('PH'))).toEqual(['PH:Space Needle']);
+});
+it('the queue check uses the provider\'s own timeout: a Photon read that cannot finish its 2.5 s inside the budget is not started',async()=>{
+ const calls=stub({photon:'ok',om:'ok'});
+ const r:any=await run(resolveRoutePlace('Space Needle',Date.now()+3000),4500);
+ expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(calls.filter(c=>c.startsWith('PH')).length).toBe(0);
+ resetRouteGeocoderForTests();vi.setSystemTime('2026-11-26T13:00:00Z');const calls2=stub({photon:'ok',om:'ok'});
+ const ok:any=await run(resolveRoutePlace('Space Needle',Date.now()+4500),4500);
+ expect(ok.ok).toBe(true);expect(calls2.filter(c=>c.startsWith('PH')).length).toBe(1);
+});
+it('our own deadline firing (the transport ignoring the abort signal) is labelled timeout, not other',async()=>{
+ vi.stubGlobal('fetch',async(u:unknown)=>{const url=new URL(String(u));if(url.hostname==='photon.komoot.io')return new Promise(()=>{});return new Response(JSON.stringify({results:[]}));});
+ await run(resolveRoutePlace('Space Needle'));
+ const j=JSON.parse(warn.mock.calls.map(c=>String(c[0])).find(l=>l.includes('route_geocoder_read_failed'))!);expect(j.photon_halt_reason).toBe('timeout');expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);
 });
