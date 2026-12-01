@@ -168,7 +168,7 @@ export const SOLANA_REPOLL_DELAY_MS = 800;
 export const SOLANA_PACE_MS = 1000;
 export const SOLANA_MAX_PACE_WAIT_MS = 3000;
 const nextFreeAt = new Map<string, number>();
-export function resetSolanaPacingForTests(): void { nextFreeAt.clear(); }
+export function resetSolanaPacingForTests(): void { nextFreeAt.clear(); balanceCache.clear(); inFlight.clear(); }
 
 export interface SolanaDeps { fetchImpl?: typeof fetch; sleepFn?: (ms: number) => Promise<void>; nowFn?: () => number }
 export interface SolanaRead {
@@ -180,12 +180,14 @@ export interface SolanaRead {
   account: string;
   readings: { url: string; slot: number | null }[];
   noAccount: boolean;
+  /** True when this read was served from the 15 s success cache or shared with an identical in-flight read; no upstream request was made for it. */
+  cacheHit: boolean;
 }
 
 /** Closed-list label line. Never an address, mint, amount or URL. */
-function logSolanaOutcome(kind: "native" | "spl", agree: boolean, repoll: boolean, failure: SolanaFailureClass | undefined): void {
+function logSolanaOutcome(kind: "native" | "spl", agree: boolean, repoll: boolean, failure: SolanaFailureClass | undefined, cacheHit = false): void {
   try {
-    console.warn(JSON.stringify({ event: "solana_balance_outcome", kind, agree, repoll, ...(failure === undefined ? {} : { failure_class: failure }) }));
+    console.warn(JSON.stringify({ event: "solana_balance_outcome", kind, agree, repoll, cache_hit: cacheHit, ...(failure === undefined ? {} : { failure_class: failure }) }));
   } catch {}
 }
 
@@ -228,7 +230,7 @@ function sameAnswer(readings: SourceReading[]): boolean {
  * re-poll of both after 800 ms. Anything else, including any error from either source, fails closed with 502
  * QUORUM_UNREACHABLE. At most 4 requests. A single source never answers.
  */
-export async function readSolanaBalance(owner: string, symbol: "SOL" | "USDC" | "USDT", deps: SolanaDeps = {}): Promise<SolanaRead> {
+async function readSolanaBalanceUncached(owner: string, symbol: "SOL" | "USDC" | "USDT", deps: SolanaDeps = {}): Promise<SolanaRead> {
   const d: Required<SolanaDeps> = {
     fetchImpl: deps.fetchImpl ?? fetch,
     sleepFn: deps.sleepFn ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))),
@@ -267,5 +269,46 @@ export async function readSolanaBalance(owner: string, symbol: "SOL" | "USDC" | 
     account,
     readings: poll.readings.map((r, i) => ({ url: SOLANA_SOURCES[i], slot: r.ok ? r.slot : null })),
     noAccount: first.notFound,
+    cacheHit: false,
   };
+}
+
+// ---- 15 s success cache and single flight ---------------------------------------------------------------------
+
+export const SOLANA_BALANCE_CACHE_MS = 15000;
+const BALANCE_CACHE_MAX = 500;
+const balanceCache = new Map<string, { at: number; read: SolanaRead }>();
+const inFlight = new Map<string, Promise<SolanaRead>>();
+
+/**
+ * readSolanaBalanceUncached behind a per (owner, token kind) cache of SUCCESSFUL reads for 15 s and single flight: identical
+ * concurrent calls share one upstream read. A failure is never cached, and the in-flight entry is removed when it settles, so the
+ * next call reads again. The two-source agreement and finalized commitment are unchanged. A served cached read is labelled cache_hit.
+ */
+export async function readSolanaBalance(owner: string, symbol: "SOL" | "USDC" | "USDT", deps: SolanaDeps = {}): Promise<SolanaRead> {
+  const now = (deps.nowFn ?? Date.now)();
+  const key = `${symbol}|${owner}`;
+  const kind = SOLANA_TOKENS[symbol] === null ? "native" : "spl";
+  const hit = balanceCache.get(key);
+  if (hit !== undefined && now - hit.at >= 0 && now - hit.at < SOLANA_BALANCE_CACHE_MS) {
+    logSolanaOutcome(kind, true, hit.read.repoll, undefined, true);
+    return { ...hit.read, cacheHit: true };
+  }
+  if (hit !== undefined) balanceCache.delete(key);
+  const flying = inFlight.get(key);
+  if (flying !== undefined) {
+    const shared = await flying;
+    logSolanaOutcome(kind, true, shared.repoll, undefined, true);
+    return { ...shared, cacheHit: true };
+  }
+  const flight = readSolanaBalanceUncached(owner, symbol, deps);
+  inFlight.set(key, flight);
+  try {
+    const read = await flight;
+    if (balanceCache.size >= BALANCE_CACHE_MAX) balanceCache.delete(balanceCache.keys().next().value as string);
+    balanceCache.set(key, { at: now, read });
+    return read;
+  } finally {
+    inFlight.delete(key);
+  }
 }

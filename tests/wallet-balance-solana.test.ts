@@ -16,12 +16,13 @@ import { handleBalance } from "../src/handlers/walletBalance";
 import { balanceAddressClass } from "../src/core/refusalClass";
 import {
   associatedTokenAddress, base58Decode, base58Encode, isOnEd25519Curve, parseSolanaAddress, resetSolanaPacingForTests,
-  SOLANA_SOURCES, SOLANA_TOKENS, SOLANA_MAX_PACE_WAIT_MS,
+  SOLANA_SOURCES, SOLANA_TOKENS, SOLANA_MAX_PACE_WAIT_MS, readSolanaBalance,
 } from "../src/handlers/solanaRpc";
 
 const OWNER = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9";
 const ATA_USDC = "FzbcyEZ9m8xjtergWgWDq7mfPoHEbboBF791B6cTpzbq";
 const ATA_USDT = "CyBjGpte4Npi5zNkdtWumPxVW4kpMR8BuFSbA587xZES";
+const OTHER = base58Encode(new Uint8Array(32).fill(9));
 const [MAINNET, PUBLICNODE] = SOLANA_SOURCES;
 type Fx = { status: number; body: string };
 const fx = (n: string): Fx => JSON.parse(readFileSync(`tests/fixtures/solana-balance/${n}.json`, "utf8"));
@@ -83,7 +84,7 @@ it("native SOL: both sources agree, 2 requests, same envelope and a receipt", as
   expect(t.seen).toHaveLength(2);
   expect(t.seen.map((s) => s.method)).toEqual(["getBalance", "getBalance"]);
   expect(t.seen[0].params).toEqual([OWNER, { commitment: "finalized" }]);
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: true, repoll: false }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: true, repoll: false, cache_hit: false }]);
 });
 
 it("USDC: reads the derived associated token account on both sources, never getTokenAccountsByOwner", async () => {
@@ -95,7 +96,7 @@ it("USDC: reads the derived associated token account on both sources, never getT
     expect(s.method).toBe("getAccountInfo");
     expect(s.params).toEqual([ATA_USDC, { commitment: "finalized", encoding: "jsonParsed" }]);
   }
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "spl", agree: true, repoll: false }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "spl", agree: true, repoll: false, cache_hit: false }]);
 });
 
 it("USDT resolves to its own derived account and mint", async () => {
@@ -114,7 +115,7 @@ it("mismatch, then equal after one re-poll of both after 800 ms: serves (4 reque
   expect(out).toMatchObject({ balance_base_units: NATIVE_VALUE, verdict: "verified" });
   expect(t.seen).toHaveLength(4);
   expect(c.sleeps).toContain(800);
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: true, repoll: true }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: true, repoll: true, cache_hit: false }]);
 });
 
 it("mismatch on both polls: fails closed 502 QUORUM_UNREACHABLE, never one source's value", async () => {
@@ -122,7 +123,7 @@ it("mismatch on both polls: fails closed 502 QUORUM_UNREACHABLE, never one sourc
   const err = await fails(run({ address: OWNER, chain: "solana" }, t));
   expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
   expect(t.seen).toHaveLength(4);
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: false, repoll: true, failure_class: "mismatch" }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: false, repoll: true, cache_hit: false, failure_class: "mismatch" }]);
 });
 
 it("token account missing on BOTH sources is a real zero", async () => {
@@ -130,7 +131,7 @@ it("token account missing on BOTH sources is a real zero", async () => {
   const out = await run({ address: GYA, chain: "solana", token: "USDC" }, t);
   expect(out).toMatchObject({ balance: 0, balance_base_units: "0", funded: false, funding_status: "zero_balance", token_symbol: "USDC" });
   expect(t.seen).toHaveLength(2);
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "spl", agree: true, repoll: false }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "spl", agree: true, repoll: false, cache_hit: false }]);
 });
 const GYA = "GYAqJo1vsacgeENM9d2PoBf5GFT2k2QExJSoq6i5oLuq";
 
@@ -147,7 +148,7 @@ it("one source missing and the other failing is not a zero: fails closed, no re-
   const err = await fails(run({ address: GYA, chain: "solana", token: "USDC" }, t));
   expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
   expect(t.seen).toHaveLength(2);
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "spl", agree: false, repoll: false, failure_class: "http_error" }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "spl", agree: false, repoll: false, cache_hit: false, failure_class: "http_error" }]);
 });
 
 it("a 429 is a real failure: no bypass, no retry, no single-source answer", async () => {
@@ -155,7 +156,7 @@ it("a 429 is a real failure: no bypass, no retry, no single-source answer", asyn
   const err = await fails(run({ address: OWNER, chain: "solana" }, t));
   expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
   expect(t.seen).toHaveLength(2);
-  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: false, repoll: false, failure_class: "rate_limited" }]);
+  expect(labels()).toEqual([{ event: "solana_balance_outcome", kind: "native", agree: false, repoll: false, cache_hit: false, failure_class: "rate_limited" }]);
 });
 
 it("the real publicnode 403 on an indexed method is a real failure, not a zero and not a single-source answer", async () => {
@@ -223,7 +224,7 @@ it("labels carry only closed vocabulary: no address, mint, URL, amount or slot",
   const raw = warn.mock.calls.map((c: unknown[]) => String(c[0])).join("\n");
   expect(raw).not.toMatch(new RegExp([OWNER, ATA_USDC, SOLANA_TOKENS.USDC!.mint, "https?:", "publicnode", USDC_AMOUNT, NATIVE_VALUE, "47525"].join("|")));
   for (const l of labels()) {
-    expect(Object.keys(l).every((k) => ["event", "kind", "agree", "repoll", "failure_class"].includes(k))).toBe(true);
+    expect(Object.keys(l).every((k) => ["event", "kind", "agree", "repoll", "cache_hit", "failure_class"].includes(k))).toBe(true);
     expect(["native", "spl"]).toContain(l.kind);
     if ("failure_class" in l) expect(["rate_limited", "http_error", "mismatch", "no_account", "other"]).toContain(l.failure_class);
   }
@@ -234,13 +235,13 @@ it("pacing: one request per source per second; a call that would wait longer tha
   const t = transport({ m: [native.m], p: [native.p] });
   await run({ address: OWNER, chain: "solana" }, t, c);
   expect(c.sleeps).toEqual([]);
-  await run({ address: OWNER, chain: "solana" }, t, c); // same instant: each source waits for its 1 s slot
+  await run({ address: OTHER, chain: "solana" }, t, c); // another owner (the same owner is served from the 15 s cache), same instant: each source waits for its 1 s slot
   expect(c.sleeps).toEqual([1000, 1000]);
 
   resetSolanaPacingForTests();
   const t2 = transport({ m: [native.m], p: [native.p] });
   const c2 = clock();
-  const results = await Promise.all(Array.from({ length: 6 }, () => run({ address: OWNER, chain: "solana" }, t2, c2).catch((e: any) => e)));
+  const results = await Promise.all(Array.from({ length: 6 }, (_, i) => run({ address: base58Encode(new Uint8Array(32).fill(i + 1)), chain: "solana" }, t2, c2).catch((e: any) => e)));
   const refused = results.filter((r: any) => r instanceof Error);
   expect(refused).toHaveLength(2);
   expect(refused.every((r: any) => r.status === 502 && r.code === "QUORUM_UNREACHABLE")).toBe(true);
@@ -287,4 +288,112 @@ it("refusal address class: a base58 Solana address is solana_address, not other;
   expect(balanceAddressClass(EVM)).toBe("evm_address");
   const err = await fails(run({ address: "0xabc", chain: "solana" }, transport({ m: [native.m], p: [native.p] })));
   expect(err.code).not.toBe("UNSUPPORTED_CHAIN");
+});
+
+// ---- 15 s success cache and single flight (real recorded bodies through the stub transport) ----
+const NATIVE_Q = { address: OWNER, chain: "solana" };
+it("cache: a repeat inside 15 s makes no upstream request, serves the same value and labels cache_hit true", async () => {
+  const t = transport({ m: [native.m], p: [native.p] });
+  const c = clock();
+  const first = await run(NATIVE_Q, t, c);
+  c.advance(14_999);
+  const second = await run(NATIVE_Q, t, c);
+  expect(t.seen).toHaveLength(2);
+  expect(second).toMatchObject({ verdict: "verified", balance_base_units: NATIVE_VALUE, funded: true });
+  expect(second.balance).toBe(first.balance);
+  expect((second.receipt as any).quorum_votes).toBe("2/2 sources agreed");
+  expect(labels()).toEqual([
+    { event: "solana_balance_outcome", kind: "native", agree: true, repoll: false, cache_hit: false },
+    { event: "solana_balance_outcome", kind: "native", agree: true, repoll: false, cache_hit: true },
+  ]);
+});
+
+it("cache: at 15 s the entry is stale and both sources are read again", async () => {
+  const t = transport({ m: [native.m], p: [native.p] });
+  const c = clock();
+  await run(NATIVE_Q, t, c);
+  c.advance(15_000);
+  await run(NATIVE_Q, t, c);
+  expect(t.seen).toHaveLength(4);
+  expect(labels().map((l: any) => l.cache_hit)).toEqual([false, false]);
+});
+
+it("cache: a failure is never cached, the next call reads again and can succeed", async () => {
+  const bad = transport({ m: [native.m], p: [{ status: 500, body: "" } /* SYNTHETIC */] });
+  const c = clock();
+  expect(await fails(run(NATIVE_Q, bad, c))).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+  const good = transport({ m: [native.m], p: [native.p] });
+  const out = await run(NATIVE_Q, good, c);
+  expect(out).toMatchObject({ verdict: "verified" });
+  expect(good.seen).toHaveLength(2);
+  const mismatch = transport({ m: [native.m], p: [edit(native.p, NATIVE_VALUE, "66084530730") /* SYNTHETIC */] });
+  const other = clock();
+  expect(await fails(run({ address: OTHER, chain: "solana" }, mismatch, other))).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+  other.advance(5_000);
+  const again = transport({ m: [native.m], p: [native.p] });
+  await run({ address: OTHER, chain: "solana" }, again, other);
+  expect(again.seen).toHaveLength(2);
+});
+
+it("cache: keyed by owner and token kind, so SOL, USDC and another owner never share an entry", async () => {
+  const c = clock();
+  const tn = transport({ m: [native.m], p: [native.p] });
+  await run(NATIVE_Q, tn, c);
+  const tu = transport({ m: [usdc.m], p: [usdc.p] });
+  const u = await run({ address: OWNER, chain: "solana", token: "USDC" }, tu, c);
+  expect(tu.seen).toHaveLength(2);
+  expect(u).toMatchObject({ token_symbol: "USDC", balance_base_units: USDC_AMOUNT });
+  const to = transport({ m: [native.m], p: [native.p] });
+  await run({ address: OTHER, chain: "solana" }, to, c);
+  expect(to.seen).toHaveLength(2);
+});
+
+it("single flight: identical concurrent calls share one 2-source read, the followers are labelled cache_hit", async () => {
+  const t = transport({ m: [native.m], p: [native.p] });
+  const c = clock();
+  const results = await Promise.all([run(NATIVE_Q, t, c), run(NATIVE_Q, t, c), run(NATIVE_Q, t, c)]);
+  expect(t.seen).toHaveLength(2);
+  expect(results.every((r: any) => r.verdict === "verified" && r.balance_base_units === NATIVE_VALUE)).toBe(true);
+  expect(labels().map((l: any) => l.cache_hit).sort()).toEqual([false, true, true]);
+});
+
+it("single flight: a failed shared read fails every waiter once, is not cached, and the next call reads again", async () => {
+  const bad = transport({ m: [native.m], p: [{ status: 500, body: "" } /* SYNTHETIC */] });
+  const c = clock();
+  const errs = await Promise.all([1, 2, 3].map(() => fails(run(NATIVE_Q, bad, c))));
+  expect(errs.every((e: any) => e.status === 502 && e.code === "QUORUM_UNREACHABLE")).toBe(true);
+  expect(bad.seen).toHaveLength(2);
+  const good = transport({ m: [native.m], p: [native.p] });
+  await run(NATIVE_Q, good, c);
+  expect(good.seen).toHaveLength(2);
+});
+
+it("cache: a value that needed a re-poll is served from cache with repoll true and the agreement is not weakened", async () => {
+  const t = transport({ m: [native.m, native.m], p: [edit(native.p, NATIVE_VALUE, "66084530730") /* SYNTHETIC */, native.p] });
+  const c = clock();
+  await run(NATIVE_Q, t, c);
+  await run(NATIVE_Q, t, c);
+  expect(t.seen).toHaveLength(4);
+  expect(labels().map((l: any) => [l.repoll, l.cache_hit])).toEqual([[true, false], [true, true]]);
+  const split = transport({ m: [native.m], p: [edit(native.p, NATIVE_VALUE, "66084530730") /* SYNTHETIC */] });
+  expect(await fails(run({ address: OTHER, chain: "solana" }, split, clock()))).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+});
+
+it("cache: labels stay closed and the cached read keeps finalized commitment", async () => {
+  const t = transport({ m: [native.m], p: [native.p] });
+  const c = clock();
+  await run(NATIVE_Q, t, c);
+  await run(NATIVE_Q, t, c);
+  expect(t.seen.every((s) => (s.params[1] as any).commitment === "finalized")).toBe(true);
+  expect(warn.mock.calls.map((x: unknown[]) => String(x[0])).join("\n")).not.toMatch(new RegExp([OWNER, "https?:", NATIVE_VALUE].join("|")));
+});
+
+it("cache: the read object says whether it came from the cache", async () => {
+  const t = transport({ m: [native.m], p: [native.p] });
+  const c = clock();
+  const deps = { fetchImpl: t.f, sleepFn: c.sleepFn, nowFn: c.nowFn };
+  const a = await readSolanaBalance(OWNER, "SOL", deps);
+  const b = await readSolanaBalance(OWNER, "SOL", deps);
+  expect([a.cacheHit, b.cacheHit]).toEqual([false, true]);
+  expect(b.amount).toBe(a.amount);
 });
