@@ -265,6 +265,13 @@ export function allDown(): never {
   throw upstreamUnavailable("NEWS_INDEXES_UNREACHABLE", `all named news sources failed (${INDEXES.join("; ")}); no answer is guessed`);
 }
 
+/** One closed-vocabulary log line when a receipt save fails. The thrown refusal is unchanged; no text, URL, count or hash is logged. */
+export function logNewsPersistFailure(intent:string,err:unknown,startedAt:number,gnewsUnavailable:boolean):void{
+ try{
+  const ms=Date.now()-startedAt;
+  console.warn(JSON.stringify({event:'news_receipt_persist_failed',intent,persist_outcome:err instanceof Error&&err.message==='news persistence deadline'?'deadline':'error',persist_ms_bucket:ms<=450?'le_450':ms<=1000?'le_1000':'gt_1000',gnews_unavailable:gnewsUnavailable}));
+ }catch{/* logging never changes the refusal */}
+}
 export async function withinNewsDeadline<T>(work:Promise<T>,deadline:number):Promise<T>{
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{return await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('news persistence deadline')),Math.max(1,deadline-Date.now()));})]);}finally{clearTimeout(timer);}

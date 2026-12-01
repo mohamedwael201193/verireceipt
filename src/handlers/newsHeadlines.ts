@@ -6,7 +6,7 @@
 import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { withinNewsDeadline, BBC_INDEX, GNEWS_INDEX, HN_INDEX, NewsItem, fetchIndex, gnewsSearchUrl, hnSearchUrl, inWindow, parseBbcRss, parseGnewsRss, parseHn, parsedSource, rankHn, rankRecent, topicMatches } from "./newsSources";
+import { withinNewsDeadline, logNewsPersistFailure, BBC_INDEX, GNEWS_INDEX, HN_INDEX, NewsItem, fetchIndex, gnewsSearchUrl, hnSearchUrl, inWindow, parseBbcRss, parseGnewsRss, parseHn, parsedSource, rankHn, rankRecent, topicMatches } from "./newsSources";
 
 import {BBC_CATEGORIES,headlineFeed,headlineKeywords,anyHeadlineKeyword} from './newsHeadlineFeeds';
 const BBC_URL = "https://feeds.bbci.co.uk/news/world/rss.xml";
@@ -108,9 +108,11 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     raw_bodies: { topic_feed:topicRes?.body??null,hn: hnRes.body, gnews: gnewsRes.body, gdelt: gdeltRes.body, bbc: bbcRes.body }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, hnUrl, evidence, "named keyless sources (HN Algolia + Google News RSS + five BBC RSS feeds); GDELT omitted, honestly scoped");
   receipt.fetched_at = fetchedAt;
+  const persistStartedAt=Date.now();
   try {
     await withinNewsDeadline(saveReceipt(receipt, evidence),gnewsDeadline+450);
-  } catch {
+  } catch (persistErr) {
+    logNewsPersistFailure(INTENT,persistErr,persistStartedAt,failed.includes(GNEWS_INDEX));
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
   const degraded = failed.length ? `. Degraded: ${failed.join(", ")} unavailable` : "";
