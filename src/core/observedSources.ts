@@ -21,6 +21,10 @@ export interface SourceObservation<T> {
     fetchedAt: string;
     /** Identity must be echoed by the parsed source, never copied from request. */
     identity: string;
+    /** Names the provider that actually served when a composite source fell back to another one. */
+    provider?: string;
+    /** Terms of the provider that actually served, when it differs from the composite source's own. */
+    approval?: SourceApproval;
 }
 export interface ObservationSource<Q, T> {
     name: string;
@@ -93,7 +97,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
             // ignores AbortSignal may finish late, but cannot save a late receipt here.
             clearTimeout(timer);
             timer = undefined;
-            const finish=async()=>{const evidence = JSON.stringify({ identity, provider: source.name, source_url: observation.sourceUrl, observed_at: observation.observedAt, fetched_at: observation.fetchedAt, raw_body: observation.rawBody, value: observation.value, source_scope: policy.scope, prior_sources: failed, prior_no_records:noRecords, terms: { url: source.approval.termsUrl, checked_at: source.approval.checkedAt, commercial_use_confirmed:source.approval.commercialUse, redistribution_confirmed:source.approval.redistribution, owner_terms_risk_accepted:!!source.approval.ownerRiskAcceptance } });
+            const finish=async()=>{const evidence = JSON.stringify({ identity, provider: observation.provider ?? source.name, source_url: observation.sourceUrl, observed_at: observation.observedAt, fetched_at: observation.fetchedAt, raw_body: observation.rawBody, value: observation.value, source_scope: policy.scope, prior_sources: failed, prior_no_records:noRecords, terms: { url: (observation.approval ?? source.approval).termsUrl, checked_at: (observation.approval ?? source.approval).checkedAt, commercial_use_confirmed:(observation.approval ?? source.approval).commercialUse, redistribution_confirmed:(observation.approval ?? source.approval).redistribution, owner_terms_risk_accepted:!!(observation.approval ?? source.approval).ownerRiskAcceptance } });
             const receipt = makeReceipt(policy.intent, observation.sourceUrl, evidence, policy.noData?.(observation.value) ? '1/1 named source returned no record; not an observed weather value' : '1/1 named observation; primary/fallback, not cross-source consensus');
             receipt.fetched_at = observation.fetchedAt;
             // Once persistence starts, errors propagate. Do not retry another source

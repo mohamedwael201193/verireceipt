@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {it,expect,vi,afterEach} from 'vitest';
+import {resetArchiveCacheForTests} from '../src/handlers/nasaPowerArchive';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
 import {createWiredWeatherHandlers,NOAA_NCEI_APPROVAL} from '../src/handlers/weatherWired';
@@ -7,7 +8,7 @@ import {answerDiagnostics} from '../src/core/answerClass';
 import {openMeteoArchive} from '../src/handlers/openMeteoArchive';
 import {sha256Hex} from '../src/core/receipt';
 const raw=readFileSync('tests/fixtures/weather-archive/cairo-era5.json','utf8');
-afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();vi.useRealTimers();});
+afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();vi.useRealTimers();resetArchiveCacheForTests();});
 function setup(edit?:(d:any)=>void,noaa='[]'){const f=vi.fn(async(u:unknown)=>{const url=String(u);if(url.includes('ncei'))return new Response(noaa);const d=JSON.parse(raw);edit?.(d);return new Response(edit?JSON.stringify(d):raw);});vi.stubGlobal('fetch',f);return f;}
 it('real ERA5 daily fallback is explicitly reanalysis in fields, answer, source and hashed exact evidence',async()=>{const f=setup();const out=await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'});expect(f).toHaveBeenCalledTimes(2);expect(out).toMatchObject({temp_max_c:29.4,temp_min_c:16.6,precipitation_mm:0,source_method:'era5_reanalysis',station:null,station_name:null,reporting_period:'UTC calendar day'});expect(out.answer).toContain('not a measured station record');expect(out.source).toContain('Open-Meteo ERA5');const [receipt,evidence]=vi.mocked(saveReceipt).mock.calls[0];expect(sha256Hex(evidence!)).toBe(receipt.raw_response_sha256);const e=JSON.parse(evidence!);expect(e.value.method).toBe('era5_reanalysis');expect(JSON.parse(e.raw_body).source_raw_body).toBe(raw);expect(e.prior_no_records).toHaveLength(1);expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toEqual({weather_sources_tried:2,weather_gate:'eligible',weather_result:'value'});});
 it.each(['date','latitude','units','missing','partial','inverted'])('rejects malformed reanalysis %s, never a null no-record claim',async mode=>{setup(d=>{if(mode==='date')d.daily.time[0]='2026-11-02';if(mode==='latitude')d.latitude=40;if(mode==='units')d.daily_units.precipitation_sum='inch';if(mode==='missing')delete d.daily.temperature_2m_min;if(mode==='partial')d.daily.temperature_2m_min=[null];if(mode==='inverted')d.daily.temperature_2m_min=[40];});await expect(createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'})).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();});

@@ -2,12 +2,13 @@
 // Fixtures are real Open-Meteo bodies captured 2026-11-26 (geocoder count=10; archive 2026-11-15, models=era5).
 import { readFileSync } from "node:fs";
 import { it, expect, vi, afterEach } from "vitest";
+import { resetArchiveCacheForTests } from "../src/handlers/nasaPowerArchive";
 vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => {}) }));
 import { saveReceipt } from "../src/core/storage";
 import { createWiredWeatherHandlers } from "../src/handlers/weatherWired";
 import { pickGeocode, qualifierMatches } from "../src/handlers/openMeteoArchive";
 import { sha256Hex } from "../src/core/receipt";
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers(); resetArchiveCacheForTests(); });
 const DATE = "2026-11-15";
 const fx = (n: string) => readFileSync(`tests/fixtures/weather-archive/unbound/${n}.json`, "utf8");
 const CITIES: [string, string, string, string][] = [

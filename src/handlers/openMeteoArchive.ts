@@ -32,10 +32,8 @@ export function pickGeocode(query:string,raw:string,qualifier?:string):GeocodePi
  if(sorted.length>1&&!(pop(top)>0&&pop(top)>=10*pop(sorted[1])))throw Error('geocoder match is ambiguous');
  return{name:top.name,country_code:top.country_code,admin1:typeof top.admin1==='string'?top.admin1:null,latitude:top.latitude,longitude:top.longitude,population:pop(top)>0?pop(top):null,feature_code:top.feature_code,...(qualifier!==undefined?{country:typeof top.country==='string'?top.country:null}:{})};
 }
-export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveResult>={
- name:'Open-Meteo ERA5 daily reanalysis archive',
- approval:{termsUrl:'https://open-meteo.com/en/terms',checkedAt:'2026-11-26',commercialUse:false,redistribution:false,ownerRiskAcceptance:{sourceReference:'owner-approved-source-policy',scope:'testnet-hackathon',acceptedAt:'2026-11-26'}},
- async read(q,signal){
+/** Resolve the query location to coordinates: reviewed binding, else the geocoder (unique populated place only). Shared with the NASA POWER fallback so both read the same point. */
+export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSignal){
   const binding=Object.entries(coordinates).find(([name])=>name.toLowerCase()===q.location.toLowerCase());
   let name:string,c:{latitude:number,longitude:number},geo:{url:string,raw:string,pick:GeocodePick,requested?:string,matchedCountry?:string}|undefined;
   if(binding){[name,c]=binding;}
@@ -53,6 +51,12 @@ export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveRes
    geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{})};
    name=pick.name+', '+pick.country_code;c={latitude:pick.latitude,longitude:pick.longitude};
   }
+  return{name,c,geo};
+}
+export type ArchiveLocation=Awaited<ReturnType<typeof resolveArchiveLocation>>;
+/** The Open-Meteo ERA5 read for an already resolved location. */
+export async function readArchiveAt(q:PastWeatherQuery,signal:AbortSignal,loc:ArchiveLocation){
+  const {name,c,geo}=loc;
   const url='https://archive-api.open-meteo.com/v1/archive?'+new URLSearchParams({latitude:String(c.latitude),longitude:String(c.longitude),start_date:q.date,end_date:q.date,daily:'temperature_2m_max,temperature_2m_min,precipitation_sum',timezone:'GMT',temperature_unit:'celsius',precipitation_unit:'mm',models:'era5'});
   const raw=await weatherSourceBody(url,signal),d=JSON.parse(raw),daily=d.daily;
   if(d.error||d.timezone!=='GMT'||d.utc_offset_seconds!==0||typeof d.latitude!=='number'||typeof d.longitude!=='number'||!Number.isFinite(d.latitude)||!Number.isFinite(d.longitude)||Math.abs(d.latitude-c.latitude)>.3||Math.abs(d.longitude-c.longitude)>.3||d.daily_units?.time!=='iso8601'||d.daily_units?.temperature_2m_max!=='°C'||d.daily_units?.temperature_2m_min!=='°C'||d.daily_units?.precipitation_sum!=='mm'||!Array.isArray(daily?.time)||daily.time.length!==1||daily.time[0]!==q.date)throw Error('archive identity or units mismatch');
@@ -61,5 +65,9 @@ export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveRes
   if(values.every(v=>v===null))value={noRecord:true,station:'ERA5GRID000',date:q.date};
   else{if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('archive incomplete values');value={station:'ERA5GRID000',name:name+' ERA5 grid cell (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'ERA5',...(geo?{resolved_place:name}:{})},reportingPeriod:'UTC calendar day',method:'era5_reanalysis'};}
   return{identity:weatherIdentity(q),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:raw,requested_coordinates:c,...(geo?{geocoder_url:geo.url,geocoder_raw_body:geo.raw,geocoder_pick:geo.pick,...(geo.requested!==undefined?{requested_location:geo.requested,matched_country:geo.matchedCountry??null}:{}),location_binding:geo.requested!==undefined?'unbound location resolved by Open-Meteo geocoding; exact-name populated place for the city part, qualifier matched against country name/country_code/admin1':'unbound location resolved by Open-Meteo geocoding; unique exact-name populated place only'}:{}),method:'ERA5 reanalysis, not a measured station record',source_docs:'https://open-meteo.com/en/docs/historical-weather-api'}),observedAt:fetchedAt,fetchedAt,value};
- }
+}
+export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveResult>={
+ name:'Open-Meteo ERA5 daily reanalysis archive',
+ approval:{termsUrl:'https://open-meteo.com/en/terms',checkedAt:'2026-11-26',commercialUse:false,redistribution:false,ownerRiskAcceptance:{sourceReference:'owner-approved-source-policy',scope:'testnet-hackathon',acceptedAt:'2026-11-26'}},
+ async read(q,signal){return readArchiveAt(q,signal,await resolveArchiveLocation(q,signal));}
 };
