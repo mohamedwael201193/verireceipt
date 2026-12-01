@@ -1,6 +1,7 @@
 // Named-source query search with explicitly disclosed closest-match fallback.
 import {badRequest,upstreamUnavailable} from '../core/errors';
 import {envelope,makeReceipt} from '../core/receipt';
+import {withAnswerClass} from '../core/answerClass';
 import {saveReceipt} from '../core/storage';
 import {withinNewsDeadline,NewsItem,fetchIndex,hnSearchUrl,parseBbcRss,parseHn,parsedSource,rankHn,rankRecent,topicMatches} from './newsSources';
 import {BBC_CATEGORIES,headlineFeed,headlineKeywords,anyHeadlineKeyword} from './newsHeadlineFeeds';
@@ -45,7 +46,7 @@ const FEED_INDEX='Current news feeds';
 const SEARCH_INDEX='Story search';
 export async function handleNewsSearch(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{
  const started=Date.now(),hnDeadline=started+2500,sourceDeadline=started+4500;
- const q=query.query?.trim();if(!q)throw badRequest('MISSING_PARAM','query is required');if(q.length>120)throw badRequest('QUERY_TOO_LONG','query must be at most120characters');
+ const q=query.query?.trim();if(!q)throw badRequest('MISSING_PARAM','query is required');if(q.length>120)throw withAnswerClass(badRequest('QUERY_TOO_LONG','query must be at most120characters'),INTENT,{query_len_bucket:q.length<=256?'121-256':q.length<=1024?'257-1024':'>1024'});
  console.info(JSON.stringify({event:'news_search_query',query_length:q.length}));
  const now=Date.now(),fetchedAt=new Date(now).toISOString(),words=headlineKeywords(q),cutoff=new Date(now-365*86400000).toISOString();
  const strictUrl=hnSearchUrl(q,Math.floor(now/1000)-7*86400),referenceUrl=referenceSearchUrl(q),dispatchUrl=referenceSearchUrl(q,true);

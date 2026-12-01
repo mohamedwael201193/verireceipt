@@ -61,6 +61,13 @@ describe("diagnostic error codes reach request_complete unchanged", () => {
 });
 
 describe("refusal_param_class shapes (real handler refusals)", () => {
+  it("news search: 300-char query logs only the closed length bucket in answer_class", async () => {
+    const res = await get("/v1/news-search?query=" + encodeURIComponent("word ".repeat(60)));
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("QUERY_TOO_LONG");
+    const done = complete()[0];
+    expect(done).toMatchObject({ intent: "NEWS_SEARCH_GENERAL", error_code: "QUERY_TOO_LONG", answer_class: { query_len_bucket: "257-1024" } });
+  });
   it("academic: 300-byte query", async () => {
     const q = "é".repeat(150); // 300 bytes
     const res = await get("/v1/academic-search?query=" + encodeURIComponent(q) + "&year=2020");
