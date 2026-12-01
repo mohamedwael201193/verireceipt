@@ -1,6 +1,7 @@
 import {unprocessable,upstreamUnavailable} from '../core/errors';
+import {qualifierMatches} from './openMeteoArchive';
 import {readPublicBody,publicSourceFailure,PublicBodyCache,StartBudget} from '../core/publicSource';
-export interface RankedLocation {latitude:number;longitude:number;label:string;count:number;rank:1;provider:string}
+export interface RankedLocation {latitude:number;longitude:number;label:string;count:number;rank:1;provider:string;/** Set only for a qualified "City, Country" hit: the provider's own 1-based row position and the qualifier that decided it. */qualified?:{providerRank:number;qualifier:string;head:string}}
 export function parseRankedLocation(raw:string,provider:'Open-Meteo'|'Photon'):RankedLocation|null {
  const j=JSON.parse(raw);const rows=provider==='Open-Meteo'?(j.results===undefined&&!j.error?[]:j.results):j.features;
  if(!Array.isArray(rows))throw new Error('malformed geocoder response');if(!rows.length)return null;
@@ -70,21 +71,44 @@ export function geocodeFailureOutcome(e:unknown,parsing:boolean):GeocodeOutcome{
  if(m==='geocoder deadline')return 'timeout';
  return 'other';
 }
-function logGeocodeOutcome(outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>,which:string):void{
- try{console.info(JSON.stringify({event:'route_geocode_outcome',open_meteo:outcomes['Open-Meteo'],photon:outcomes.Photon,origin_or_dest:which==='origin'||which==='destination'?which:'unknown'}));}catch{/* never throws */}
+function logGeocodeOutcome(outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>,which:string,qualifierMatched?:boolean):void{
+ try{console.info(JSON.stringify({event:'route_geocode_outcome',open_meteo:outcomes['Open-Meteo'],photon:outcomes.Photon,origin_or_dest:which==='origin'||which==='destination'?which:'unknown',...(qualifierMatched===undefined?{}:{qualifier_matched:qualifierMatched})}));}catch{/* never throws */}
 }
 export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
  const captures:{url:string;body:string;fetched_at:string}[]=[];const fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]=[];
- const outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>={'Open-Meteo':'not_asked',Photon:'not_asked'};
+ const outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>={'Open-Meteo':'not_asked',Photon:'not_asked'};let qualifierMatched:boolean|undefined;
  for(const provider of ['Open-Meteo','Photon'] as const){
   const url=provider==='Open-Meteo'?`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=10&language=en&format=json`:`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=10&lang=en`;
   let parsing=false;
-  try{const body=await read(url,deadlineAt);captures.push({url,body:body.raw,fetched_at:body.fetchedAt});fetched.push({provider,raw:body.raw});parsing=true;const hit=parseRankedLocation(body.raw,provider);
+  try{
+   // "City, Country": Open-Meteo matches a bare place name, not the whole string. Search the part before the first comma and accept only
+   // a populated place whose country, country code or admin1 equals the qualifier (the archive rule). No match keeps the whole-string read below.
+   if(provider==='Open-Meteo'){
+    const comma=query.indexOf(','),head=comma>0?query.slice(0,comma).trim():'',qualifier=comma>0?query.slice(comma+1).trim():'';
+    if(head&&qualifier){
+     const hurl=`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(head)}&count=10&language=en&format=json`;
+     const hb=await read(hurl,deadlineAt);parsing=true;
+     const rows:any[]=Array.isArray(JSON.parse(hb.raw)?.results)?JSON.parse(hb.raw).results:[];
+     const matches=rows.map((r:any,i:number)=>({r,rank:i+1})).filter(m=>isCityRow(m.r)&&qualifierMatches(qualifier,m.r));
+     parsing=false;qualifierMatched=matches.length>0;
+     if(matches.length){
+      // The hit is the provider's first matching row. Its count and rank are the provider's real ones (rows returned, row position).
+      const one=(m:{r:any;rank:number})=>{const x=parseRankedLocation(JSON.stringify({results:[m.r]}),'Open-Meteo');return x?{x,rank:m.rank}:null;};
+      const first=one(matches[0]);
+      if(first){
+       const cands:RouteCandidate[]=[];for(const m of matches.slice(0,5)){const y=one(m);if(y)cands.push({latitude:y.x.latitude,longitude:y.x.longitude,label:y.x.label,rank:y.rank,provider});}
+       const qhit:RankedLocation={...first.x,count:rows.length,qualified:{providerRank:first.rank,qualifier,head}};
+       captures.push({url:hurl,body:hb.raw,fetched_at:hb.fetchedAt});outcomes[provider]='hit';logGeocodeOutcome(outcomes,which??'',true);return {hit:qhit,candidates:cands,captures};
+      }
+     }
+    }
+   }
+   const body=await read(url,deadlineAt);captures.push({url,body:body.raw,fetched_at:body.fetchedAt});fetched.push({provider,raw:body.raw});parsing=true;const hit=parseRankedLocation(body.raw,provider);
    // An Open-Meteo rank 1 that is not a populated place or administrative division (a park, a mountain, a monument) is not a city: ask the street geocoder, never fall back to it.
    if(hit&&provider==='Open-Meteo'&&!isCityRow(JSON.parse(body.raw).results[0])){outcomes[provider]='not_city';continue;}
-   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'');if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
+   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
  }
- logGeocodeOutcome(outcomes,which??'');
+ logGeocodeOutcome(outcomes,which??'',qualifierMatched);
  throw unprocessable('PLACE_NOT_FOUND','neither city nor street geocoder returned a location; pass valid lat,lon');
 }
 export const ROUTE_GEOCODER_ATTRIBUTION='Geocoding: Open-Meteo / GeoNames (CC BY 4.0); street fallback Photon, contains OpenStreetMap contributors data under ODbL 1.0, https://www.openstreetmap.org/copyright and https://opendatacommons.org/licenses/odbl/1-0/.';

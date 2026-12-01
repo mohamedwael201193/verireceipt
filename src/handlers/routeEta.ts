@@ -99,11 +99,11 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  const pairLabel=(c:RouteCandidate,p:ResolvedPoint,amb:boolean)=>amb?lab(c):p.label;
  const pair='chose the closest pair among '+oc.length+' x '+dc.length+' candidates ('+pairLabel(b.a,o,oAmb)+' to '+pairLabel(b.b,d,dAmb)+', great-circle '+b.km.toFixed(1)+' km); not confirmed unique';
  const mk=(p:ResolvedPoint,c:RouteCandidate):ResolvedPoint=>({...p,lat:c.latitude,lon:c.longitude,label:lab(c),
-  selection:'chose '+lab(c)+' ('+c.provider+' rank '+c.rank+' of the first rows it returned); '+pair});
+  selection:'chose '+lab(c)+' ('+c.provider+' rank '+c.rank+' of the first rows it returned); '+pair+(p.qualNote??'')});
  return {o:oAmb?mk(o,b.a):o,d:dAmb?mk(d,b.b):d};
 }
 
-interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string }
+interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string }
 async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'):Promise<ResolvedPoint> {
  if(!raw?.trim())throw badRequest('MISSING_PARAM',which+' is required: lat,lon or a place/street');
  const trimmed=raw.trim();
@@ -116,7 +116,7 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
  if(trimmed.length>250)throw badRequest('BAD_LOCATION','location name too long');
  const {hit,candidates,captures}=await resolveRoutePlace(trimmed,undefined,which);
  const label=hit.label+' ('+hit.latitude+', '+hit.longitude+')';
- return {lat:hit.latitude,lon:hit.longitude,label,selection:'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider};
+ return {lat:hit.latitude,lon:hit.longitude,label,selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
 }
 
 // At most four demo-server operations, no queue. A timed-out read retains
