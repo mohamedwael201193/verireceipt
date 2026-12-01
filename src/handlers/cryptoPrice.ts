@@ -14,6 +14,7 @@
 // the contract range is refused. The on-chain /v1/price intent
 // (Chainlink anchors) is untouched.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { withAnswerClass } from "../core/answerClass";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -45,6 +46,13 @@ export function withinTwentyBps(primary:string,secondary:string):boolean{
  const scaled=(v:string)=>BigInt(v.replace('.','')+'0'.repeat(places-(v.split('.')[1]?.length??0)));
  const a=scaled(primary),b=scaled(secondary),difference=a>b?a-b:b-a;
  return difference*10000n<=a*20n;
+}
+/** Fixed bucket for a disagreement already known to exceed 20bps, relative to the primary price. Decimal-safe; logging only. */
+export function deviationBucket(primary:string,secondary:string):'20-50bps'|'50-200bps'|'>200bps'{
+ const places=Math.max(primary.split('.')[1]?.length??0,secondary.split('.')[1]?.length??0);
+ const scaled=(v:string)=>BigInt(v.replace('.','')+'0'.repeat(places-(v.split('.')[1]?.length??0)));
+ const a=scaled(primary),b=scaled(secondary),d=a>b?a-b:b-a;
+ return d*10000n<=a*50n?'20-50bps':d*10000n<=a*200n?'50-200bps':'>200bps';
 }
 /** One deadline covers headers AND bounded body consumption, even if abort is ignored. */
 async function readSpot(url:string):Promise<{status:number;body:string}> {
@@ -81,7 +89,7 @@ export async function handleCryptoPrice(query: Record<string, string | undefined
     try{crossPrice=parseKrakenSpot(crossBody,symbol);crossStatus='available';}catch{crossStatus='invalid_or_unlisted';}
   }
   const deviationBps=crossPrice===undefined?null:Math.round(Math.abs(crossPrice-primaryPrice)/primaryPrice*10000*1e8)/1e8;
-  if(crossPrice!==undefined&&!withinTwentyBps(JSON.parse(body).data.amount,JSON.parse(crossBody!).result[symbol+'/USD'].c[0]))throw upstreamUnavailable('SPOT_PRICE_CONFLICT','Coinbase and Kraken spot differ by more than20basispoints; no price certified');
+  if(crossPrice!==undefined&&!withinTwentyBps(JSON.parse(body).data.amount,JSON.parse(crossBody!).result[symbol+'/USD'].c[0]))throw withAnswerClass(upstreamUnavailable('SPOT_PRICE_CONFLICT','Coinbase and Kraken spot differ by more than20basispoints; no price certified'),INTENT,{deviation_bucket:deviationBucket(JSON.parse(body).data.amount,JSON.parse(crossBody!).result[symbol+'/USD'].c[0]),symbol_class:symbol==='BTC'||symbol==='ETH'?'btc_eth':'other_listed'});
   const price=crossPrice===undefined?primaryPrice:(primaryPrice+crossPrice)/2;
   const policy=crossPrice===undefined?'Coinbase single-source spot; independent Kraken cross-check unavailable; no median calculated, not an index or VWAP':'Coinbase spot and Kraken last trade agree within20bps; two-price median (midpoint), not a market-wide index';
   const fetchedAt=crossPrice===undefined?spot.completedAt:[spot.completedAt,(crossResult as PromiseFulfilledResult<{completedAt:string}>).value.completedAt].sort()[0];
