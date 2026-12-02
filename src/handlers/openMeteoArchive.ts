@@ -32,6 +32,34 @@ export function pickGeocode(query:string,raw:string,qualifier?:string):GeocodePi
  if(sorted.length>1&&!(pop(top)>0&&pop(top)>=10*pop(sorted[1])))throw Error('geocoder match is ambiguous');
  return{name:top.name,country_code:top.country_code,admin1:typeof top.admin1==='string'?top.admin1:null,latitude:top.latitude,longitude:top.longitude,population:pop(top)>0?pop(top):null,feature_code:top.feature_code,...(qualifier!==undefined?{country:typeof top.country==='string'?top.country:null}:{})};
 }
+/** Logging only: closed outcome for a failed geocoder step. Reads the exact fixed messages pickGeocode throws and the
+ * source helper's closed class; never returns, stores or logs message text, the location, URL or any result field. */
+export type GeocodeOutcome='no_exact_place'|'qualifier_no_match'|'ambiguous'|'parse_error'|'http_429'|'http_403'|'http_5xx'|'http_other'|'timeout'|'transport'|'other';
+export function geocodeFailureOutcome(e:unknown,bodyRead:boolean):GeocodeOutcome{
+ const m=e instanceof Error?e.message:'';
+ if(bodyRead){
+  if(m==='geocoder found no exact populated place')return 'no_exact_place';
+  if(m==='geocoder qualifier matched no place')return 'qualifier_no_match';
+  if(m==='geocoder match is ambiguous')return 'ambiguous';
+  if(e instanceof SyntaxError)return 'parse_error';
+  return 'other';
+ }
+ const h=/^weather source HTTP (\d{3})$/.exec(m);
+ if(h){const n=Number(h[1]);return n===429?'http_429':n===403?'http_403':n>=500?'http_5xx':'http_other';}
+ // same timeout rule as nasaPowerArchive.failureClass (not imported: that module imports this one)
+ if(/abort|timeout|deadline/i.test(m)||(e instanceof Error&&(e.name==='AbortError'||e.name==='TimeoutError')))return 'timeout';
+ if(e instanceof TypeError)return 'transport';
+ return 'other';
+}
+const countBucket=(n:number)=>n===0?'0':n===1?'1':n<=3?'2_3':'4_plus';
+const wordBucket=(city:string)=>{const n=city.split(/\s+/).filter(Boolean).length;return n<=1?'1':n===2?'2':n===3?'3':'4_plus';};
+function logGeocodeFailed(e:unknown,raw:string|undefined,city:string,hasQualifier:boolean):void{
+ try{
+  let results='n/a';
+  if(raw!==undefined){try{const d=JSON.parse(raw);if(Array.isArray(d?.results))results=countBucket(d.results.length);else if(d&&typeof d==='object')results='0';}catch{}}
+  console.warn(JSON.stringify({event:'weather_geocode_failed',geocode_outcome:geocodeFailureOutcome(e,raw!==undefined),results_count_bucket:results,word_count_bucket:wordBucket(city),has_qualifier:hasQualifier}));
+ }catch{}
+}
 /** Resolve the query location to coordinates: reviewed binding, else the geocoder (unique populated place only). Shared with the NASA POWER fallback so both read the same point. */
 export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSignal){
   const binding=Object.entries(coordinates).find(([name])=>name.toLowerCase()===q.location.toLowerCase());
@@ -46,8 +74,9 @@ export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSign
    const city=comma<0?requested:requested.slice(0,comma).trim();
    const qualifier=comma<0?undefined:requested.slice(comma+1).trim()||undefined;
    const url=GEOCODER+'?'+new URLSearchParams({name:city,count:'10',language:'en',format:'json'});
-   const raw=await weatherSourceBody(url,signal);
-   const pick=pickGeocode(city,raw,qualifier);
+   let raw:string|undefined,pick:GeocodePick;
+   try{raw=await weatherSourceBody(url,signal);pick=pickGeocode(city,raw,qualifier);}
+   catch(e){logGeocodeFailed(e,raw,city,qualifier!==undefined);throw e;}
    geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{})};
    name=pick.name+', '+pick.country_code;c={latitude:pick.latitude,longitude:pick.longitude};
   }
