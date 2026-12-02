@@ -2401,6 +2401,64 @@ async function refusePair(
     : routeUnavailable("NO_ROUTE", `no route found for pair "${cappedRaw}"`, summary, receipt);
 }
 
+// Brief 3 (logging only): closed classifier for a failed header leg. It
+// reads only the fixed message prefixes this file itself builds in
+// postJsonRpc / rpcCallRaw plus Node's system error code; it never returns,
+// logs or stores any message text, URL or host.
+export const LEG_FAILURE_CLASSES = [
+  "http_429", "http_403", "http_5xx", "http_other",
+  "timeout", "timeout_pending", "transport", "garbage", "other",
+] as const;
+export type LegFailureClass = typeof LEG_FAILURE_CLASSES[number];
+export function classifyLegFailure(err: unknown): LegFailureClass {
+  if (err instanceof HeaderGarbageError) return "garbage";
+  const message = err instanceof Error ? err.message : "";
+  const http = /^JSON-RPC HTTP (\d{3}|undefined) from /.exec(message);
+  if (http !== null) {
+    const status = Number(http[1]);
+    if (status === 429) return "http_429";
+    if (status === 403) return "http_403";
+    if (status >= 500 && status <= 599) return "http_5xx";
+    return "http_other";
+  }
+  if (/^JSON-RPC request to .* timed out after \d+ms$/.test(message)) return "timeout";
+  if (/^unparseable JSON-RPC response from /.test(message)) return "garbage";
+  if (/^JSON-RPC response from .* has no string result$/.test(message)) return "garbage";
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && /^E[A-Z0-9_]+$/.test(code)) return "transport";
+  return "other";
+}
+export function quorumElapsedBucket(ms: number): "le_100" | "le_1000" | "le_4000" | "gt_4000" {
+  return ms <= 100 ? "le_100" : ms <= 1000 ? "le_1000" : ms <= 4000 ? "le_4000" : "gt_4000";
+}
+function logQuorumFailure(
+  legClasses: Array<LegFailureClass | undefined>,
+  legOk: boolean[],
+  legCount: number,
+  elapsedMs: number,
+  headerSuccessCount: number,
+): void {
+  try {
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < legCount; i++) {
+      if (legOk[i] === true) continue;
+      const cls = legClasses[i] ?? "timeout_pending";
+      counts[cls] = (counts[cls] ?? 0) + 1;
+    }
+    const ordered: Record<string, number> = {};
+    for (const cls of LEG_FAILURE_CLASSES) if (counts[cls] !== undefined) ordered[cls] = counts[cls];
+    console.warn(JSON.stringify({
+      event: "route_quorum_failed",
+      leg_count: legCount,
+      leg_classes: ordered,
+      elapsed_ms_bucket: quorumElapsedBucket(elapsedMs),
+      header_success_count: Math.max(0, Math.min(3, headerSuccessCount)),
+    }));
+  } catch {
+    // Logging must never change the response.
+  }
+}
+
 async function handleRouteInner(
   query: Record<string, string | undefined>,
   rpcUrls: string[],
@@ -2488,12 +2546,15 @@ async function handleRouteInner(
   // so a leg's exclusion is attributable (errored/garbage/hung), not so
   // the gate has two sources of truth.
   const headerFailureByRpc = new Map<string, { kind: "error" | "garbage"; message: string }>();
+  const legClassByIndex: Array<LegFailureClass | undefined> = [];
+  const legOkByIndex: boolean[] = [];
+  const quorumStartedAtMs = Date.now();
   // A7-fix (J2 F2): one settlement promise per leg, resolved in `finally`
   // when that leg's task settles (success OR failure — a failed leg is
   // settled, only a hung leg is still in flight). The straggler grace
   // below awaits these so the pin is computed from the full agreeing set.
   const legSettled: Array<Promise<void>> = [];
-  const legTasks = rpcUrls.map((rpcUrl) => {
+  const legTasks = rpcUrls.map((rpcUrl, legIndex) => {
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => {
       resolveSettled = resolve;
@@ -2561,6 +2622,7 @@ async function handleRouteInner(
                 : "",
           };
           blockByRpc.set(rpcUrl, quorumBlock);
+          legOkByIndex[legIndex] = true;
           return quorumBlock;
         } catch (err) {
           // Record the failure BEFORE rethrowing: quorum2of3 needs the
@@ -2570,6 +2632,13 @@ async function handleRouteInner(
           // records nothing until it settles — and if it settles after
           // the answer is produced, the record lands too late to matter
           // and is harmless.
+          if (legClassByIndex[legIndex] === undefined) {
+            try {
+              legClassByIndex[legIndex] = classifyLegFailure(err);
+            } catch {
+              legClassByIndex[legIndex] = "other";
+            }
+          }
           if (!headerFailureByRpc.has(rpcUrl)) {
             headerFailureByRpc.set(rpcUrl, {
               kind: err instanceof HeaderGarbageError ? "garbage" : "error",
@@ -2585,7 +2654,9 @@ async function handleRouteInner(
       }
     };
   });
-  const { value: quorumValue, votes } = await quorum2of3<QuorumBlock>(
+  let quorumResult: { value: QuorumBlock; votes: string };
+  try {
+    quorumResult = await quorum2of3<QuorumBlock>(
     legTasks,
     // A7: ±1 block tolerance (quorumBlocksAgree) — equal numbers need the
     // full triple as before; numbers differing by 1 need the higher
@@ -2595,6 +2666,13 @@ async function handleRouteInner(
     quorumBlocksAgree,
     QUORUM_TIMEOUT_MS,
   );
+  } catch (quorumErr) {
+    if (quorumErr instanceof ApiError && quorumErr.code === "QUORUM_UNREACHABLE") {
+      logQuorumFailure(legClassByIndex, legOkByIndex, rpcUrls.length, Date.now() - quorumStartedAtMs, blockByRpc.size);
+    }
+    throw quorumErr;
+  }
+  const { value: quorumValue, votes } = quorumResult;
   // A7-fix (J2 F2): STRAGGLER GRACE — pin the minimum agreeing block
   // only after waiting for still-in-flight leg headers. quorum2of3
   // returns whichever agreeing leg arrived first as its value — that can
