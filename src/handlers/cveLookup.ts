@@ -15,7 +15,7 @@ import {queryFallback} from '../core/queryFallback';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { PublicBodyCache, StartBudget, readPublicBody, publicSourceFailure, retryAfterBucket } from "../core/publicSource";
+import { PublicBodyCache, StartBudget, readPublicBody, publicSourceFailure, publicSourceStatus, retryAfterBucket } from "../core/publicSource";
 export const INTENT = "CVE_LOOKUP_CVSS";
 interface Assessment { score: number; version: string; vector: string; assessor: string }
 interface SourceRecord { url: string; raw: string; assessment: Assessment | null; description: string; published: string | null; references: string[]; fetchedAt?: string }
@@ -92,10 +92,10 @@ function tagParse<T>(run: () => T): T {
 }
 const SOURCE_FAILURE_LABELS = new Set(["http_403", "http_429", "http_4xx", "http_5xx", "http_other", "timeout", "body_read", "transport"]);
 /** One closed-list line for a no-usable-record outcome. Labels only: no id, URL, body or status text. Never throws. */
-function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>, nvdEnabled: boolean): void {
+function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>, nvdEnabled: boolean, id: string): void {
   try {
     const mitre = outcomes[1];
-    let failure = "other", retry = "none";
+    let failure = "other", retry = "none", statusClass = "none";
     if (mitre === undefined) failure = "wall";
     else if (mitre.status === "rejected") {
       const reason = mitre.reason;
@@ -103,10 +103,15 @@ function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> 
       if (reason instanceof Error && reason.message === "source concurrency capacity reached") failure = "capacity";
       else if (reason !== null && typeof reason === "object" && parseFailures.has(reason)) failure = "parse";
       else if (SOURCE_FAILURE_LABELS.has(label)) failure = label;
+      const status = publicSourceStatus(reason);
+      if (typeof status === "number") statusClass = status === 404 ? "404" : status >= 400 && status < 500 ? "other_4xx" : status >= 500 ? "5xx" : "none";
       const bucket = retryAfterBucket(reason);
       if (bucket !== undefined) retry = bucket;
     }
-    console.info(JSON.stringify({ event: "cve_source_failure", source: "mitre", failure, retry_after_bucket: retry, nvd: nvdEnabled ? "enabled" : "disabled" }));
+    const shaped = typeof id === "string" ? /^CVE-(\d{4})-\d{4,19}$/.exec(id) : null;
+    const year = shaped ? Number(shaped[1]) : undefined;
+    const yearBucket = year === undefined ? "n/a" : year <= 2020 ? "le_2020" : year <= 2023 ? "2021_2023" : year <= new Date().getUTCFullYear() ? "2024_plus" : "future";
+    console.info(JSON.stringify({ event: "cve_source_failure", source: "mitre", failure, retry_after_bucket: retry, nvd: nvdEnabled ? "enabled" : "disabled", http_status_class: statusClass, cve_id_shape: shaped ? "well_formed" : "malformed", cve_year_bucket: yearBucket }));
   } catch { /* observability never changes a response */ }
 }
 async function fetchRecord(url: string, parse: (raw: string) => SourceRecord): Promise<SourceRecord> {
@@ -173,7 +178,7 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
     throw unprocessable('CVE_REJECTED', `a matching source marks ${id} rejected; refusing another source's published score`);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
+  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
   const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null);
   if (!candidates.length) throw unprocessable("NO_CVSS_V3", `no published CVSS v3 assessment found for ${id}; v2/v4 scores are not substituted`);
   if (new Set(candidates.map(c => c.assessment.version)).size > 1) {
@@ -242,7 +247,7 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     throw unprocessable('CVE_REJECTED', `a matching source marks ${id} rejected; refusing another source's published score`);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
+  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
   // CVSS v3.1 only: the contract pins the version, so a v3.0 assessment
   // is not a valid answer here and is never substituted.
   const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null && r.assessment.version === "3.1");
