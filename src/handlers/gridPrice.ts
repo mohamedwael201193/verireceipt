@@ -292,6 +292,29 @@ export function gridRefusalClass(raw: string | undefined): { node_class: string;
   return { node_class: "other", default_used: false };
 }
 
+/** Closed-label shape of a refused grid zone value (logging only). Labels from fixed lists and booleans; never the value or any part of it. */
+export function gridZoneShape(raw: string | undefined): {
+  len_bucket: "0" | "1-4" | "5-8" | "9-16" | "17-32" | "33+";
+  has_space: boolean; has_dash: boolean; has_underscore: boolean; has_digit: boolean; has_non_ascii: boolean;
+  case: "upper" | "lower" | "mixed" | "none";
+  token_count_bucket: "1" | "2" | "3+";
+  qualifier_prefix: "nyiso" | "elering" | "other" | "none";
+} {
+  const v = raw ?? "";
+  const n = v.length;
+  const tokens = v.trim().split(/\s+/).filter(Boolean);
+  const first = (tokens[0] ?? "").toLowerCase();
+  const hasLetter = /[A-Za-z]/.test(v);
+  return {
+    len_bucket: n === 0 ? "0" : n <= 4 ? "1-4" : n <= 8 ? "5-8" : n <= 16 ? "9-16" : n <= 32 ? "17-32" : "33+",
+    has_space: /\s/.test(v), has_dash: v.includes("-"), has_underscore: v.includes("_"), has_digit: /\d/.test(v),
+    has_non_ascii: /[^\x00-\x7f]/.test(v),
+    case: !hasLetter ? "none" : v === v.toUpperCase() ? "upper" : v === v.toLowerCase() ? "lower" : "mixed",
+    token_count_bucket: tokens.length >= 3 ? "3+" : tokens.length === 2 ? "2" : "1",
+    qualifier_prefix: tokens.length === 0 ? "none" : first === "nyiso" ? "nyiso" : first === "elering" ? "elering" : "other",
+  };
+}
+
 /** Canonical CAISO hub for a hub short name, or undefined. */
 export function resolveCaisoHubAlias(spelling: string): string | undefined {
   const key = spelling.trim().replace(/\s+/g, " ").toLowerCase();

@@ -5,7 +5,7 @@ import {byteLenBucket} from './answerClass';
 import {ACADEMIC_RECENT_RE} from '../handlers/academicSearch';
 import {FOOTBALL_WORD_RE} from '../handlers/sportsScore';
 import {vendorVatInputClass} from '../handlers/vendorVerify';
-import {gridRefusalClass,gridLiveFailureFields} from '../handlers/gridPrice';
+import {gridRefusalClass,gridZoneShape,gridLiveFailureFields} from '../handlers/gridPrice';
 import {PAST_WEATHER_BINDINGS} from '../handlers/weatherWired';
 import {TOKEN_CONTRACTS,ADDRESS_RE} from '../handlers/tokenContracts';
 import {liquidityChain,liquidityPair} from './liquiditySelectors';
@@ -366,6 +366,27 @@ export function patchShape(raw:string|undefined):{url_kind:'pull'|'commit'|'repo
  const url_kind=/\/pull\/\d/.test(v)||/^[^/\s]+\/[^/\s]+#\d/.test(v)?'pull':/\/commit\/[0-9a-f]/i.test(v)||/^[^/\s]+\/[^/\s]+@/.test(v)?'commit':/^(?:https?:\/\/github\.com\/)?[^/\s]+\/[^/\s]+\/?$/i.test(v)?'repo':'other';
  return {url_kind,host_class,has_trailing_slash:v.endsWith('/'),len_bucket:patchInputClass(v).length_bucket};
 }
+/** Closed-label shape of a refused CVE id (logging only). Works on the raw trimmed value, never uppercased; labels and booleans only, never any part of the value. */
+export function cveIdShape(raw:string|undefined):Record<string,unknown>{
+ const v=(raw??'').trim();
+ const m=/(cve)([-_\s]*)(\d*)([-_\s]*)(\d*)/i.exec(v)??/()()(\d*)([-_\s]*)(\d*)/.exec(v)!;
+ const hasPrefix=/^cve/i.test(v),tok=hasPrefix||m[1]!==''?m[1]:'';
+ const kinds=new Set<string>();
+ for(const ch of m[2]+m[4])kinds.add(ch==='-'?'dash':ch==='_'?'underscore':'space');
+ const year=m[3].length,seq=m[5].length,n=v.length;
+ return {
+  has_cve_prefix:hasPrefix,
+  prefix_case:!hasPrefix?'none':tok==='CVE'?'upper':tok==='cve'?'lower':'mixed',
+  year_digits_bucket:year===0?'0':year<=3?'1-3':year===4?'4':'5+',
+  seq_digits_bucket:seq===0?'0':seq<=3?'1-3':seq<=19?'4-19':'20+',
+  separator_class:kinds.size===0?'none':kinds.size===1?[...kinds][0]:'mixed',
+  has_whitespace_inside:/\s/.test(v),
+  has_non_ascii:/[^\x00-\x7f]/.test(v),
+  len_bucket:n===0?'0':n<=8?'1-8':n<=16?'9-16':n<=24?'17-24':'25+',
+  extra_text:m[1]!==''&&(m.index>0||m[0].length<v.length),
+  is_empty:v===''
+ };
+}
 export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string,errorFields?:unknown):Record<string,unknown>|null{
  if(route==='/v1/crypto-price'&&(errorCode==='SYMBOL_NOT_LISTED'||errorCode==='BAD_SYMBOL'||errorCode==='MISSING_PARAM')){const sym=ownString(query,'symbol');return {symbol_len_bucket:supplyTokenLenBucket(sym),ascii_only:!/[^\x00-\x7f]/.test(sym??''),has_dash_or_digit:/[-\d]/.test(sym??''),symbol_class:symbolClass(sym)};}
  if(route==='/v1/gas-price'&&errorCode==='CHAIN_NOT_SERVED'){const chain=ownString(query,'chain');return {chain_class:chainClass(chain),...chainShape(chain)};}
@@ -374,7 +395,7 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
  if(route==='/v1/academic-search')return academicShape(query);
  if(route==='/v1/sports-score')return sportsShape(query);
  if(route==='/v1/vendor-verify')return vendorShape(query);
- if(route==='/v1/grid-price')return {...gridRefusalClass(ownString(query,'node_or_zone')),...(errorCode==='GRID_CACHE_MISS'?gridLiveFailureFields(errorFields):{})};
+ if(route==='/v1/grid-price')return {...gridRefusalClass(ownString(query,'node_or_zone')),...(errorCode==='UNSUPPORTED_ZONE'?{zone_shape:gridZoneShape(ownString(query,'node_or_zone'))}:{}),...(errorCode==='GRID_CACHE_MISS'?gridLiveFailureFields(errorFields):{})};
  if(route==='/v1/liquidity')return {pool_class:poolClass(ownString(query,'pool')),chain_class:chainClass(liquidityChain(ownString(query,'chain')??''))};
  if(route==='/v1/token-holders')return {token_class:tokenClass(ownString(query,'token')),chain_class:chainClass(ownString(query,'chain'))};
  if(route==='/v1/tvl')return tvlProtocolClass(ownString(query,'protocol'));
@@ -416,7 +437,13 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
   return {chain_class:chain===undefined?'absent':chainClass(chain),...(errorCode==='UNSUPPORTED_CHAIN'?{chain_shape:chainShape(chain)}:{}),metric_class:metricClass(ownString(query,'metric')),metric_has_space:/\s/.test((ownString(query,'metric')??'').trim()),metric_len_bucket:metricLenBucket(ownString(query,'metric')),block_class:blockClass(ownString(query,'block')),has_free_text_query:ownString(query,'query')!==undefined};
  }
  if(route==='/v1/code-patch'&&errorCode==='PATCH_NOT_FOUND')return {patch_shape:patchShape(ownString(query,'patch'))};
+ if(route==='/v1/cve'&&errorCode==='INVALID_CVE')return {cve_shape:cveIdShape(ownString(query,'cve_id'))};
+ if(route==='/v1/vulnerability-triage'&&errorCode==='INVALID_CVE'){
+  // The handler reads cve_id, else the first CVE-like token of the free-text `query` (queryFallback); label the same source.
+  const id=ownString(query,'cve_id'),text=ownString(query,'query');
+  return {cve_shape:cveIdShape(id!==undefined?id:text?.trim().match(/CVE-\d{4}-\d{4,}/i)?.[0]),has_free_text_query:text!==undefined};
+ }
  if(route==='/v1/filings'&&(errorCode==='INVALID_PERIOD'||errorCode==='PERIOD_TOO_BROAD'))return {period_shape:periodShape(ownString(query,'period')),period_len_bucket:periodLenBucket(ownString(query,'period')),has_form_type:(ownString(query,'form_type')??ownString(query,'form')??'').trim()!==''};
  return null;
 }
-export const REFUSAL_INTENTS:Record<string,string>={'/v1/academic-search':'ACADEMIC_SEARCH_GENERAL','/v1/sports-score':'SPORTS_SCORE_GENERAL','/v1/vendor-verify':'VENDOR_VERIFY_GENERAL','/v1/gas-price':'GAS_PRICE_GENERAL','/v1/crypto-price':'CRYPTO_PRICE_USD','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL','/v1/code-patch':'CODE_PATCH_VERIFY_GENERAL'};
+export const REFUSAL_INTENTS:Record<string,string>={'/v1/academic-search':'ACADEMIC_SEARCH_GENERAL','/v1/sports-score':'SPORTS_SCORE_GENERAL','/v1/vendor-verify':'VENDOR_VERIFY_GENERAL','/v1/gas-price':'GAS_PRICE_GENERAL','/v1/crypto-price':'CRYPTO_PRICE_USD','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL','/v1/cve':'CVE_LOOKUP_CVSS','/v1/vulnerability-triage':'VULNERABILITY_TRIAGE_GENERAL','/v1/code-patch':'CODE_PATCH_VERIFY_GENERAL'};
