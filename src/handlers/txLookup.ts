@@ -88,6 +88,7 @@ import { ApiError, badRequest } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
 import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
+import { classifyLegFailure, quorumElapsedBucket, LEG_FAILURE_CLASSES, type LegFailureClass } from "./optimalRoute";
 
 const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 /** R4 MINOR 1: a hex quantity must be 0x-prefixed hex. Decimal "123"
@@ -707,6 +708,72 @@ function isFinalitySplit(outcomes: RpcOutcome[]): boolean {
   return hasPending && hasFinal;
 }
 
+/** Logging only: closed failure class for one errored tx leg. It reads only the
+ * fixed message prefixes this file builds (rpcCall / rpcBatchCall / the result
+ * checkers) and the error type; it never returns, stores or logs message text,
+ * URLs, hosts, hashes or chain names. Anything else falls to the shared
+ * classifier from the route handler, unchanged. */
+export function classifyTxLegFailure(err: unknown): LegFailureClass {
+  const message = err instanceof Error ? err.message : "";
+  const http = /^RPC HTTP (\d{3}|undefined) from /.exec(message);
+  if (http !== null) {
+    const status = Number(http[1]);
+    if (status === 429) return "http_429";
+    if (status === 403) return "http_403";
+    if (status >= 500 && status <= 599) return "http_5xx";
+    return "http_other";
+  }
+  if ((err as { name?: unknown } | null)?.name === "AbortError") return "timeout";
+  if (/^RPC (invalid JSON|malformed response|response without result|batch response not an array|malformed batch entry|batch entry without result|inconsistent response) from /.test(message)) return "garbage";
+  if (/^malformed (eth_getTransaction(ByHash|Receipt) result|wei quantity|\w+: not a 0x-prefixed)/.test(message)) return "garbage";
+  if (/^RPC error from /.test(message)) return "other";
+  const cause = (err as { cause?: { code?: unknown } } | null)?.cause;
+  if (typeof cause?.code === "string" && /^E[A-Z0-9_]+$/.test(cause.code)) return "transport";
+  if (err instanceof TypeError && message === "fetch failed") return "transport";
+  return classifyLegFailure(err);
+}
+
+interface TxQuorumDiag {
+  startedAtMs: number;
+  classByUrl: Map<string, LegFailureClass>;
+}
+function noteLegFailure(diag: TxQuorumDiag | undefined, rpcUrl: string, err: unknown): void {
+  if (diag === undefined) return;
+  try {
+    diag.classByUrl.set(rpcUrl, classifyTxLegFailure(err));
+  } catch {
+    diag.classByUrl.set(rpcUrl, "other");
+  }
+}
+function logTxQuorumFailed(
+  diag: TxQuorumDiag | undefined,
+  reason: "no_answer" | "below_quorum" | "all_empty_with_errors",
+  legCount: number,
+  answeredCount: number,
+  errored: string[],
+): void {
+  if (diag === undefined) return;
+  try {
+    const counts: Record<string, number> = {};
+    for (const url of errored) {
+      const cls = diag.classByUrl.get(url) ?? "other";
+      counts[cls] = (counts[cls] ?? 0) + 1;
+    }
+    const ordered: Record<string, number> = {};
+    for (const cls of LEG_FAILURE_CLASSES) if (counts[cls] !== undefined) ordered[cls] = counts[cls];
+    console.warn(JSON.stringify({
+      event: "tx_quorum_failed",
+      reason,
+      leg_count: legCount,
+      answered_count: answeredCount,
+      leg_classes: ordered,
+      elapsed_ms_bucket: quorumElapsedBucket(Date.now() - diag.startedAtMs),
+    }));
+  } catch {
+    // Logging must never change the response.
+  }
+}
+
 /** Fetch every leg SEQUENTIALLY, one leg at a time (A2-fix F1). No
  * early exit: the full vote is needed — the live reference test pins
  * "3/3 sources agreed", a split vote needs the third leg's answer, and
@@ -748,8 +815,10 @@ function pickQuorum(
   errored: string[],
   l1FeeApplies: boolean,
   disagreementMessage: string,
+  diag?: TxQuorumDiag,
 ): { value: RpcOutcome; votes: string } {
   if (successes.length === 0) {
+    logTxQuorumFailed(diag, "no_answer", total, 0, errored);
     throw new ApiError(
       502,
       "QUORUM_UNREACHABLE",
@@ -768,6 +837,7 @@ function pickQuorum(
   }
   if (successes.every(isEmptyOutcome)) {
     if (errored.length > 0) {
+      logTxQuorumFailed(diag, "all_empty_with_errors", total, successes.length, errored);
       throw new ApiError(
         502,
         "QUORUM_UNREACHABLE",
@@ -842,6 +912,7 @@ export async function handleTx(
   // latencies (measured round 0: ~10–27 s), not one budget. Errored /
   // timed-out legs are tracked explicitly (B1): they are unknown, not
   // absent.
+  const diag: TxQuorumDiag = { startedAtMs: Date.now(), classByUrl: new Map() };
   let { successes, errored } = await fetchAllLegs(rpcs, txHash);
   const l1FeeApplies = OP_STACK_CHAINS.has(chain);
   let value: RpcOutcome;
@@ -866,7 +937,8 @@ export async function handleTx(
     for (const rpcUrl of errored) {
       try {
         recovered.push(await fetchFromRpc(rpcUrl, txHash));
-      } catch {
+      } catch (err) {
+        noteLegFailure(diag, rpcUrl, err);
         recovered.push(null);
       }
     }
@@ -877,6 +949,7 @@ export async function handleTx(
     });
     errored = stillErrored;
     if (successes.length < 2) {
+      logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "below_quorum", total, successes.length, errored);
       throw new ApiError(
         502,
         "QUORUM_UNREACHABLE",
@@ -889,6 +962,7 @@ export async function handleTx(
       errored,
       l1FeeApplies,
       `quorum disagreement: ${successes.filter((o) => !isEmptyOutcome(o)).length} of ${total} sources returned the transaction and the rest returned nothing after a re-poll; refusing to claim not_found`,
+      diag,
     ));
   } else {
     // F3 + B1 + R4 MINOR 3: an indeterminate vote must never be answered
@@ -942,7 +1016,8 @@ export async function handleTx(
         }
         try {
           repolled.push(await fetchFromRpc(outcome.rpcUrl, txHash));
-        } catch {
+        } catch (err) {
+          noteLegFailure(diag, outcome.rpcUrl, err);
           repollErrors.push(outcome.rpcUrl);
           repolled.push(null);
         }
@@ -952,7 +1027,8 @@ export async function handleTx(
       for (const rpcUrl of errored) {
         try {
           recovered.push(await fetchFromRpc(rpcUrl, txHash));
-        } catch {
+        } catch (err) {
+          noteLegFailure(diag, rpcUrl, err);
           recovered.push(null);
         }
       }
@@ -968,6 +1044,7 @@ export async function handleTx(
         errored,
         l1FeeApplies,
         `quorum disagreement: ${successes.filter((o) => !isEmptyOutcome(o)).length} of ${total} sources returned the transaction and the rest returned nothing after a re-poll; refusing to claim not_found`,
+        diag,
       ));
     } else {
       ({ value: value2, votes: votes2 } = pickQuorum(
@@ -976,6 +1053,7 @@ export async function handleTx(
         errored,
         l1FeeApplies,
         `quorum unreachable: ${successes.length} sources succeeded but none agreed`,
+        diag,
       ));
     }
     value = value2;
