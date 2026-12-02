@@ -82,6 +82,12 @@ interface ListState {
   hashes: { list: string; url: string; sha256: string; fetchedAt: string; published: string }[];
 }
 let cache: { at: number; state: ListState } | null = null;
+// Single flight: concurrent callers share one download round. A failed flight
+// rejects every waiter and leaves the cache untouched (no stale serving, TTL
+// unchanged); the next caller starts a new flight. `generation` lets a test
+// reset orphan a flight so it can no longer write the cache.
+let inflight: Promise<ListState> | null = null;
+let generation = 0;
 // Truncation floors guard against screening against a partial list
 // download; tests serve small real-format fixtures and lower them.
 // The cons floor sits well under the real list size (486 primaries on
@@ -91,6 +97,8 @@ export const SANCTIONS_LIST_FLOORS = { sdn: 1000, un: 100, cons: 300 };
 let floors = { ...SANCTIONS_LIST_FLOORS };
 export function resetSanctionsCacheForTests(testFloors?: { sdn: number; un: number; cons?: number }): void {
   cache = null;
+  inflight = null;
+  generation++;
   // A test that lowers floors lowers every list it serves; an omitted cons
   // floor follows the small-list default.
   floors = testFloors
@@ -100,6 +108,37 @@ export function resetSanctionsCacheForTests(testFloors?: { sdn: number; un: numb
 
 async function loadLists(): Promise<ListState> {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.state;
+  return refreshLists();
+}
+
+/** Starts one download flight, or joins the one already running. Ignores cache freshness. */
+function refreshLists(): Promise<ListState> {
+  if (inflight) return inflight;
+  const startedGeneration = generation;
+  const flight: Promise<ListState> = fetchFreshLists(startedGeneration).finally(() => {
+    if (inflight === flight) inflight = null;
+  });
+  inflight = flight;
+  return flight;
+}
+
+/** Boot and refresh warm: never throws, one closed log line, no text, URL or counts. */
+export async function warmSanctionsLists(trigger: "boot" | "refresh" | "retry" = "boot"): Promise<"ok" | "failed"> {
+  let outcome: "ok" | "failed" = "ok";
+  try {
+    await refreshLists();
+  } catch {
+    outcome = "failed";
+  }
+  try {
+    console.warn(JSON.stringify({ event: "sanctions_warm", outcome, trigger }));
+  } catch {
+    // logging must never change the outcome
+  }
+  return outcome;
+}
+
+async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
   const [sdnRaw, altRaw, unRaw, consPrimRaw, consAltRaw] = await Promise.all([
     fetchText(SDN_URL), fetchText(ALT_URL), fetchText(UN_URL),
     fetchText(CONS_PRIM_URL), fetchText(CONS_ALT_URL),
@@ -133,7 +172,7 @@ async function loadLists(): Promise<ListState> {
     { list: "OFAC Consolidated (non-SDN)", url: CONS_PRIM_URL, sha256: sha256Hex(Buffer.from(consPrimRaw, "utf8")), fetchedAt, published: "current publication preview" },
     { list: "OFAC Consolidated (non-SDN) aliases", url: CONS_ALT_URL, sha256: sha256Hex(Buffer.from(consAltRaw, "utf8")), fetchedAt, published: "current publication preview" },
   ] };
-  cache = { at: Date.now(), state };
+  if (startedGeneration === generation) cache = { at: Date.now(), state };
   return state;
 }
 

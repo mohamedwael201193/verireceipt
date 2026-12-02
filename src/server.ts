@@ -591,7 +591,8 @@ export async function main(): Promise<FastifyInstance> {
   const rawPort = Number(process.env.PORT ?? "10000");
   const port = Number.isFinite(rawPort) && rawPort > 0 ? Math.floor(rawPort) : 10000;
   let stopGridDemoWarm = () => {};
-  app.addHook("onClose", async () => { stopGridDemoRefreshes(); stopGridDemoWarm(); stopMacroBootWarm(); stopHolderBootWarm(); });
+  let stopSanctionsWarm = () => {};
+  app.addHook("onClose", async () => { stopGridDemoRefreshes(); stopGridDemoWarm(); stopSanctionsWarm(); stopMacroBootWarm(); stopHolderBootWarm(); });
   await app.listen({ host: "0.0.0.0", port });
   startMacroBootWarm();
   startHolderBootWarm();
@@ -606,6 +607,7 @@ export async function main(): Promise<FastifyInstance> {
   // first cycle lands either way.
   const ingesterTimer = startGridIngesterIfPresent();
   stopGridDemoWarm = await startGridDemoWarmIfPresent();
+  stopSanctionsWarm = await import("./jobs/sanctionsWarm").then((m) => { m.startSanctionsWarm(); return () => m.stopSanctionsWarm(); }).catch(() => { console.warn(JSON.stringify({ event: "sanctions_warm_start_unavailable" })); return () => {}; });
   // GRACEFUL-SHUTDOWN (2026-11-21, src/core/shutdown.ts): on Render's
   // deploy SIGTERM, drain in-flight requests, stop timers, close SQLite
   // (WAL checkpoint), exit 0. Without it Node died on the default signal
@@ -614,7 +616,7 @@ export async function main(): Promise<FastifyInstance> {
     stopTimers: () => {
       if (ingesterTimer) clearInterval(ingesterTimer);
       stopGridDemoRefreshes();
-      stopGridDemoWarm();
+      stopGridDemoWarm(); stopSanctionsWarm();
       stopMacroBootWarm(); stopHolderBootWarm();
       stopTvlListsRefreshTimer();
       stopStoragePinger();
