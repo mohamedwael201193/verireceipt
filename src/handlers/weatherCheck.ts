@@ -44,22 +44,29 @@ export const INTENT = "WEATHER_CHECK_TEMPERATURE";
 // Per-origin ownership survives a caller timeout. No queue or duplicate hung reads.
 const activeWeatherSources = new Map<string,number>();
 export function resetWeatherSourcesForTests() { activeWeatherSources.clear(); }
-async function readWeatherText(url: string, deadline: number): Promise<string> {
+export type WeatherFetchClass = "timeout" | "http_429" | "http_403" | "http_5xx" | "http_other" | "parse" | "other";
+/** Closed class of an HTTP status. Never the status text or URL. */
+function weatherHttpClass(status: number): WeatherFetchClass {
+  return status === 429 ? "http_429" : status === 403 ? "http_403" : status >= 500 && status <= 599 ? "http_5xx" : "http_other";
+}
+async function readWeatherText(url: string, deadline: number, onFail?: (c: WeatherFetchClass) => void): Promise<string> {
   const host=new URL(url).origin;
-  if(Date.now()>=deadline || (activeWeatherSources.get(host)??0)>=4) throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget");
+  let failClass: WeatherFetchClass = "other";
+  const note = (c: WeatherFetchClass) => { failClass = c; };
+  if(Date.now()>=deadline || (activeWeatherSources.get(host)??0)>=4) { try{onFail?.("other");}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget"); }
   activeWeatherSources.set(host,(activeWeatherSources.get(host)??0)+1);
   const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
   const io=(async()=>{
     try {
       const res=await fetch(url,{redirect:"error",signal:controller.signal,headers:{"User-Agent":UA,Accept:"application/json"}});
-      if(!res.ok||!res.body)throw Error("weather source unavailable");
+      if(!res.ok||!res.body){note(weatherHttpClass(res.status));throw Error("weather source unavailable");}
       const reader=res.body.getReader();const parts:Uint8Array[]=[];let size=0;
       while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>2097152){void reader.cancel().catch(()=>{});throw Error("weather body limit");}parts.push(part.value);}
       return Buffer.concat(parts).toString("utf8");
     }finally{const left=(activeWeatherSources.get(host)??1)-1;if(left)activeWeatherSources.set(host,left);else activeWeatherSources.delete(host);}
   })();
-  try {return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error("weather source deadline"));},Math.max(0,Math.min(SOURCE_TIMEOUT_MS,deadline-Date.now())));})]);}
-  catch {throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget");}
+  try {return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();note("timeout");reject(Error("weather source deadline"));},Math.max(0,Math.min(SOURCE_TIMEOUT_MS,deadline-Date.now())));})]);}
+  catch {try{onFail?.(failClass);}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget");}
   finally{clearTimeout(timer);}
 }
 
@@ -91,11 +98,50 @@ export function nearestMetarStations(body: string, lat: number, lon: number, lim
   return hits.slice(0, limit);
 }
 
+const countBucket = (n: number): "0" | "1" | "2-3" | "4+" => n <= 0 ? "0" : n === 1 ? "1" : n <= 3 ? "2-3" : "4+";
+const checkElapsedBucket = (ms: number): "le_1000" | "le_4000" | "le_10000" | "gt_10000" => ms <= 1000 ? "le_1000" : ms <= 4000 ? "le_4000" : ms <= 10000 ? "le_10000" : "gt_10000";
+/** Closed parse reason from parseMetar's fixed messages; never the message itself. */
+export function weatherParseReason(message: string | undefined): "stale" | "no_temp" | "bad_format" | "other" {
+  switch (message) {
+    case "station observation is stale or from the future": return "stale";
+    case "no matching measured station temperature": return "no_temp";
+    case "invalid METAR response": return "bad_format";
+    default: return "other";
+  }
+}
+interface WeatherCheckLog {
+  reason: "metar_unreachable" | "no_usable_station" | "unusable_obs" | "station_not_found";
+  fetchClass: WeatherFetchClass | "none";
+  tried: number;
+  candidates: number;
+  fellThrough: boolean;
+  startedAtMs: number;
+  parseReason?: "stale" | "no_temp" | "bad_format" | "other";
+}
+function logWeatherCheckFailed(l: WeatherCheckLog): void {
+  try {
+    console.warn(JSON.stringify({
+      event: "weather_check_failed",
+      reason: l.reason,
+      fetch_class: l.fetchClass,
+      tried_count: countBucket(l.tried),
+      candidates_bucket: countBucket(l.candidates),
+      used_icao_fallthrough: l.fellThrough,
+      elapsed_ms_bucket: checkElapsedBucket(Date.now() - l.startedAtMs),
+      ...(l.parseReason === undefined ? {} : { parse_reason: l.parseReason }),
+    }));
+  } catch {
+    // Logging must never change the response.
+  }
+}
+
 export async function handleWeatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawLocation = query.location?.trim();
   if (!rawLocation) throw badRequest("MISSING_PARAM", "location is required: an ICAO station code, \"lat,lon\", or a place name");
   const sourceDeadline=Date.now()+9000;
-  const fetchText=(url:string)=>readWeatherText(url,sourceDeadline);
+  const startedAtMs=Date.now();
+  let lastFetchClass: WeatherFetchClass | null = null;
+  const fetchText=(url:string)=>readWeatherText(url,sourceDeadline,(c)=>{lastFetchClass=c;});
   const locationText: string = rawLocation;
   let station = "";
   let candidates: { icaoId: string; distanceKm: number }[] = [];
@@ -269,16 +315,23 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
   let obs = run.obs;
   let body = run.body;
   if (winner === null) {
+    const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
+      reason, fetchClass: lastFetchClass ?? "none", tried: tried.length, candidates: candidates.length,
+      fellThrough: fellThroughFrom !== null, startedAtMs, ...extra });
     if (lastError && lastError.code === "UPSTREAM_UNREACHABLE") {
+      failLog("metar_unreachable");
       throw upstreamUnavailable("METAR_UNREACHABLE", "the aviationweather.gov METAR feed could not be reached");
     }
     if (candidates.length > 0) {
+      failLog("no_usable_station");
       throw unprocessable("NO_USABLE_OBSERVATION",
         `none of the ${tried.length} nearest METAR-flagged stations for ${resolved!.place} served a fresh usable observation (tried in order: ${tried.join(", ")}); no temperature is guessed`);
     }
     if (lastError && lastError.code === "STATION_NOT_FOUND") {
+      failLog("station_not_found");
       throw unprocessable("STATION_NOT_FOUND", `no METAR for ${station}; the station may not exist or may not report — no temperature is guessed`);
     }
+    failLog("unusable_obs", { fetchClass: "parse", parseReason: weatherParseReason(lastError?.reason) });
     throw unprocessable("NO_USABLE_OBSERVATION", `${station}: unusable observation (${lastError?.reason ?? "unknown reason"})`);
   }
   station = winner;

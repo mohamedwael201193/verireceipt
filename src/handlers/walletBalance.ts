@@ -23,7 +23,8 @@ import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/re
 import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
 import { HEX_QTY_RE } from "../core/evmRpc";
-import { normalizeChain } from "./txLookup";
+import { normalizeChain, txElapsedBucket } from "./txLookup";
+import { classifyLegFailure, LEG_FAILURE_CLASSES, type LegFailureClass } from "./optimalRoute";
 import { parseBitcoinAddress, readBitcoinBalance, type BitcoinDeps } from "./bitcoinBalance";
 import { parseSolanaAddress, readSolanaBalance, SOLANA_TOKENS, type SolanaDeps } from "./solanaRpc";
 import {
@@ -329,6 +330,61 @@ function legsAgree(a: BalanceLeg, b: BalanceLeg): boolean {
 interface Round {
   successes: BalanceLeg[];
   errored: number;
+  /** Closed failure class of each failed leg, in rpcs order. Never a URL or message. */
+  classes: LegFailureClass[];
+}
+
+/** Closed class of a failed wallet leg. walletRpc throws fixed strings and drops the HTTP status, so any HTTP refusal reads as http_other. */
+function walletLegClass(err: unknown): LegFailureClass {
+  try {
+    const m = err instanceof Error ? err.message : "";
+    if (m === "wallet RPC caller deadline" || m === "wallet RPC deadline") return "timeout";
+    if (m === "wallet RPC HTTP") return "http_other";
+    if (m === "wallet RPC envelope" || m === "wallet RPC body" || m === "wallet RPC size" || err instanceof SyntaxError ||
+        /^(?:malformed|short|bad symbol|implausible)\b/.test(m)) return "garbage";
+    const cause = (err as { cause?: { code?: unknown } } | null)?.cause;
+    if (typeof cause?.code === "string" && /^E[A-Z0-9_]+$/.test(cause.code)) return "transport";
+    if (err instanceof TypeError && m === "fetch failed") return "transport";
+    return classifyLegFailure(err);
+  } catch {
+    return "other";
+  }
+}
+type WalletQuorumLog = {
+  stage: "pin" | "round2_repoll";
+  reason: "pin_failed" | "disagreement" | "below_quorum";
+  chainClass: string;
+  legCount: number;
+  answered: number | null;
+  classes: LegFailureClass[] | null;
+  pinFailure?: "heads_unavailable" | "head_too_low" | "other";
+  startedAtMs: number;
+  isNative: boolean;
+};
+function logWalletQuorumFailed(l: WalletQuorumLog): void {
+  try {
+    let leg_classes: Record<string, number> | null = null;
+    if (l.classes !== null) {
+      const counts: Record<string, number> = {};
+      for (const c of l.classes) counts[c] = (counts[c] ?? 0) + 1;
+      leg_classes = {};
+      for (const c of LEG_FAILURE_CLASSES) if (counts[c] !== undefined) leg_classes[c] = counts[c];
+    }
+    console.warn(JSON.stringify({
+      event: "wallet_quorum_failed",
+      stage: l.stage,
+      reason: l.reason,
+      ...(l.pinFailure === undefined ? {} : { pin_failure: l.pinFailure }),
+      chain_class: l.chainClass,
+      leg_count: l.legCount,
+      answered_count: l.answered,
+      leg_classes,
+      elapsed_ms_bucket: txElapsedBucket(Date.now() - l.startedAtMs),
+      is_native: l.isNative,
+    }));
+  } catch {
+    // Logging must never change the response.
+  }
 }
 
 async function fetchRound(
@@ -339,14 +395,16 @@ async function fetchRound(
 ): Promise<Round> {
   const successes: BalanceLeg[] = [];
   let errored = 0;
+  const classes: LegFailureClass[] = [];
   for (const rpcUrl of rpcs) {
     try {
       successes.push(await fetchBalanceLeg(rpcUrl, address, contract,blockTag));
-    } catch {
+    } catch (err) {
       errored++;
+      classes.push(walletLegClass(err));
     }
   }
-  return { successes, errored };
+  return { successes, errored, classes };
 }
 
 /** First leg value with at least one agreeing partner, else null. */
@@ -439,7 +497,15 @@ export async function handleBalance(
 
   const total = rpcs.length;
   let pin:Awaited<ReturnType<typeof pinWalletBlock>>;
-  try{pin=await pinWalletBlock(rpcs);}catch{throw upstreamUnavailable('QUORUM_UNREACHABLE','at least two finalized heads required to pin a source block');}
+  const startedAtMs = Date.now();
+  const chainClass = SUPPORTED_CHAINS.includes(chain) ? chain : "other";
+  try{pin=await pinWalletBlock(rpcs);}catch(pinErr){
+    // pinWalletBlock swallows per-leg errors, so only its own fixed refusal strings are labelled here.
+    const pm = pinErr instanceof Error ? pinErr.message : "";
+    logWalletQuorumFailed({ stage: "pin", reason: "pin_failed", chainClass, legCount: total, answered: null, classes: null,
+      pinFailure: pm === "finalized heads unavailable" ? "heads_unavailable" : pm === "finalized head too low" ? "head_too_low" : "other",
+      startedAtMs, isNative: contract === null });
+    throw upstreamUnavailable('QUORUM_UNREACHABLE','at least two finalized heads required to pin a source block');}
   let blockNumber=pin.number,blockTag='0x'+blockNumber.toString(16);
   let round = await fetchRound(rpcs, address, contract,blockTag);
   let pair = agreeingPair(round.successes);
@@ -450,6 +516,8 @@ export async function handleBalance(
     pair = agreeingPair(round.successes);
   }
   if (pair === null) {
+    logWalletQuorumFailed({ stage: "round2_repoll", reason: round.successes.length >= 2 ? "disagreement" : "below_quorum", chainClass,
+      legCount: total, answered: round.successes.length, classes: round.classes, startedAtMs, isNative: contract === null });
     if (round.successes.length >= 2) {
       throw upstreamUnavailable(
         "QUORUM_DISAGREEMENT",
