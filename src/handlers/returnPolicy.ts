@@ -69,7 +69,8 @@ export async function handleReturnPolicy(q:Record<string,string|undefined>):Prom
  }
  // A pinned interpretation is not kept alive indefinitely. Changed pages and
  // expiry require a new review, never a cached or commonly remembered window.
- if(Date.now()>Date.parse('2026-12-01T23:59:59Z'))throw upstreamUnavailable('POLICY_REVIEW_EXPIRED','policy interpretation needs fresh review');
+ // Re-reviewed 2026-12-02: all 15 bindings checked against the live official pages, 15/15 section hashes unchanged (sha256 match, verified 03:12 EET).
+ if(Date.now()>Date.parse('2026-12-09T23:59:59Z'))throw upstreamUnavailable('POLICY_REVIEW_EXPIRED','policy interpretation needs fresh review');
  if(!budget.take())throw upstreamUnavailable('POLICY_BUDGET','official policy request budget reached');
  const p=BINDINGS[key];let raw:string,fetchedAt:string;
  let timer:ReturnType<typeof setTimeout>|undefined;

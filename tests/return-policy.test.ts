@@ -25,8 +25,14 @@ it.each(['window','holiday','exception','missing'])('refuses changed %s section,
 it('live read every call; transport403 never uses prior successful body',async()=>{
  const f=vi.fn().mockResolvedValueOnce(new Response(apple)).mockResolvedValueOnce(new Response('blocked',{status:403}));vi.stubGlobal('fetch',f);await handleReturnPolicy({retailer:'Apple US'});await expect(handleReturnPolicy({retailer:'Apple US'})).rejects.toMatchObject({code:'POLICY_UNVERIFIED'});expect(f).toHaveBeenCalledTimes(2);expect(saveReceipt).toHaveBeenCalledTimes(1);
 });
-it('expired reviewed interpretation refuses without fetch',async()=>{
- vi.setSystemTime(new Date('2026-12-02T00:00:00Z'));const f=vi.fn();vi.stubGlobal('fetch',f);await expect(handleReturnPolicy({retailer:'Apple'})).rejects.toMatchObject({code:'POLICY_REVIEW_EXPIRED'});expect(f).not.toHaveBeenCalled();
+it('expired reviewed interpretation refuses without fetch (review valid through 2026-12-09T23:59:59Z)',async()=>{
+ vi.setSystemTime(new Date('2026-12-10T00:00:00Z'));const f=vi.fn();vi.stubGlobal('fetch',f);await expect(handleReturnPolicy({retailer:'Apple'})).rejects.toMatchObject({code:'POLICY_REVIEW_EXPIRED'});expect(f).not.toHaveBeenCalled();
+});
+it('the review is not expired before 2026-12-09T23:59:59Z, and is from the first moment after it',async()=>{
+ for(const at of ['2026-12-02T03:30:00Z','2026-12-09T23:59:59Z']){vi.setSystemTime(new Date(at));const f=vi.fn(async()=>{throw new Error('injected network failure');});vi.stubGlobal('fetch',f);
+  const e:any=await handleReturnPolicy({retailer:'Apple'}).then(()=>null,(x:any)=>x);expect(e?.code).not.toBe('POLICY_REVIEW_EXPIRED');expect(f).toHaveBeenCalled();}
+ vi.setSystemTime(new Date('2026-12-09T23:59:59.001Z'));const g=vi.fn();vi.stubGlobal('fetch',g);
+ await expect(handleReturnPolicy({retailer:'Apple'})).rejects.toMatchObject({code:'POLICY_REVIEW_EXPIRED'});expect(g).not.toHaveBeenCalled();
 });
 it('abort-ignoring network never holds caller or writes a late receipt',async()=>{
  let release:(r:Response)=>void=()=>{};vi.stubGlobal('fetch',async()=>new Promise<Response>(r=>{release=r;}));const pending=handleReturnPolicy({retailer:'Apple'}).catch(e=>e);await vi.advanceTimersByTimeAsync(3500);expect((await pending).code).toBe('POLICY_UNVERIFIED');release(new Response(apple));await vi.advanceTimersByTimeAsync(1);expect(saveReceipt).not.toHaveBeenCalled();
