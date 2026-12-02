@@ -58,6 +58,8 @@ describe("tx_quorum_failed label", () => {
     expect(found[0]).toEqual({
       event: "tx_quorum_failed", reason: "no_answer", leg_count: 3, answered_count: 0,
       leg_classes: { http_429: 3 }, elapsed_ms_bucket: expect.stringMatching(/^le_(1000|4000)$/),
+      chain_class: "ethereum", answered_empty_count: 0, answered_nonempty_count: 0, errored_count: 3, retry_used: true,
+      total_ms_bucket: "le_4000", leg_failure_by_position: ["other_error", "other_error", "other_error"],
     });
   }, 30000);
   it("2 empty legs plus 1 timeout: all_empty_with_errors with one timeout", async () => {
@@ -130,8 +132,8 @@ describe("tx_quorum_failed label", () => {
     install(["http429", "garbage", "timeout"]);
     await call();
     const raw = JSON.stringify(lines());
-    expect(raw).not.toMatch(/blastapi|drpc|mevblocker|https?:|0x[0-9a-f]{8}|ethereum|slow down|not json/i);
-    expect(Object.keys(lines()[0]).sort()).toEqual(["answered_count", "elapsed_ms_bucket", "event", "leg_classes", "leg_count", "reason"]);
+    expect(raw).not.toMatch(/blastapi|drpc|mevblocker|https?:|0x[0-9a-f]{8}|slow down|not json/i);
+    expect(Object.keys(lines()[0]).sort()).toEqual(["answered_count", "answered_empty_count", "answered_nonempty_count", "chain_class", "elapsed_ms_bucket", "errored_count", "event", "leg_classes", "leg_count", "leg_failure_by_position", "reason", "retry_used", "total_ms_bucket"]);
   }, 30000);
   it("success path (3 agreeing legs) logs nothing and answers", async () => {
     install(["ok", "ok", "ok"]);

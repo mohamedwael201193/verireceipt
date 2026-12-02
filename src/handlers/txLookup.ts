@@ -736,6 +736,16 @@ export function classifyTxLegFailure(err: unknown): LegFailureClass {
 interface TxQuorumDiag {
   startedAtMs: number;
   classByUrl: Map<string, LegFailureClass>;
+  /** Closed label: the handler's supported chain, else "other". Never the raw chain text. */
+  chainClass: string;
+  /** The chain's RPC list in configured order; used only to index legs, never logged. */
+  rpcs: string[];
+  /** True once any re-poll round has been started. */
+  retryUsed: boolean;
+}
+/** Local wall-clock bucket for the whole quorum attempt (re-poll rounds included). Does not replace the shared quorumElapsedBucket. */
+export function txElapsedBucket(ms: number): "le_4000" | "le_10000" | "le_20000" | "gt_20000" {
+  return ms <= 4000 ? "le_4000" : ms <= 10000 ? "le_10000" : ms <= 20000 ? "le_20000" : "gt_20000";
 }
 function noteLegFailure(diag: TxQuorumDiag | undefined, rpcUrl: string, err: unknown): void {
   if (diag === undefined) return;
@@ -751,9 +761,19 @@ function logTxQuorumFailed(
   legCount: number,
   answeredCount: number,
   errored: string[],
+  successes: RpcOutcome[],
 ): void {
   if (diag === undefined) return;
   try {
+    const answeredEmpty = successes.filter(isEmptyOutcome).length;
+    const legByPosition = diag.rpcs.map((url) => {
+      if (errored.includes(url)) {
+        const c = diag.classByUrl.get(url);
+        return c === "timeout" ? "timeout" : "other_error";
+      }
+      const hit = successes.find((o) => o.rpcUrl === url);
+      return hit === undefined ? "other_error" : isEmptyOutcome(hit) ? "ok_empty" : "ok_nonempty";
+    });
     const counts: Record<string, number> = {};
     for (const url of errored) {
       const cls = diag.classByUrl.get(url) ?? "other";
@@ -768,6 +788,13 @@ function logTxQuorumFailed(
       answered_count: answeredCount,
       leg_classes: ordered,
       elapsed_ms_bucket: quorumElapsedBucket(Date.now() - diag.startedAtMs),
+      chain_class: diag.chainClass,
+      answered_empty_count: answeredEmpty,
+      answered_nonempty_count: successes.length - answeredEmpty,
+      errored_count: errored.length,
+      retry_used: diag.retryUsed,
+      total_ms_bucket: txElapsedBucket(Date.now() - diag.startedAtMs),
+      leg_failure_by_position: legByPosition,
     }));
   } catch {
     // Logging must never change the response.
@@ -818,7 +845,7 @@ function pickQuorum(
   diag?: TxQuorumDiag,
 ): { value: RpcOutcome; votes: string } {
   if (successes.length === 0) {
-    logTxQuorumFailed(diag, "no_answer", total, 0, errored);
+    logTxQuorumFailed(diag, "no_answer", total, 0, errored, successes);
     throw new ApiError(
       502,
       "QUORUM_UNREACHABLE",
@@ -837,7 +864,7 @@ function pickQuorum(
   }
   if (successes.every(isEmptyOutcome)) {
     if (errored.length > 0) {
-      logTxQuorumFailed(diag, "all_empty_with_errors", total, successes.length, errored);
+      logTxQuorumFailed(diag, "all_empty_with_errors", total, successes.length, errored, successes);
       throw new ApiError(
         502,
         "QUORUM_UNREACHABLE",
@@ -912,7 +939,7 @@ export async function handleTx(
   // latencies (measured round 0: ~10–27 s), not one budget. Errored /
   // timed-out legs are tracked explicitly (B1): they are unknown, not
   // absent.
-  const diag: TxQuorumDiag = { startedAtMs: Date.now(), classByUrl: new Map() };
+  const diag: TxQuorumDiag = { startedAtMs: Date.now(), classByUrl: new Map(), chainClass: SUPPORTED_CHAINS.includes(chain) ? chain : "other", rpcs, retryUsed: false };
   let { successes, errored } = await fetchAllLegs(rpcs, txHash);
   const l1FeeApplies = OP_STACK_CHAINS.has(chain);
   let value: RpcOutcome;
@@ -931,6 +958,7 @@ export async function handleTx(
     // have fresh answers, so the vote is evaluated directly by
     // pickQuorum below.
     retryUsed=true;
+    diag.retryUsed=true;
     await new Promise((resolve) => setTimeout(resolve, REPOLL_DELAY_MS));
     // A2-fix: re-poll sequentially, like round 0 — same fan-out rule.
     const recovered: (RpcOutcome | null)[] = [];
@@ -949,7 +977,7 @@ export async function handleTx(
     });
     errored = stillErrored;
     if (successes.length < 2) {
-      logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "below_quorum", total, successes.length, errored);
+      logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "below_quorum", total, successes.length, errored, successes);
       throw new ApiError(
         502,
         "QUORUM_UNREACHABLE",
@@ -992,6 +1020,7 @@ export async function handleTx(
       (successes.every(isEmptyOutcome) && errored.length > 0);
     if (needsRepoll) {
       retryUsed=true;
+      diag.retryUsed=true;
     await new Promise((resolve) => setTimeout(resolve, REPOLL_DELAY_MS));
       // R4 BLOCKER B: a throw during the re-poll of a null/pending leg
       // marks that leg ERRORED — it is removed from `successes` and its
