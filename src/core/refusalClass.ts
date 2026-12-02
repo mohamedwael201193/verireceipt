@@ -10,6 +10,7 @@ import {PAST_WEATHER_BINDINGS} from '../handlers/weatherWired';
 import {TOKEN_CONTRACTS,ADDRESS_RE} from '../handlers/tokenContracts';
 import {liquidityChain,liquidityPair} from './liquiditySelectors';
 import {stripTvlWrapper} from '../handlers/tvl';
+import {patchInputClass} from '../handlers/codePatchVerify';
 // Coarse, fixed-label classes of a rejected input for the refusal_param_class log line.
 // Only labels from fixed lists are returned. The raw value, or any part of it outside the lists, is never logged.
 const BASE_CHAINS=['gnosis','celo','blast','fantom','linea','scroll','zksync','mantle','metis','moonbeam','moonriver','cronos','aurora','harmony','kava','klaytn','sei','sui','aptos','near','cosmos','tron','ton','cardano','polkadot','tezos','stellar','xrp','ripple','litecoin','dogecoin','bitcoin','solana','avalanche','bsc','bnb','polygon','arbitrum','optimism','base','ethereum','zora','mode','taiko','manta','berachain','sonic','unichain','ink','abstract','hyperliquid','monad'];
@@ -351,10 +352,24 @@ export function symbolClass(raw:string|undefined):string{
  if(/^[A-Z]{3,12}$/.test(v))return 'name_word';
  return 'other';
 }
+/** Closed-label shape of a dotted indicator after the same trailing-dot strip validateThreatIndicator applies. Labels only; never the value or a part of it. */
+export function indicatorLabelShape(raw:string|undefined):{after_strip_label_count_bucket:'1'|'2'|'3+';last_label_class:'alpha'|'alnum'|'other'}{
+ let v=(raw??'').trim();
+ if(v.endsWith('.')&&/[a-z]/i.test(v))v=v.slice(0,-1);
+ const labels=v.split('.'),last=labels[labels.length-1];
+ return {after_strip_label_count_bucket:labels.length>=3?'3+':labels.length===2?'2':'1',last_label_class:/^[a-z]+$/i.test(last)?'alpha':/^[a-z0-9]+$/i.test(last)?'alnum':'other'};
+}
+/** Closed-label shape of a refused code-patch reference. No URL text, owner, repo or ref. Shorthand forms (owner/repo@ref, owner/repo#n) are read as GitHub references, as the parser does. */
+export function patchShape(raw:string|undefined):{url_kind:'pull'|'commit'|'repo'|'other';host_class:'github'|'other';has_trailing_slash:boolean;len_bucket:string}{
+ const v=(raw??'').trim();
+ const isUrl=/^https?:\/\//i.test(v),host_class=isUrl&&!/^https?:\/\/github\.com\//i.test(v)?'other':'github';
+ const url_kind=/\/pull\/\d/.test(v)||/^[^/\s]+\/[^/\s]+#\d/.test(v)?'pull':/\/commit\/[0-9a-f]/i.test(v)||/^[^/\s]+\/[^/\s]+@/.test(v)?'commit':/^(?:https?:\/\/github\.com\/)?[^/\s]+\/[^/\s]+\/?$/i.test(v)?'repo':'other';
+ return {url_kind,host_class,has_trailing_slash:v.endsWith('/'),len_bucket:patchInputClass(v).length_bucket};
+}
 export function refusalParamClass(route:string|undefined,errorCode:string,query:unknown,errorLabel?:string,errorFields?:unknown):Record<string,unknown>|null{
  if(route==='/v1/crypto-price'&&(errorCode==='SYMBOL_NOT_LISTED'||errorCode==='BAD_SYMBOL'||errorCode==='MISSING_PARAM')){const sym=ownString(query,'symbol');return {symbol_len_bucket:supplyTokenLenBucket(sym),ascii_only:!/[^\x00-\x7f]/.test(sym??''),has_dash_or_digit:/[-\d]/.test(sym??''),symbol_class:symbolClass(sym)};}
  if(route==='/v1/gas-price'&&errorCode==='CHAIN_NOT_SERVED'){const chain=ownString(query,'chain');return {chain_class:chainClass(chain),...chainShape(chain)};}
- if(route==='/v1/threat-indicator'||route==='/v1/malware-hash'){const raw=ownString(query,'indicator'),indicator_type=indicatorType(raw);return indicator_type==='other'?{indicator_type,indicator_other_class:indicatorOtherClass(raw)}:{indicator_type};}
+ if(route==='/v1/threat-indicator'||route==='/v1/malware-hash'){const raw=ownString(query,'indicator'),indicator_type=indicatorType(raw);const base=indicator_type==='other'?{indicator_type,indicator_other_class:indicatorOtherClass(raw)}:{indicator_type};return errorCode==='UNSUPPORTED_INDICATOR_TYPE'?{...base,...indicatorLabelShape(raw)}:base;}
  if(route==='/v1/macro'&&errorCode==='UNSUPPORTED_INDICATOR')return {...macroTokens(ownString(query,'indicator')),country_class:countryClass(ownString(query,'country')),year_class:yearClass(ownString(query,'year'))};
  if(route==='/v1/academic-search')return academicShape(query);
  if(route==='/v1/sports-score')return sportsShape(query);
@@ -398,9 +413,10 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
  if(route==='/v1/transaction-risk'){const t=ownString(query,'transaction');return {tx_shape:txShapeClass(t),length_bucket:txLengthBucket(t)};}
  if(route==='/v1/onchain-metric'&&(errorCode==='UNSUPPORTED_CHAIN'||errorCode.startsWith('INVALID_'))){
   const chain=ownString(query,'chain');
-  return {chain_class:chain===undefined?'absent':chainClass(chain),metric_class:metricClass(ownString(query,'metric')),metric_has_space:/\s/.test((ownString(query,'metric')??'').trim()),metric_len_bucket:metricLenBucket(ownString(query,'metric')),block_class:blockClass(ownString(query,'block')),has_free_text_query:ownString(query,'query')!==undefined};
+  return {chain_class:chain===undefined?'absent':chainClass(chain),...(errorCode==='UNSUPPORTED_CHAIN'?{chain_shape:chainShape(chain)}:{}),metric_class:metricClass(ownString(query,'metric')),metric_has_space:/\s/.test((ownString(query,'metric')??'').trim()),metric_len_bucket:metricLenBucket(ownString(query,'metric')),block_class:blockClass(ownString(query,'block')),has_free_text_query:ownString(query,'query')!==undefined};
  }
+ if(route==='/v1/code-patch'&&errorCode==='PATCH_NOT_FOUND')return {patch_shape:patchShape(ownString(query,'patch'))};
  if(route==='/v1/filings'&&(errorCode==='INVALID_PERIOD'||errorCode==='PERIOD_TOO_BROAD'))return {period_shape:periodShape(ownString(query,'period')),period_len_bucket:periodLenBucket(ownString(query,'period')),has_form_type:(ownString(query,'form_type')??ownString(query,'form')??'').trim()!==''};
  return null;
 }
-export const REFUSAL_INTENTS:Record<string,string>={'/v1/academic-search':'ACADEMIC_SEARCH_GENERAL','/v1/sports-score':'SPORTS_SCORE_GENERAL','/v1/vendor-verify':'VENDOR_VERIFY_GENERAL','/v1/gas-price':'GAS_PRICE_GENERAL','/v1/crypto-price':'CRYPTO_PRICE_USD','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL'};
+export const REFUSAL_INTENTS:Record<string,string>={'/v1/academic-search':'ACADEMIC_SEARCH_GENERAL','/v1/sports-score':'SPORTS_SCORE_GENERAL','/v1/vendor-verify':'VENDOR_VERIFY_GENERAL','/v1/gas-price':'GAS_PRICE_GENERAL','/v1/crypto-price':'CRYPTO_PRICE_USD','/v1/threat-indicator':'THREAT_INTELLIGENCE_INDICATOR','/v1/malware-hash':'MALWARE_DETECTION_HASH','/v1/macro':'MACRO_ECONOMIC_INDICATOR_GENERAL','/v1/token-holders':'TOKEN_HOLDER_COUNT_GENERAL','/v1/liquidity':'LIQUIDITY_DEPTH_VERIFY_GENERAL','/v1/grid-price':'GRID_POWER_PRICE_GENERAL','/v1/tvl':'TVL_LOOKUP_GENERAL','/v1/token-supply':'TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL','/v1/weather-history':'WEATHER_FORECAST_VERIFY_GENERAL','/v1/corporate-registry':'CORPORATE_REGISTRY_LOOKUP_GENERAL','/v1/route-eta':'ROUTE_ETA_GENERAL','/v1/balance':'WALLET_BALANCE_CHECK_GENERAL','/v1/weather-forecast':'WEATHER_FORECAST_GENERAL','/v1/transaction-risk':'TRANSACTION_RISK_GENERAL','/v1/onchain-metric':'ONCHAIN_METRIC_VERIFY_GENERAL','/v1/filings':'REGULATORY_FILING_MONITOR_GENERAL','/v1/code-patch':'CODE_PATCH_VERIFY_GENERAL'};
