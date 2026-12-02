@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {recordRequestCompletion} from '../src/core/requestMetrics';
-import {refusalParamClass,weatherLocationClass,REFUSAL_INTENTS} from '../src/core/refusalClass';
+import {refusalParamClass,weatherLocationClass,weatherLocationShape,weatherLocationLenBucket,REFUSAL_INTENTS} from '../src/core/refusalClass';
 import {dateAgeBucket} from '../src/core/dateAgeBucket';
 import {answerDiagnostics} from '../src/core/answerClass';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
@@ -48,12 +48,42 @@ it('a 200 weather-history answer logs no class line',()=>{
  expect(refusal()).toHaveLength(0);
 });
 it('missing or inherited query values give the empty-input classes, never throw',()=>{
- expect(refusalParamClass('/v1/weather-history','X',undefined)).toEqual({location_class:'unbound_ascii',date_age_bucket:'invalid'});
- expect(refusalParamClass('/v1/weather-history','X',Object.create({location:'inherited secret'}))).toEqual({location_class:'unbound_ascii',date_age_bucket:'invalid'});
+ expect(refusalParamClass('/v1/weather-history','X',undefined)).toEqual({location_class:'unbound_ascii',date_age_bucket:'invalid',archive_path_tried:false});
+ expect(refusalParamClass('/v1/weather-history','X',Object.create({location:'inherited secret'}))).toEqual({location_class:'unbound_ascii',date_age_bucket:'invalid',archive_path_tried:false});
 });
 it('the 200 no-record answer_class carries the same date_age_bucket label',async()=>{
  vi.stubGlobal('fetch',async()=>new Response('[]'));
  const out=await createWiredWeatherHandlers({archiveFallback:false}).past({location:'London',date:daysAgo(20)});
  expect(out.data_status).toBe('no_record');
  expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toMatchObject({weather_result:'no_record',date_age_bucket:'8-30d'});
+});
+it('location_shape: has_comma first, then has_digits, multi_word, single_word; absent or empty has none',()=>{
+ for(const [v,w] of [['Cairo','single_word'],['New York','multi_word'],['Cairo,Egypt','has_comma'],['10001','has_digits'],['Route 66','has_digits'],['40.7,-74.0','has_comma'],['Sao Paulo, Brazil','has_comma'],[' \tCairo ','single_word']] as const)expect(weatherLocationShape(v)).toBe(w);
+ expect(weatherLocationShape(undefined)).toBeUndefined();expect(weatherLocationShape('   ')).toBeUndefined();
+});
+it('location_len_bucket edges on the trimmed value (code points)',()=>{
+ for(const [n,w] of [[1,'le_8'],[8,'le_8'],[9,'le_16'],[16,'le_16'],[17,'le_32'],[32,'le_32'],[33,'gt_32'],[300,'gt_32']] as const)expect(weatherLocationLenBucket('a'.repeat(n))).toBe(w);
+ expect(weatherLocationLenBucket('  '+'a'.repeat(8)+'  ')).toBe('le_8');expect(weatherLocationLenBucket('\u{1F600}'.repeat(8))).toBe('le_8');expect(weatherLocationLenBucket('')).toBeUndefined();expect(weatherLocationLenBucket(undefined)).toBeUndefined();
+});
+it('the refusal line carries location_shape, location_len_bucket and archive_path_tried from the thrown fields, never the text',()=>{
+ const secret='Secret Place 31337';
+ recordRequestCompletion('/v1/weather-history',502,5,{query:{location:secret,date:daysAgo(10)},errorCode:'APPROVED_SOURCES_UNAVAILABLE',errorFields:{archive_path_tried:1}});
+ expect(refusal()[0]).toMatchObject({location_class:'unbound_ascii',location_shape:'has_digits',location_len_bucket:'le_32',archive_path_tried:true});
+ for(const bad of ['Secret','31337'])expect(lines.join('\n')).not.toContain(bad);
+ lines=[];recordRequestCompletion('/v1/weather-history',502,5,{query:{location:'Atlantis',date:daysAgo(10)},errorCode:'APPROVED_SOURCES_UNAVAILABLE',errorFields:{archive_path_tried:0}});
+ expect(refusal()[0]).toMatchObject({location_shape:'single_word',location_len_bucket:'le_8',archive_path_tried:false});
+ lines=[];recordRequestCompletion('/v1/weather-history',502,5,{query:{location:'Atlantis',date:daysAgo(10)},errorCode:'APPROVED_SOURCES_UNAVAILABLE',errorFields:{archive_path_tried:'yes'}});
+ expect(refusal()[0].archive_path_tried).toBe(false);
+ lines=[];recordRequestCompletion('/v1/weather-history',400,5,{query:{date:daysAgo(10)},errorCode:'MISSING_PARAM'});
+ const r=refusal()[0];expect(r).not.toHaveProperty('location_shape');expect(r).not.toHaveProperty('location_len_bucket');expect(r.archive_path_tried).toBe(false);
+});
+// Injected failures: every outbound fetch rejects. No recorded body is involved because failed reads carry none.
+it('an unbound place whose archive read fails: 502 unchanged, archive_path_tried 1; NOAA-only handler: 0; a bad date: 400, no fields',async()=>{
+ vi.stubGlobal('fetch',async()=>{throw new Error('injected network failure');});
+ const unbound:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:daysAgo(10)}).then(()=>null,(e:any)=>e);
+ expect(unbound).toMatchObject({status:502,code:'APPROVED_SOURCES_UNAVAILABLE'});expect(unbound.logFields).toEqual({archive_path_tried:1});
+ const noaaOnly:any=await createWiredWeatherHandlers({archiveFallback:false}).past({location:'London',date:daysAgo(10)}).then(()=>null,(e:any)=>e);
+ expect(noaaOnly).toMatchObject({status:502,code:'APPROVED_SOURCES_UNAVAILABLE'});expect(noaaOnly.logFields).toEqual({archive_path_tried:0});
+ const bad:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:'not-a-date'}).then(()=>null,(e:any)=>e);
+ expect(bad).toMatchObject({status:400,code:'INVALID_DATE'});expect(bad.logFields).toBeUndefined();
 });

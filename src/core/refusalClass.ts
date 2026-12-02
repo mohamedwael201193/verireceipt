@@ -162,6 +162,19 @@ export function weatherLocationClass(raw:string|undefined):string{
  if(v.includes(','))return 'has_comma';
  return /^[\x00-\x7f]*$/.test(v)?'unbound_ascii':'unbound_nonascii';
 }
+/** Shape of a weather-history `location`: has_comma, has_digits, multi_word or single_word. undefined when absent or empty. Never the value. */
+export function weatherLocationShape(raw:string|undefined):string|undefined{
+ const v=(raw??'').trim();
+ if(!v)return undefined;
+ if(v.includes(','))return 'has_comma';
+ if(/\d/.test(v))return 'has_digits';
+ return /\s/.test(v)?'multi_word':'single_word';
+}
+/** Fixed length bucket of a weather-history `location` (code points of the trimmed value). undefined when absent or empty. */
+export function weatherLocationLenBucket(raw:string|undefined):string|undefined{
+ const n=[...(raw??'').trim()].length;
+ return n===0?undefined:n<=8?'le_8':n<=16?'le_16':n<=32?'le_32':'gt_32';
+}
 function ownString(query:unknown,key:string):string|undefined{
  if(!query||typeof query!=='object')return undefined;
  const d=Object.getOwnPropertyDescriptor(query,key);
@@ -376,7 +389,11 @@ export function refusalParamClass(route:string|undefined,errorCode:string,query:
   const tokenRaw=ownString(query,'token'),token_class=supplyTokenClass(tokenRaw);
   return {chain_shape:chainShape(balanceChainRaw(query)),address_class:balanceAddressClass(ownString(query,'address')),has_token:(tokenRaw??'').trim()!=='',...(token_class===undefined?{}:{token_class})};
  }
- if(route==='/v1/weather-history')return {location_class:weatherLocationClass(ownString(query,'location')),date_age_bucket:dateAgeBucket(ownString(query,'date'))};
+ if(route==='/v1/weather-history'){
+  const loc=ownString(query,'location'),shape=weatherLocationShape(loc),len=weatherLocationLenBucket(loc);
+  const tried=errorFields!==null&&typeof errorFields==='object'&&Object.getOwnPropertyDescriptor(errorFields,'archive_path_tried')?.value===1;
+  return {location_class:weatherLocationClass(loc),date_age_bucket:dateAgeBucket(ownString(query,'date')),...(shape===undefined?{}:{location_shape:shape}),...(len===undefined?{}:{location_len_bucket:len}),archive_path_tried:tried};
+ }
  if(route==='/v1/weather-forecast')return {location_class:forecastLocationClass(ownString(query,'location')),window_class:forecastWindowClass(ownString(query,'window_hours'))};
  if(route==='/v1/transaction-risk'){const t=ownString(query,'transaction');return {tx_shape:txShapeClass(t),length_bucket:txLengthBucket(t)};}
  if(route==='/v1/onchain-metric'&&(errorCode==='UNSUPPORTED_CHAIN'||errorCode.startsWith('INVALID_'))){

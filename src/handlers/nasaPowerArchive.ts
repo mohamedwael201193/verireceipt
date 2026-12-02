@@ -77,6 +77,7 @@ export function createArchiveWithFallback(readPrimary:(q:PastWeatherQuery,signal
  const now=deps.nowFn??Date.now;
  return{
   name:openMeteoArchive.name,
+  archive:true as const,
   approval:openMeteoArchive.approval,
   async read(q,signal){
    const key=q.location.trim().toLowerCase()+'|'+q.date,hit=cache.get(key);

@@ -29,6 +29,8 @@ export interface SourceObservation<T> {
 export interface ObservationSource<Q, T> {
     name: string;
     approval: SourceApproval;
+    /** Logging only: marks the geocoded Open-Meteo archive source, so a weather refusal can say whether that path was attempted. */
+    archive?: true;
     read(query: Q, signal: AbortSignal): Promise<SourceObservation<T>>;
 }
 export interface ObservationPolicy<Q, T> {
@@ -65,7 +67,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
     const identity = policy.identity(query);
     const failed: string[] = [];
     const deadline = policy.totalTimeoutMs === undefined ? Infinity : Date.now() + policy.totalTimeoutMs;
-    const noRecords:unknown[]=[];let deferred:(()=>Promise<Record<string,unknown>>)|undefined;let attempts=0,gated=0;
+    const noRecords:unknown[]=[];let deferred:(()=>Promise<Record<string,unknown>>)|undefined;let attempts=0,gated=0,archiveTried=false;
     const weather=policy.intent==='WEATHER_FORECAST_VERIFY_GENERAL';
     const tag=(o:Record<string,unknown>,result:string)=>weather?withAnswerClass(o,policy.intent,{weather_sources_tried:attempts,weather_gate:gated?'some_ineligible':'eligible',weather_result:result,...(result==='no_record'?{date_age_bucket:dateAgeBucket((query as {date?:string}).date)}:{})}):o;
     let liquidityClass:Record<string,unknown>|undefined;
@@ -80,7 +82,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
             const timeout = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); const deadlineError=new Error('source deadline');if(policy.intent==='LIQUIDITY_DEPTH_VERIFY_GENERAL'&&source.name==='DEX Screener named pool reserve liquidity')withAnswerClass(deadlineError,policy.intent,{dexscreener_failure:'timeout'});reject(deadlineError); }, remainingMs); });
-            attempts++;const observation = await Promise.race([source.read(query, controller.signal), timeout]);
+            attempts++;if(source.archive===true)archiveTried=true;const observation = await Promise.race([source.read(query, controller.signal), timeout]);
             if (controller.signal.aborted)
                 throw new Error('source deadline');
             if (observation.identity !== identity)
@@ -123,5 +125,6 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
     if(deferred&&noRecords.length===sources.length)return await deferred();
     const error=upstreamUnavailable('APPROVED_SOURCES_UNAVAILABLE', 'no current identity-matching observation from a source with reviewed terms or scoped owner risk acceptance');
     if(liquidityClass)withAnswerClass(error,policy.intent,liquidityClass);
+    if(weather)error.logFields={archive_path_tried:archiveTried?1:0};
     tag(error as unknown as Record<string,unknown>,attempts===0?'gate':'unavailable');throw error;
 }
