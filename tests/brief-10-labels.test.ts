@@ -168,7 +168,10 @@ describe("weather_check_failed", () => {
     expect(err).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
     const l = only("weather_check_failed");
     expect(l).toEqual({ event: "weather_check_failed", reason: "metar_unreachable", fetch_class: cls, tried_count: "1", candidates_bucket: "0",
-      used_icao_fallthrough: false, elapsed_ms_bucket: "le_1000" });
+      used_icao_fallthrough: false, elapsed_ms_bucket: "le_1000",
+      // Brief 11 added these closed fields to the same line.
+      first_fail_class: cls, fail_class_counts: { [cls as string]: 1 }, attempts_started_bucket: "1",
+      budget_left_at_first_fail_bucket: "le_9000", station_rank_of_first_fail_bucket: "1" });
     expectClosed(l, ["HECA"]);
   });
   it("metar_unreachable on a hung source: fetch_class timeout", async () => {
@@ -189,13 +192,13 @@ describe("weather_check_failed", () => {
     await callWeather("HECA");
     expect(only("weather_check_failed")).toMatchObject({ fetch_class: "http_5xx" });
   });
-  it("a source that is already out of budget reads as other, replacing an earlier timeout class", async () => {
+  it("a source that is already out of budget reads as budget_exhausted (Brief 11 split; was other), replacing an earlier timeout class", async () => {
     vi.useFakeTimers();
     weatherStub("hang", 2); // first METAR hangs to the 9 s budget; the second starts after it and is refused unread
     const p = callWeather("Cairo");
     await vi.advanceTimersByTimeAsync(30000);
     expect(await p).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
-    expect(only("weather_check_failed")).toMatchObject({ reason: "metar_unreachable", fetch_class: "other", tried_count: "2-3", elapsed_ms_bucket: "le_10000" });
+    expect(only("weather_check_failed")).toMatchObject({ reason: "metar_unreachable", fetch_class: "budget_exhausted", tried_count: "2-3", elapsed_ms_bucket: "le_10000" });
   });
   it("elapsed bucket for a slow but answered failure: le_4000", async () => {
     vi.useFakeTimers();

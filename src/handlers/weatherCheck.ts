@@ -44,21 +44,25 @@ export const INTENT = "WEATHER_CHECK_TEMPERATURE";
 // Per-origin ownership survives a caller timeout. No queue or duplicate hung reads.
 const activeWeatherSources = new Map<string,number>();
 export function resetWeatherSourcesForTests() { activeWeatherSources.clear(); }
-export type WeatherFetchClass = "timeout" | "http_429" | "http_403" | "http_5xx" | "http_other" | "parse" | "other";
+export type WeatherFetchClass = "timeout" | "http_429" | "http_403" | "http_5xx" | "http_other" | "parse" | "other" | "budget_exhausted" | "concurrency_cap" | "network_error";
 /** Closed class of an HTTP status. Never the status text or URL. */
 function weatherHttpClass(status: number): WeatherFetchClass {
   return status === 429 ? "http_429" : status === 403 ? "http_403" : status >= 500 && status <= 599 ? "http_5xx" : "http_other";
 }
-async function readWeatherText(url: string, deadline: number, onFail?: (c: WeatherFetchClass) => void): Promise<string> {
+async function readWeatherText(url: string, deadline: number, onFail?: (c: WeatherFetchClass) => void, onStart?: () => void): Promise<string> {
   const host=new URL(url).origin;
   let failClass: WeatherFetchClass = "other";
   const note = (c: WeatherFetchClass) => { failClass = c; };
-  if(Date.now()>=deadline || (activeWeatherSources.get(host)??0)>=4) { try{onFail?.("other");}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget"); }
+  if(Date.now()>=deadline) { try{onFail?.("budget_exhausted");}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget"); }
+  if((activeWeatherSources.get(host)??0)>=4) { try{onFail?.("concurrency_cap");}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget"); }
+  try{onStart?.();}catch{}
   activeWeatherSources.set(host,(activeWeatherSources.get(host)??0)+1);
   const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
   const io=(async()=>{
     try {
-      const res=await fetch(url,{redirect:"error",signal:controller.signal,headers:{"User-Agent":UA,Accept:"application/json"}});
+      let res: Response;
+      try { res=await fetch(url,{redirect:"error",signal:controller.signal,headers:{"User-Agent":UA,Accept:"application/json"}}); }
+      catch(e) { if(!controller.signal.aborted) note("network_error"); throw e; }
       if(!res.ok||!res.body){note(weatherHttpClass(res.status));throw Error("weather source unavailable");}
       const reader=res.body.getReader();const parts:Uint8Array[]=[];let size=0;
       while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>2097152){void reader.cancel().catch(()=>{});throw Error("weather body limit");}parts.push(part.value);}
@@ -109,11 +113,19 @@ export function weatherParseReason(message: string | undefined): "stale" | "no_t
     default: return "other";
   }
 }
+const budgetLeftBucket = (ms: number): "le_1000" | "le_4000" | "le_9000" => ms <= 1000 ? "le_1000" : ms <= 4000 ? "le_4000" : "le_9000";
+/** Station ordinal of the first failure; 0 means it happened before any station fetch (geocode, station lookup). */
+const rankBucket = (n: number): "0" | "1" | "2-3" | "4+" => countBucket(n);
 interface WeatherCheckLog {
   reason: "metar_unreachable" | "no_usable_station" | "unusable_obs" | "station_not_found";
   fetchClass: WeatherFetchClass | "none";
   tried: number;
   candidates: number;
+  firstFailClass: WeatherFetchClass | null;
+  failClassCounts: Partial<Record<WeatherFetchClass, number>>;
+  attemptsStarted: number;
+  budgetLeftAtFirstFailMs: number | null;
+  stationRankOfFirstFail: number | null;
   fellThrough: boolean;
   startedAtMs: number;
   parseReason?: "stale" | "no_temp" | "bad_format" | "other";
@@ -124,6 +136,11 @@ function logWeatherCheckFailed(l: WeatherCheckLog): void {
       event: "weather_check_failed",
       reason: l.reason,
       fetch_class: l.fetchClass,
+      first_fail_class: l.firstFailClass ?? "none",
+      fail_class_counts: l.failClassCounts,
+      attempts_started_bucket: countBucket(l.attemptsStarted),
+      budget_left_at_first_fail_bucket: l.budgetLeftAtFirstFailMs === null ? "none" : budgetLeftBucket(l.budgetLeftAtFirstFailMs),
+      station_rank_of_first_fail_bucket: l.stationRankOfFirstFail === null ? "none" : rankBucket(l.stationRankOfFirstFail),
       tried_count: countBucket(l.tried),
       candidates_bucket: countBucket(l.candidates),
       used_icao_fallthrough: l.fellThrough,
@@ -141,7 +158,17 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
   const sourceDeadline=Date.now()+9000;
   const startedAtMs=Date.now();
   let lastFetchClass: WeatherFetchClass | null = null;
-  const fetchText=(url:string)=>readWeatherText(url,sourceDeadline,(c)=>{lastFetchClass=c;});
+  const failClassCounts: Partial<Record<WeatherFetchClass, number>> = {};
+  let firstFailClass: WeatherFetchClass | null = null;
+  let budgetLeftAtFirstFailMs: number | null = null;
+  let stationRankOfFirstFail: number | null = null;
+  let attemptsStarted = 0;
+  let stationAttempts = 0;
+  const fetchText=(url:string)=>readWeatherText(url,sourceDeadline,(c)=>{
+    lastFetchClass=c;
+    failClassCounts[c]=(failClassCounts[c]??0)+1;
+    if(firstFailClass===null){firstFailClass=c;budgetLeftAtFirstFailMs=Math.max(0,sourceDeadline-Date.now());stationRankOfFirstFail=stationAttempts;}
+  },()=>{attemptsStarted+=1;});
   const locationText: string = rawLocation;
   let station = "";
   let candidates: { icaoId: string; distanceKm: number }[] = [];
@@ -236,6 +263,7 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
     let winner: string | null = null;
     for (const id of ids) {
       tried.push(id);
+      stationAttempts+=1;
       const metarUrl = `https://aviationweather.gov/api/data/metar?ids=${id}&format=json`;
       let text: string;
       try {
@@ -316,7 +344,7 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
   let body = run.body;
   if (winner === null) {
     const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
-      reason, fetchClass: lastFetchClass ?? "none", tried: tried.length, candidates: candidates.length,
+      reason, fetchClass: lastFetchClass ?? "none", firstFailClass, failClassCounts, attemptsStarted, budgetLeftAtFirstFailMs, stationRankOfFirstFail, tried: tried.length, candidates: candidates.length,
       fellThrough: fellThroughFrom !== null, startedAtMs, ...extra });
     if (lastError && lastError.code === "UPSTREAM_UNREACHABLE") {
       failLog("metar_unreachable");
