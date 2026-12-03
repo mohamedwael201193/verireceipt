@@ -21,9 +21,14 @@
 // Hash lookup is ethereum mainnet; free-text mode is an unverified
 // local scenario assessment and performs no chain or sanctions lookup.
 //
-// NARROWING (disclosed in every hash answer and receipt): ethereum mainnet
-// only in this slice; a hash that does not resolve there is
-// TX_NOT_FOUND, not a cross-chain guess.
+// LOCATION (disclosed in every hash answer and receipt): a bare 64-hex hash is
+// located by ONE eth_getTransactionByHash probe per configured chain, run
+// SEQUENTIALLY in the order ethereum, base, arbitrum, optimism, polygon, each
+// with a 4s budget. A probe that errors or times out is UNKNOWN, never absent.
+// Exactly one chain holding the transaction is graded on that chain's own
+// 2-of-N quorum; more than one is AMBIGUOUS_CHAIN and no chain is guessed; none
+// with every probe answered cleanly is TX_NOT_FOUND; none with any probe error
+// is a 502, because absence was not established.
 //
 // RUBRIC (published verbatim in the receipt):
 //   sanctioned counterparty (exact OFAC SDN address match) -> 1.0 CRITICAL
@@ -46,6 +51,12 @@ const SDN_TIMEOUT_MS = 15000;
 const UA = "VeriReceipt/2.0 transaction-risk observer (+https://verireceipt.vercel.app)";
 const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV";
 const LARGE_VALUE_WEI = 100n * 10n ** 18n;
+const PROBE_TIMEOUT_MS = 4000;
+/** Chains a bare hash is located on, in probe order. One configured RPC each, sequential. */
+export const PROBE_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon"] as const;
+const PROBED = PROBE_CHAINS.join(", ");
+/** Native unit of each probed chain, used only to label the large-value signal honestly. */
+const NATIVE_UNIT: Record<string, string> = { ethereum: "ETH", base: "ETH", arbitrum: "ETH", optimism: "ETH", polygon: "POL" };
 
 export const INTENT = "TRANSACTION_RISK_GENERAL";
 
@@ -204,10 +215,82 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
     {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'}),INTENT,riskTextClass('scenario',description,level,signals.length));
 }
 
+// ---- Brief 21 Change B: a JSON blob's own chain key is honoured by an external-evidence screen ----
+const SCREEN_CHAIN_ALIASES: Record<string, string> = {
+  ethereum: "ethereum", eth: "ethereum", base: "base",
+  arbitrum: "arbitrum", "arbitrum-one": "arbitrum", arb: "arbitrum",
+  optimism: "optimism", op: "optimism", polygon: "polygon", matic: "polygon",
+};
+const ADDRESS_40_RE = /^0x[0-9a-fA-F]{40}$/;
+const ERC20_TRANSFER_SELECTOR = "0xa9059cbb";
+
+export interface ChainBlob { chain: string; normalized: string | null; to: string; data: string | null }
+export interface ChainScreen { chain: string; supported: boolean; read_errors: number; signals: string[]; evidence: Record<string, unknown> }
+
+/** chain+to from a JSON object, or from its nested `evidence` JSON string. Anything else is not a blob. */
+function blobFields(value: unknown, depth = 0): { chain: string; to: string; data: string | null } | null {
+  if (depth > 2) return null;
+  if (typeof value === "string") { try { return blobFields(JSON.parse(value), depth + 1); } catch { return null; } }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (typeof r.chain === "string" && typeof r.to === "string" && ADDRESS_40_RE.test(r.to)) {
+    return { chain: r.chain, to: r.to.toLowerCase(), data: typeof r.data === "string" ? r.data : null };
+  }
+  return blobFields(r.evidence, depth + 1);
+}
+
+/** The blob's chain key, normalised into the screened set when it names one of them. */
+export function parseChainBlob(input: string): ChainBlob | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(input); } catch { return null; }
+  const fields = blobFields(parsed);
+  if (!fields) return null;
+  const key = fields.chain.trim().toLowerCase();
+  return { chain: key, normalized: SCREEN_CHAIN_ALIASES[key] ?? null, to: fields.to, data: fields.data };
+}
+
+/** External evidence on the blob's own chain: wallet state, SDN exact match, and a disclosed ERC-20 transfer selector. */
+async function screenChainBlob(blob: ChainBlob): Promise<ChainScreen> {
+  if (!blob.normalized) {
+    return { chain: blob.chain, supported: false, read_errors: 0,
+      signals: [`CHAIN_NOT_SCREENED: chain "${blob.chain}" is not screened; screened chains: ${PROBED}. The rubric-only assessment above stands unchanged.`],
+      evidence: { chain: blob.chain, screened: false, screened_chains: [...PROBE_CHAINS] } };
+  }
+  const chain = blob.normalized, url = CHAIN_RPCS[chain][0], unit = NATIVE_UNIT[chain] ?? "native units";
+  const signals: string[] = [], raw: Record<string, string> = {};
+  let readErrors = 0, nonce: bigint | null = null, balance: bigint | null = null;
+  try { const r = await rpcCall(url, "eth_getTransactionCount", [blob.to, "latest"], PROBE_TIMEOUT_MS); raw.nonce = r.body; nonce = BigInt(String(r.result)); }
+  catch { readErrors++; signals.push(`SCREEN_UNAVAILABLE: the outgoing-transaction count for ${blob.to} on ${chain} could not be read; no value is assumed.`); }
+  try { const r = await rpcCall(url, "eth_getBalance", [blob.to, "latest"], PROBE_TIMEOUT_MS); raw.balance = r.body; balance = BigInt(String(r.result)); }
+  catch { readErrors++; signals.push(`SCREEN_UNAVAILABLE: the native balance for ${blob.to} on ${chain} could not be read; no value is assumed.`); }
+  if (nonce !== null && balance !== null) {
+    signals.push(nonce === 0n && balance === 0n
+      ? `WALLET_QUIET: ${blob.to} on ${chain} has sent no transactions and holds 0 ${unit}; a quiet wallet has no behaviour of its own to assess, which is never a claim that it is safe.`
+      : `WALLET_ACTIVITY: ${blob.to} on ${chain} has sent ${nonce} transaction(s) and holds ${balance} wei (${unit}); observed wallet state only, not a risk grade.`);
+  }
+  let sdnScreened = false, sdnMatch: boolean | null = null;
+  try {
+    const sdn = await fetchSdnAddresses(); raw.sdn = sdn.body; sdnScreened = true;
+    sdnMatch = sdn.addresses.includes(blob.to);
+    signals.push(sdnMatch
+      ? `SANCTIONS_MATCH: ${blob.to} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`
+      : `SANCTIONS_SCREEN: ${blob.to} has no exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`);
+  } catch { readErrors++; signals.push(`SCREEN_UNAVAILABLE: the OFAC SDN address list could not be validated; no sanctions result is stated.`); }
+  if (blob.data && blob.data.toLowerCase().startsWith(ERC20_TRANSFER_SELECTOR) && blob.data.length >= 138) {
+    const recipient = "0x" + blob.data.slice(34, 74).toLowerCase();
+    const amount = BigInt("0x" + blob.data.slice(74, 138));
+    signals.push(`ERC20_TRANSFER: calldata selector 0xa9059cbb is an ERC-20 transfer of ${amount} base units to ${recipient} (token decimals are not guessed).`);
+  }
+  return { chain, supported: true, read_errors: readErrors, signals,
+    evidence: { chain, screened: true, address: blob.to, nonce: nonce === null ? null : nonce.toString(), balance_wei: balance === null ? null : balance.toString(), native_unit: unit, sdn_screened: sdnScreened, sdn_match: sdnMatch, raw_bodies: raw } };
+}
+
 /** Payment-context chargeback score for free text, or null when the text is not payment context. */
-export async function paymentRisk(input: string): Promise<Record<string, unknown> | null> {
+export async function paymentRisk(input: string, screen?: () => Promise<ChainScreen>): Promise<Record<string, unknown> | null> {
   const a = assessPayment(input);
   if (a === null) return null;
+  // External evidence runs only for a payment-context blob; every other input keeps its current answer byte-for-byte.
+  const chainScreen = screen ? await screen() : null;
   const level = riskLevel(a.score);
   const now = new Date().toISOString();
   const lines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
@@ -216,14 +299,16 @@ export async function paymentRisk(input: string): Promise<Record<string, unknown
     return `${label ? label + ' ' : ''}${s.value} ${formatPoints(s.hundredths)}`;
   });
   const notice = 'This is a rule-based heuristic score on a 0 to 1 scale, NOT a calibrated chargeback probability: no issuer, network or historical data was consulted, and the weights are a disclosed rubric. Details not covered by the rubric were not assessed.';
-  const answer = `Chargeback risk score ${a.score.toFixed(2)} of 1.00 (${level}): ${parts.join('; ')}. ${notice}`;
-  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: a.score, risk_level: level, assessed_at: now });
+  const rubricAnswer = `Chargeback risk score ${a.score.toFixed(2)} of 1.00 (${level}): ${parts.join('; ')}. ${notice}`;
+  const answer = chainScreen ? `${rubricAnswer} External evidence on ${chainScreen.chain}: ${chainScreen.signals.join(' ')}` : rubricAnswer;
+  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: a.score, risk_level: level, ...(chainScreen ? { chain_screening: chainScreen.evidence, chain_screening_signals: chainScreen.signals } : {}), assessed_at: now });
   const receipt = makeReceipt(INTENT, 'local:payment-risk-disclosed-rubric', evidence, 'No external source; user-supplied payment context and disclosed rubric only');
   receipt.fetched_at = now;
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
-  return withAnswerClass(envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: false }, receipt,
-    { answer, verdict: 'unverified', confidence: 0, source: 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT, riskTextClass('payment_context', input, level, a.signals.length));
+  return withAnswerClass(envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: chainScreen ? Boolean(chainScreen.supported && chainScreen.evidence.sdn_screened) : false, ...(chainScreen ? { chain: chainScreen.chain, chain_screening: chainScreen.signals } : {}) }, receipt,
+    { answer, verdict: 'unverified', confidence: 0, source: chainScreen ? `Supplied payment context + disclosed local rubric + external evidence on ${chainScreen.chain}` : 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT,
+    { ...riskTextClass('payment_context', input, level, a.signals.length), ...(chainScreen ? { found_chain: chainScreen.supported ? chainScreen.chain : 'none', probe_errors_bucket: chainScreen.read_errors > 0 ? '1+' : '0' } : {}) });
 }
 
 /** Incomplete hash/address screening never pretends to assess a transaction. */
@@ -256,12 +341,12 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   if (!txHash) {
     // Hash-shaped input is disclosed as unassessed, never a narrative rubric.
     if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input)) return incompleteTransaction(input);
-    const payment = await paymentRisk(input);
+    const blob = parseChainBlob(input);
+    const payment = await paymentRisk(input, blob ? () => screenChainBlob(blob) : undefined);
     if (payment !== null) return payment;
     return scenarioRisk(input);
   }
   const fetchedAt = new Date().toISOString();
-  const rpcs = CHAIN_RPCS.ethereum;
   let sdn: { addresses: string[]; body: string };
   try {
     sdn = await fetchSdnAddresses();
@@ -269,8 +354,54 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     // A risk grade without the sanctions leg is incomplete; fail closed.
     throw upstreamUnavailable("SANCTIONS_UNAVAILABLE", "the OFAC SDN list could not be fetched; a risk grade without sanctions screening is never served");
   }
-  const tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], 4000));
-  const receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],4000),{legacyRootBeforeBlock:4370000n});
+  const probe = await probeChains(txHash);
+  if (probe.hits.length > 1) {
+    throw unprocessable("AMBIGUOUS_CHAIN", `this hash resolves on more than one chain (${probe.hits.map((h) => h.chain).join(", ")}); the chain is never guessed`);
+  }
+  if (probe.hits.length === 0) {
+    // A failed probe is unknown, not absence: only a clean all-null scan is a not-found.
+    if (probe.errors > 0) {
+      throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `chain probe failed on ${probe.errors} of ${PROBE_CHAINS.length} chains; absence of this transaction is not established`);
+    }
+    throw unprocessable("TX_NOT_FOUND", `no transaction with that hash on any probed chain (${PROBED}); one RPC per chain, sequential`);
+  }
+  return gradeHashOnChain(probe.hits[0].chain, txHash, sdn, probe, fetchedAt);
+}
+
+/** Probe phase: ONE eth_getTransactionByHash per chain, sequential, 4s each. A non-null body that is not this transaction is unknown, never a hit. */
+async function probeChains(hash: string): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string> }> {
+  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {};
+  let errors = 0;
+  for (const chain of PROBE_CHAINS) {
+    const url = CHAIN_RPCS[chain]?.[0];
+    if (!url) { errors++; continue; }
+    try {
+      const { body, result } = await rpcCall(url, "eth_getTransactionByHash", [hash], PROBE_TIMEOUT_MS);
+      bodies[chain] = body;
+      if (result === null) continue;
+      const hashField = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).hash : undefined;
+      if (typeof hashField === "string" && hashField.toLowerCase() === hash.toLowerCase()) hits.push({ chain, body });
+      else errors++;
+    } catch { errors++; }
+  }
+  return { hits, errors, bodies };
+}
+
+/** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
+async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string): Promise<Record<string, unknown>> {
+  const rpcs = CHAIN_RPCS[chain];
+  const unit = NATIVE_UNIT[chain] ?? "native units";
+  let tx: Awaited<ReturnType<typeof transactionQuorum>>;
+  try {
+    tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], 4000));
+  } catch (e) {
+    if ((e as { code?: string })?.code === "TX_NOT_FOUND") {
+      throw unprocessable("TX_NOT_FOUND", `the probe located this hash on ${chain}, but the 2-of-N quorum on ${chain} did not confirm it; no grade is served`);
+    }
+    throw e;
+  }
+  // The pre-Byzantium root-only receipt rule is ethereum's fork at block 4370000; no other probed chain inherits it.
+  const receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],4000), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {});
   if(!receipt.result)throw unprocessable("TX_NOT_FOUND","receipt not found by two-source agreement");
   const sameBlock=typeof tx.result.blockHash==='string'&&typeof receipt.result.blockHash==='string'&&tx.result.blockHash.toLowerCase()===receipt.result.blockHash.toLowerCase()&&typeof tx.result.blockNumber==='string'&&typeof receipt.result.blockNumber==='string'&&BigInt(tx.result.blockNumber)===BigInt(receipt.result.blockNumber);
   if(!sameBlock)throw upstreamUnavailable('TX_RECEIPT_BLOCK_MISMATCH','transaction and receipt quorum observations do not identify the same mined block; risk is unassessed');
@@ -298,20 +429,22 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     if (reverted) { signals.push({ signal: "TX_REVERTED", evidence: "receipt status 0x0 (execution reverted)", weight: 0.3, ground_truth: false }); score += 0.3; }
     if (to === null) { signals.push({ signal: "CONTRACT_CREATION", evidence: "tx.to is null: this transaction deploys a contract", weight: 0.1, ground_truth: false }); score += 0.1; }
     if (valueWei === 0n && logs.length === 0) { signals.push({ signal: "ZERO_VALUE_NO_LOGS", evidence: "0 wei transferred and no logs emitted", weight: 0.1, ground_truth: false }); score += 0.1; }
-    if (valueWei >= LARGE_VALUE_WEI) { signals.push({ signal: "LARGE_VALUE", evidence: `value ${valueWei} wei >= 100 ETH`, weight: 0.1, ground_truth: false }); score += 0.1; }
+    if (valueWei >= LARGE_VALUE_WEI) { signals.push({ signal: "LARGE_VALUE", evidence: `value ${valueWei} wei >= 100 ${unit}`, weight: 0.1, ground_truth: false }); score += 0.1; }
     score = Math.min(score, 0.4); // heuristic-only reads never reach HIGH
   }
   score = Math.round(score * 1e6) / 1e6;
   const level = riskLevel(score);
   const asOf = new Date().toISOString();
-  const evidence = JSON.stringify({ transaction: txHash, chain: "ethereum", as_of: asOf,
-    narrowing: "ethereum mainnet only in this slice",
+  const evidence = JSON.stringify({ transaction: txHash, chain,
+    as_of: asOf,
+    narrowing: "located by sequential single-probe scan over 5 EVM chains (one RPC per chain); graded on 2-of-N quorum on the found chain",
+    probe_errors: probe.errors, probe_bodies: probe.bodies,
     rubric: RUBRIC,receipt_quorum_policy:receipt.policy,
     heuristic_notice: "only the OFAC SDN exact address match is ground truth; every other signal is a heuristic flag with a published weight, and a LOW grade means no listed signal fired, never that the transaction is safe",
-    from, to, value_wei: valueWei.toString(), reverted, log_count: logs.length,
+    from, to, value_wei: valueWei.toString(), native_unit: unit, reverted, log_count: logs.length,
     sdn_crypto_addresses: sdn.addresses.length, sanctioned_from: sanctionedFrom, sanctioned_to: sanctionedTo,
     raw_bodies: { tx: tx.bodies, receipt: receipt.bodies, sdn: sdn.body }, fetched_at: fetchedAt });
-  const receipt_ = makeReceipt(INTENT, `ethereum RPC quorum + ${SDN_URL}`, evidence, "2-of-N RPC quorum (txLookup doctrine) + OFAC SDN exact address screening; rubric published in evidence");
+  const receipt_ = makeReceipt(INTENT, `${chain} RPC quorum + ${SDN_URL}`, evidence, "2-of-N RPC quorum (txLookup doctrine) + OFAC SDN exact address screening; rubric published in evidence");
   receipt_.fetched_at = fetchedAt;
   try {
     await saveReceipt(receipt_, evidence);
@@ -321,7 +454,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   const signalText = signals.length
     ? signals.map((s) => `${s.signal} (${s.evidence})`).join("; ")
     : "no rubric signal fired";
-  const summary = `Tx ${txHash.slice(0, 10)}… on ethereum: risk ${level} (score ${score}). Signals: ${signalText}. ` +
+  const summary = `Tx ${txHash.slice(0, 10)}… on ${chain}: risk ${level} (score ${score}). Signals: ${signalText}. ` +
     `Only an exact OFAC SDN address match is ground truth; the rest are disclosed heuristics, and ${level === "LOW" ? "LOW means no listed signal fired, not that the transaction is safe" : "the rubric is published in the receipt"}.`;
   return withAnswerClass(envelope(INTENT, {
     risk_level: level,
@@ -329,6 +462,6 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     signals: signals.map((s) => `${s.signal}: ${s.evidence}`),
     summary,
   }, receipt_, { answer: summary, verdict: "verified", confidence: 0.9,
-    source: `ethereum RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; ethereum mainnet only; fetched ${fetchedAt}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length) });
+    source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
 }

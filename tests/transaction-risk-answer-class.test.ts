@@ -18,8 +18,11 @@ const TX_HASH = String(txResult.hash).toLowerCase();
 const sdnWith = readFileSync(join(__dirname, "fixtures/transaction-risk/sdn-excerpt.csv"), "utf8");
 const sdnWithout = sdnWith.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]{40}/g, "Digital Currency Address - ETH 0x1111111111111111111111111111111111111111");
 const rpcBody = (result: unknown) => JSON.stringify({ jsonrpc: "2.0", id: 1, result });
+// Brief 21: the bare hash is probed once per chain; this stub answers on ethereum only.
+const ETH_HOSTS = ["eth-mainnet.public.blastapi.io", "eth.drpc.org", "rpc.mevblocker.io"];
 const stubNet = (sdn = sdnWithout) => vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
   if (String(url).includes("ofac.treas.gov")) return new Response(sdn, { status: 200 });
+  if (!ETH_HOSTS.some((h) => String(url).includes(h))) return new Response(rpcBody(null), { status: 200 });
   const method = JSON.parse(String(init?.body ?? "{}")).method;
   return new Response(rpcBody(method === "eth_getTransactionReceipt" ? receiptResult : txResult), { status: 200 });
 });
@@ -53,7 +56,7 @@ describe("modes", () => {
     stubNet();
     const out = await handleTransactionRisk({ transaction: TX_HASH });
     const c = answerDiagnostics(INTENT, out).answerClass!;
-    expect(c).toEqual({ mode: "hash_lookup", risk_level_out: "LOW", signal_count: "0" });
+    expect(c).toEqual({ mode: "hash_lookup", risk_level_out: "LOW", signal_count: "0", found_chain: "ethereum", probe_errors_bucket: "0" });
     const app = buildServer();
     const res = await app.inject({ method: "GET", url: `/v1/transaction-risk?transaction=${TX_HASH}` });
     await app.close();
@@ -62,7 +65,7 @@ describe("modes", () => {
     expect(all).not.toContain(TX_HASH.slice(2, 14));
     const line = logs.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((l) => l?.event === "request_complete" && l.intent === INTENT);
     expect(res.statusCode).toBe(200);
-    expect(line?.answer_class).toEqual({ mode: "hash_lookup", risk_level_out: "LOW", signal_count: "0" });
+    expect(line?.answer_class).toEqual({ mode: "hash_lookup", risk_level_out: "LOW", signal_count: "0", found_chain: "ethereum", probe_errors_bucket: "0" });
   });
   it("incomplete hash and address screening: null risk level, mode only", async () => {
     expect(await cls("0x1234abcd")).toEqual({ mode: "incomplete_hash", risk_level_out: null, signal_count: "0" });

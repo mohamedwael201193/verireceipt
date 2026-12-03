@@ -11,6 +11,8 @@ it('uppercase hash and exact actual tx/receipt bodies retain risk and all attemp
  vi.useFakeTimers();let count=0;
  vi.stubGlobal('fetch',async(u:unknown,o:any)=>{
   const url=String(u);if(url.includes('ofac.treas.gov'))return new Response(readFileSync('tests/fixtures/transaction-risk/sdn-excerpt.csv','utf8'));
+  // Brief 21: the bare hash is probed once per chain; only ethereum holds this fixture.
+  if(!tx.providers.some((p:any)=>p.url===url))return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:null}));
   const q=JSON.parse(o.body),source=q.method==='eth_getTransactionByHash'?tx:receipt;
   const p=source.providers.find((p:any)=>p.url===url);
   if(q.method==='eth_getTransactionByHash'&&++count===3)return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:null}));

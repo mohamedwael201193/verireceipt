@@ -20,6 +20,12 @@ const sdnWithout = sdnWith.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]
 function rpcBody(result: unknown): string {
   return JSON.stringify({ jsonrpc: "2.0", id: 1, result });
 }
+// Brief 21: a bare hash is probed once per chain (ethereum, base, arbitrum, optimism,
+// polygon). These stubs answer on the ethereum RPCs only; every other chain's probe
+// answers a clean null, exactly as a chain that does not hold the transaction would.
+const ETH_HOSTS = ["eth-mainnet.public.blastapi.io", "eth.drpc.org", "rpc.mevblocker.io"];
+const isEthRpc = (u: string) => ETH_HOSTS.some((h) => u.includes(h));
+const notThisChain = () => new Response(rpcBody(null), { status: 200 });
 type Opts = { sdn?: string | "ERR"; rpc?: "ok" | "down" | "notfound" };
 function stub(opts: Opts = {}): void {
   vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
@@ -31,6 +37,7 @@ function stub(opts: Opts = {}): void {
     if (opts.rpc === "down") throw new Error("rpc outage");
     const method = JSON.parse(String(init?.body ?? "{}")).method;
     if (opts.rpc === "notfound") return new Response(rpcBody(null), { status: 200 });
+    if (!isEthRpc(u)) return notThisChain();
     return new Response(rpcBody(method === "eth_getTransactionReceipt" ? receiptResult : txResult), { status: 200 });
   });
 }
@@ -59,7 +66,8 @@ describe("TRANSACTION_RISK_GENERAL", () => {
     expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
     const ev = String(stored.evidence);
     expect(ev).toContain("heuristic_notice");
-    expect(ev).toContain("ethereum mainnet only");
+    expect(ev).toContain("located by sequential single-probe scan over 5 EVM chains");
+    expect(ev).toContain('"chain":"ethereum"');
   });
   it("an SDN-listed counterparty is CRITICAL 1.0 with the list named as ground truth", async () => {
     stub({ sdn: sdnWith });
@@ -104,6 +112,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+      if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;
       return new Response(rpcBody(method === "eth_getTransactionReceipt" ? revertedReceipt : bigCreationTx), { status: 200 });
     });
@@ -118,6 +127,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+      if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;
       return new Response(rpcBody(method === "eth_getTransactionReceipt" ? byzantine : {...txResult,blockNumber:byzantine.blockNumber}), { status: 200 });
     });
@@ -129,6 +139,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+      if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;
       return new Response(rpcBody(method === "eth_getTransactionReceipt" ? noRoot : txResult), { status: 200 });
     });
@@ -138,7 +149,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
 
 it('null-vs-found receipt recovery preserves actual risk and all attempts in stored evidence',async()=>{
  const calls=new Map<string,number>();vi.stubGlobal('fetch',async(u:unknown,init?:RequestInit)=>{
-  const url=String(u);if(url.includes('ofac.treas.gov'))return new Response(sdnWithout);
+  const url=String(u);if(url.includes('ofac.treas.gov'))return new Response(sdnWithout);if(!isEthRpc(url))return notThisChain();
   const method=JSON.parse(String(init?.body)).method;if(method!=='eth_getTransactionReceipt')return new Response(rpcBody(txResult));
   calls.set(url,(calls.get(url)??0)+1);return new Response(rpcBody(url.includes('mevblocker')?null:receiptResult));
  });

@@ -12,6 +12,9 @@ function transport(reverse=false):void {
   const url=String(u);
   if(url.includes('ofac.treas.gov'))return new Response(sdn);
   const q=JSON.parse(o.body);
+  // Brief 21: the bare hash is probed once per chain; only the captured ethereum
+  // providers hold this transaction, every other chain answers a clean null.
+  if(!capture.providers.some((p:any)=>p.url===url))return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:null}));
   if(q.method==='eth_getTransactionReceipt'){
    const i=capture.providers.findIndex((p:any)=>p.url===url);
    if(i<0)return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:null}));
