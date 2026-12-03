@@ -161,8 +161,10 @@ describe("handleValidator epoch balance-delta performance section", () => {
       (Number(EXPECTED_APR) / 100).toFixed(2),
     );
     expect(String(perf.basis)).toContain("one epoch");
-    expect(String(result.answer)).toContain("gained 8161 gwei");
-    expect(String(result.answer)).toContain("attestation rewards");
+    expect(String(result.answer_detail)).toContain("gained 8161 gwei");
+    expect(String(result.answer_detail)).toContain("attestation rewards");
+    expect(String(result.answer)).toMatch(new RegExp(`, not slashed, balance rose 8161 gwei in the last epoch, about ${(Number(EXPECTED_APR) / 100).toFixed(2)}% a year\\.$`));
+    expect(String(result.answer).length).toBeLessThanOrEqual(220);
     const perfReceipt = result.performance_receipt as { receipt_id: string; raw_response_sha256: string };
     expect(perfReceipt.receipt_id).toMatch(/^rcpt_/);
     // The stored evidence re-hashes to the receipt digest.
@@ -215,7 +217,7 @@ describe("handleValidator epoch balance-delta performance section", () => {
     expect(result.effective_balance).toBe(32000000000);
     expect(result).not.toHaveProperty("recent_epoch_balance_delta");
     expect(result).not.toHaveProperty("performance_receipt");
-    expect(String(result.answer)).not.toContain("one epoch apart");
+    expect(String(result.answer_detail)).not.toContain("one epoch apart");
   });
 
   it("omits the section when the finalized-header read fails", async () => {
@@ -236,7 +238,7 @@ describe("handleValidator epoch balance-delta performance section", () => {
     expect(result.effective_balance).toBe(32000000000);
     expect(result).not.toHaveProperty("recent_epoch_balance_delta");
     expect(result).not.toHaveProperty("performance_receipt");
-    expect(String(result.answer)).not.toContain("one epoch apart");
+    expect(String(result.answer_detail)).not.toContain("one epoch apart");
   });
 
   it("never probes a rate-drained ChainSafe: frozen clock leaves one eligible source, section omitted", async () => {

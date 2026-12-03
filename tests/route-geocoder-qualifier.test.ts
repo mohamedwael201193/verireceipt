@@ -60,7 +60,7 @@ it('the answer and receipt state the real row count, the real row position and t
  const rows=JSON.parse(raw('om-cairo-head')).results.length;
  expect(out.status??200).toBeLessThan(400);
  const ev=JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
- for(const text of [String(out.answer),ev.origin_selection]){expect(text).toContain('row 2 of '+rows);expect(text).toContain('"Illinois"');expect(text).toContain('"Cairo"');expect(text).not.toContain('of 1 matches');expect(text).not.toContain('rank 1, provider order');}
+ for(const text of [String(out.answer_detail),ev.origin_selection]){expect(text).toContain('row 2 of '+rows);expect(text).toContain('"Illinois"');expect(text).toContain('"Cairo"');expect(text).not.toContain('of 1 matches');expect(text).not.toContain('rank 1, provider order');}
 });
 it('several qualifier matches: the closest-pair selection still names the qualifier and the true provider rank',async()=>{
  net({Cairo:raw('om-cairo-head')});
@@ -75,5 +75,5 @@ it('end to end with several qualifier matches: answer and receipt name the quali
  const p=handleRouteEta({origin:'Cairo, United States',destination:'37.0834,-88.6'}).then(v=>v,e=>e);await vi.advanceTimersByTimeAsync(6000);const out:any=await p;
  expect(out.code).toBeUndefined();
  const ev=JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
- for(const text of [String(out.answer),ev.origin_selection]){expect(text).toContain('Illinois');expect(text).toContain('Open-Meteo rank 2 of the first rows it returned');expect(text).toContain('matches "United States" for "Cairo"');}
+ for(const text of [String(out.answer_detail),ev.origin_selection]){expect(text).toContain('Illinois');expect(text).toContain('Open-Meteo rank 2 of the first rows it returned');expect(text).toContain('matches "United States" for "Cairo"');}
 });

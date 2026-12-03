@@ -18,19 +18,19 @@ function transport(body: string): typeof fetch {
 describe('effective balance first, no data changes', () => {
  it('replays actual record and persists the exact original bytes', async () => {
   const result = await handleValidator({ validator_index: '0' }, { fetchImpl: transport(raw) });
-  expect(result.answer).toMatch(/^Validator 0 effective balance is 34000000000 gwei \(34 ETH\)\./);
-  expect(result.answer).toContain('balance 34.302537532 ETH');
-  expect(result.answer).toContain('has not been slashed');
-  expect(result.answer).toContain('far-future sentinel');
-  expect(result.answer).toContain(root);
+  expect(result.answer_detail).toMatch(/^Validator 0 effective balance is 34000000000 gwei \(34 ETH\)\./);
+  expect(result.answer_detail).toContain('balance 34.302537532 ETH');
+  expect(result.answer_detail).toContain('has not been slashed');
+  expect(result.answer_detail).toContain('far-future sentinel');
+  expect(result.answer_detail).toContain(root);
   expect(result).toMatchObject({ effective_balance: 34000000000, balance: '34302537532', status: 'active_ongoing', confidence: 1, finalized_state_root: root });
   expect(vi.mocked(saveReceipt).mock.calls[0][1]).toBe(raw);
  });
  it.each([['0', '0'], ['1', '0.000000001'], ['2048000000000', '2048']])('keeps effective %s separate from actual balance', async (value, eth) => {
   const body = JSON.parse(raw); body.data.validator.effective_balance = value;
   const result = await handleValidator({ validator_index: '0' }, { fetchImpl: transport(JSON.stringify(body)) });
-  expect(result.answer).toMatch(new RegExp(`^Validator 0 effective balance is ${value} gwei`));
-  expect(result.answer).toContain(`(${eth} ETH).`);
+  expect(result.answer_detail).toMatch(new RegExp(`^Validator 0 effective balance is ${value} gwei`));
+  expect(result.answer_detail).toContain(`(${eth} ETH).`);
   expect(result.balance).toBe('34302537532');
   expect(result.effective_balance).toBe(Number(value));
  });
@@ -57,4 +57,25 @@ it('completion logging includes latency plus safe validator class, not the index
  try{recordRequestCompletion('/v1/validator',200,2345.67,{query:{validator_index:'PRIVATE'},...answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',result)});
  const row=JSON.parse(String(log.mock.calls[0][0]));expect(row.latency_ms).toBe(2345.7);expect(row.answer_class).toEqual({validator_outcome:'verified',validator_state:'finalized',effective_balance:34000000000});expect(JSON.stringify(row)).not.toContain('PRIVATE');}
  finally{log.mockRestore();}
+});
+describe('Brief 14 answer shape', () => {
+ it('Brief 14: answer is one short factual sentence; detail keeps the full text', async () => {
+  const result: any = await handleValidator({ validator_index: '0' }, { fetchImpl: transport(raw) });
+  expect(result.answer).toBe('Validator 0 is active_ongoing, effective balance 34000000000 gwei (34 ETH), balance 34302537532 gwei (34.302537532 ETH), not slashed.');
+  expect(result.answer.length).toBeLessThanOrEqual(220);
+  expect(result.answer).not.toContain(root);
+  expect(result.answer_detail).toMatch(/^Validator 0 effective balance is 34000000000 gwei \(34 ETH\)\. Validator 0 is active_ongoing and has not been slashed; balance 34\.302537532 ETH, active since epoch 0 \(eligible from epoch 0\), no exit scheduled\. Epoch 18446744073709551615 is the beacon far-future sentinel, not a scheduled date\. Finalized beacon state verified by .* at state root /);
+ });
+ // Synthetic edit of the real record (precedent above): effective_balance 289 ETH, within the 0x02 compounding range.
+ it('Brief 14: 289 ETH effective balance in gwei, no separators', async () => {
+  const body = JSON.parse(raw); body.data.validator.effective_balance = '289000000000'; body.data.balance = '289100000000';
+  const result: any = await handleValidator({ validator_index: '0' }, { fetchImpl: transport(JSON.stringify(body)) });
+  expect(result.answer).toBe('Validator 0 is active_ongoing, effective balance 289000000000 gwei (289 ETH), balance 289100000000 gwei (289.1 ETH), not slashed.');
+ });
+ it('Brief 14: slashed and exited validator states are stated plainly', async () => {
+  const body = JSON.parse(raw); body.data.validator.effective_balance = '0'; body.data.validator.slashed = true; body.data.status = 'withdrawal_done';
+  const result: any = await handleValidator({ validator_index: '0' }, { fetchImpl: transport(JSON.stringify(body)) });
+  expect(result.answer).toContain('is withdrawal_done, effective balance 0 gwei (0 ETH)');
+  expect(result.answer).toMatch(/, slashed\.$/);
+ });
 });

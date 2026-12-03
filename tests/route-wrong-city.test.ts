@@ -58,5 +58,5 @@ it('non-city rank 1 and an empty Photon answer: PLACE_NOT_FOUND 422, not the par
  stub({photon:'empty'});const r:any=await run(resolveRoutePlace('Lincoln Memorial'));expect(r.ok).toBe(false);expect(r.e.status).toBe(422);expect(r.e.code).toBe('PLACE_NOT_FOUND');
 });
 it('end to end: Lincoln Memorial routes from DC, not from Illinois',async()=>{
- stub();const r:any=await run(handleRouteEta({origin:'Lincoln Memorial',destination:'38.8977,-77.0365'}),4000);expect(r.ok).toBe(true);expect(String(r.v.origin)).toMatch(/^38\.88/);expect(String(r.v.answer)).toContain('Photon');
+ stub();const r:any=await run(handleRouteEta({origin:'Lincoln Memorial',destination:'38.8977,-77.0365'}),4000);expect(r.ok).toBe(true);expect(String(r.v.origin)).toMatch(/^38\.88/);expect(String(r.v.answer_detail)).toContain('Photon');
 });

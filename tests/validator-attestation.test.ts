@@ -22,17 +22,17 @@ describe('active validator attestation rewards',()=>{
   const t:T={calls:[],rewardsFor:()=>new Response(rewards)};const r:any=await handleValidator({validator_index:'1'},{fetchImpl:transport(t)});
   expect(r.effective_balance).toBe(34000000000);expect(r.verdict).toBe('verified');expect(r.performance_status).toBe('measured');
   const a=r.attestation_performance;expect(a).toMatchObject({epoch:'491804',epoch_finalized:false,cross_checked:true,sources_agreeing:2,head_reward_gwei:'2088',target_reward_gwei:'3931',source_reward_gwei:'2117',inactivity_gwei:'0',head_correct:true,target_correct:true,source_correct:true,total_reward_gwei:'8136'});
-  expect(r.answer).toContain('For attestation epoch 491804');expect(r.answer).toContain('not yet finalized');expect(r.answer).toContain('Not measured: proposer duties');expect(String(r.answer).startsWith('Validator 1 effective balance is 34000000000 gwei')).toBe(true);
+  expect(r.answer_detail).toContain('For attestation epoch 491804');expect(r.answer_detail).toContain('not yet finalized');expect(r.answer_detail).toContain('Not measured: proposer duties');expect(String(r.answer_detail).startsWith('Validator 1 effective balance is 34000000000 gwei')).toBe(true);
   expect(r.performance_not_measured).toContain('proposer duties');expect(r.performance_measured).toContain('attestation head/target/source rewards for one epoch');expect(r.attestation_receipt).toBeTruthy();
   const c=rewardCalls(t);expect(c).toHaveLength(2);for(const x of c){expect(x.init.method).toBe('POST');expect(JSON.parse(x.init.body)).toEqual(['1']);expect(x.init.redirect).toBe('error');expect(x.url).toMatch(/\/rewards\/attestations\/491804$/);}
  });
  it('one answering source is disclosed as not cross-checked',async()=>{
   let n=0;const t:T={calls:[],rewardsFor:()=>n++===0?new Response(rewards):new Response('x',{status:500})};const r:any=await handleValidator({validator_index:'1'},{fetchImpl:transport(t)});
-  expect(r.attestation_performance).toMatchObject({cross_checked:false,sources_agreeing:1});expect(r.answer).toContain('single source and was not cross-checked');expect(r.attestation_performance.basis).toContain('ONE source only');
+  expect(r.attestation_performance).toMatchObject({cross_checked:false,sources_agreeing:1});expect(r.answer_detail).toContain('single source and was not cross-checked');expect(r.attestation_performance.basis).toContain('ONE source only');
  });
  it('two sources disagreeing on the row yield no performance numbers',async()=>{
   let n=0;const d=JSON.parse(rewards);d.data.total_rewards[0].target='1';const t:T={calls:[],rewardsFor:()=>new Response(n++===0?rewards:JSON.stringify(d))};
-  const r:any=await handleValidator({validator_index:'1'},{fetchImpl:transport(t)});expect(r.performance_status).toBe('attestation_rewards_unavailable');expect(r).not.toHaveProperty('attestation_performance');expect(r.effective_balance).toBe(34000000000);expect(r.answer).toContain('were not obtained');
+  const r:any=await handleValidator({validator_index:'1'},{fetchImpl:transport(t)});expect(r.performance_status).toBe('attestation_rewards_unavailable');expect(r).not.toHaveProperty('attestation_performance');expect(r.effective_balance).toBe(34000000000);expect(r.answer_detail).toContain('were not obtained');
  });
  it('a row for a different validator is refused',async()=>{
   const d=JSON.parse(rewards);d.data.total_rewards[0].validator_index='2';const t:T={calls:[],rewardsFor:()=>new Response(JSON.stringify(d))};
@@ -60,7 +60,7 @@ describe('inactive validators say so plainly',()=>{
   ['pending_queued',{data:{status:'pending_queued'},validator:{activation_epoch:'18446744073709551615'}},'not active yet'],
  ])('%s',async(_n,over,expected)=>{
   const t:T={calls:[],rewardsFor:()=>new Response(rewards),over};const r:any=await handleValidator({validator_index:'1'},{fetchImpl:transport(t)});
-  expect(r.performance_status).toBe('no_live_performance');expect(r.answer).toContain(expected);expect(r.answer).toContain('no live performance exists');expect(rewardCalls(t)).toHaveLength(0);expect(r).not.toHaveProperty('attestation_performance');expect(r.verdict).toBe('verified');
+  expect(r.performance_status).toBe('no_live_performance');expect(r.answer_detail).toContain(expected);expect(r.answer_detail).toContain('no live performance exists');expect(rewardCalls(t)).toHaveLength(0);expect(r).not.toHaveProperty('attestation_performance');expect(r.verdict).toBe('verified');
  });
  it('reports last_active_epoch and exit_epoch fields for an exited validator',async()=>{
   const t:T={calls:[],rewardsFor:()=>new Response(rewards),over:{data:{status:'withdrawal_done'},validator:{exit_epoch:'428813',withdrawable_epoch:'429069',activation_epoch:'174446'}}};

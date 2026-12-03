@@ -5,7 +5,7 @@ const scratch = mkdtempSync("/tmp/route-eta-tests-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
-import {resetRouteGeocoderForTests} from "../src/handlers/routeGeocoder";
+import {resetRouteGeocoderForTests,ROUTE_GEOCODER_ATTRIBUTION} from "../src/handlers/routeGeocoder";
 beforeEach(()=>resetRouteGeocoderForTests());
 import { handleRouteEta, parseOsrm } from "../src/handlers/routeEta";
 import { buildServer } from "../src/server";
@@ -45,7 +45,7 @@ describe("ROUTE_ETA_GENERAL", () => {
     });
     const result = await handleRouteEta({ origin: "Austin, Texas", destination: "Calallen, Texas" });
     expect(result.duration).toBe(Math.round(JSON.parse(namedRoute).routes[0].duration));
-    const ans = String(result.answer);
+    const ans = String(result.answer_detail);
     expect(ans).toContain("Austin, Texas, United States (30.2672, -97.7431)");
     expect(ans).toContain("static car-profile estimate");
   });
@@ -60,7 +60,7 @@ describe("ROUTE_ETA_GENERAL", () => {
     stub();
     const result = await handleRouteEta({ origin: "27.345,-97.225", destination: "27.8006,-97.3961" });
     expect(result.duration).toBe(5282);
-    const ans = String(result.answer);
+    const ans = String(result.answer_detail);
     expect(ans).toContain("static car-profile estimate");
     expect(ans).toContain("no live traffic");
     expect(ans).toContain("snapped the origin");
@@ -70,6 +70,16 @@ describe("ROUTE_ETA_GENERAL", () => {
     const stored = await getReceiptEvidence(receipt.receipt_id);
     if (!stored.evidence) throw new Error("missing evidence");
     expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
+  });
+  it("Brief 14: answer is one short sentence; the previous full text is answer_detail, attribution is its own field", async () => {
+    stub();
+    const r: any = await handleRouteEta({ origin: "27.345,-97.225", destination: "27.8006,-97.3961" });
+    expect(r.answer).toMatch(/^Driving ETA 88 min \(5282s\) over \d+\.\d km from .+ to .+\.$/);
+    expect(r.answer.length).toBeLessThanOrEqual(220);
+    expect(r.answer_detail.startsWith(r.answer + " This is the OSRM routing model's static car-profile estimate")).toBe(true);
+    expect(r.answer_detail).toContain(ROUTE_GEOCODER_ATTRIBUTION);
+    expect(r.attribution).toBe(ROUTE_GEOCODER_ATTRIBUTION);
+    expect(r.answer_detail).toContain("OSRM snapped the origin to");
   });
   it("a no-route answer is an honest 422, an outage an honest 502", async () => {
     stub(JSON.stringify({ code: "NoRoute", routes: [], waypoints: [] }));

@@ -26,19 +26,19 @@ it('London pair: coordinates are exactly the rank-1 choices of the recorded rece
  stub();const r:any=await run({origin:'Tower of London',destination:'Buckingham Palace'});expect(r.ok).toBe(true);
  expect(r.v.origin).toBe('51.50773,-0.07545');expect(r.v.destination).toBe('51.5008349,-0.1430045');
  const rec=JSON.parse(readFileSync(join(__dirname,'fixtures/route-eta-pair/london.json'),'utf8'));expect(rec.origin).toBe(r.v.origin);expect(rec.destination).toBe(r.v.destination);
- expect(String(r.v.answer)).toContain('closest pair');expect(String(r.v.answer)).toContain('not confirmed unique');
+ expect(String(r.v.answer_detail)).toContain('closest pair');expect(String(r.v.answer_detail)).toContain('not confirmed unique');
 });
 it('JFK pair: the airport side resolves within 25 km of the Empire State Building, not the employee parking lot',async()=>{
  stub();const r:any=await run({origin:'Empire State Building',destination:'JFK Airport'});expect(r.ok).toBe(true);
  const [o,d]=coords(r.v);expect(o).toEqual(ESB);expect(km(ESB,d)).toBeLessThan(25);
  expect(r.v.destination).not.toBe('40.6620091,-73.8220484');
- const a=String(r.v.answer);expect(a).toContain('chose the closest pair among 5 x 5 candidates');expect(a).toContain('great-circle');expect(a).toContain('not confirmed unique');
+ const a=String(r.v.answer_detail);expect(a).toContain('chose the closest pair among 5 x 5 candidates');expect(a).toContain('great-circle');expect(a).toContain('not confirmed unique');
  expect(a).toContain('Empire State Building');expect(a).toContain('JFK Airport');
 });
 it('Zocalo and Chapultepec both resolve to Mexico City, not a Guerrero village and an Illinois supermarket',async()=>{
  stub();const r:any=await run({origin:'Zocalo',destination:'Chapultepec Park'});expect(r.ok).toBe(true);
  const MEXICO_CITY=[19.4326,-99.1332];const [o,d]=coords(r.v);expect(km(MEXICO_CITY,o)).toBeLessThan(10);expect(km(MEXICO_CITY,d)).toBeLessThan(10);
- const a=String(r.v.answer);expect(a).toContain('Mexico City');expect(a).not.toContain('Illinois');expect(a).not.toContain('Guerrero');
+ const a=String(r.v.answer_detail);expect(a).toContain('Mexico City');expect(a).not.toContain('Illinois');expect(a).not.toContain('Guerrero');
  expect(a).toContain('chose the closest pair among 5 x 3 candidates');
 });
 it('uses only candidates already fetched: no extra geocoder call beyond the two queries per side',async()=>{
@@ -50,19 +50,19 @@ it('NEGATIVE: a unique match on both sides is unchanged, with the original rank 
  stub({[u1]:OM_ONE('Alphaville',10,20),[u2]:OM_ONE('Betaville',11,21)});
  const r:any=await run({origin:'Alphaville',destination:'Betaville'});expect(r.ok).toBe(true);
  expect(r.v.origin).toBe('10,20');expect(r.v.destination).toBe('11,21');
- const a=String(r.v.answer);expect(a).toContain('of 1 matches returned by Open-Meteo (rank 1, provider order; not confirmed unique)');expect(a).not.toContain('closest pair');
+ const a=String(r.v.answer_detail);expect(a).toContain('of 1 matches returned by Open-Meteo (rank 1, provider order; not confirmed unique)');expect(a).not.toContain('closest pair');
 });
 it('one side is a coordinate: it stays fixed and the ambiguous side takes the candidate nearest to it, disclosed',async()=>{
  stub();const r:any=await run({origin:'40.7484421,-73.9856589',destination:'JFK Airport'});expect(r.ok).toBe(true);
  const [o,d]=coords(r.v);expect(o).toEqual(ESB);expect(km(ESB,d)).toBeLessThan(25);
- const a=String(r.v.answer);expect(a).toContain('coordinates given directly');expect(a).toContain('chose the closest pair among 1 x 5 candidates');
+ const a=String(r.v.answer_detail);expect(a).toContain('coordinates given directly');expect(a).toContain('chose the closest pair among 1 x 5 candidates');
 });
 it('one side is a unique named match: it stays fixed, the other side picks the nearest candidate',async()=>{
  const u='https://geocoding-api.open-meteo.com/v1/search?name=Esbville&count=10&language=en&format=json';
  stub({[u]:OM_ONE('Esbville',ESB[0],ESB[1])});
  const r:any=await run({origin:'Esbville',destination:'JFK Airport'});expect(r.ok).toBe(true);
  const [o,d]=coords(r.v);expect(o).toEqual(ESB);expect(km(ESB,d)).toBeLessThan(25);
- const a=String(r.v.answer);expect(a).toContain('Origin: chose Esbville');expect(a).toContain('of 1 matches returned by Open-Meteo (rank 1, provider order; not confirmed unique)');expect(a).toContain('closest pair among 1 x 5');
+ const a=String(r.v.answer_detail);expect(a).toContain('Origin: chose Esbville');expect(a).toContain('of 1 matches returned by Open-Meteo (rank 1, provider order; not confirmed unique)');expect(a).toContain('closest pair among 1 x 5');
 });
 const pt=(lat:number,lon:number,rank:number,label='x')=>({latitude:lat,longitude:lon,label,rank,provider:'Photon'});
 const rp=(cands:any[],lat=0,lon=0)=>({lat,lon,label:'L',selection:'S',geocoders:[],candidates:cands,count:cands.length,provider:'Photon'});

@@ -76,13 +76,13 @@ describe("complete finalized validator record", () => {
       exit_epoch: farFuture, withdrawable_epoch: farFuture, finalized_state_root: root });
     // Canonical effective balance first; status and actual balance stay distinct.
     // Activation/exit and shortened pubkey remain; fields stay in gwei.
-    expect(String(result.answer)).toContain("Validator 0 is active_ongoing and has not been slashed");
-    expect(String(result.answer)).toMatch(/^Validator 0 effective balance is 34000000000 gwei \(34 ETH\)\./);
-    expect(String(result.answer)).toContain("balance 34.302537532 ETH,");
-    expect(String(result.answer)).toContain("active since epoch 0");
-    expect(String(result.answer)).toContain("no exit scheduled");
-    expect(String(result.answer)).toContain("far-future sentinel");
-    expect(String(result.answer)).toMatch(/pubkey 0x[0-9a-f]{4}\.\.\.[0-9a-f]{4}\./);
+    expect(String(result.answer_detail)).toContain("Validator 0 is active_ongoing and has not been slashed");
+    expect(String(result.answer_detail)).toMatch(/^Validator 0 effective balance is 34000000000 gwei \(34 ETH\)\./);
+    expect(String(result.answer_detail)).toContain("balance 34.302537532 ETH,");
+    expect(String(result.answer_detail)).toContain("active since epoch 0");
+    expect(String(result.answer_detail)).toContain("no exit scheduled");
+    expect(String(result.answer_detail)).toContain("far-future sentinel");
+    expect(String(result.answer_detail)).toMatch(/pubkey 0x[0-9a-f]{4}\.\.\.[0-9a-f]{4}\./);
   });
 
   it("omits the far-future explanation when no returned epoch is the sentinel", async () => {
@@ -92,15 +92,15 @@ describe("complete finalized validator record", () => {
       }
     });
     const result = await handleValidator({ validator_index: "0" }, { fetchImpl });
-    expect(String(result.answer)).not.toContain("far-future sentinel");
-    expect(String(result.answer)).toContain("exit scheduled at epoch 0, withdrawable epoch 0.");
+    expect(String(result.answer_detail)).not.toContain("far-future sentinel");
+    expect(String(result.answer_detail)).toContain("exit scheduled at epoch 0, withdrawable epoch 0.");
     expect(result.balance).toBe(fixture.data.balance);
   });
 
   it("renders a dust balance exactly (1 gwei = 0.000000001 ETH)", async () => {
     const fetchImpl = transport((b) => { b.data.balance = "1"; });
     const result = await handleValidator({ validator_index: "0" }, { fetchImpl });
-    expect(String(result.answer)).toContain("balance 0.000000001 ETH");
+    expect(String(result.answer_detail)).toContain("balance 0.000000001 ETH");
     expect(result.balance).toBe("1");
   });
 
@@ -112,7 +112,7 @@ describe("complete finalized validator record", () => {
         }
       });
       const result = await handleValidator({ validator_index: "0" }, { fetchImpl });
-      expect(String(result.answer)).toContain("far-future sentinel, not a scheduled date");
+      expect(String(result.answer_detail)).toContain("far-future sentinel, not a scheduled date");
       expect(result[sentinelField]).toBe(farFuture);
     });
   }

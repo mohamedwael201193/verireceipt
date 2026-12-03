@@ -1886,7 +1886,7 @@ async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: Validato
   const sentinelNote = hasFarFutureEpoch
     ? "Epoch 18446744073709551615 is the beacon far-future sentinel, not a scheduled date. "
     : "";
-  const answer =
+  const answerDetail =
     `Validator ${leg.index} effective balance is ${leg.effectiveBalance} gwei (${gweiToEth(leg.effectiveBalance)} ETH). ` +
     `Validator ${leg.index} is ${leg.status} and ${leg.slashed ? "HAS been slashed" : "has not been slashed"}; ` +
     `balance ${gweiToEth(leg.balance)} ETH, ` +
@@ -1895,6 +1895,10 @@ async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: Validato
     sentinelNote +
     `Finalized beacon state verified by ${votes} at state root ${agreedRoot}; pubkey ${shortenPubkey(leg.pubkey)}.` +
     liveSentence + perfSentence;
+  const perfDelta = (perfFields as { recent_epoch_balance_delta?: { net_change_gwei?: string; annualized_rate_estimate_pct?: string } }).recent_epoch_balance_delta;
+  const rewardClause = perfDelta?.net_change_gwei !== undefined && BigInt(perfDelta.net_change_gwei) > 0n && perfDelta.annualized_rate_estimate_pct !== undefined
+    ? `, balance rose ${perfDelta.net_change_gwei} gwei in the last epoch, about ${perfDelta.annualized_rate_estimate_pct}% a year` : "";
+  const answer = `Validator ${leg.index} is ${leg.status}, effective balance ${leg.effectiveBalance} gwei (${gweiToEth(leg.effectiveBalance)} ETH), balance ${leg.balance} gwei (${gweiToEth(leg.balance)} ETH), ${leg.slashed ? "slashed" : "not slashed"}${rewardClause}.`;
   const result = envelope(
     INTENT,
     {
@@ -1909,6 +1913,7 @@ async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: Validato
       withdrawable_epoch: leg.withdrawableEpoch,
       effective_balance: leg.effectiveBalance,
       status: leg.status,
+      answer_detail: answerDetail,
       finalized_state_root: agreedRoot,
       ...perfFields,
       ...liveFields,

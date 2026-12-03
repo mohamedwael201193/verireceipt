@@ -10,7 +10,7 @@ const q={origin:'27.345,-97.225',destination:'27.8006,-97.3961'};
 afterEach(()=>vi.unstubAllGlobals());afterAll(()=>rmSync(scratch,{recursive:true,force:true}));
 it('real coastal route retains its large disclosed snap and stored body',async()=>{
  vi.stubGlobal('fetch',async()=>new Response(body));const out=await handleRouteEta(q);expect(out.duration).toBe(5282);
- expect(String(out.answer)).toContain('9701');const ev=await getReceiptEvidence((out.receipt as any).receipt_id);expect(String(ev.evidence)).toContain('9701.308333');
+ expect(String(out.answer_detail)).toContain('9701');const ev=await getReceiptEvidence((out.receipt as any).receipt_id);expect(String(ev.evidence)).toContain('9701.308333');
 });
 it.each(['origin','destination'])('unrelated requested %s rejected at handler before evidence',async endpoint=>{
  vi.stubGlobal('fetch',async()=>new Response(body));await expect(handleRouteEta({...q,[endpoint]:'40,-75'})).rejects.toMatchObject({code:'ROUTE_ENDPOINT_MISMATCH'});

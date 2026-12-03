@@ -183,13 +183,15 @@ export async function handleRouteEta(query: Record<string, string | undefined>):
   }
   const km = (route.distance_m / 1000).toFixed(1);
   const mins = Math.round(durationS / 60);
-  const answer =
+  const answerDetail =
     `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}. ` +
     `This is the OSRM routing model's static car-profile estimate — no live traffic or closures — from the public demo server. ` +
     `Origin: ${o.selection}. Destination: ${dst.selection}. ${ROUTE_GEOCODER_ATTRIBUTION} ` +
     `OSRM snapped the origin to ${route.origin_snapped[1]}, ${route.origin_snapped[0]} (${Math.round(route.origin_snap_m)} m away) ` +
     `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).`;
+  const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}.`;
   return envelope(INTENT, {
+    answer_detail: answerDetail, attribution: ROUTE_GEOCODER_ATTRIBUTION,
     duration: durationS, duration_seconds:durationS,duration_minutes:durationS/60,distance_km:route.distance_m/1000,
     distance_m: route.distance_m,
     origin: `${o.lat},${o.lon}`,

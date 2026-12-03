@@ -149,7 +149,7 @@ describe("A9 r3 honest finalized-root labelling", () => {
     >;
     expect(res.verdict).toBe("verified");
     expect(res.finalized_state_root).toBe(TEST_ROOT_A);
-    expect(String(res.answer)).toContain(`at state root ${TEST_ROOT_A}`);
+    expect(String(res.answer_detail)).toContain(`at state root ${TEST_ROOT_A}`);
     expect((res.receipt as Receipt).receipt_id).toBeTruthy();
   });
 
@@ -185,8 +185,8 @@ describe("A9 r3 honest finalized-root labelling", () => {
     expect(b.effective_balance).toBe(32_000_000_000);
     expect((b.receipt as Receipt).receipt_id).toBe(id);
     expect(b.checked_at).toBe(a.checked_at);
-    expect(String(b.answer)).toContain(TEST_ROOT_A);
-    expect(String(b.answer)).not.toContain(TEST_ROOT_B);
+    expect(String(b.answer_detail)).toContain(TEST_ROOT_A);
+    expect(String(b.answer_detail)).not.toContain(TEST_ROOT_B);
     expect(advanced.urls.filter((u) => u.includes("/validators/"))).toHaveLength(0);
   });
 

@@ -40,10 +40,10 @@ describe('root reuse window',()=>{
   expect(t.rootCalls()).toBe(n);expect(String(r.msg??'')).not.toContain('finalized state root');
  });
  it('does not reuse the root at the window; a newer agreed root is then used',async()=>{
-  const t=mk();let now=Date.now();const a:any=await call('1',t,()=>now);const A=JSON.parse(root).data.root;expect(String(a.answer)).toContain(A);
+  const t=mk();let now=Date.now();const a:any=await call('1',t,()=>now);const A=JSON.parse(root).data.root;expect(String(a.answer_detail)).toContain(A);
   const B=JSON.parse(root);B.data.root='0x'+'cd'.repeat(32);rootText=JSON.stringify(B);
-  now+=FINALIZED_ROOT_CACHE_TTL_MS-1;const inside:any=await call('1',t,()=>now);expect(String(inside.answer)).toContain(A);expect(String(inside.answer)).not.toContain('cdcdcd');
-  now+=1;const after:any=await call('3',t,()=>now);expect(String(after.answer)).toContain('0x'+'cd'.repeat(32));
+  now+=FINALIZED_ROOT_CACHE_TTL_MS-1;const inside:any=await call('1',t,()=>now);expect(String(inside.answer_detail)).toContain(A);expect(String(inside.answer_detail)).not.toContain('cdcdcd');
+  now+=1;const after:any=await call('3',t,()=>now);expect(String(after.answer_detail)).toContain('0x'+'cd'.repeat(32));
  });
  it('with the window expired and every root source down the call fails closed, with no value',async()=>{
   let down=false;const t=mk({rootFails:()=>down});let now=Date.now();await call('1',t,()=>now);
