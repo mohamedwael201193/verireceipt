@@ -207,7 +207,7 @@ export function buildServer(): FastifyInstance {
   });
   app.addHook("onRequest", async (request) => {
     requestStart.set(request, process.hrtime.bigint());
-    recordRequestArrival(request.routeOptions.url, request.query);
+    recordRequestArrival(request.routeOptions.url, request.query, { method: request.method, url: request.url });
   });
   app.addHook("onResponse", async (request, reply) => {
     const started = requestStart.get(request);

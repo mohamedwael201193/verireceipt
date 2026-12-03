@@ -368,9 +368,35 @@ export function safeRequestEnums(route: string, query: unknown): Record<string, 
   }
   return out;
 }
-export function recordRequestArrival(route?: string, query?: unknown): void {
+export type UnmappedRouteShape = "v1_prefix_unknown" | "non_v1" | "root" | "health" | "receipts" | "api" | "other";
+export type UnmappedMethodClass = "get" | "post" | "head" | "options" | "other";
+/** Closed route-shape label for a path that maps to no intent. The path text itself is never stored or logged. */
+export function unmappedRouteShape(rawUrl: unknown): UnmappedRouteShape {
+  if (typeof rawUrl !== "string" || !rawUrl.startsWith("/")) return "other";
+  const p = rawUrl.split("?")[0].split("#")[0];
+  if (p === "/") return "root";
+  if (p === "/health" || p.startsWith("/health/")) return "health";
+  if (p === "/receipts" || p.startsWith("/receipts/") || p === "/v1/receipts" || p.startsWith("/v1/receipts/")) return "receipts";
+  if (p === "/api" || p.startsWith("/api/")) return "api";
+  if (p === "/v1" || p.startsWith("/v1/")) return "v1_prefix_unknown";
+  return "non_v1";
+}
+export function unmappedMethodClass(method: unknown): UnmappedMethodClass {
+  const m = typeof method === "string" ? method.toUpperCase() : "";
+  return m === "GET" ? "get" : m === "POST" ? "post" : m === "HEAD" ? "head" : m === "OPTIONS" ? "options" : "other";
+}
+const UNMAPPED_LOG_EVERY_MS = 60_000;
+const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
+export function recordRequestArrival(route?: string, query?: unknown, shape?: { method?: unknown; url?: unknown }): void {
   try {
     const intent = intentFor(route); bucket(intent).arrived++;
+    if (intent === "other" && shape !== undefined) {
+      const route_shape = unmappedRouteShape(shape.url), now = Date.now(), last = unmappedLastLogged.get(route_shape);
+      if (last === undefined || now - last >= UNMAPPED_LOG_EVERY_MS) {
+        unmappedLastLogged.set(route_shape, now);
+        console.info(JSON.stringify({ event: "unmapped_request", method_class: unmappedMethodClass(shape.method), route_shape }));
+      }
+    }
     if (intent !== "other") console.info(JSON.stringify({ event: "request_start", intent, path: route,
       param_keys: query && typeof query === "object" ? KNOWN_QUERY_KEYS.filter(key => Object.hasOwn(query, key)) : [],
       ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(query, "target")) } : {}),
@@ -432,4 +458,4 @@ export function requestMetricsSnapshot(): Record<string, unknown> {
     mean_latency_ms: row.completed ? Math.round(row.total_latency_ms / row.completed * 10) / 10 : 0,
   }]));
 }
-export function resetRequestMetricsForTests(): void { counts.clear(); }
+export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); }
