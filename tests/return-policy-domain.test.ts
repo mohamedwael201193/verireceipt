@@ -2,7 +2,7 @@ import {afterAll,afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';import {join} from 'node:path';import {createHash} from 'node:crypto';
 const dir=mkdtempSync('/tmp/return-policy-domain-');process.env.SQLITE_PATH=join(dir,'receipts.db');
 import {handleReturnPolicy,resetReturnPolicyBudgetForTests} from '../src/handlers/returnPolicy';
-import {policySections,pickSection,windowValues} from '../src/handlers/returnPolicyDomain';
+import {policySections,pickSection,windowValues,roleWindows} from '../src/handlers/returnPolicyDomain';
 import {__setLookupForTests} from '../src/handlers/ssrfGuard';
 import {getReceiptEvidence} from '../src/core/storage';
 // REAL BYTES: tests/fixtures/return-policy/thepihut-refund-policy-2026-12-03.html is the raw page served by
@@ -32,16 +32,48 @@ describe('section extraction on the real page',()=>{
   });
 });
 describe('handleReturnPolicy with a bare domain',()=>{
-  it('real page: two windows in the one change-of-mind section give null, verbatim quote, verified false, page sha256',async()=>{
+  it('real page: two windows by role give the inform window (7 working days), the send-back window in conditions, verbatim quote, verified true',async()=>{
     const urls=stub({[REFUND]:new Response(page)});
     const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
     expect(urls).toEqual([REFUND]);
-    expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);expect(r.window_values_in_section).toEqual([7,28]);
-    expect(r.policy_quotes).toHaveLength(1);expect(r.policy_quotes[0]).toContain('within 7 working days of receipt');
-    expect(r.answer).toBe('thepihut.com: the change-of-mind section states several different windows (7, 28 days); no single return window is asserted (https://thepihut.com/policies/refund-policy).');
+    expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);expect(r.verdict).toBe('verified');expect(r.confidence).toBe(0.8);expect(r.window_values_in_section).toEqual([7,28]);
+    expect(r.policy_quotes).toHaveLength(1);expect(r.policy_quotes[0]).toContain('within 7 working days of receipt');expect(r.policy_quotes[0]).toContain('you have 28 calendar days to do so');
+    expect(r.conditions).toHaveLength(1);expect(r.conditions[0]).toContain('28 calendar days');expect(r.conditions[0]).toContain('after informing');
+    expect(r.answer).toBe('thepihut.com: change-of-mind return window is 7 working days from receipt to inform them; 28 calendar days to send the item back after informing (https://thepihut.com/policies/refund-policy).');
     expect(r.page_sha256).toBe(sha(page));expect(r.source_url).toBe(REFUND);expect(typeof r.fetched_at).toBe('string');
     expect(r.receipt.raw_response_sha256).toBe(sha(page));
     const ev=await getReceiptEvidence(r.receipt.receipt_id);expect(sha(ev.evidence!.toString())).toBe(sha(page));
+  });
+  it('role is never decided by size: SYNTHETIC EDIT swapping the numbers keeps the inform window (28), not the smaller one',async()=>{
+    const swapped=page.replace('within 7 working days of receipt','within 28 working days of receipt').replace('you have 28 calendar days to do so','you have 7 calendar days to do so');expect(swapped).not.toBe(page);
+    stub({[REFUND]:new Response(swapped)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(r.return_window_days).toBe(28);expect(r.verified).toBe(true);expect(r.conditions[0]).toContain('7 calendar days');
+  });
+  it('SYNTHETIC EDIT: both sentences inform-role stays null, verified false, original several-windows answer',async()=>{
+    const both=page.replace('you have 28 calendar days to do so','you must tell us your decision and return within 28 calendar days');expect(both).not.toBe(page);
+    stub({[REFUND]:new Response(both)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);expect(r.conditions).toEqual([]);
+    expect(r.answer).toBe('thepihut.com: the change-of-mind section states several different windows (7, 28 days); no single return window is asserted (https://thepihut.com/policies/refund-policy).');
+  });
+  it('SYNTHETIC EDIT: neither sentence inform-role stays null',async()=>{
+    const none=page.replace('provided you inform us of your decision within 7 working days of receipt','within 7 working days of receipt');expect(none).not.toBe(page);
+    stub({[REFUND]:new Response(none)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);
+  });
+  it('SYNTHETIC EDIT: two windows sharing one sentence stay null',async()=>{
+    const shared=page.replace('within 7 working days of receipt.','within 7 working days of receipt or 28 calendar days to do so.').replace('you have 28 calendar days to do so','you can do so');expect(shared).not.toBe(page);
+    stub({[REFUND]:new Response(shared)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);
+  });
+  it('roleWindows unit cases: three windows, equal numbers and a non-change-of-mind section never use the role rule',()=>{
+    expect(roleWindows('Tell us within 7 days. Send back in 14 days. Refund in 30 days.')).toBeNull();
+    expect(roleWindows('Tell us within 7 days. Send back in 7 working days.')).toBeNull();
+    expect(roleWindows('Tell us within 7 days. Send back in 28 days.')).toMatchObject({inform:{days:7},other:{days:28}});
+    expect(roleWindows('Send it back within 28 days. Notify us within 7 days.')).toMatchObject({inform:{days:7},other:{days:28}});
+    expect(roleWindows('Send back in 28 days. Let us know within 7 days.')).toMatchObject({inform:{days:7}});
+    expect(roleWindows('Tell us in 7 days or 28 days. Send back in 14 days.')).toBeNull();
+  });
+  it('a return or refund section (not change of mind) with two windows stays null even if role words are present',async()=>{
+    stub({[REFUND]:new Response('<html><body><h2>Returns and refunds</h2><p>Tell us within 7 days. Send it back within 28 days.</p></body></html>')});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);
   });
   it('SYNTHETIC EDIT of the real page: one window in the change-of-mind section gives that number and a verified short answer',async()=>{
     const edited=page.replace(/within 7 working days of receipt/,'within the stated period of receipt');expect(edited).not.toBe(page);

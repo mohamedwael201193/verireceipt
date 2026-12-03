@@ -15,6 +15,7 @@ export const DOMAIN_INPUT=/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?
 const CHANGE_OF_MIND=/\b(?:change[ds]?\s+(?:of\s+|your\s+)?mind|no\s+longer\s+(?:want|need)|unwanted)\b/i;
 const RETURN_REFUND=/\b(?:return|returns|refund|refunds)\b/i;
 const WINDOW=/\b(\d{1,3})\s+(?:(?:working|business|calendar)\s+)?days?\b/gi;
+const INFORM_ROLE=/\b(?:inform|tell|notify|let us know|decision|cancel)\b/i;
 const HEAD='\u0001',HEAD_END='\u0002';
 
 export interface Section{heading:string;body:string}
@@ -30,6 +31,20 @@ export function policySections(html:string):Section[]{
 }
 export function windowValues(body:string):number[]{
  const seen=new Set<number>();for(const m of body.matchAll(WINDOW))seen.add(Number(m[1]));return [...seen].sort((a,b)=>a-b);
+}
+export interface RoleWindows{inform:{days:number;phrase:string;sentence:string};other:{days:number;phrase:string;sentence:string}}
+/** Exactly two distinct windows, each alone in its own sentence, exactly one sentence with an inform/decision word: the inform window leads. Anything else is null (never picked by size). */
+export function roleWindows(body:string):RoleWindows|null{
+ const found:{days:number;phrase:string;sentence:string}[]=[];
+ for(const sentence of body.split(/(?<=[.!?])\s+(?=[A-Z'"\u00a3(])/)){
+  const ms=[...sentence.matchAll(WINDOW)];if(ms.length===0)continue;
+  if(new Set(ms.map(m=>Number(m[1]))).size!==1)return null;
+  found.push({days:Number(ms[0][1]),phrase:ms[0][0].replace(/\s+/g,' '),sentence:sentence.trim()});
+ }
+ if(found.length!==2||found[0].days===found[1].days)return null;
+ const roles=found.map(f=>INFORM_ROLE.test(f.sentence));
+ if(roles[0]===roles[1])return null;
+ return roles[0]?{inform:found[0],other:found[1]}:{inform:found[1],other:found[0]};
 }
 /** Change-of-mind heading first. Otherwise the first return or refund section that states a day count, else the first return or refund section. */
 export function pickSection(sections:Section[]):{section:Section;kind:'change_of_mind'|'return_refund'}|null{
@@ -63,12 +78,13 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   const picked=pickSection(policySections(raw));
   if(!picked)continue;
   const {section,kind}=picked,values=windowValues(section.body),single=values.length===1;
-  const days=single?values[0]:null;
+  const rw=!single&&kind==='change_of_mind'&&values.length===2?roleWindows(section.body):null;
+  const days=single?values[0]:rw?rw.inform.days:null;
   const receipt=makeReceipt(INTENT,url,raw,'single official retailer policy page; exact raw bytes; unreviewed deterministic section extraction');receipt.fetched_at=fetchedAt;
   try{await saveReceipt(receipt,raw);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
   const label=kind==='change_of_mind'?'change-of-mind return window':'return or refund window';
-  const answer=single?`${domain}: ${label} is ${days} days (${url}).`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days); no single return window is asserted (${url}).`:`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states no day count; no return window is asserted (${url}).`;
-  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:single&&kind==='change_of_mind',sources:[url],source_url:url,fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{answer,verdict:single&&kind==='change_of_mind'?'verified':'unverified',confidence:single&&kind==='change_of_mind'?0.8:0,source:`${url}; live official page fetched ${fetchedAt}`});
+  const answer=rw?`${domain}: change-of-mind return window is ${rw.inform.phrase}${/\breceipt\b/i.test(rw.inform.sentence)?' from receipt':''} to inform them; ${rw.other.phrase} to send the item back after informing (${url}).`:single?`${domain}: ${label} is ${days} days (${url}).`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days); no single return window is asserted (${url}).`:`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states no day count; no return window is asserted (${url}).`;
+  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:rw?[`Send-back window after informing the retailer: ${rw.other.phrase} (stated in the section as: "${rw.other.sentence}")`]:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:(single||rw!==null)&&kind==='change_of_mind',sources:[url],source_url:url,fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{answer,verdict:(single||rw!==null)&&kind==='change_of_mind'?'verified':'unverified',confidence:(single||rw!==null)&&kind==='change_of_mind'?0.8:0,source:`${url}; live official page fetched ${fetchedAt}`});
  }
  return blocked?refusal(domain,'source_blocked_no_bypass',attempted,'the retailer site refused the request (403 or 429); no bypass attempted and no policy asserted.')
   :refusal(domain,attempted.length?'no_policy_section':'source_unavailable',attempted,'no return or refund policy section could be read from the retailer\'s own policy pages; no return window is asserted.');
