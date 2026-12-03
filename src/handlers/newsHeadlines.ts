@@ -6,12 +6,21 @@
 import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
+import { withAnswerClass } from "../core/answerClass";
 import { withinNewsDeadline, logNewsPersistFailure, BBC_INDEX, GNEWS_INDEX, HN_INDEX, NewsItem, fetchIndex, gnewsSearchUrl, hnSearchUrl, inWindow, parseBbcRss, parseGnewsRss, parseHn, parsedSource, rankHn, rankRecent, topicMatches } from "./newsSources";
 
 import {BBC_CATEGORIES,headlineFeed,headlineKeywords,anyHeadlineKeyword} from './newsHeadlineFeeds';
 const BBC_URL = "https://feeds.bbci.co.uk/news/world/rss.xml";
 
 export const INTENT = "NEWS_HEADLINES_GENERAL";
+/** Logging labels only (closed enums, never topic text); never part of the response or the evidence. */
+export function relaxedKind(relaxed:string|null):'none'|'hn7_any_keyword'|'bbc_closest'|'other'{
+  return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed'))?'bbc_closest':'other';
+}
+export function topAgeBucket(published:string|undefined,nowMs:number):'lt_1h'|'1_6h'|'6_24h'|'24_72h'|'gt_72h'|'none'{
+  const t=published===undefined?NaN:Date.parse(published);if(!Number.isFinite(t))return 'none';
+  const h=(nowMs-t)/3_600_000;return h<1?'lt_1h':h<6?'1_6h':h<24?'6_24h':h<72?'24_72h':'gt_72h';
+}
 export function topicFeed(topic:string):{url:string;label:string}|null{
  const words=topic.toLowerCase().split(/[^a-z0-9]+/);
  const categories:[string,string[]][]=[['technology',['technology','tech','ai','openai','software','computing','cybersecurity']],['business',['business','economy','economic','finance','markets','banking','crypto']],['science_and_environment',['science','climate','environment','space','astronomy','nasa','mars','energy']],['health',['health','medicine','medical']]];
@@ -121,13 +130,13 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
       `No headline matching "${topic}" found in the last ${windowHours}h. ` +
       `Sources searched: ${searched.join("; ")} - zero matches${degraded}. Widened HN7day any-keyword and BBC closest-match fallbacks also yielded no usable item. ` +
       `Coverage: named sources only, never comprehensive news coverage.`;
-    return envelope(INTENT, {
+    return withAnswerClass(envelope(INTENT, {
       topic, top_headline: null,
       headlines: [] as string[],
       urls: [] as string[],
       window: `${windowHours}h`,
     }, receipt, { answer, verdict: "verified", confidence: 0.5,
-      source: `${searched.join(" + ") || "no source reachable"}; named sources only; fetched ${fetchedAt}` });
+      source: `${searched.join(" + ") || "no source reachable"}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:'empty',relaxed_kind:'none',source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:'none',topic_feed_used:false});
   }
   // The contract defines top_headline as the first headline listed. Keep
   // each title paired with its URL when the cross-source top is not in the
@@ -142,12 +151,12 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   const answer = (relaxed ? `Closest match only: no exact ${windowHours}h match exists for "${topic}" in the named sources. Used ${relaxed}. Not an exact match. ` : "") + lead + (relaxed ? ` Topic "${topic}", closest-match scope as stated. ` : ` Topic "${topic}", last ${windowHours}h. `) +
     `Top rule: mapped topical BBC feed by recency when available, else highest-points matching HN story, else most recent named-source match. Topic mapping is category coverage, not an exact keyword search. ` +
     `Coverage: ${indexes.join('; ')}; named sources, never comprehensive news coverage; BBC feeds may be cached up to60seconds, original acquisition times retained in receipt${degraded}.`;
-  return envelope(INTENT, {
+  return withAnswerClass(envelope(INTENT, {
     topic, top_headline: top.title,topic_feed:feed,match_scope:relaxed??"requested window",
     headlines: orderedHeadlines.map((h) => h.title),
     headline_details: leadItems.map(h=>({title:h.title,outlet:h.outlet??h.index,published:h.published,url:h.url})),
     urls: orderedHeadlines.map((h) => h.url),
     window: `${windowHours}h`,
   }, receipt, { answer, verdict: "verified", confidence: relaxed ? 0.5 : 0.8,
-    source: `${hnUrl} + ${gnewsUrl} + ${BBC_CATEGORIES.map(c=>`https://feeds.bbci.co.uk/news/${c}/rss.xml`).join(" + ")}${relaxed?" + "+wideUrl:""}; named sources only; fetched ${fetchedAt}` });
+    source: `${hnUrl} + ${gnewsUrl} + ${BBC_CATEGORIES.map(c=>`https://feeds.bbci.co.uk/news/${c}/rss.xml`).join(" + ")}${relaxed?" + "+wideUrl:""}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:relaxed?'relaxed':'exact',relaxed_kind:relaxedKind(relaxed),source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:topAgeBucket(top.published,now),topic_feed_used:exactTopic.length>0&&top===exactTopic[0]});
 }
