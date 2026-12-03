@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "kind": "hash-verified evidence restored into the receipt store at boot",
+  "proofs": [
+    {
+      "receipt_id": "rcpt_PDY2JQEJJ1F6K6HJKKMPSH5XYR",
+      "sha256": "62230fed54863f2269ee9d0ccd7e1967261e657680345706354d81c6aec9f978",
+      "bytes": 123,
+      "ledger_task_id": "m12-caiso-np15",
+      "provenance": "repo fixture desk/tests/fixtures/raw-rcpt_PDY2JQEJJ1F6K6HJKKMPSH5XYR.bin, byte-identical"
+    },
+    {
+      "receipt_id": "rcpt_NERDD867HEBEQA7NFZA27D2S31",
+      "sha256": "bde8221a1c6983ffd8431ccbb5e56f7094f290292dbc5a2381f408c47ce2fb88",
+      "bytes": 109,
+      "ledger_task_id": "m12-nyiso-zone-j",
+      "provenance": "rebuilt from the ledger row's recorded answer fields in the evidence layout the handler used; accepted only because sha256 matches the recorded raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_LMJ876821Q9TWIB4EDRDNCICG7",
+      "sha256": "609c7aaba4703addf04f038a95c4f30ca1996abe4ad85e8faba2db910622b1e0",
+      "bytes": 246,
+      "ledger_task_id": "m13-tvl-aave-v3",
+      "provenance": "rebuilt from the ledger row's recorded answer fields in the evidence layout the handler used; accepted only because sha256 matches the recorded raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_X7E2FW2XH0EAX18KYLZFEPF6U4",
+      "sha256": "7ba1581f4c1616a0f429d4d608a4b903dc495309d29d9f1d53692452f3f8ab2d",
+      "bytes": 123,
+      "ledger_task_id": "m12-caiso-np15",
+      "provenance": "rebuilt from the ledger row's recorded answer fields in the evidence layout the handler used; accepted only because sha256 matches the recorded raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_4X5CUDTXAV3MU2PSSSBMH1VGKZ",
+      "sha256": "d868975294b7fec870329201737ed86ccdda12ff7ecaabaee3211202c378fbfc",
+      "bytes": 110,
+      "ledger_task_id": "m12-nyiso-zone-j",
+      "provenance": "rebuilt from the ledger row's recorded answer fields in the evidence layout the handler used; accepted only because sha256 matches the recorded raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_LD3V9FBB6HU68DMWYMEQQEIVTX",
+      "sha256": "895f7389267fd877ac5e51b3ba61f52335ee1102f38bd0a8ad1ffbb0c832d3b3",
+      "bytes": 246,
+      "ledger_task_id": "m13-tvl-aave-v3",
+      "provenance": "rebuilt from the ledger row's recorded answer fields in the evidence layout the handler used; accepted only because sha256 matches the recorded raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_5OWRC3YVWFV8VJ6J4LENIBYK5B",
+      "sha256": "f001022596bb110c821112a8b12f794e0d5c545475b7d5f0ccfb42d9b431e57b",
+      "bytes": 164356,
+      "ledger_task_id": "m13-filings-aapl-10q-2025",
+      "provenance": "repo fixture tests/fixtures/corporate-registry/edgar-submissions-apple.json, byte-identical"
+    }
+  ],
+  "not_restored": [
+    {
+      "receipt_id": "rcpt_PWGVL70FYNESOXD0PQJM5BDIFI",
+      "ledger_task_id": "m13-tx-desk-deposit",
+      "sha256": "6f633fa2c7772e82a449e327b416e342dc17de2044f926c91ead1437e2764b0b",
+      "bytes": 3606,
+      "reason": "evidence included a confirmation context captured at purchase time (3606 bytes vs 784 for the tx and receipt alone); the chain heads it recorded cannot be re-fetched, so no exact copy exists"
+    },
+    {
+      "receipt_id": "rcpt_2UPXN00IHVQZF22T0RN4N881FK",
+      "ledger_task_id": "m13-route-eth-usdc",
+      "sha256": "cbb05915d19f210f4d36086ac79d59e4c7e7412df8fda29fbb875d4b9dd07d33",
+      "bytes": 927,
+      "reason": "point-in-time mainnet quote evidence; not reproducible after the fact"
+    },
+    {
+      "receipt_id": "rcpt_03NKS18B2LVE21WB99QMNFX9X2",
+      "ledger_task_id": "m13-validator-1",
+      "sha256": "c26db58c57b34c0c6cfea50aa9f4c9937c0f65b274bf81815b971fff44d0b47a",
+      "bytes": 524,
+      "reason": "beacon state-root response; the public beacon node no longer serves that historical state (HTTP 404) and the ledger does not hold the balance field"
+    }
+  ]
+}

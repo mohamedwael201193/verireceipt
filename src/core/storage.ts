@@ -215,6 +215,9 @@ export const getReceiptPages = async (id: string): Promise<StoredReceiptPage[]> 
 export const getEvidenceBlob = async (id: string, pageIndex: number | null): Promise<StoredEvidenceBlob | null> =>
   isPg() ? pg.getEvidenceBlobPg(id, pageIndex) : sqlite.getEvidenceBlob(id, pageIndex);
 
+export const restoreEvidenceBlob = async (id: string, bytes: Buffer): Promise<"restored" | "present" | "no_row" | "mismatch"> =>
+  isPg() ? pg.restoreEvidenceBlobPg(id, bytes) : sqlite.restoreEvidenceBlob(id, bytes);
+
 export const getReceiptMeta = async (id: string): Promise<StoredReceiptMeta | null> =>
   isPg() ? pg.getReceiptMetaPg(id) : sqlite.getReceiptMeta(id);
 

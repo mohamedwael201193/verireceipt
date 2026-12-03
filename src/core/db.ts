@@ -1296,6 +1296,27 @@ export function saveReceipt(
   }
 }
 
+export type EvidenceRestoreOutcome = "restored" | "present" | "no_row" | "mismatch";
+
+/**
+ * Put hash-verified evidence bytes back on an EXISTING receipt row whose blob
+ * was pruned. Only fills a NULL blob, only when the bytes hash to the row's own
+ * raw_response_sha256; never creates a row and never overwrites a stored blob.
+ */
+export function restoreEvidenceBlob(receiptId: string, bytes: Buffer): EvidenceRestoreOutcome {
+  const database = getDb();
+  const row = database
+    .prepare(`SELECT raw_response_sha256, (evidence_gzip IS NOT NULL) AS has FROM miner_receipts WHERE receipt_id = ?`)
+    .get(receiptId) as { raw_response_sha256: string; has: number } | undefined;
+  if (!row) return "no_row";
+  if (sha256Hex(bytes) !== row.raw_response_sha256) return "mismatch";
+  if (row.has) return "present";
+  const info = database
+    .prepare(`UPDATE miner_receipts SET evidence_gzip = ?, evidence_bytes = ? WHERE receipt_id = ? AND raw_response_sha256 = ? AND evidence_gzip IS NULL`)
+    .run(gzipSync(bytes), bytes.length, receiptId, row.raw_response_sha256);
+  return info.changes === 1 ? "restored" : "present";
+}
+
 export interface ReceiptEvidence {
   /** False when no receipt row exists for the id. */
   found: boolean;

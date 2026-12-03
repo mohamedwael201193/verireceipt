@@ -28,7 +28,7 @@ are separate and unbilled. Open Dashboard, then its Receipts tab.*
 
 | Evidence | Measured result | Reproduce or inspect |
 | --- | --- | --- |
-| Canonical Desk purchases | 10/10 live re-verifications passed; all 10 included in epochs 31/32 | [`purchases.jsonl`](desk/ledger/purchases.jsonl), `cd desk && npm ci && npm run verify` |
+| Canonical Desk purchases | 10/10 included in epochs 31/32 with payer and amount matching; 7/10 re-verify end to end from the miner's served raw bytes; 3/10 (`m13-tx-desk-deposit`, `m13-route-eth-usdc`, `m13-validator-1`) keep their recorded hashes and delivery proofs but their exact evidence bytes were pruned and could not be regenerated, so `npm run verify` reports them as failing the raw-bytes check (details: [`ledger-evidence/manifest.json`](docs/proofs/ledger-evidence/manifest.json)) | [`purchases.jsonl`](desk/ledger/purchases.jsonl), `cd desk && npm ci && npm run verify` |
 | Exact paid cost | 100,000 μUSDC, $0.10 Sepolia Test USDC | Receipt amount and epoch delivery row in each committed purchase |
 | Delivery checks | Epoch, receipt hash, payer, amount, intent and miner match; root/proof shape checked | [Epoch 32 delivery example](https://devnode.telegraphprotocol.com/v1/blocks/32/deliveries/0x1184cf63601c8766196e8de0ba9514f2243fb6f9b72739ac4008b6cfa29a4f6a) |
 | Desk verifier tests | 88/88 passed on 2026-11-21 | `cd desk && npm test` |

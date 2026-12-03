@@ -1,0 +1,1 @@
+{"intent":"TVL_LOOKUP_GENERAL","protocol":"aave-v3","reading":{"as_of":"2026-11-21T17:36:16.530Z","chain_tvl_usd":12975716883.25861,"tvl_usd":15105939937.02122},"tvl_response":"15105939937.02122","upstream_url":"https://api.llama.fi/tvl/aave-v3"}

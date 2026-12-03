@@ -1,3 +1,4 @@
+import { restoreLedgerEvidence } from "./core/evidenceRestore";
 import {startMacroBootWarm,stopMacroBootWarm} from './handlers/macroEconomic';
 import {handleReturnPolicy} from './handlers/returnPolicy';
 import {answerDiagnostics} from "./core/answerClass";
@@ -569,6 +570,7 @@ export async function main(): Promise<FastifyInstance> {
   // + the SQLite file exists; copies and verifies SQLite -> Postgres first.
   await maybeMigrateOnBoot();
   await initStorage();
+  await restoreLedgerEvidence();
   startStoragePinger();
   // Without the disk the TVL lists cache (tvl.ts listsCacheDir) is cold on
   // every boot. Zero-downtime deploys keep the old instance serving until

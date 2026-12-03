@@ -30,7 +30,8 @@ import {proofReceiptIds,logEvidencePrune} from './evidencePins';
 // loop for a network round trip.
 
 import { Pool, type PoolClient, type PoolConfig } from "pg";
-import type { Receipt } from "./receipt";
+import { gzipSync } from "zlib";
+import { sha256Hex, type Receipt } from "./receipt";
 import {
   MAX_EVIDENCE_TOTAL_BYTES,
   decodeEvidenceRow,
@@ -470,6 +471,23 @@ export async function getEvidenceBlobPg(
         );
   if (!row) return null;
   return { gzip: row.evidence_gzip ?? null, sha256: row.raw_response_sha256, evidenceBytes: row.evidence_bytes };
+}
+
+/** Postgres twin of db.restoreEvidenceBlob: fills a NULL blob only, on a hash match, never creates a row. */
+export async function restoreEvidenceBlobPg(receiptId: string, bytes: Buffer): Promise<"restored" | "present" | "no_row" | "mismatch"> {
+  if (hasNul(receiptId)) return "no_row";
+  const [row] = await q<{ raw_response_sha256: string; has: boolean }>(
+    `SELECT raw_response_sha256, (evidence_gzip IS NOT NULL) AS has FROM miner_receipts WHERE receipt_id = $1`,
+    [receiptId],
+  );
+  if (!row) return "no_row";
+  if (sha256Hex(bytes) !== row.raw_response_sha256) return "mismatch";
+  if (row.has) return "present";
+  const res = await getPool().query(
+    `UPDATE miner_receipts SET evidence_gzip = $1, evidence_bytes = $2 WHERE receipt_id = $3 AND raw_response_sha256 = $4 AND evidence_gzip IS NULL`,
+    [gzipSync(bytes), bytes.length, receiptId, row.raw_response_sha256],
+  );
+  return res.rowCount === 1 ? "restored" : "present";
 }
 
 export async function getReceiptMetaPg(receiptId: string): Promise<StoredReceiptMeta | null> {
