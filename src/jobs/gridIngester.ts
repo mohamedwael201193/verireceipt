@@ -101,6 +101,10 @@ export const SUPPORTED_ZONES: Record<string, GridZoneInfo> = {
   "TH_NP15_GEN-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   "TH_SP15_GEN-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   "TH_ZP26_GEN-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
+  // Default load aggregation points (source: https://www.caiso.com/documents/dlap-to-slap-mapping.csv). Served on demand like the hubs;
+  // deliberately NOT in CAISO_NODES, so the background ingester and the three-hub list are unchanged. DLAP_SDGE-APND and DLAP_VEA-APND stay unsupported.
+  "DLAP_PGAE-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
+  "DLAP_SCE-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   // MISO day-ahead ExPost LMPs (hourly). The real-time 5-min ExPost
   // feed carries CP nodes only — no hubs — so hub coverage is
   // day-ahead only (measured 2026-11-23 against the live feeds).
@@ -1574,6 +1578,8 @@ export function isSettledGridInterval(
   return isPastProvisionalWindow(kind, startMs, nowMs);
 }
 
+/** CAISO default load aggregation points served on demand (not ingested in the background). */
+export const CAISO_DLAP_NODES: readonly string[] = ["DLAP_PGAE-APND", "DLAP_SCE-APND"];
 const CAISO_NODES = ["TH_NP15_GEN-APND", "TH_SP15_GEN-APND", "TH_ZP26_GEN-APND"];
 
 /** The three CAISO trading hubs served (a "CAISO" system request is answered for NP15). */

@@ -58,6 +58,7 @@ import {
 } from "../core/storage";
 import {
   SUPPORTED_ZONES,
+  CAISO_DLAP_NODES,
   fetchCaisoDamLmp,
   caisoLiveDiagnosticsOf,
   type CaisoLiveDiagnostics,
@@ -1232,7 +1233,15 @@ export async function handleGridPrice(
           " USD per MWh for the interval starting " +
           intervalStart +
           ". The request named no ERCOT settlement point, so it was answered for the hub average; ask for HB_NORTH, HB_SOUTH, HB_WEST, HB_HOUSTON, HB_PAN, HB_BUSAVG or a load zone such as LZ_HOUSTON for a specific point."
-        : "The LMP at " +
+        : CAISO_DLAP_NODES.includes(normalizedZone)
+          ? "The CAISO day-ahead LMP at the " +
+            normalizedZone +
+            " default load aggregation point was $" +
+            plainDecimal(row.lmp_usd_per_mwh) +
+            " USD per MWh for the interval starting " +
+            intervalStart +
+            "."
+          : "The LMP at " +
       normalizedZone +
       " was $" +
       plainDecimal(row.lmp_usd_per_mwh) +

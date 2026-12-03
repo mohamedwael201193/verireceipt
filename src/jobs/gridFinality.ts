@@ -134,6 +134,8 @@ export const GRID_REFERENCE_CAISO_NODES: readonly string[] = [
   "TH_NP15_GEN-APND",
   "TH_SP15_GEN-APND",
   "TH_ZP26_GEN-APND",
+  "DLAP_PGAE-APND",
+  "DLAP_SCE-APND",
 ];
 
 /**
