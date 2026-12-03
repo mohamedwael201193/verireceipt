@@ -255,7 +255,7 @@ export async function handleVendorVerify(query: Record<string, string | undefine
   if (!parsed) return {
     intent:INTENT,vendor:vendor||null,vat_number:null,valid:null,receipt:null,
     answer:`No VAT number was supplied (vendor: ${vendor || 'none given'}). VIES verifies EU VAT numbers only and a vendor name alone is never matched to a registration; no validity verdict is given.`,
-    verdict:'no_data',confidence:0,source:'no VAT number supplied; no registry lookup',checked_at:new Date().toISOString(),
+    verdict:'no_data',confidence:0,source:'no VAT number supplied; no registry lookup',
   };
   if (!VIES_STATES.has(parsed.cc)) {
     throw unprocessable("VIES_SCOPE", `${parsed.cc} is not a VIES member-state code; only VIES-supported VAT numbers are served; GB HMRC lookup required authentication in the live probe, so no result is guessed`);
@@ -319,7 +319,7 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     summary: valid
       ? `${parsed.cc}${parsed.num} valid per VIES${registeredName ? ` (${registeredName})` : ""}; number-only verification.`
       : `${parsed.cc}${parsed.num} not valid per VIES.`,
-  }, receipt, { answer, verdict: "verified", confidence: 0.9,
+  }, receipt, { omitCheckedAt: true, answer, verdict: "verified", confidence: 0.9,
     source: `European Commission VIES ${url} (fetched ${asOf}; exact body in receipt)` });
   return withAnswerClass(payload, INTENT, {...inputClass, ...(derivation ? { vat_derivation: "derived" } : {}), vies_outcome: valid ? "valid" : "invalid"});
 }

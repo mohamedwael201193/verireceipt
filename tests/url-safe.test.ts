@@ -42,6 +42,7 @@ describe("URL_SAFE_GENERAL", () => {
     stub();
     const result = await handleUrlSafe({ url: "https://example.com/" });
     expect((result.url_check as { verdict: string }).verdict).toBe("Safe");
+    expect(result).not.toHaveProperty("checked_at");
     expect(result.detections).toBe(0);
     expect(String(result.summary)).toContain("absence is not clearance");
     expect(String(result.answer)).toContain("not a guarantee");

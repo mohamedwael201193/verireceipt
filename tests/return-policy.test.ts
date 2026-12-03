@@ -8,7 +8,7 @@ const apple=readFileSync('tests/fixtures/return-policy/apple.html','utf8'),walma
 beforeEach(()=>{resetReturnPolicyBudgetForTests();vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-24T17:00:00Z'));});
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();vi.clearAllMocks();});
 it.each([['Apple US',apple,14],['Walmart US',walmart,90]])('reviewed official %s section supplies a standard window and retained fixture bytes',async(retailer,raw,days)=>{
- vi.stubGlobal('fetch',async()=>new Response(raw));const out=await handleReturnPolicy({retailer});expect(out.return_window_days).toBe(days);expect(out.verified).toBe(true);expect(out.answer).toContain('standard return window');expect(out.scope).toContain('not a decision about a particular item');
+ vi.stubGlobal('fetch',async()=>new Response(raw));const out=await handleReturnPolicy({retailer});expect(out).not.toHaveProperty('checked_at');expect(out.return_window_days).toBe(days);expect(out.verified).toBe(true);expect(out.answer).toContain('standard return window');expect(out.scope).toContain('not a decision about a particular item');
  const [receipt,evidence]=vi.mocked(saveReceipt).mock.calls[0];expect(evidence).toBe(raw);expect(receipt.raw_response_sha256).toBe(sha256Hex(raw));
  expect(JSON.stringify(out.conditions)).toContain('Holiday exception');expect(out.sources).toHaveLength(1);
 });
@@ -16,7 +16,7 @@ it('Apple holiday deadline and carrier exclusions are explicit, without replacin
  vi.stubGlobal('fetch',async()=>new Response(apple));const out=await handleReturnPolicy({retailer:'Apple'});expect(out.return_window_days).toBe(14);expect(out.answer).toContain('January 8, 2027');expect(out.answer).toContain('November 6 through December 25, 2026');expect(out.answer).toContain('T-Mobile or Verizon');
 });
 it.each(['Apple UK','Walmart Canada','Apple for a phone','https://apple.com',''])('no retailer/country substitution for %s',async retailer=>{
- const f=vi.fn();vi.stubGlobal('fetch',f);if(!retailer)await expect(handleReturnPolicy({retailer})).rejects.toMatchObject({status:400});else{const out=await handleReturnPolicy({retailer});expect(out.return_window_days).toBeNull();expect(out.verified).toBe(false);}expect(f).not.toHaveBeenCalled();
+ const f=vi.fn();vi.stubGlobal('fetch',f);if(!retailer)await expect(handleReturnPolicy({retailer})).rejects.toMatchObject({status:400});else{const out=await handleReturnPolicy({retailer});expect(out).not.toHaveProperty('checked_at');expect(out.return_window_days).toBeNull();expect(out.verified).toBe(false);}expect(f).not.toHaveBeenCalled();
 });
 it.each(['window','holiday','exception','missing'])('refuses changed %s section, never returns a remembered window',async mode=>{
  const raw=mode==='window'?apple.replace('You have 14 calendar days','You have 30 calendar days'):mode==='holiday'?apple.replace(/January 8, 2027/g,'January 9, 2027'):mode==='exception'?apple.replace(/Opened software/g,'Different exclusion'):'<html>unavailable</html>';

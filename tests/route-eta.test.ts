@@ -76,6 +76,7 @@ describe("ROUTE_ETA_GENERAL", () => {
     const r: any = await handleRouteEta({ origin: "27.345,-97.225", destination: "27.8006,-97.3961" });
     expect(r.answer).toMatch(/^Driving ETA 88 min \(5282s\) over \d+\.\d km from .+ to .+\.$/);
     expect(r.answer.length).toBeLessThanOrEqual(220);
+    expect(r).not.toHaveProperty("checked_at");
     expect(r.answer_detail.startsWith(r.answer + " This is the OSRM routing model's static car-profile estimate")).toBe(true);
     expect(r.answer_detail).toContain(ROUTE_GEOCODER_ATTRIBUTION);
     expect(r.attribution).toBe(ROUTE_GEOCODER_ATTRIBUTION);

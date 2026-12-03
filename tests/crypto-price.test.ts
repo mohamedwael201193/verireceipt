@@ -27,6 +27,7 @@ describe("CRYPTO_PRICE_USD", () => {
   it("serves the real spot quote, honestly scoped to one named exchange", async () => {
     stub();
     const result = await handleCryptoPrice({ symbol: "eth" });
+    expect(typeof result.checked_at).toBe("string"); // Brief 15 control: intents that do not opt out keep checked_at
     expect(result.symbol).toBe("ETH");
     expect(result.price_usd).toBe(1710.305);
     const ans = String(result.answer);

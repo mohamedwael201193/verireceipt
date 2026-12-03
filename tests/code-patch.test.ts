@@ -52,6 +52,7 @@ describe("CODE_PATCH_VERIFY_GENERAL", () => {
     stub({});
     const result = await handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA });
     expect(result.conclusion).toBe("success");
+    expect(result).not.toHaveProperty("checked_at");
     expect(result.passed).toBe(true);
     expect(result.commit).toBe(SHA);
     expect(String(result.pipeline)).toContain("github.com");

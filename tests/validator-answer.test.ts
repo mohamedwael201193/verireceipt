@@ -63,6 +63,7 @@ describe('Brief 14 answer shape', () => {
   const result: any = await handleValidator({ validator_index: '0' }, { fetchImpl: transport(raw) });
   expect(result.answer).toBe('Validator 0 is active_ongoing, effective balance 34000000000 gwei (34 ETH), balance 34302537532 gwei (34.302537532 ETH), not slashed.');
   expect(result.answer.length).toBeLessThanOrEqual(220);
+  expect(result).not.toHaveProperty('checked_at');
   expect(result.answer).not.toContain(root);
   expect(result.answer_detail).toMatch(/^Validator 0 effective balance is 34000000000 gwei \(34 ETH\)\. Validator 0 is active_ongoing and has not been slashed; balance 34\.302537532 ETH, active since epoch 0 \(eligible from epoch 0\), no exit scheduled\. Epoch 18446744073709551615 is the beacon far-future sentinel, not a scheduled date\. Finalized beacon state verified by .* at state root /);
  });

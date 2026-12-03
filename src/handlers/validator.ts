@@ -1919,7 +1919,7 @@ async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: Validato
       ...liveFields,
     },
     receipt,
-    { answer, verdict: "verified", confidence: 1.0, source: agreeingSources.join(" + ") },
+    { omitCheckedAt: true, answer, verdict: "verified", confidence: 1.0, source: agreeingSources.join(" + ") },
   );
   rememberVerified(verifiedCacheKey(index, agreedRoot), {
     envelope: result,

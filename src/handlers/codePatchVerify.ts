@@ -224,6 +224,7 @@ export async function handleCodePatchVerify(query: Record<string, string | undef
       (conclusion === "pending" ? "Some checks are still running; this is the state at fetch time, not a final result. " : "") +
       "Source: GitHub API (check runs + combined commit status); responses may be cached for up to60 seconds.";
   return envelope(INTENT, { conclusion, passed, commit: sha, pipeline }, receipt, {
+    omitCheckedAt: true,
     answer: `passed=${passed}; conclusion=${conclusion}; failing checks: ${[...checks.runs.filter(r => ["failure", "startup_failure", "action_required", "timed_out"].includes(r.conclusion ?? "")).map(r => r.name), ...status.contexts.filter(c => ["failure", "error"].includes(c.state)).map(c => c.context)].join(", ") || "none reported"}. ${ref.kind === "head" ? "Bare repository resolved to default-branch HEAD. " : ""}${answerBody}`,
     // "verified" means the SOURCES confirm this answer — a confirmed CI
     // failure is a verified answer too. The conclusion field carries

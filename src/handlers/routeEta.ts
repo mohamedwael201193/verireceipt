@@ -200,6 +200,6 @@ export async function handleRouteEta(query: Record<string, string | undefined>):
     destination_snapped_lonlat: route.destination_snapped,
     origin_snap_m: route.origin_snap_m,
     destination_snap_m: route.destination_snap_m,
-  }, receipt, { answer, verdict: "verified", confidence: 0.7,
+  }, receipt, { omitCheckedAt: true, answer, verdict: "verified", confidence: 0.7,
     source: `${url}; OSRM demo server static model estimate, no live traffic; fetched ${fetchedAt}` });
 }

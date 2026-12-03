@@ -34,6 +34,7 @@ describe("VENDOR_VERIFY_GENERAL", () => {
   it("a real valid EU VAT number answers valid=true with the registered name, scoping the claim", async () => {
     stub();
     const result = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });
+    expect(result).not.toHaveProperty("checked_at");
     expect(result.valid).toBe(true);
     expect(result.registered_name).toContain("AMAZON");
     expect(String(result.answer)).toContain("valid and currently registered");

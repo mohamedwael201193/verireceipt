@@ -159,7 +159,7 @@ export function envelope(
   intent: string,
   fields: Record<string, unknown>,
   receipt: Receipt,
-  meta: { answer: string; verdict: string; confidence: number; source: string },
+  meta: { answer: string; verdict: string; confidence: number; source: string; omitCheckedAt?: boolean },
 ): Record<string, unknown> {
   const RESERVED = ["answer", "verdict", "confidence", "source", "checked_at", "receipt"];
   for (const key of RESERVED) {
@@ -175,7 +175,7 @@ export function envelope(
     verdict: meta.verdict,
     confidence: meta.confidence,
     source: meta.source,
-    checked_at: new Date().toISOString(),
+    ...(meta.omitCheckedAt ? {} : { checked_at: new Date().toISOString() }),
     receipt,
   };
 }

@@ -214,7 +214,8 @@ describe("verified-result cache", () => {
     >;
     expect(b.receipt).toEqual(a.receipt);
     expect(b.effective_balance).toBe(a.effective_balance);
-    expect(b.checked_at).toBe(a.checked_at);
+    expect(b).not.toHaveProperty("checked_at");
+    expect((b.receipt as Receipt).fetched_at).toBe((a.receipt as Receipt).fetched_at);
     // Root is re-checked (or served from the short root cache); validator
     // legs must not run again on a hit.
     expect(second.urls.filter((u) => u.includes("/validators/"))).toHaveLength(0);

@@ -95,6 +95,6 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     feeds_checked: states.length,
     unavailable_feeds: view.unavailable,
     screening_complete: view.unavailable.length === 0,
-  }, receipt, { answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
+  }, receipt, { omitCheckedAt: true, answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
     source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") });
 }
