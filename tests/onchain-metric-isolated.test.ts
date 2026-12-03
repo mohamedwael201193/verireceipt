@@ -1,10 +1,17 @@
 import {answerDiagnostics} from "../src/core/answerClass";
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 vi.mock('../src/core/storage', () => ({ saveReceipt: vi.fn(async () => { }) }));
-import { handleOnchainMetric } from '../src/handlers/onchainMetric';
+import { handleOnchainMetric, resetMetricCallsForTests, setMetricExtrasForTests } from '../src/handlers/onchainMetric';
+// Each case models a fixed provider list and a cold cache.
+beforeEach(() => { setMetricExtrasForTests({}); resetMetricCallsForTests(); });
 const address = '0x' + '0'.repeat(40);
 const hash = '0x' + 'a'.repeat(64);
-function stub(change?: (host: string, m: string, result: any, n: number) => any) { const counts = new Map<string, number>(); const f = vi.fn(async (u: string, o: any) => { const q = JSON.parse(o.body); const key = u + q.method; const n = (counts.get(key) ?? 0) + 1; counts.set(key, n); let result: any = q.method === 'eth_chainId' ? '0x1' : q.method === 'eth_getBlockByNumber' ? { number: q.params[0] === 'finalized' ? '0x100' : '0x64', hash } : q.method === 'eth_getBalance' ? '0xde0b6b3a7640000' : '0x3'; if (change)
+// The fallback tier (publicnode/1rpc hosts) is consulted only when the primaries
+// have not reached quorum. These cases model a provider's behaviour, so a
+// fallback host is folded onto the same identity as the primaries: the case's
+// callback and its call counting see one provider family, exactly as before.
+const norm = (u: string) => /publicnode|1rpc\.io/.test(u) ? u.replace(/^https:\/\/[^/]+/, 'https://fallback') : u;
+function stub(change?: (host: string, m: string, result: any, n: number) => any) { const counts = new Map<string, number>(); const f = vi.fn(async (u0: string, o: any) => { const u = norm(u0); const q = JSON.parse(o.body); const key = u + q.method; const n = (counts.get(key) ?? 0) + 1; counts.set(key, n); let result: any = q.method === 'eth_chainId' ? '0x1' : q.method === 'eth_getBlockByNumber' ? { number: q.params[0] === 'finalized' ? '0x100' : '0x64', hash } : q.method === 'eth_getBalance' ? '0xde0b6b3a7640000' : '0x3'; if (change)
     result = change(u, q.method, result, n); return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result })); }); vi.stubGlobal('fetch', f); return f; }
 afterEach(() => vi.unstubAllGlobals());
 describe('isolated synthetic finalized state checks, no network', () => {

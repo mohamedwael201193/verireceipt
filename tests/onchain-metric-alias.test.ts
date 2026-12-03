@@ -1,6 +1,8 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
-import {handleOnchainMetric,normalizeMetric,resetMetricCallsForTests} from '../src/handlers/onchainMetric';
+import {handleOnchainMetric,normalizeMetric,resetMetricCallsForTests,setMetricExtrasForTests} from '../src/handlers/onchainMetric';
+// These cases model one fixed provider family, so the fallback tier stays off.
+setMetricExtrasForTests({});
 import {saveReceipt} from '../src/core/storage';
 import {metricClass,refusalParamClass} from '../src/core/refusalClass';
 import {recordRequestCompletion} from '../src/core/requestMetrics';
@@ -10,7 +12,9 @@ function stub(chainId='0x1'){const f=vi.fn(async(_u:unknown,o:any)=>{const q=JSO
 let info:string[];
 beforeEach(()=>{resetMetricCallsForTests();vi.clearAllMocks();info=[];vi.spyOn(console,'info').mockImplementation((m:unknown)=>{info.push(String(m));});});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
-const strip=(o:any)=>{const c={...o};delete c.receipt;delete c.fetched_at;return JSON.parse(JSON.stringify(c,(k,v)=>k==='receipt_id'||k==='fetched_at'||k==='checked_at'||k==='timestamp'?undefined:v));};
+// A second identical question is served from the positive cache by design, so the
+// cache disclosure (and its answer sentence) is outside this envelope comparison.
+const strip=(o:any)=>{const c={...o};delete c.receipt;delete c.fetched_at;delete c.served_from_cache;delete c.cache_fetched_at;delete c.answer;return JSON.parse(JSON.stringify(c,(k,v)=>k==='receipt_id'||k==='fetched_at'||k==='checked_at'||k==='timestamp'?undefined:v));};
 const BALANCE=['balance','native_balance','eth_balance','pol_balance','native_coin_balance','balance_of'];
 const TX=['tx_count','transaction_count','nonce','tx_nonce','transactions','txcount'];
 it.each([...BALANCE,...TX])('metric %s is served and matches the canonical metric envelope',async m=>{

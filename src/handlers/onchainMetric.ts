@@ -13,6 +13,21 @@ export function metricNativeText(wei: bigint): string {
     return `${wei / 10n ** 18n}${fraction ? '.' + fraction : ''}`;
 }
 const IDS: Record<string, string> = { ethereum: '0x1', polygon: '0x89', arbitrum: '0xa4b1', base:'0x2105', optimism:'0xa', bsc:'0x38', avalanche:'0xa86a', gnosis:'0x64' };
+// Metric-only extra legs, so a 2-of-N quorum survives two endpoint failures.
+// Every host below answered eth_chainId with the expected chain id live from this
+// environment on 2026-12-03. Candidates that failed that check (empty body, an
+// interstitial page, or the wrong network) are not listed here.
+// CHAIN_RPCS is untouched: tx lookup, transfer verification and token supply read it.
+export const METRIC_EXTRA_RPCS:Record<string,string[]>={
+    ethereum:['https://ethereum.publicnode.com','https://1rpc.io/eth'],
+    base:['https://base.publicnode.com','https://1rpc.io/base'],
+    arbitrum:['https://arbitrum-one.publicnode.com','https://1rpc.io/arb'],
+    optimism:['https://optimism.publicnode.com','https://1rpc.io/op'],
+    polygon:['https://polygon.publicnode.com'],
+    bsc:['https://bsc.publicnode.com'],
+    avalanche:['https://avalanche.publicnode.com'],
+    gnosis:['https://gnosis.publicnode.com'],
+};
 const METRIC_RPCS:Record<string,string[]>={...CHAIN_RPCS,gnosis:['https://rpc.gnosischain.com','https://gnosis.drpc.org','https://gnosis-rpc.publicnode.com']};
 const NATIVE:Record<string,string>={polygon:'POL',bsc:'BNB',avalanche:'AVAX',gnosis:'xDAI'};
 class ArchiveUnavailable extends Error {constructor(readonly raw:string){super('archive state unavailable');}}
@@ -64,7 +79,21 @@ function finalizedGapLabel(gaps: Array<bigint | undefined>): FinalizedGap {
     return min <= 32n ? 'le_32' : min <= 1000n ? 'le_1000' : 'gt_1000';
 }
 const activeMetricCalls = new Set<string>();
-export function resetMetricCallsForTests() { activeMetricCalls.clear(); }
+// Positive quorum results only. The key carries the resolved block, never
+// "latest": a block-pinned value cannot change, so a hit is the same verified
+// read, disclosed with served_from_cache and the original acquisition time.
+// Nothing negative is ever cached. Bounded by entry count and age so memory
+// stays flat under traffic.
+const POSITIVE_CACHE_MAX = 256;
+const POSITIVE_CACHE_TTL_MS = 60 * 60_000;
+const positiveCache = new Map<string, { at: number; fetchedAt: string; result: Record<string, unknown> }>();
+// Test seam: the fallback tier is part of the provider set under test, so a
+// suite that models a fixed provider list can switch it off.
+let metricExtras: Record<string, string[]> = METRIC_EXTRA_RPCS;
+export function setMetricExtrasForTests(extras?: Record<string, string[]>): void {
+    metricExtras = extras ?? METRIC_EXTRA_RPCS;
+}
+export function resetMetricCallsForTests() { activeMetricCalls.clear(); positiveCache.clear(); }
 async function call(url: string, method: string, params: unknown[], deadline: number): Promise<{
     result: any;
     raw: string;
@@ -181,15 +210,38 @@ export async function handleOnchainMetric(query: Record<string, string | undefin
     }
 }
 async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:string,metric:string):Promise<Record<string,unknown>> {
+    const cacheKey = JSON.stringify([chain, address.toLowerCase(), block.toString(), metric]);
+    const cached = positiveCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < POSITIVE_CACHE_TTL_MS) {
+        // The stored envelope is reused as-is: same fields, same receipt, same
+        // evidence bytes. Only the disclosure changes.
+        const result: Record<string, unknown> = {
+            ...cached.result,
+            served_from_cache: true,
+            cache_fetched_at: cached.fetchedAt,
+            answer: `Served from a verified quorum read acquired ${cached.fetchedAt} for finalized block ${block} on ${chain}; a block-pinned value cannot change, so this is the same verified observation, not a fresh read. ${String(cached.result.answer)}`,
+        };
+        return withAnswerClass(result, 'ONCHAIN_METRIC_VERIFY_GENERAL', answerDiagnostics('ONCHAIN_METRIC_VERIFY_GENERAL', cached.result).answerClass ?? {});
+    }
     const deadline = Date.now() + 9000;
     const legs: Leg[] = [];
     const errors: string[] = [];
     const archiveEvidence:{url:string;raw:string}[]=[];
     let deadlineHit = false;
+    // Local in-flight ownership blocked a provider; more endpoints would only
+    // deepen that, so the fallback tier stays out of the way.
+    let capacityBlocked = false;
     const providerFailures: ProviderFailure[] = [];
     const finalizedGaps: Array<bigint | undefined> = [];
     const diagnosticFailures:Array<{upstream_name:string;upstream_failure:FailureClass}>=[];
-    for (const url of METRIC_RPCS[chain]) {
+    // Primary legs first, exactly as before. The extra legs are consulted only
+    // when the primaries have not reached quorum and the deadline is still open,
+    // so the normal read path and its call count are unchanged.
+    const primaryUrls = METRIC_RPCS[chain];
+    const pendingUrls = [...primaryUrls];
+    let extrasQueued = false;
+    for (let urlIndex = 0; urlIndex < pendingUrls.length; urlIndex++) {
+        const url = pendingUrls[urlIndex];
         try {
             const raw: string[] = [];
             const request = async (m: string, p: unknown[]) => { const x = await call(url, m, p, deadline); raw.push(x.raw); return x.result; };
@@ -214,6 +266,7 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
         }
         catch (err) {
             if(err instanceof ArchiveUnavailable)archiveEvidence.push({url,raw:err.raw});
+            if (err instanceof Error && err.message === 'metric source capacity unavailable') capacityBlocked = true;
             if (err instanceof MetricDeadline) deadlineHit = true;
             try{diagnosticFailures.push({upstream_name:metricUpstream(url),upstream_failure:err instanceof MetricProviderFailure?err.failureClass==='rate_limited'?'rate_limited':err.failureClass==='timeout'?'unreachable':'other':failureKind(err)});}catch{}
             if (err instanceof MetricProviderFailure && err.failureClass === 'not_finalized') finalizedGaps.push(err.gap);
@@ -226,8 +279,13 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
             groups.set(k, [...(groups.get(k) ?? []), leg]);
         }
         const wins = [...groups.values()].find(v => v.length >= 2);
-        if (!wins)
+        if (!wins) {
+            if (!extrasQueued && urlIndex === primaryUrls.length - 1 && legs.length < 2 && !deadlineHit && !capacityBlocked && archiveEvidence.length === 0) {
+                extrasQueued = true;
+                pendingUrls.push(...(metricExtras[chain] ?? []));
+            }
             continue;
+        }
         const w = wins[0];
         const wei = BigInt(w.balance);
         const balanceGwei = Number(wei / 1000000000n) + Number(wei % 1000000000n) / 1e9;
@@ -235,9 +293,16 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
         const nativeSymbol = NATIVE[chain]??'ETH';
         const balanceSentence = `${address} held exactly ${metricNativeText(wei)} ${nativeSymbol} (${balanceGwei} Gwei) on ${chain} at finalized block ${block}.`;
         const evidence = JSON.stringify({ chain, address: address.toLowerCase(), block: block.toString(), block_hash: w.hash, balance_wei: w.balance, tx_count: w.nonce, sources: legs, unavailable_sources: errors });
-        const receipt = makeReceipt('ONCHAIN_METRIC_VERIFY_GENERAL', w.url, evidence, `${wins.length}/${METRIC_RPCS[chain].length} same finalized block hash, balance and nonce`);
+        const receipt = makeReceipt('ONCHAIN_METRIC_VERIFY_GENERAL', w.url, evidence, `${wins.length}/${pendingUrls.length} same finalized block hash, balance and nonce`);
         await saveReceipt(receipt, evidence);
-        return withAnswerClass(envelope('ONCHAIN_METRIC_VERIFY_GENERAL', { address, chain, block: block.toString(), block_hash: w.hash, balance_gwei: balanceGwei, balance_wei: w.balance, balance_eth: metricNativeText(wei),balance_eth_unit:nativeSymbol,balance_eth_semantics:"Exact decimal native-token units (10^18 wei per unit); field name is ETH-compatible, not an ETH asset claim on non-ETH chains", tx_count: count, metric }, receipt, { answer: metric === 'balance' ? balanceSentence : `${address} had sent ${count} transactions (nonce) on ${chain} at finalized block ${block}. ${balanceSentence}`, verdict: 'verified', confidence: wins.length === METRIC_RPCS[chain].length ? 1 : 0.95, source: `Block-pinned RPC agreement; ${w.url}; balance is Gwei (10^-9 native units); nonce is not received transfers.` }),'ONCHAIN_METRIC_VERIFY_GENERAL',{metric_kind:metric,leg:'quorum',result:'value',...providerDiagnostics(providerFailures,legs.length)});
+        const value = withAnswerClass(envelope('ONCHAIN_METRIC_VERIFY_GENERAL', { address, chain, block: block.toString(), block_hash: w.hash, balance_gwei: balanceGwei, balance_wei: w.balance, balance_eth: metricNativeText(wei),balance_eth_unit:nativeSymbol,balance_eth_semantics:"Exact decimal native-token units (10^18 wei per unit); field name is ETH-compatible, not an ETH asset claim on non-ETH chains", tx_count: count, metric }, receipt, { answer: metric === 'balance' ? balanceSentence : `${address} had sent ${count} transactions (nonce) on ${chain} at finalized block ${block}. ${balanceSentence}`, verdict: 'verified', confidence: wins.length === primaryUrls.length ? 1 : 0.95, source: `Block-pinned RPC agreement; ${w.url}; balance is Gwei (10^-9 native units); nonce is not received transfers.` }),'ONCHAIN_METRIC_VERIFY_GENERAL',{metric_kind:metric,leg:'quorum',result:'value',...providerDiagnostics(providerFailures,legs.length)});
+        // Only a real agreed quorum value is stored, keyed by the resolved block.
+        if (positiveCache.size >= POSITIVE_CACHE_MAX) {
+            const oldest = positiveCache.keys().next().value;
+            if (oldest !== undefined) positiveCache.delete(oldest);
+        }
+        positiveCache.set(cacheKey, { at: Date.now(), fetchedAt: new Date().toISOString(), result: value as unknown as Record<string, unknown> });
+        return value;
     }
     if(archiveEvidence.length>=2&&archiveEvidence.length===errors.length&&legs.length<2){
         const notice='Archive-block disclosure: the public RPC sources did not provide enough historical state for this exact block. No balance or transaction count is verified; unavailable is not zero.';

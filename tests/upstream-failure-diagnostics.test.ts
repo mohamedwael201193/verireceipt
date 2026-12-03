@@ -3,7 +3,9 @@ vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {answerDiagnostics,sanitizeAnswerClass} from '../src/core/answerClass';
 import {failureKind,markFailure,combineFailures,metricUpstream} from '../src/core/upstreamFailureDiagnostics';
 import {handleTokenHolders,setTokenHoldersFetchForTests} from '../src/handlers/tokenHolders';
-import {handleOnchainMetric,resetMetricCallsForTests} from '../src/handlers/onchainMetric';
+import {handleOnchainMetric,resetMetricCallsForTests,setMetricExtrasForTests} from '../src/handlers/onchainMetric';
+// These cases model one fixed provider family, so the fallback tier stays off.
+setMetricExtrasForTests({});
 import {saveReceipt} from '../src/core/storage';
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();setTokenHoldersFetchForTests(null);resetMetricCallsForTests();vi.clearAllMocks();});
 const diag=(intent:string,e:unknown)=>answerDiagnostics(intent,e).answerClass;

@@ -1,12 +1,14 @@
-import {afterAll,afterEach,expect,it,vi} from 'vitest';
+import {afterAll,afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 const scratch=mkdtempSync('/tmp/metric-coverage-tests-');process.env.SQLITE_PATH=join(scratch,'receipts.sqlite');
-import {handleOnchainMetric,metricQueryFallback} from '../src/handlers/onchainMetric';
+import {handleOnchainMetric,metricQueryFallback,resetMetricCallsForTests} from '../src/handlers/onchainMetric';
 import {buildServer} from '../src/server';
 import {getReceiptEvidence} from '../src/core/storage';
 import {sha256Hex} from '../src/core/receipt';
 import {safeRequestEnums} from '../src/core/requestMetrics';
+// Each case replays its own captured bodies against a cold metric cache.
+beforeEach(() => resetMetricCallsForTests());
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});afterAll(()=>rmSync(scratch,{recursive:true,force:true}));
 const address='0x0000000000000000000000000000000000000000';
 const fixture=(chain:string)=>JSON.parse(readFileSync('tests/fixtures/metric-coverage/'+chain+'.json','utf8'));

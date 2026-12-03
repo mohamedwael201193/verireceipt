@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// Each case stubs its own block-pinned values, so the positive cache starts cold.
+beforeEach(() => resetMetricCallsForTests());
 import { readFileSync } from 'node:fs';
 vi.mock('../src/core/storage', () => ({ saveReceipt: vi.fn(async () => {}) }));
-import { handleOnchainMetric, metricNativeText } from '../src/handlers/onchainMetric';
+import { handleOnchainMetric, metricNativeText, resetMetricCallsForTests } from '../src/handlers/onchainMetric';
 import { saveReceipt } from '../src/core/storage';
 const fixture = JSON.parse(readFileSync('tests/fixtures/onchain-metric/finalized-evidence.json', 'utf8'));
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
