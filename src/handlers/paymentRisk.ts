@@ -67,13 +67,36 @@ function velocityPoints(count: number, windowMin: number | null): number {
   return 0;
 }
 
+/** Brief 21 amendment: a top-level JSON object carrying a vendor string and a numeric
+ * amount field is payment context, with the amount taken from that field. Prose that
+ * does not parse as such an object keeps its existing classification byte-for-byte. */
+function jsonPayment(text: string): { usd: number; display: string; field: string } | null {
+  let obj: unknown;
+  try { obj = JSON.parse(text.trim()); } catch { return null; }
+  if (!obj || typeof obj !== "object") return null;
+  const r = obj as Record<string, unknown>;
+  if (typeof r.vendor !== "string" || r.vendor.trim() === "") return null;
+  for (const field of ["amount_usd", "amount"]) {
+    const v = r[field];
+    if (typeof v === "number" && v >= 0) {
+      const usd = Math.round(v * 100) / 100;
+      return { usd, display: usd.toLocaleString("en-US", { maximumFractionDigits: 2 }), field };
+    }
+  }
+  return null;
+}
+
 /** Null unless the text has a dollar amount AND at least one more payment signal group. */
 export function assessPayment(text: string): PaymentAssessment | null {
-  const amount = amountHundredths(text);
+  const json = jsonPayment(text);
+  const amount = json ? { usd: json.usd, display: json.display } : amountHundredths(text);
   if (!amount) return null;
   const signals: PaymentSignal[] = [];
   const parsed: Record<string, unknown> = { amount_usd: amount.usd };
-  let other = false;
+  // A JSON object with a vendor and an amount is payment context on its own; a prose
+  // input still needs a second signal group before it is scored.
+  let other = json !== null;
+  if (json) { parsed.source = 'json_object'; parsed.amount_field = json.field; }
   const covered = (clause: string) => clause.length > 0;
   void covered;
 
@@ -132,7 +155,8 @@ export function assessPayment(text: string): PaymentAssessment | null {
   parsed.flags = [...flagsHit];
   // clauses no rule touched
   const notAssessed: string[] = [];
-  for (const clause of clauses) {
+  // Clause-level not-assessed notes are a prose device; a structured blob is not split into clauses.
+  for (const clause of (json ? [] : clauses)) {
     const c = clause.replace(/\bcard[- ]not[- ]present\b/gi, 'cnp');
     const touched = AMOUNT_SYMBOL.test(c) || AMOUNT_WORD.test(c) || VELOCITY_BARE.test(c) || CB_COUNT.test(c) || CB_ZERO.test(c) || CB_HISTORY.test(c)
       || CATS.some(x => x.re.test(c)) || FLAGS.some(f => f.re.test(c.replace(/\b(?:do|does) not match\b/gi, 'mismatch')));

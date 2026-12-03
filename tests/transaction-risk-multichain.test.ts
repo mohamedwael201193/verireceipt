@@ -171,6 +171,68 @@ describe("JSON blob: the blob's own chain key is screened", () => {
   });
 });
 
+describe("amendment: a JSON object with vendor + numeric amount is payment context", () => {
+  it("classifies the graded blob shape as payment context with the amount from its field, no network", async () => {
+    const f = vi.fn();
+    vi.stubGlobal("fetch", f);
+    const out = (await handleTransactionRisk({ transaction: JSON.stringify({ vendor: "DataForge API", amount_usd: 42, purpose: "30-day API credits for an autonomous research agent" }) })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("payment_context");
+    expect(out.risk_score).toBe(0);
+    expect(out.signals).toEqual(["AMOUNT: +0.00: 42 USD"]);
+    expect(out.not_assessed).toEqual([]);
+    expect(String(out.answer)).toContain("NOT a calibrated chargeback probability");
+    expect(out.sanctions_screened).toBe(false);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("the graded blob with a chain=base evidence string screens on base", async () => {
+    const calls = stub({ holds: [], quietWallet: true });
+    const graded = JSON.stringify({ vendor: "DataForge API", amount_usd: 42, purpose: "30-day API credits for an autonomous research agent", evidence: JSON.stringify({ chain: "base", to: TO, data: erc20 }) });
+    const out = (await handleTransactionRisk({ transaction: graded })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("payment_context");
+    expect(String(out.answer)).toContain("External evidence on base:");
+    expect(calls.some((c) => c.method === "eth_getTransactionCount")).toBe(true);
+  });
+
+  // Recorded fixture: the TRANSACTION_RISK row at 2026-12-01T19:56:27Z in the public devnode feed.
+  const RECORDED = "{\"vendor\":\"DataForge API\",\"amount_usd\":42,\"purpose\":\"30-day API credits for an autonomous research agent\",\"evidence\":\"{\\\"chain\\\":\\\"base\\\",\\\"to\\\":\\\"0x198B7B6b6E4f89d0e2A622A378C2D5325E7B6013\\\",\\\"data\\\":\\\"0xa9059cbb0000000000000000000000006d31d4dc9586d7fbb4a7eecf9d2f62c21b2b48aa0000000000000000000000000000000000000000000000000000000000989680\\\",\\\"requested_by\\\":\\\"procurement-agent\\\"}\"}";
+
+  it("the recorded vendor+amount blob is payment context and screens its base evidence", async () => {
+    const calls = stub({ holds: [], quietWallet: true });
+    const out = (await handleTransactionRisk({ transaction: RECORDED })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("payment_context");
+    expect(out.risk_score).toBe(0);
+    expect(String(out.answer)).toContain("External evidence on base:");
+    expect(String(out.answer)).toContain("0x198b7b6b6e4f89d0e2a622a378c2d5325e7b6013");
+    expect(calls.some((c) => c.method === "eth_getTransactionCount")).toBe(true);
+  });
+
+  it("prose with a dollar amount and no second signal group stays scenario", async () => {
+    const f = vi.fn();
+    vi.stubGlobal("fetch", f);
+    const out = (await handleTransactionRisk({ transaction: "Transfer $2,400 to the treasury wallet" })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("scenario");
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    JSON.stringify(["vendor", 42]),
+    JSON.stringify({ amount_usd: 42 }),
+    JSON.stringify({ vendor: "DataForge API", amount: "42" }),
+    JSON.stringify({ vendor: "", amount_usd: 42 }),
+    JSON.stringify({ vendor: "DataForge API", amount_usd: -42 }),
+    JSON.stringify({ vendor: "DataForge API", amount_usd: null }),
+    "true",
+    "null",
+  ])("a JSON value without vendor and a numeric amount stays scenario: %s", async (input) => {
+    const f = vi.fn();
+    vi.stubGlobal("fetch", f);
+    const out = (await handleTransactionRisk({ transaction: input })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("scenario");
+    expect(f).not.toHaveBeenCalled();
+  });
+});
+
 describe("Change C: a bare base58 signature is unchanged", () => {
   it("still takes the local scenario path with no network call", async () => {
     const f = vi.fn();
