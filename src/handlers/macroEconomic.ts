@@ -287,6 +287,8 @@ async function storedCatalog(): Promise<WbCountry[] | null> {
 }
 
 async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Promise<WbCountry[]> {
+  // Per request provenance: a stale serve must never leak into a later live answer.
+  catalogStale = false;
   if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
     return catalogCache.countries;
   }

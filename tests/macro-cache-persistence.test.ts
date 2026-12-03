@@ -6,7 +6,7 @@ import { join } from "node:path";
 const scratch = mkdtempSync("/tmp/macro-cache-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-afterEach(() => { vi.unstubAllGlobals(); vi.doUnmock("../src/core/storage"); vi.resetModules(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.doUnmock("../src/core/storage"); vi.resetModules(); });
 
 import { macroObservation, resetMacroSourceCacheForTests } from "../src/handlers/macroSourceCache";
 import { handleMacro, resetMacroCachesForTests } from "../src/handlers/macroEconomic";
@@ -117,5 +117,22 @@ describe("catalog: a stored body covers a live catalog outage", () => {
     expect(out.catalog_stale).toBeUndefined();
     expect(out.value).toBe(5.2);
     expect(getMacroCacheRow(CATALOG_URL)?.body).toBe(CATALOG);
+  });
+});
+
+describe("catalog: stale provenance never leaks into a later live answer", () => {
+  it("a stale serve, then TTL expiry and a live catalog, leaves catalog_stale undefined", async () => {
+    resetMacroCachesForTests();
+    saveMacroCacheRow(CATALOG_URL, CATALOG, ago(1 * HOUR));
+    routes("down");
+    const first = (await handleMacro({ indicator: "gdp", country: "Egypt" })) as Record<string, any>;
+    expect(first.catalog_stale).toBe(true);
+    // the 1h CATALOG_TTL_MS expires and the upstream comes back
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(Date.now() + 2 * HOUR);
+    routes("ok");
+    const second = (await handleMacro({ indicator: "gdp", country: "Egypt" })) as Record<string, any>;
+    expect(second.catalog_stale).toBeUndefined();
+    expect(second.value).toBe(5.2);
   });
 });
