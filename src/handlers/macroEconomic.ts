@@ -571,7 +571,7 @@ export async function handleMacro(
     country_iso3: country.iso3 || country.id,
     year,
     year_resolution: requestedYear === undefined ? (servedPersisted ? "persisted_observation" : "latest_published_nonempty") : "requested_year",
-    as_of: asOf, fetched_at:asOf, data_as_of:asOf, stale:Boolean(observation.stale),
+    as_of: asOf, fetched_at:asOf, ...(observation.stale ? { data_as_of: asOf } : {}), stale:Boolean(observation.stale),
     ...(catalogStale ? { catalog_stale: true } : {}),
   };
 
