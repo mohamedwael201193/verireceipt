@@ -16,6 +16,10 @@ export function macroFetchClass(error: unknown): MacroHttpClass {
 export function logMacroStage(stage: MacroStage, httpClass: MacroHttpClass): void {
   try { console.info(JSON.stringify({ event: "macro_stage_failure", stage, http_class: httpClass })); } catch { /* never throws */ }
 }
+/** A persisted series observation covered an indicator_fetch failure. Fixed label, no payload: the stored body already carries the year. */
+export function logMacroPersistedServe(): void {
+  try { console.info(JSON.stringify({ event: "macro_series_persisted_serve" })); } catch { /* never throws */ }
+}
 /** An indicator observation failure. The source cache also rethrows its validator errors (bad JSON, bad row shape, nonnumeric value), so those are told apart from fetch failures by the fixed error kinds the validator throws. */
 export function macroIndicatorFailure(error: unknown): void {
   const msg = error instanceof Error ? error.message : "";

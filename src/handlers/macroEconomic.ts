@@ -19,7 +19,7 @@ import {macroCandidateIds} from './macroCandidates';
 // reference is a country series; an aggregate input is 422. No fuzzy
 // substring matching: an unmatched country is 422 COUNTRY_NOT_FOUND.
 import {discoverMacroSeries,macroInputDiagnostic,isMacroRequest,resetMacroDiscoveryForTests} from './macroSeriesDiscovery';
-import {logMacroStage,macroIndicatorFailure,macroFetchClass} from '../core/macroStageLog';
+import {logMacroStage,macroIndicatorFailure,macroFetchClass,logMacroPersistedServe} from '../core/macroStageLog';
 import {macroObservation,resetMacroCacheForTests,readMacroText} from './macroSourceCache';
 import {getMacroCache,saveMacroCache} from '../core/storage';
 import {withAnswerClass} from "../core/answerClass";
@@ -346,6 +346,51 @@ function observeMacro(url: string, deadline: number, requestedYear?: number, can
       }, canStart);
 }
 
+/**
+ * Series persistence key: country plus series, WITHOUT the year selector, so an
+ * indicator_fetch failure can serve the last observation stored for this pair
+ * whatever selector the failed request used. Same table and 24h ceiling as the
+ * URL rows; a store failure never changes a response.
+ */
+export function macroSeriesKey(iso3: string, indicatorId: string): string {
+  return `series:${iso3}:${indicatorId}`;
+}
+const SERIES_MAX_STALE_MS = 24 * 60 * 60_000;
+
+async function storeSeriesObservation(key: string, body: string, fetchedAt: string): Promise<void> {
+  try { await saveMacroCache(key, body, fetchedAt); } catch { /* best effort */ }
+}
+
+async function persistedSeries(key: string): Promise<{ body: string; fetchedAt: string } | null> {
+  let row: { body: string; fetched_at: string } | null;
+  try { row = await getMacroCache(key); } catch { return null; }
+  if (!row) return null;
+  const age = Date.now() - Date.parse(row.fetched_at);
+  if (!(age >= 0 && age < SERIES_MAX_STALE_MS)) return null;
+  return { body: row.body, fetchedAt: row.fetched_at };
+}
+
+/**
+ * The observation a persisted series body actually covers for this request, or
+ * null when it does not cover it. A persisted body is only served for the year
+ * it holds: latest-published selects the newest published value in the body, an
+ * explicit year needs that year present with a finite value.
+ */
+function coveredRow(body: string, requestedYear?: number): Record<string, unknown> | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { return null; }
+  if (!Array.isArray(parsed) || (parsed[1] !== null && !Array.isArray(parsed[1]))) return null;
+  const rows = (parsed[1] ?? []) as Array<Record<string, unknown>>;
+  const usable = (r: Record<string, unknown>) => r.value !== null && r.value !== undefined &&
+    typeof r.value === 'number' && Number.isFinite(r.value);
+  if (requestedYear === undefined) {
+    return rows.filter(r => /^\d{4}$/.test(String(r?.date)) && Number(r.date) >= 1960 &&
+      Number(r.date) <= 2100 && usable(r)).sort((a, b) => Number(b.date) - Number(a.date))[0] ?? null;
+  }
+  const row = rows.find(r => String(r?.date) === String(requestedYear));
+  return row && usable(row) ? row : null;
+}
+
 // Boot-only fixed latest observations. Uses the exact request-path validators/cache.
 let bootWarmStarted = false;
 let bootWarmStopped = false;
@@ -460,11 +505,24 @@ export async function handleMacro(
   const url = `${WB_BASE}/country/${encodeURIComponent(iso)}/indicator/${series.id}?${selector}&format=json&per_page=100`;
   let rawText: string;
   let observation: { fetchedAt: string; stale?: boolean };
+  let servedPersisted = false;
+  const seriesKey = macroSeriesKey(country.iso3 || country.id, series.id);
   try {
     const result=await observeMacro(url,deadline,requestedYear);rawText=result.body;observation=result;
   } catch (fetchError) {
     macroIndicatorFailure(fetchError);
-    throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank indicator API is unreachable");
+    // The series body stored for this country and indicator may cover the
+    // request even though this selector's URL has no row of its own.
+    const persisted = await persistedSeries(seriesKey);
+    const covered = persisted ? coveredRow(persisted.body, requestedYear) : null;
+    if (persisted && covered) {
+      logMacroPersistedServe();
+      rawText = persisted.body;
+      observation = { fetchedAt: persisted.fetchedAt, stale: true };
+      servedPersisted = true;
+    } else {
+      throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank indicator API is unreachable");
+    }
   }
   let parsed: unknown;
   try {
@@ -496,6 +554,8 @@ export async function handleMacro(
     throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank returned a nonnumeric observation");
   }
   const hasValue = typeof value === "number" && Number.isFinite(value);
+  // Only a real observation becomes the series fallback for a later outage.
+  if (hasValue) await storeSeriesObservation(seriesKey, rawText, observation.fetchedAt);
   const percentSeries = series.unit.includes('%');
   const ratePct = hasValue && percentSeries && value >= 0 && value <= 100 ? Math.round(value * 1e6) / 1e6 : null;
   const asOf = observation.fetchedAt;
@@ -509,8 +569,8 @@ export async function handleMacro(
     country: country.name,
     country_iso3: country.iso3 || country.id,
     year,
-    year_resolution: requestedYear === undefined ? "latest_published_nonempty" : "requested_year",
-    as_of: asOf, fetched_at:asOf, stale:Boolean(observation.stale),
+    year_resolution: requestedYear === undefined ? (servedPersisted ? "persisted_observation" : "latest_published_nonempty") : "requested_year",
+    as_of: asOf, fetched_at:asOf, data_as_of:asOf, stale:Boolean(observation.stale),
     ...(catalogStale ? { catalog_stale: true } : {}),
   };
 
