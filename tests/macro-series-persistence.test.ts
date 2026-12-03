@@ -138,3 +138,18 @@ describe("an indicator_fetch failure may serve the stored observation for its ow
     expect(served[0]).not.toContain("NE.TRD");
   });
 });
+
+describe("a stored body that holds no value for the requested year is not a value", () => {
+  it("a null year in the stored body is an honest 502, never a no_data answer", async () => {
+    resetMacroCachesForTests();
+    // DERIVED from the recorded fixture: the same single row, dated 2021, value null.
+    const nullYear = JSON.parse(raw);
+    nullYear[1][0].date = "2021";
+    nullYear[1][0].value = null;
+    saveMacroCacheRow(macroSeriesKey("USA", "NE.TRD.GNFS.ZS", 2021), JSON.stringify(nullYear), ago(1 * HOUR));
+    resetMacroSourceCacheForTests();
+    down();
+    await expect(handleMacro({ indicator: "trade", country: "US", year: "2021" }))
+      .rejects.toMatchObject({ status: 502, code: "WORLD_BANK_UNAVAILABLE" });
+  });
+});
