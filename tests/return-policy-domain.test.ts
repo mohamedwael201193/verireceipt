@@ -125,3 +125,15 @@ describe('handleReturnPolicy with a bare domain',()=>{
     const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(urls).toHaveLength(0);expect(r.return_window_days).toBeNull();
   });
 });
+// Merge-commit additions (Brief 15 x 16b interaction; reviewer nit on 16c).
+describe('merge: checked_at opt-out and the cancel role word',()=>{
+  it('both domain-path envelopes (answer and refusal) carry no checked_at, as the other return-policy sites',async()=>{
+    stub({[REFUND]:new Response(page)});const ok:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(ok).not.toHaveProperty('checked_at');expect(ok.receipt.fetched_at).toBeTruthy();
+    stub({[REFUND]:new Response('blocked',{status:403})});const no:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(no.data_status).toBe('source_blocked_no_bypass');expect(no).not.toHaveProperty('checked_at');
+  });
+  it('SYNTHETIC EDIT: "cancel" alone marks the inform-role sentence',()=>{
+    expect(roleWindows('You may cancel within 7 days. Send it back within 28 days.')).toMatchObject({inform:{days:7},other:{days:28}});
+    expect(roleWindows('Send it back within 28 days. You may cancel within 7 days.')).toMatchObject({inform:{days:7},other:{days:28}});
+    expect(roleWindows('You may cancel within 7 days. Send it back within 28 days or cancel.')).toBeNull();
+  });
+});
