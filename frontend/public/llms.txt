@@ -1,0 +1,70 @@
+# VeriReceipt
+
+> Zero-LLM receipt oracle on Telegraph testnet. Deterministic answers for 59 registered intents, each carrying a SHA-256 receipt over the exact upstream bytes the answer was derived from.
+
+VeriReceipt answers machine questions without a language model anywhere in the answer path. It reads named upstream sources, applies published quorum and refusal rules, and refuses rather than estimate: a malformed request is a 400, an unsupported or unknown value is a 422, an unreachable upstream is a 502. The same upstream state yields the same answer, and every answer carries a receipt whose digest recomputes from the stored evidence bytes.
+
+## Agent surfaces
+
+- [Agent card](https://verireceipt.vercel.app/agent.json): name, description, capabilities, transport and integration surface, as JSON.
+- [Agent card at the well-known path](https://verireceipt.vercel.app/.well-known/agent.json): the same card.
+- [Health](https://verireceipt.onrender.com/health): live status and the deployed git SHA.
+- [Documentation](https://verireceipt.vercel.app/docs): what each surface answers and how to verify a receipt.
+
+## API
+
+Plain HTTP GET, JSON responses, no key, no account, no streaming. Base URL: `https://verireceipt.onrender.com`.
+
+- [Transaction lookup](https://verireceipt.onrender.com/v1/tx?tx_hash=0x6ed42787fef7f854a1e8c95924a2f68b6ec113f48e141e95fe2dda1393b27005&chain=ethereum): status, sender, recipient, block, value for a hash on a named chain.
+- [Regulatory filings](https://verireceipt.onrender.com/v1/filings?entity=Apple%20Inc&period=last%2012%20months): SEC EDGAR filings for an entity over a period.
+- [TVL](https://verireceipt.onrender.com/v1/tvl?protocol=aave-v3): protocol TVL from DeFiLlama.
+- [Execution quote](https://verireceipt.onrender.com/v1/route?pair=ETH%2FUSDC): a block-pinned quote for a supported pair.
+- [Grid price](https://verireceipt.onrender.com/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2026-12-03T05:00:00Z): wholesale LMP for a node and interval.
+- [Validator balance](https://verireceipt.onrender.com/v1/validator?validator_index=1): effective balance and status at the finalized beacon state.
+- [Return policy](https://verireceipt.onrender.com/v1/return-policy?retailer=apple): a retailer's current return window with the source named.
+- [Wallet balance](https://verireceipt.onrender.com/v1/balance?address=0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045&chain=gnosis): native and verified-token balances for an address on a supported chain.
+- [Crypto price](https://verireceipt.onrender.com/v1/crypto-price?symbol=BTC): USD spot price with the quote source named.
+
+## Receipts
+
+Every response includes `receipt`:
+
+- `receipt.receipt_id`: the receipt identifier.
+- `receipt.raw_response_sha256`: SHA-256 of the evidence bytes the answer was derived from.
+- `receipt.upstream_url` and `receipt.fetched_at`: provenance, not the hash input.
+- `receipt.audit_url`: the public receipt record.
+
+Recompute a digest from the stored bytes, which are served for exactly this purpose:
+
+```bash
+curl -s "https://verireceipt.onrender.com/receipts/$RECEIPT_ID/raw" | sha256sum
+# equals receipt.raw_response_sha256 from the same response
+```
+
+## Registered intents
+
+59 intents registered on Telegraph testnet:
+
+```
+ACADEMIC_SEARCH_GENERAL, AIR_QUALITY_INDEX_GENERAL, API_HEALTH_CHECK_GENERAL, ASSET_RESERVE_ATTESTATION_GENERAL,
+CODE_PATCH_VERIFY_GENERAL, CORPORATE_REGISTRY_LOOKUP_GENERAL, CROSS_CHAIN_STATE_VERIFY_GENERAL, CRYPTO_PRICE_USD,
+CRYPTO_YIELD_RATE_GENERAL, CURRENCY_EXCHANGE_CONVERT, CVE_LOOKUP_CVSS, DNS_RECORD_LOOKUP_GENERAL, EMAIL_SECURITY_GENERAL,
+EVENT_OUTCOME_RESOLUTION_GENERAL, FINANCIAL_DATA_GENERAL, FX_NOW_CAD, FX_NOW_EUR, FX_NOW_SEK, GAS_PRICE_GENERAL,
+GRID_POWER_PRICE_GENERAL, IP_GEOLOCATION_GENERAL, LIQUIDITY_DEPTH_VERIFY_GENERAL, MACRO_ECONOMIC_INDICATOR_GENERAL,
+MALWARE_DETECTION_HASH, MINING_HASHPRICE_VERIFY_GENERAL, NEWS_HEADLINES_GENERAL, NEWS_SEARCH_GENERAL,
+ONCHAIN_METRIC_VERIFY_GENERAL, ONCHAIN_TX_LOOKUP_GENERAL, OPTIMAL_EXECUTION_ROUTE_GENERAL, PAYMENT_METHOD_VERIFY_GENERAL,
+REGULATORY_FILING_MONITOR_GENERAL, RETURN_POLICY_VERIFY_GENERAL, ROUTE_ETA_GENERAL, SANCTIONS_SCREENING_MATCH_GENERAL,
+SECURITY_REVIEW_GENERAL, SENSOR_TELEMETRY_VERIFY_GENERAL, SERVER_UPTIME_MONITOR_GENERAL, SLA_COMPLIANCE_GENERAL,
+SPORTS_SCORE_GENERAL, SSL_VERIFICATION_CERT, STOCK_PRICE_US_EQUITY, STORM_ALERT_GENERAL,
+THREAT_INTELLIGENCE_INDICATOR, TOKEN_HOLDER_COUNT_GENERAL, TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL, TRANSACTION_RISK_GENERAL,
+TRAVEL_DISRUPTION_GENERAL, TVL_LOOKUP_GENERAL, URL_SAFE_GENERAL, URL_SCAN_VERDICT, VALIDATOR_PERFORMANCE_VERIFY_GENERAL,
+VENDOR_VERIFY_GENERAL, VULNERABILITY_TRIAGE_GENERAL, WALLET_BALANCE_CHECK_GENERAL, WASH_TRADING_DETECTION_GENERAL,
+WEATHER_CHECK_TEMPERATURE, WEATHER_FORECAST_GENERAL, WEATHER_FORECAST_VERIFY_GENERAL
+```
+
+## What the answers are
+
+- Deterministic: no language model in the answer path; the same upstream state yields the same answer.
+- Sourced: each answer names its upstream and carries the quorum or single-source rule that produced it.
+- Receipted: `receipt.raw_response_sha256` over the exact evidence bytes, recomputable at `/receipts/{receipt_id}/raw`.
+- Fail-closed: refusals carry a status code and a reason instead of a guess.
