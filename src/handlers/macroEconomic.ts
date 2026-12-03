@@ -21,6 +21,7 @@ import {macroCandidateIds} from './macroCandidates';
 import {discoverMacroSeries,macroInputDiagnostic,isMacroRequest,resetMacroDiscoveryForTests} from './macroSeriesDiscovery';
 import {logMacroStage,macroIndicatorFailure,macroFetchClass} from '../core/macroStageLog';
 import {macroObservation,resetMacroCacheForTests,readMacroText} from './macroSourceCache';
+import {getMacroCache,saveMacroCache} from '../core/storage';
 import {withAnswerClass} from "../core/answerClass";
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
@@ -106,6 +107,9 @@ const EXTRA_SERIES: Record<string, { id: string; unit: string }> = {
 };
 Object.assign(SERIES, EXTRA_SERIES);
 const CATALOG_TTL_MS = 60 * 60 * 1000;
+/** The catalog body is persisted under its own URL, like an observation; same 24h stale ceiling. */
+const CATALOG_URL = `${WB_BASE}/country?format=json&per_page=400`;
+const CATALOG_MAX_STALE_MS = 24 * 60 * 60_000;
 
 const SUPPORTED_INDICATOR = "unemployment rate";
 // Canonical punctuation normalization plus bounded total-unemployment wording.
@@ -230,25 +234,18 @@ interface WbCountry {
 }
 
 let catalogCache: { at: number; countries: WbCountry[] } | null = null;
+/** True only when the catalog served in this request came from the stored body. */
+let catalogStale = false;
 
 /** Test seam: drop the cached catalog between cases. */
 export function resetMacroCachesForTests(): void {
   catalogCache = null;
+  catalogStale = false;
   resetMacroDiscoveryForTests();
   resetMacroCacheForTests();
 }
 
-async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Promise<WbCountry[]> {
-  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
-    return catalogCache.countries;
-  }
-  let raw: string;
-  try {
-    raw = await readMacroText(`${WB_BASE}/country?format=json&per_page=400`,Math.min(deadline,Date.now()+9500));
-  } catch (error) {
-    if ((error as {retryable?:boolean})?.retryable === false || Date.now() >= deadline || !canStart()) throw error;
-    raw = await readMacroText(`${WB_BASE}/country?format=json&per_page=400`,deadline);
-  }
+function parseCatalog(raw: string): WbCountry[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -272,7 +269,43 @@ async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Prom
       isAggregate: region?.value === "Aggregates",
     });
   }
+  return countries;
+}
+
+/**
+ * A live catalog fetch that fails may serve a stored catalog younger than 24h,
+ * disclosed as catalog_stale; older than that it fails as before. The fresh 1h
+ * path is unchanged, and a live success is byte-identical to today.
+ */
+async function storedCatalog(): Promise<WbCountry[] | null> {
+  let row: { body: string; fetched_at: string } | null;
+  try { row = await getMacroCache(CATALOG_URL); } catch { return null; }
+  if (!row) return null;
+  const age = Date.now() - Date.parse(row.fetched_at);
+  if (!(age >= 0 && age < CATALOG_MAX_STALE_MS)) return null;
+  try { return parseCatalog(row.body); } catch { return null; }
+}
+
+async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Promise<WbCountry[]> {
+  if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
+    return catalogCache.countries;
+  }
+  let raw: string;
+  try {
+    raw = await readMacroText(CATALOG_URL,Math.min(deadline,Date.now()+9500));
+  } catch (error) {
+    if ((error as {retryable?:boolean})?.retryable === false || Date.now() >= deadline || !canStart()) throw error;
+    try {
+      raw = await readMacroText(CATALOG_URL,deadline);
+    } catch (finalError) {
+      const stored = await storedCatalog();
+      if (stored) { catalogStale = true; catalogCache = { at: Date.now(), countries: stored }; return stored; }
+      throw finalError;
+    }
+  }
+  const countries = parseCatalog(raw);
   catalogCache = { at: Date.now(), countries };
+  try { await saveMacroCache(CATALOG_URL, raw, new Date().toISOString()); } catch { /* best effort */ }
   return countries;
 }
 
@@ -476,6 +509,7 @@ export async function handleMacro(
     year,
     year_resolution: requestedYear === undefined ? "latest_published_nonempty" : "requested_year",
     as_of: asOf, fetched_at:asOf, stale:Boolean(observation.stale),
+    ...(catalogStale ? { catalog_stale: true } : {}),
   };
 
   const receiptDoc: Receipt = makeReceipt(INTENT, url, rawText, "1/1 authoritative source (World Bank)");

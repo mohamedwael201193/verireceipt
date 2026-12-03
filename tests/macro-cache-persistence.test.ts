@@ -9,6 +9,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { vi.unstubAllGlobals(); vi.doUnmock("../src/core/storage"); vi.resetModules(); });
 
 import { macroObservation, resetMacroSourceCacheForTests } from "../src/handlers/macroSourceCache";
+import { handleMacro, resetMacroCachesForTests } from "../src/handlers/macroEconomic";
 import { getMacroCacheRow, saveMacroCacheRow } from "../src/core/db";
 
 const URL = "https://api.worldbank.org/v2/country/EG/indicator/NY.GDP.MKTP.CD?format=json&per_page=100";
@@ -72,5 +73,49 @@ describe("cache persistence is best effort", () => {
     const obs = await fresh.macroObservation(URL, Date.now() + 5_000, () => true);
     expect(obs.body).toBe(BODY);
     expect(obs.stale).toBeUndefined();
+  });
+});
+
+// SYNTHETIC catalog and observation bodies: shapes only, no live call.
+const CATALOG_URL = "https://api.worldbank.org/v2/country?format=json&per_page=400";
+const CATALOG = JSON.stringify([{ page: 1 }, [{ id: "EGY", iso2Code: "EG", name: "Egypt, Arab Rep.", region: { value: "Middle East" } }]]);
+const INDICATOR = JSON.stringify([{ page: 1 }, [{ date: "2024", value: 5.2 }]]);
+
+const routes = (catalog: "ok" | "down") => vi.stubGlobal("fetch", async (url: unknown) => {
+  const u = String(url);
+  if (u === CATALOG_URL) {
+    if (catalog === "down") throw new Error("synthetic catalog outage");
+    return new Response(CATALOG, { status: 200 });
+  }
+  return new Response(INDICATOR, { status: 200 });
+});
+
+describe("catalog: a stored body covers a live catalog outage", () => {
+  it("serves a stored catalog younger than 24h, disclosed as catalog_stale", async () => {
+    resetMacroCachesForTests();
+    saveMacroCacheRow(CATALOG_URL, CATALOG, ago(1 * HOUR));
+    routes("down");
+    const out = (await handleMacro({ indicator: "gdp", country: "Egypt" })) as Record<string, any>;
+    expect(out.catalog_stale).toBe(true);
+    expect(out.country).toBe("Egypt, Arab Rep.");
+    expect(out.value).toBe(5.2);
+  });
+
+  it("ignores a stored catalog past 24h and fails as before", async () => {
+    resetMacroCachesForTests();
+    saveMacroCacheRow(CATALOG_URL, CATALOG, ago(25 * HOUR));
+    routes("down");
+    await expect(handleMacro({ indicator: "gdp", country: "Egypt" })).rejects.toMatchObject({
+      status: 502, code: "WORLD_BANK_UNAVAILABLE",
+    });
+  });
+
+  it("a live catalog success is unchanged and persists the body", async () => {
+    resetMacroCachesForTests();
+    routes("ok");
+    const out = (await handleMacro({ indicator: "gdp", country: "Egypt" })) as Record<string, any>;
+    expect(out.catalog_stale).toBeUndefined();
+    expect(out.value).toBe(5.2);
+    expect(getMacroCacheRow(CATALOG_URL)?.body).toBe(CATALOG);
   });
 });
