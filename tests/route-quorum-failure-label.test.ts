@@ -86,6 +86,7 @@ it("two legs answer 429 at once: one labelled line, same QUORUM_UNREACHABLE erro
   expect(found).toHaveLength(1);
   expect(found[0]).toEqual({
     event: "route_quorum_failed", leg_count: 3, leg_classes: { http_429: 2, timeout_pending: 1 },
+    leg_positions: { http_429: [0, 1], timeout_pending: [2] },
     elapsed_ms_bucket: expect.stringMatching(/^le_(100|1000)$/), header_success_count: expect.any(Number),
   });
   // closed vocabulary only: no url, host, port or text anywhere in the line
@@ -164,4 +165,23 @@ it("classifier and bucket edges (injected error objects, labelled)", () => {
   expect(quorumElapsedBucket(1001)).toBe("le_4000");
   expect(quorumElapsedBucket(4000)).toBe("le_4000");
   expect(quorumElapsedBucket(4001)).toBe("gt_4000");
+});
+
+// Brief 12: leg_position indices (injected leg behaviour, labelled synthetic like the rest of this file).
+it("leg_positions names the rate limited leg by index, whichever leg it is", async () => {
+  const a = await run(["ok", "http429", "http429"]);
+  expect(a.error).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+  const [la] = lines();
+  expect((la.leg_positions as Record<string, number[]>).http_429).toEqual([1, 2]);
+  vi.mocked(console.warn).mockClear();
+  await run(["http429", "garbage", "http403"]);
+  const [lb] = lines();
+  expect((lb.leg_positions as Record<string, number[]>).http_429).toEqual([0]);
+  expect(Object.keys(lb.leg_positions as object).every(k => k === "http_429" || k === "timeout_pending")).toBe(true);
+  expect(JSON.stringify(lb.leg_positions)).not.toMatch(/http_403|garbage/);
+});
+it("a leg still pending at the early reject is listed by index, finished timeouts are not", async () => {
+  await run(["http429", "http429", "ok"]);
+  const [l] = lines();
+  expect(l.leg_positions).toEqual({ http_429: [0, 1], timeout_pending: [2] });
 });

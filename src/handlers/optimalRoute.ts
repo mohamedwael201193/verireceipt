@@ -2440,10 +2440,13 @@ function logQuorumFailure(
 ): void {
   try {
     const counts: Record<string, number> = {};
+    // Brief 12: which leg index (0-2, the configured order, never the endpoint) was rate limited or still pending.
+    const positions: { http_429?: number[]; timeout_pending?: number[] } = {};
     for (let i = 0; i < legCount; i++) {
       if (legOk[i] === true) continue;
       const cls = legClasses[i] ?? "timeout_pending";
       counts[cls] = (counts[cls] ?? 0) + 1;
+      if ((cls === "http_429" || cls === "timeout_pending") && i <= 2) (positions[cls] ??= []).push(i);
     }
     const ordered: Record<string, number> = {};
     for (const cls of LEG_FAILURE_CLASSES) if (counts[cls] !== undefined) ordered[cls] = counts[cls];
@@ -2451,6 +2454,7 @@ function logQuorumFailure(
       event: "route_quorum_failed",
       leg_count: legCount,
       leg_classes: ordered,
+      leg_positions: positions,
       elapsed_ms_bucket: quorumElapsedBucket(elapsedMs),
       header_success_count: Math.max(0, Math.min(3, headerSuccessCount)),
     }));
