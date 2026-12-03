@@ -173,6 +173,8 @@ function stubFetchFactory(opts: {
       );
     }
     if(url.includes('browse-edgar'))return new Response(readFileSync('tests/fixtures/filings-search/empty.xml','utf8'));
+    // INJECTED (Brief 18): SEC-unresolved names now also query the ESEF index. This suite pins SEC behavior, so that host answers with the real captured zero-hit response (tests/fixtures/esef/entities-northstar.json, byte for byte) and every SEC expectation below stays as it was.
+    if(url.includes('filings.xbrl.org'))return new Response(readFileSync('tests/fixtures/esef/entities-northstar.json','utf8'));
     throw new Error(`stub fetch: unexpected URL ${url}`);
   }) as unknown as typeof fetch;
 }
@@ -4995,6 +4997,8 @@ function a1Fetch(opts: {
       return new Response(JSON.stringify(A1_TICKERS), { status: 200 });
     }
     if(url.includes('browse-edgar'))return new Response(readFileSync('tests/fixtures/filings-search/empty.xml','utf8'));
+    // INJECTED (Brief 18): real captured zero-hit ESEF response, see stubFetchFactory above.
+    if(url.includes('filings.xbrl.org'))return new Response(readFileSync('tests/fixtures/esef/entities-northstar.json','utf8'));
     throw new Error(`a1 stub fetch: unexpected URL ${url}`);
   }) as unknown as typeof fetch;
 }

@@ -21,6 +21,7 @@ import { envelope, makeReceipt, sha256Hex } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import {parseSecCompanyAtom,matchSecCompany,hasNextSecCompanyPage} from './filingsSearch';
 import { resolveEntitySpans } from './filingsEntity';
+import { resolveEsef, ESEF_SCOPE } from './filingsEsef';
 import {
   assertNoUnconsumedFormTokens,
   blankCikClauses,
@@ -2436,6 +2437,16 @@ export async function handleFilings(
     if (!cikMatch) {
       cikMatch = { cik: namedCik, cik10: padCik(namedCik), matchKind: 'cik' };
       if (entity === '') entity = String(namedCik);
+    }
+  }
+  // ESEF fallback: only after SEC found no match, for a plain company name with no form named anywhere. SEC-resolved entities never reach it.
+  if(!cikMatch&&namedCik===undefined&&entity!==''&&formSpec.kind==='none'&&!phraseForm&&entityForms.length===0&&ent.forms.length===0&&per.forms.length===0&&formParams.every(p=>p.forms.length===0)){
+    const esef=await resolveEsef(fetchImpl,entity,period.start,period.end);
+    if(esef){
+      const receipt=makeReceipt(INTENT,esef.filingsUrl,esef.filingsBody,'XBRL International ESEF index; exact raw filings response; entity resolved by exact name');receipt.fetched_at=esef.filingsFetchedAt;
+      try{await(deps.saveReceiptImpl??saveReceipt)(receipt,esef.filingsBody,[{url:esef.entitiesUrl,raw_response_sha256:sha256Hex(esef.entitiesBody),body:esef.entitiesBody}]);}catch{throw new ApiError(500,'RECEIPT_STORE_FAILED','The receipt could not be stored');}
+      const n=esef.inPeriod.length;
+      return envelope(INTENT,{entity:esef.entity,lei:esef.lei,data_status:'ok',filing_count:n,filings:esef.inPeriod.map(f=>({period_end:f.period_end,date_added:f.date_added,report_url:f.report_url,sha256:f.sha256})),urls:esef.inPeriod.map(f=>f.report_url),resolution_scope:ESEF_SCOPE,resolution_source:esef.entitiesUrl,resolution_sha256:sha256Hex(esef.entitiesBody),resolution_fetched_at:esef.entitiesFetchedAt,fetched_at:esef.filingsFetchedAt},receipt,{answer:n===0?`${esef.entity} (LEI ${esef.lei}): no ESEF annual reports filed in ${period.label} per the XBRL International filings index; annual reports only.`:`${esef.entity} (LEI ${esef.lei}): ${n} ESEF annual report${n===1?'':'s'} filed in ${period.label} per the XBRL International filings index; annual reports only.`,verdict:'verified',confidence:1.0,source:'filings.xbrl.org'});
     }
   }
   if(!cikMatch&&searchEvidence){
