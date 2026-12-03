@@ -1,0 +1,95 @@
+import {afterAll,afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';import {join} from 'node:path';import {createHash} from 'node:crypto';
+const dir=mkdtempSync('/tmp/return-policy-domain-');process.env.SQLITE_PATH=join(dir,'receipts.db');
+import {handleReturnPolicy,resetReturnPolicyBudgetForTests} from '../src/handlers/returnPolicy';
+import {policySections,pickSection,windowValues} from '../src/handlers/returnPolicyDomain';
+import {__setLookupForTests} from '../src/handlers/ssrfGuard';
+import {getReceiptEvidence} from '../src/core/storage';
+// REAL BYTES: tests/fixtures/return-policy/thepihut-refund-policy-2026-12-03.html is the raw page served by
+// https://thepihut.com/policies/refund-policy on 2026-12-03 (HTTP 200, 308246 bytes, sha256 b1d625716ec7... of the original bytes; the repo .gitattributes normalizes CRLF to LF on commit, so the stored copy hashes differently and the tests hash the stored copy). INJECTED: DNS is stubbed to a documentation
+// address so the SSRF guard runs without the network, and fetch is stubbed per URL. SYNTHETIC EDITS are labelled where used.
+const page=readFileSync(join(__dirname,'fixtures/return-policy/thepihut-refund-policy-2026-12-03.html'),'utf8');
+const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const REFUND='https://thepihut.com/policies/refund-policy',RETURN='https://thepihut.com/policies/return-policy';
+afterAll(()=>rmSync(dir,{recursive:true,force:true}));
+beforeEach(()=>{resetReturnPolicyBudgetForTests();__setLookupForTests((async()=>[{address:'93.184.216.34',family:4}]) as any);});
+afterEach(()=>{vi.unstubAllGlobals();__setLookupForTests(null);});
+const stub=(map:Record<string,Response|(()=>Response)>)=>{const urls:string[]=[];vi.stubGlobal('fetch',async(u:unknown)=>{const url=String(u);urls.push(url);const r=map[url];if(!r)return new Response('not found',{status:404});return typeof r==='function'?r():r;});return urls;};
+describe('section extraction on the real page',()=>{
+  const secs=policySections(page);
+  it('finds the change-of-mind section by its bold lead-in, with the full verbatim text',()=>{
+    const p=pickSection(secs)!;expect(p.kind).toBe('change_of_mind');expect(p.section.heading).toBe('If you change your mind');
+    expect(p.section.body).toContain('within 7 working days of receipt');expect(p.section.body).toContain('you have 28 calendar days to do so');
+    expect(p.section.body).not.toContain('14 days');expect(p.section.body).not.toContain('Delivery Duty Unpaid');
+  });
+  it('windows from other sections are never combined (14, 14 working, 28 faulty stay out)',()=>{
+    expect(windowValues(pickSection(secs)!.section.body)).toEqual([7,28]);
+    expect(secs.map(s=>s.heading)).toContain('Items Faulty on Arrival');
+  });
+  it('window parsing: a single value, repeats of one value, and no value',()=>{
+    expect(windowValues('return within 30 days. 30 days is firm.')).toEqual([30]);expect(windowValues('no number here')).toEqual([]);
+    expect(windowValues('14 business days or 30 calendar days')).toEqual([14,30]);
+  });
+});
+describe('handleReturnPolicy with a bare domain',()=>{
+  it('real page: two windows in the one change-of-mind section give null, verbatim quote, verified false, page sha256',async()=>{
+    const urls=stub({[REFUND]:new Response(page)});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(urls).toEqual([REFUND]);
+    expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);expect(r.window_values_in_section).toEqual([7,28]);
+    expect(r.policy_quotes).toHaveLength(1);expect(r.policy_quotes[0]).toContain('within 7 working days of receipt');
+    expect(r.answer).toBe('thepihut.com: the change-of-mind section states several different windows (7, 28 days); no single return window is asserted (https://thepihut.com/policies/refund-policy).');
+    expect(r.page_sha256).toBe(sha(page));expect(r.source_url).toBe(REFUND);expect(typeof r.fetched_at).toBe('string');
+    expect(r.receipt.raw_response_sha256).toBe(sha(page));
+    const ev=await getReceiptEvidence(r.receipt.receipt_id);expect(sha(ev.evidence!.toString())).toBe(sha(page));
+  });
+  it('SYNTHETIC EDIT of the real page: one window in the change-of-mind section gives that number and a verified short answer',async()=>{
+    const edited=page.replace(/within 7 working days of receipt/,'within the stated period of receipt');expect(edited).not.toBe(page);
+    const edited2=edited.replace(/you have 28 calendar days to do so/,'you must do so promptly');expect(edited2).not.toBe(edited);
+    const one=edited2.replace('within the stated period of receipt','within 14 days of receipt');
+    stub({[REFUND]:new Response(one)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(r.return_window_days).toBe(14);expect(r.verified).toBe(true);expect(r.answer).toBe('thepihut.com: change-of-mind return window is 14 days (https://thepihut.com/policies/refund-policy).');
+  });
+  it('falls through to the return-policy page when the refund page has no usable section',async()=>{
+    const urls=stub({[REFUND]:new Response('not found',{status:404}),[RETURN]:new Response(page)});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(urls).toEqual([REFUND,RETURN]);expect(r.source_url).toBe(RETURN);
+  });
+  it('403 is an honest refusal with no bypass and no second request',async()=>{
+    const urls=stub({[REFUND]:new Response('blocked',{status:403})});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(urls).toEqual([REFUND]);
+    expect(r).toMatchObject({return_window_days:null,verified:false,data_status:'source_blocked_no_bypass',verdict:'unverified'});
+  });
+  it('429 is the same honest refusal',async()=>{
+    const urls=stub({[REFUND]:new Response('slow down',{status:429})});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(urls).toHaveLength(1);expect(r.data_status).toBe('source_blocked_no_bypass');
+  });
+  it('a redirect is not followed (same-host or not): honest no-section answer',async()=>{
+    vi.stubGlobal('fetch',async()=>{throw new TypeError('redirect mode is set to error');});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('no_policy_section');
+  });
+  it('a page with no return or refund section gives null, never an invented window',async()=>{
+    stub({[REFUND]:new Response('<html><body><h2>About us</h2><p>We ship in 3 days.</p></body></html>'),[RETURN]:new Response('<html><body><p>nothing</p></body></html>')});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('no_policy_section');
+  });
+  it('only fetches the retailer own host, only the two policy paths, nothing else',async()=>{
+    const urls=stub({});await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(urls).toEqual([REFUND,RETURN]);
+  });
+  it('the reviewed US bindings are untouched: a brand name never takes the domain path',async()=>{
+    const urls=stub({});await expect(handleReturnPolicy({retailer:'apple'})).rejects.toBeTruthy();
+    expect(urls.every(u=>u.startsWith('https://www.apple.com/'))).toBe(true);
+  });
+  it('non-domain inputs (scheme, path, spaces, no dot, ip) never take the domain path',async()=>{
+    for(const q of ['https://thepihut.com','thepihut.com/policies','the pihut','thepihut','127.0.0.1']){const urls=stub({});const r:any=await handleReturnPolicy({retailer:q});expect(urls.length).toBe(0);expect(r.data_status).toBe('coverage_only');}
+  });
+  it('six graded calls in a row all read the page (the SSRF guard does not apply the per-minute probe limit here); the shared budget still bounds volume',async()=>{
+    stub({[REFUND]:()=>new Response(page)});
+    for(let i=0;i<6;i++){const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.page_sha256).toBe(sha(page));}
+    for(let i=0;i<14;i++)await handleReturnPolicy({retailer:'thepihut.com'});
+    await expect(handleReturnPolicy({retailer:'thepihut.com'})).rejects.toMatchObject({code:'POLICY_BUDGET'});
+  });
+  it('a private host is refused by the guard with no fetch',async()=>{
+    __setLookupForTests((async()=>[{address:'10.0.0.5',family:4}]) as any);const urls=stub({});
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(urls).toHaveLength(0);expect(r.return_window_days).toBeNull();
+  });
+});

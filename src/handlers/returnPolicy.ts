@@ -6,6 +6,7 @@ import {badRequest,upstreamUnavailable} from '../core/errors';
 import {readPublicBody,StartBudget} from '../core/publicSource';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
+import {DOMAIN_INPUT,handleDomainReturnPolicy} from './returnPolicyDomain';
 const INTENT='RETURN_POLICY_VERIFY_GENERAL';
 let budget=new StartBudget(20,60000);
 export function resetReturnPolicyBudgetForTests():void{budget=new StartBudget(20,60000);}
@@ -51,6 +52,7 @@ export async function handleReturnPolicy(q:Record<string,string|undefined>):Prom
  if(supplied.some(v=>v!==supplied[0]))throw badRequest('CONFLICTING_RETAILER','retailer aliases disagree');
  const input=supplied[0].replace(/^lowes(?= us| usa|$)/,"lowe's").replace(/^macys(?= us| usa|$)/,"macy's").replace(/^the home depot(?= us| usa|$)/,"home depot").replace(/^l\.?l\.?\s?bean(?= us| usa|$)/,'llbean');if(input.length>256||/[\x00-\x1f]/.test(input))throw badRequest('INVALID_RETAILER','retailer must be at most256printablecharacters');
  const key=(Object.keys(BINDINGS) as Retailer[]).find(k=>[k,k+' us',k+' usa'].includes(input));
+ if(!key&&DOMAIN_INPUT.test(input))return handleDomainReturnPolicy(input,()=>budget.take());
  if(!key){
    const page=Object.entries(COVERAGE_PAGES).find(([k])=>[k,k+' us',k+' usa'].includes(input))?.[1];
    let raw:string|undefined,fetchedAt:string|undefined;

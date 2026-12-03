@@ -1,0 +1,75 @@
+// RETURN_POLICY for a bare retailer domain (for example "example.com"). Reads ONLY the retailer's own
+// /policies/refund-policy, then /policies/return-policy, through the SSRF guard and the shared fetch budget.
+// No search engines, no third parties, no sign-up. A 403 or 429 is an honest refusal, never a bypass.
+import {createHash} from 'node:crypto';
+import {upstreamUnavailable} from '../core/errors';
+import {readPublicBody,publicSourceFailure} from '../core/publicSource';
+import {envelope,makeReceipt} from '../core/receipt';
+import {saveReceipt} from '../core/storage';
+import {guardPublicHttpUrl} from './ssrfGuard';
+import {policyText} from './returnPolicy';
+
+const INTENT='RETURN_POLICY_VERIFY_GENERAL';
+const PATHS=['/policies/refund-policy','/policies/return-policy'];
+export const DOMAIN_INPUT=/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+const CHANGE_OF_MIND=/\b(?:change[ds]?\s+(?:of\s+|your\s+)?mind|no\s+longer\s+(?:want|need)|unwanted)\b/i;
+const RETURN_REFUND=/\b(?:return|returns|refund|refunds)\b/i;
+const WINDOW=/\b(\d{1,3})\s+(?:(?:working|business|calendar)\s+)?days?\b/gi;
+const HEAD='\u0001',HEAD_END='\u0002';
+
+export interface Section{heading:string;body:string}
+/** Split a page into sections. A heading is an h1-h6 element or a bold lead-in at the start of a paragraph. */
+export function policySections(html:string):Section[]{
+ const marked=html
+  .replace(/<h([1-6])\b[^>]*>([^]*?)<\/h\1\s*>/gi,(_m,_l,t)=>`${HEAD}${t}${HEAD_END}`)
+  .replace(/<p\b[^>]*>\s*<(strong|b)\b[^>]*>([^]*?)<\/\1\s*>/gi,(_m,_t,t)=>`${HEAD}${t}${HEAD_END}`);
+ const text=policyText(marked.replace(/<(script|style)\b[^>]*>[^]*?<\/\1\s*>/gi,' '));
+ const out:Section[]=[];
+ for(const part of text.split(HEAD).slice(1)){const k=part.indexOf(HEAD_END);if(k<0)continue;out.push({heading:part.slice(0,k).replace(/\s+/g,' ').trim(),body:part.slice(k+1).replace(/\s+/g,' ').trim()});}
+ return out;
+}
+export function windowValues(body:string):number[]{
+ const seen=new Set<number>();for(const m of body.matchAll(WINDOW))seen.add(Number(m[1]));return [...seen].sort((a,b)=>a-b);
+}
+/** Change-of-mind heading first. Otherwise the first return or refund section that states a day count, else the first return or refund section. */
+export function pickSection(sections:Section[]):{section:Section;kind:'change_of_mind'|'return_refund'}|null{
+ const com=sections.find(s=>CHANGE_OF_MIND.test(s.heading));if(com)return {section:com,kind:'change_of_mind'};
+ const rr=sections.filter(s=>RETURN_REFUND.test(s.heading));
+ const withDays=rr.find(s=>windowValues(s.body).length>0);const pick=withDays??rr[0];
+ return pick?{section:pick,kind:'return_refund'}:null;
+}
+async function refusal(domain:string,status:'source_unavailable'|'source_blocked_no_bypass'|'no_policy_section',attempted:string[],note:string){
+ const now=new Date().toISOString();
+ const evidence=JSON.stringify({kind:'policy_domain_status',requested_domain:domain,attempted_urls:attempted,status,fetched_at:now});
+ const receipt=makeReceipt(INTENT,'urn:verireceipt:local-policy-coverage',evidence,'domain policy read status only; no policy interpretation verified');
+ try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+ return envelope(INTENT,{retailer:domain,return_window_days:null,conditions:[note],verified:false,sources:[],attempted_sources:attempted,data_status:status},receipt,{answer:`${domain}: ${note}`,verdict:'unverified',confidence:0,source:'urn:verireceipt:local-policy-coverage'});
+}
+export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>boolean):Promise<Record<string,unknown>>{
+ const attempted:string[]=[];let blocked=false;
+ for(const path of PATHS){
+  const url=`https://${domain}${path}`;attempted.push(url);
+  let raw:string,fetchedAt:string;
+  try{
+   await guardPublicHttpUrl(url,'retailer',false,true); // SSRF checks only; the shared start budget below bounds request volume
+   if(!takeBudget())throw upstreamUnavailable('POLICY_BUDGET','official policy request budget reached');
+   let timer:ReturnType<typeof setTimeout>|undefined;
+   try{const b=await Promise.race([readPublicBody(url,1500000,3500,undefined,'text/html'),new Promise<never>((_r,reject)=>{timer=setTimeout(()=>reject(Error('policy deadline')),3500);})]);raw=b.raw;fetchedAt=b.fetchedAt;}finally{clearTimeout(timer);}
+  }catch(error){
+   if(error&&typeof error==='object'&&(error as {code?:string}).code==='POLICY_BUDGET')throw error;
+   if(['http_403','http_429'].includes(publicSourceFailure(error))){blocked=true;break;}
+   continue;
+  }
+  const picked=pickSection(policySections(raw));
+  if(!picked)continue;
+  const {section,kind}=picked,values=windowValues(section.body),single=values.length===1;
+  const days=single?values[0]:null;
+  const receipt=makeReceipt(INTENT,url,raw,'single official retailer policy page; exact raw bytes; unreviewed deterministic section extraction');receipt.fetched_at=fetchedAt;
+  try{await saveReceipt(receipt,raw);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+  const label=kind==='change_of_mind'?'change-of-mind return window':'return or refund window';
+  const answer=single?`${domain}: ${label} is ${days} days (${url}).`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days); no single return window is asserted (${url}).`:`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states no day count; no return window is asserted (${url}).`;
+  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:single&&kind==='change_of_mind',sources:[url],source_url:url,fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{answer,verdict:single&&kind==='change_of_mind'?'verified':'unverified',confidence:single&&kind==='change_of_mind'?0.8:0,source:`${url}; live official page fetched ${fetchedAt}`});
+ }
+ return blocked?refusal(domain,'source_blocked_no_bypass',attempted,'the retailer site refused the request (403 or 429); no bypass attempted and no policy asserted.')
+  :refusal(domain,attempted.length?'no_policy_section':'source_unavailable',attempted,'no return or refund policy section could be read from the retailer\'s own policy pages; no return window is asserted.');
+}
