@@ -233,6 +233,55 @@ describe("amendment: a JSON object with vendor + numeric amount is payment conte
   });
 });
 
+describe("pins: unknown probe bodies and unread wallet state are never turned into facts", () => {
+  it("a probe that answers with a different hash counts as unknown, so the scan is 502 and never a hit", async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+      const method = JSON.parse(String(init?.body ?? "{}")).method as string;
+      calls.push({ url: u, method });
+      // SYNTHETIC: one misbehaving RPC on base returns a well-formed body for another hash.
+      if (method === "eth_getTransactionByHash") return new Response(rpcBody(chainOf(u) === "base" ? { ...TX, hash: "0x" + "5d".repeat(32) } : null));
+      return new Response(rpcBody(null));
+    });
+    await expect(handleTransactionRisk({ transaction: HASH })).rejects.toMatchObject({
+      status: 502, code: "RPC_QUORUM_UNREACHABLE",
+      message: expect.stringContaining("absence of this transaction is not established"),
+    });
+    // the mismatched chain is unknown: never graded, never quorum-polled, no receipt read
+    expect(calls.filter((c) => c.method === "eth_getTransactionByHash")).toHaveLength(PROBE_CHAINS.length);
+    expect(calls.some((c) => c.method === "eth_getTransactionReceipt")).toBe(false);
+    expect(calls.filter((c) => chainOf(c.url) === "base" && c.method === "eth_getTransactionByHash")).toHaveLength(1);
+  });
+
+  it("a nonce read that errors is never printed as WALLET_QUIET, even when the balance reads 0", async () => {
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+      const method = JSON.parse(String(init?.body ?? "{}")).method as string;
+      if (method === "eth_getTransactionCount") throw new Error("synthetic nonce outage");
+      if (method === "eth_getBalance") return new Response(rpcBody("0x0"));
+      return new Response(rpcBody(null));
+    });
+    const out = (await handleTransactionRisk({ transaction: blob("base") })) as Record<string, any>;
+    const ans = String(out.answer);
+    expect(ans).toContain("SCREEN_UNAVAILABLE");
+    expect(ans).toContain("no value is assumed");
+    // one failed read suppresses the wallet-state line entirely
+    expect(ans).not.toContain("WALLET_QUIET");
+    expect(ans).not.toContain("WALLET_ACTIVITY");
+    expect(ans).not.toContain("has sent no transactions");
+    // the rest of the payment_context answer is unchanged
+    expect(ans).toContain("Chargeback risk score");
+    expect(ans).toContain("NOT a calibrated chargeback probability");
+    expect(ans).toContain("SANCTIONS_SCREEN");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    expect(ev.chain_screening.nonce).toBeNull();
+    expect(ev.chain_screening.balance_wei).toBe("0");
+  });
+});
+
 describe("Change C: a bare base58 signature is unchanged", () => {
   it("still takes the local scenario path with no network call", async () => {
     const f = vi.fn();
