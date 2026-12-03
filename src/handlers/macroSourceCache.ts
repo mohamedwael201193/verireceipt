@@ -1,3 +1,6 @@
+import { getMacroCache, saveMacroCache, deleteMacroCache } from '../core/storage';
+import { clearMacroCacheRows } from '../core/db';
+
 // The exact URL binds country, series and explicit-year/latest selector.
 const FRESH_TTL_MS = 15 * 60_000;
 const MAX_STALE_MS = 24 * 60 * 60_000;
@@ -7,6 +10,32 @@ const cache = new Map<string, Observation>();
 // Ownership includes body reads, even when I/O ignores cancellation.
 const active = new Map<string, Promise<string>>();
 export function resetMacroSourceCacheForTests(): void { cache.clear(); }
+/** Test seam: memory plus the persisted table, for cases that share one DB file. */
+export function resetMacroCacheForTests(): void { cache.clear(); try { clearMacroCacheRows(); } catch { /* no DB in this case */ } }
+
+/** Best-effort persistence: a store failure is logged and never changes the response path. */
+function logCacheFailure(kind: "read" | "write"): void {
+  try { console.info(JSON.stringify({ event: "macro_cache_failure", class: kind })); } catch { /* never throws */ }
+}
+
+/**
+ * A memory miss reloads a row that is still inside MAX_STALE_MS, so a restart
+ * does not erase the stale-fallback doctrine. A row at or past MAX_STALE_MS is
+ * deleted on read and never served.
+ */
+async function hydrateFromStore(url: string): Promise<void> {
+  if (cache.has(url)) return;
+  let row: { body: string; fetched_at: string } | null;
+  try { row = await getMacroCache(url); } catch { logCacheFailure("read"); return; }
+  if (!row) return;
+  const age = Date.now() - Date.parse(row.fetched_at);
+  if (!(age >= 0 && age < MAX_STALE_MS)) {
+    try { await deleteMacroCache(url); } catch { logCacheFailure("write"); }
+    return;
+  }
+  if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+  cache.set(url, { body: row.body, fetchedAt: row.fetched_at });
+}
 
 export async function readMacroText(url: string, deadline: number): Promise<string> {
   if (Date.now() >= deadline) throw Error('macro source deadline');
@@ -48,6 +77,7 @@ export async function macroObservation(
   url: string, deadline: number, validate: (body: string) => boolean,
   canStart: () => boolean = () => true,
 ): Promise<Observation> {
+  await hydrateFromStore(url);
   const prior = cache.get(url);
   const age = prior ? Date.now() - Date.parse(prior.fetchedAt) : Infinity;
   if (prior && age >= 0 && age < FRESH_TTL_MS) return { ...prior };
@@ -74,6 +104,7 @@ export async function macroObservation(
     if (good) {
       if (cache.size >= 128) cache.delete(cache.keys().next().value!);
       cache.set(url, row);
+      try { await saveMacroCache(url, row.body, row.fetchedAt); } catch { logCacheFailure("write"); }
     }
     return row;
   }

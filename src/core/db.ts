@@ -800,6 +800,11 @@ export function getDb(): Database.Database {
       upstream_url TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (node_or_zone, interval_start)
     );
+    CREATE TABLE IF NOT EXISTS macro_cache (
+      url TEXT PRIMARY KEY,
+      body TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
   `);
     // Migrate pre-existing grid_cache tables (created before ingested_at /
     // upstream_url existed): ADD COLUMN is idempotent via the PRAGMA check.
@@ -1649,6 +1654,27 @@ export function saveGridPrice(
   // table after every write (no-op when under the cap).
   markGridRevalidateSuccess(nodeOrZone, intervalStart, ingestedAt ?? new Date().toISOString());
   purgeGridCacheOverflow();
+}
+
+/** Macro source bodies survive a restart so the stale-fallback doctrine is not erased by a deploy. */
+export interface MacroCacheRow { url: string; body: string; fetched_at: string }
+
+export function getMacroCacheRow(url: string): MacroCacheRow | null {
+  const row = getDb().prepare("SELECT url, body, fetched_at FROM macro_cache WHERE url = ?").get(url) as MacroCacheRow | undefined;
+  return row ?? null;
+}
+
+export function saveMacroCacheRow(url: string, body: string, fetchedAt: string): void {
+  getDb().prepare("INSERT OR REPLACE INTO macro_cache (url, body, fetched_at) VALUES (?, ?, ?)").run(url, body, fetchedAt);
+}
+
+/** Test seam: the macro cache table is shared state between cases in one DB file. */
+export function clearMacroCacheRows(): void {
+  getDb().prepare("DELETE FROM macro_cache").run();
+}
+
+export function deleteMacroCacheRow(url: string): void {
+  getDb().prepare("DELETE FROM macro_cache WHERE url = ?").run(url);
 }
 
 export interface GridRevalidateState {

@@ -248,6 +248,14 @@ export const markGridRevalidateSuccess = async (n: string, i: string, at: string
 export const markGridRevalidateAttempt = async (n: string, i: string, at: string): Promise<void> =>
   isPg() ? withWriteDeadline("markGridRevalidateAttempt", pg.markGridRevalidateAttemptPg(n, i, at)) : sqlite.markGridRevalidateAttempt(n, i, at);
 
+/** Macro source cache: memory is the fast path, the table is what survives a restart. */
+export const getMacroCache = async (url: string): Promise<{ url: string; body: string; fetched_at: string } | null> =>
+  isPg() ? pg.getMacroCacheRowPg(url) : sqlite.getMacroCacheRow(url);
+export const saveMacroCache = async (url: string, body: string, fetchedAt: string): Promise<void> =>
+  isPg() ? withWriteDeadline("saveMacroCache", pg.saveMacroCacheRowPg(url, body, fetchedAt)) : sqlite.saveMacroCacheRow(url, body, fetchedAt);
+export const deleteMacroCache = async (url: string): Promise<void> =>
+  isPg() ? withWriteDeadline("deleteMacroCache", pg.deleteMacroCacheRowPg(url)) : sqlite.deleteMacroCacheRow(url);
+
 export const purgeGridCacheOverflow = async (maxRows?: number, nowMs?: number): Promise<number> =>
   isPg() ? pg.purgeGridCacheOverflowPg(maxRows, nowMs) : sqlite.purgeGridCacheOverflow(maxRows, nowMs);
 

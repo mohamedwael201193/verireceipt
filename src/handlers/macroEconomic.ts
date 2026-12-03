@@ -20,7 +20,7 @@ import {macroCandidateIds} from './macroCandidates';
 // substring matching: an unmatched country is 422 COUNTRY_NOT_FOUND.
 import {discoverMacroSeries,macroInputDiagnostic,isMacroRequest,resetMacroDiscoveryForTests} from './macroSeriesDiscovery';
 import {logMacroStage,macroIndicatorFailure,macroFetchClass} from '../core/macroStageLog';
-import {macroObservation,resetMacroSourceCacheForTests,readMacroText} from './macroSourceCache';
+import {macroObservation,resetMacroCacheForTests,readMacroText} from './macroSourceCache';
 import {withAnswerClass} from "../core/answerClass";
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
@@ -235,7 +235,7 @@ let catalogCache: { at: number; countries: WbCountry[] } | null = null;
 export function resetMacroCachesForTests(): void {
   catalogCache = null;
   resetMacroDiscoveryForTests();
-  resetMacroSourceCacheForTests();
+  resetMacroCacheForTests();
 }
 
 async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Promise<WbCountry[]> {

@@ -88,6 +88,11 @@ CREATE TABLE IF NOT EXISTS grid_cache (
   upstream_url TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (node_or_zone, interval_start)
 );
+CREATE TABLE IF NOT EXISTS macro_cache (
+  url TEXT PRIMARY KEY,
+  body TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS grid_cache_revalidate (
   node_or_zone TEXT NOT NULL,
   interval_start TEXT NOT NULL,
@@ -539,6 +544,22 @@ export async function getGridPricePg(
     ingested_at: row.ingested_at ?? "",
     upstream_url: row.upstream_url ?? "",
   };
+}
+
+export async function getMacroCacheRowPg(url: string): Promise<{ url: string; body: string; fetched_at: string } | null> {
+  const [row] = await q<{ url: string; body: string; fetched_at: string }>(
+    `SELECT url, body, fetched_at FROM macro_cache WHERE url = $1`, [url]);
+  return row ?? null;
+}
+
+export async function saveMacroCacheRowPg(url: string, body: string, fetchedAt: string): Promise<void> {
+  await q(`INSERT INTO macro_cache (url, body, fetched_at) VALUES ($1, $2, $3)
+    ON CONFLICT (url) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at`,
+    [url, body, fetchedAt]);
+}
+
+export async function deleteMacroCacheRowPg(url: string): Promise<void> {
+  await q(`DELETE FROM macro_cache WHERE url = $1`, [url]);
 }
 
 const UPSERT_GRID_SQL = `INSERT INTO grid_cache
