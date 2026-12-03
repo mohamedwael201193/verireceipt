@@ -98,17 +98,21 @@ export function parseNasStatus(raw: string, airport: string): { updateTime: stri
 }
 
 /** Split a "<origin> to <destination>" or "AAA-BBB" route. The origin is the text after the last whole word "from", so leading words ("7:15 AM Southwest flight from BWI") are not part of the endpoint. Nothing else is inferred; text that still does not resolve stays coverage_unavailable. */
-export function splitTravelRoute(input:string):{origin:string;destination:string}|null{
+export function splitTravelRoute(rawInput:string):{origin:string;destination:string;date?:string}|null{
+  // Optional trailing date clause ("... on 2026-12-02"): stripped before matching and returned as `date`.
+  const dm=/\s+on\s+(\d{4}-\d{2}-\d{2})$/i.exec(rawInput);
+  const input=dm?rawInput.slice(0,dm.index).trim():rawInput;
+  const date=dm?{date:dm[1]}:{};
   const m=/^(.+?)\s+to\s+(.+)$/i.exec(input);
   if(m){
     let origin=m[1].trim().replace(/^from\s+/i,'');
     const words=[...m[1].matchAll(/\bfrom\s+/gi)];
     const last=words[words.length-1];
     if(last&&last.index!==undefined){const after=m[1].slice(last.index+last[0].length).trim();if(after)origin=after;}
-    return {origin,destination:m[2].trim()};
+    return {origin,destination:m[2].trim(),...date};
   }
   const c=/^([a-z]{3})\s*[-/]\s*([a-z]{3})$/i.exec(input);
-  return c?{origin:c[1].trim(),destination:c[2].trim()}:null;
+  return c?{origin:c[1].trim(),destination:c[2].trim(),...date}:null;
 }
 
 async function travelUnknown(input:string,reason:'flight_status_unavailable'|'coverage_unavailable'){
@@ -123,6 +127,8 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
   if (!rawInput) throw badRequest("MISSING_PARAM", "route_or_flight is required as a 3-letter airport code, e.g. LGA, or a US airport name");
   if (rawInput.length > 200 || /[\x00-\x1f]/.test(rawInput)) throw badRequest('INVALID_ROUTE','route_or_flight must be at most 200 printable characters');
   if(/^[A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?$/.test(rawInput))return observeFlight(rawInput,airport=>handleTravelDisruptionInternal({route_or_flight:airport}));
+  const flightDate=/^([A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?)\s+on\s+(\d{4}-\d{2}-\d{2})$/i.exec(rawInput);
+  if(flightDate)return observeFlight(flightDate[1],airport=>handleTravelDisruptionInternal({route_or_flight:airport}),undefined,flightDate[2]);
   // A supplied airport route is context, never a dated flight-to-airport lookup.
   const suppliedFlight = /^([A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?)\s+(.+)$/i.exec(rawInput);
   const routeInput = suppliedFlight ? suppliedFlight[2].trim() : rawInput;
@@ -134,8 +140,15 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
     // Compare the supplied route with a verified flight record before anything else. Without one, the airport-route path below runs as before.
     const set=(n:string):string[]|null=>{const g=travelEndpoint(n);if(g.length)return g.map(x=>x.airport);return /^[A-Za-z]{3}$/.test(n)?[n.toUpperCase()]:null;};
     const o=set(names[0]),d=set(names[1]);
-    const checked=await observeFlight(suppliedFlight[1],airport=>handleTravelDisruptionInternal({route_or_flight:airport}),{text:names[0]+' to '+names[1],originSet:o,destinationSet:d,airportRoute:o&&d?names[0]+' to '+names[1]:null});
+    const checked=await observeFlight(suppliedFlight[1],airport=>handleTravelDisruptionInternal({route_or_flight:airport}),{text:names[0]+' to '+names[1],originSet:o,destinationSet:d,airportRoute:o&&d?names[0]+' to '+names[1]:null,...(split?.date?{date:split.date}:{})});
     if(checked)return checked;
+    if(split?.date){
+      // No provider record for the requested date: keep the airport-level FAA answer for the route and state the scope.
+      const covered=names.filter(n=>travelEndpoint(n).length>0);
+      const out=await handleTravelDisruptionInternal({route_or_flight:covered.length===2||covered.length===0?names[0]+' to '+names[1]:covered[0]});
+      const note=`Requested date ${split.date} is not matched by a verified flight record for ${suppliedFlight[1].replace(/\s/g,'').toUpperCase()}; this is the current airport-level FAA status${covered.length===1?' for the US endpoint '+covered[0]+' only (the other endpoint is outside FAA coverage)':' for the route'}, not that flight on that date.`;
+      return {...out,requested_flight:suppliedFlight[1].replace(/\s/g,'').toUpperCase(),requested_date:split.date,date_scope:'airport-level current status; no flight-level record for the requested date',answer:String(out.answer)+' '+note};
+    }
   }
   const endpointGroups=names.map(travelEndpoint);
   if(endpointGroups.some(group=>!group.length))return travelUnknown(rawInput,'coverage_unavailable');
