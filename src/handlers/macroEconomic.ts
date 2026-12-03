@@ -347,13 +347,14 @@ function observeMacro(url: string, deadline: number, requestedYear?: number, can
 }
 
 /**
- * Series persistence key: country plus series, WITHOUT the year selector, so an
- * indicator_fetch failure can serve the last observation stored for this pair
- * whatever selector the failed request used. Same table and 24h ceiling as the
- * URL rows; a store failure never changes a response.
+ * Series persistence key: country, series AND the selector. A latest body holds
+ * one newest published row, an explicit-year body holds that year; keeping them
+ * apart means an outage can never answer a latest request with an older year's
+ * body (or the reverse) while calling it the latest. Same table and 24h ceiling
+ * as the URL rows; a store failure never changes a response.
  */
-export function macroSeriesKey(iso3: string, indicatorId: string): string {
-  return `series:${iso3}:${indicatorId}`;
+export function macroSeriesKey(iso3: string, indicatorId: string, year?: number): string {
+  return `series:${iso3}:${indicatorId}:${year === undefined ? 'latest' : year}`;
 }
 const SERIES_MAX_STALE_MS = 24 * 60 * 60_000;
 
@@ -506,7 +507,7 @@ export async function handleMacro(
   let rawText: string;
   let observation: { fetchedAt: string; stale?: boolean };
   let servedPersisted = false;
-  const seriesKey = macroSeriesKey(country.iso3 || country.id, series.id);
+  const seriesKey = macroSeriesKey(country.iso3 || country.id, series.id, requestedYear);
   try {
     const result=await observeMacro(url,deadline,requestedYear);rawText=result.body;observation=result;
   } catch (fetchError) {
