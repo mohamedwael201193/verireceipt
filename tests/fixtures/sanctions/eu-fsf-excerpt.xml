@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  DERIVED fixture: four sanctionEntity blocks trimmed verbatim from the real EU
+  FSF full consolidated list (xmlFullSanctionsList_1_1), generationDate
+  2026-11-27T12:03:46.168+01:00, downloaded 2026-12-03 from
+  https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=<public distribution token>
+  (26,057,792 bytes, 6,303 sanctionEntities: 4,505 persons, 1,798 enterprises).
+  Blocks are unmodified; the surrounding file is trimmed so the offline test can
+  exercise the real element and attribute shape. Not a claim about any entry
+  beyond what the published list says.
+-->
+<export xmlns="http://eu.europa.ec/fpi/fsd/export" generationDate="2026-11-27T12:03:46.168+01:00" globalFileId="215468">
+<sanctionEntity designationDetails="" unitedNationId="" euReferenceNumber="EU.694.88" logicalId="655">
+        <regulation regulationType="regulation" organisationType="council" publicationDate="2002-05-29" entryIntoForceDate="2002-05-30" numberTitle="881/2002 (OJ L139)" programme="TAQA" logicalId="696">
+            <publicationUrl>http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2002:139:0009:0022:EN:PDF</publicationUrl>
+        </regulation>
+        <subjectType code="person" classificationCode="P"/>
+        <nameAlias firstName="" middleName="" lastName="" wholeName="Mohammad Qari Din" function="Minister of Higher Education" title="" nameLanguage="" strong="true" regulationLanguage="en" logicalId="1456">
+            <regulationSummary regulationType="regulation" publicationDate="2002-05-29" numberTitle="881/2002 (OJ L139)" publicationUrl="http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2002:139:0009:0022:EN:PDF"/>
+        </nameAlias>
+    </sanctionEntity>
+<sanctionEntity designationDetails="" unitedNationId="" euReferenceNumber="EU.796.91" logicalId="676">
+        <regulation regulationType="regulation" organisationType="council" publicationDate="2002-05-29" entryIntoForceDate="2002-05-30" numberTitle="881/2002 (OJ L139)" programme="TAQA" logicalId="696">
+            <publicationUrl>http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2002:139:0009:0022:EN:PDF</publicationUrl>
+        </regulation>
+        <subjectType code="person" classificationCode="P"/>
+        <nameAlias firstName="" middleName="" lastName="" wholeName="Muttaqi Amir Khan" function="Taliban representative in UN-led talks" title="" nameLanguage="" strong="true" regulationLanguage="en" logicalId="1500">
+            <regulationSummary regulationType="regulation" publicationDate="2002-05-29" numberTitle="881/2002 (OJ L139)" publicationUrl="http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2002:139:0009:0022:EN:PDF"/>
+        </nameAlias>
+    </sanctionEntity>
+<sanctionEntity designationDetails="" unitedNationId="" euReferenceNumber="EU.490.82" logicalId="363">
+        <regulation regulationType="amendment" organisationType="commission" publicationDate="2013-03-27" entryIntoForceDate="2013-03-26" numberTitle="290/2013 (OJ L87)" programme="TAQA" logicalId="1092">
+            <publicationUrl>http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2013:087:0002:0003:EN:PDF</publicationUrl>
+        </regulation>
+        <subjectType code="enterprise" classificationCode="E"/>
+        <nameAlias firstName="" middleName="" lastName="" wholeName="Al-Itihaad Al-Islamiya" function="" title="" nameLanguage="" strong="true" regulationLanguage="en" logicalId="951">
+            <regulationSummary regulationType="regulation" publicationDate="2002-05-29" numberTitle="881/2002 (OJ L139)" publicationUrl="http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2002:139:0009:0022:EN:PDF"/>
+        </nameAlias>
+        <nameAlias firstName="" middleName="" lastName="" wholeName="AIAI" function="" title="" nameLanguage="" strong="true" regulationLanguage="en" logicalId="952">
+            <regulationSummary regulationType="regulation" publicationDate="2002-05-29" numberTitle="881/2002 (OJ L139)" publicationUrl="http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2002:139:0009:0022:EN:PDF"/>
+        </nameAlias>
+    </sanctionEntity>
+<sanctionEntity designationDetails="" unitedNationId="" euReferenceNumber="EU.378.62" logicalId="382">
+        <regulation regulationType="amendment" organisationType="commission" publicationDate="2012-01-18" entryIntoForceDate="2012-01-17" numberTitle="34/2012 (OJ L15)" programme="TAQA" logicalId="1036">
+            <publicationUrl>http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2012:015:0001:0019:EN:PDF</publicationUrl>
+        </regulation>
+        <subjectType code="enterprise" classificationCode="E"/>
+        <nameAlias firstName="" middleName="" lastName="" wholeName="Asbat al-Ansar" function="" title="" nameLanguage="" strong="true" regulationLanguage="en" logicalId="994">
+            <regulationSummary regulationType="amendment" publicationDate="2009-11-18" numberTitle="1102/2009 (OJ L303)" publicationUrl="http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2009:303:0039:0059:EN:PDF"/>
+        </nameAlias>
+        <address city="" street="Ein el-Hilweh camp" poBox="" zipCode="" region="" place="" asAtListingTime="false" countryIso2Code="LB" countryDescription="LEBANON" regulationLanguage="en" logicalId="1337">
+            <regulationSummary regulationType="amendment" publicationDate="2009-11-18" numberTitle="1102/2009 (OJ L303)" publicationUrl="http://eur-lex.europa.eu/LexUriServ/LexUriServ.do?uri=OJ:L:2009:303:0039:0059:EN:PDF"/>
+        </address>
+    </sanctionEntity>
+</export>

@@ -62,10 +62,37 @@ export function parseUn(raw: string): { name: string; raw: string; kind: "primar
       if (m?.[1]?.trim()) parts.push(m[1].trim());
     }
     if (parts.length) {
-      out.push({ name: parts.join(" "), raw: block.replace(/\s+/g, " ").slice(0, 4000), kind: "primary" });
+      out.push({ name: parts.join(" "), raw: block.replace(/\s+/g, " ").slice(0, 1000), kind: "primary" });
     }
     for (const m of block.matchAll(/<ALIAS_NAME>([^<]+)<\/ALIAS_NAME>/g)) {
       if (m[1]?.trim()) out.push({ name: m[1].trim(), raw: `<ALIAS_NAME>${m[1].trim()}</ALIAS_NAME>`, kind: "alias" });
+    }
+  }
+  return out;
+}
+
+/**
+ * EU FSF full consolidated list (XML 1.1). Persons and entities fold into the
+ * same stream: each sanctionEntity contributes one primary name (the strong
+ * alias when the entry marks one) and one alias entry per remaining nameAlias.
+ * Defensive: a block with no usable name is skipped, never guessed.
+ */
+export function parseEu(raw: string): { name: string; raw: string; kind: "primary" | "alias" }[] {
+  const out: { name: string; raw: string; kind: "primary" | "alias" }[] = [];
+  const blocks = raw.match(/<sanctionEntity\b[\s\S]*?<\/sanctionEntity>/g) ?? [];
+  for (const block of blocks) {
+    const subject = /<subjectType\b[^>]*\bcode="([^"]*)"/.exec(block)?.[1] ?? "unknown";
+    const aliases = [...block.matchAll(/<nameAlias\b([^>]*?)\/?>/g)].map((m) => m[1] ?? "");
+    const names = aliases.map((attrs) => {
+      const get = (key: string) => new RegExp(`\\b${key}="([^"]*)"`).exec(attrs)?.[1]?.trim() ?? "";
+      const parts = [get("firstName"), get("middleName"), get("lastName")].filter(Boolean);
+      return { name: get("wholeName") || parts.join(" "), strong: /\bstrong="true"/.test(attrs) };
+    }).filter((n) => n.name.length > 0);
+    if (names.length === 0) continue;
+    const primary = (names.find((n) => n.strong) ?? names[0]).name;
+    out.push({ name: primary, raw: `<sanctionEntity subjectType="${subject}"> ${block.replace(/\s+/g, " ").slice(0, 1000)}`, kind: "primary" });
+    for (const n of names) {
+      if (n.name !== primary) out.push({ name: n.name, raw: `<nameAlias>${n.name}</nameAlias> (EU FSF alias)`, kind: "alias" });
     }
   }
   return out;

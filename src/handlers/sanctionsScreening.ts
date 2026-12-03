@@ -57,10 +57,18 @@ const UN_URL = "https://scsanctions.un.org/resources/xml/en/consolidated.xml";
 // same CSV layouts as SDN.CSV / ALT.CSV, so the same parsers apply.
 const CONS_PRIM_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/CONS_PRIM.CSV";
 const CONS_ALT_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/CONS_ALT.CSV";
+// The EU consolidated financial sanctions list (FSF full XML 1.1): persons and
+// entities in one feed. Keyless and public, like the others.
+// The token parameter is the EU's own public distribution parameter for this
+// file (the URL published on data.europa.eu for the consolidated list), not a
+// credential. The body is ~26 MB, so it is fetched once per TTL in the
+// background and never on the request path.
+const EU_URL = "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw";
+const EU_TIMEOUT_MS = 60000;
 
-async function fetchText(url: string): Promise<string> {
+async function fetchText(url: string, timeoutMs: number = SOURCE_TIMEOUT_MS): Promise<string> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": UA } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -73,13 +81,17 @@ async function fetchText(url: string): Promise<string> {
 // The parsing/matching primitives live in the pure module ./sanctionsMatch
 // (shared with the research desk's independent primary recompute). The
 // re-export keeps this module's public surface unchanged.
-import { matchScore, normalizeName, parseAlt, parseSdn, parseUn, type ListEntry } from "./sanctionsMatch";
-export { matchScore, normalizeName, parseAlt, parseCsvLine, parseSdn, parseUn } from "./sanctionsMatch";
+import { matchScore, normalizeName, parseAlt, parseEu, parseSdn, parseUn, type ListEntry } from "./sanctionsMatch";
+export { matchScore, normalizeName, parseAlt, parseCsvLine, parseEu, parseSdn, parseUn } from "./sanctionsMatch";
 export type { ListEntry } from "./sanctionsMatch";
 
 interface ListState {
   entries: ListEntry[];
   hashes: { list: string; url: string; sha256: string; fetchedAt: string; published: string }[];
+  /** The lists actually screened for this response, named in the answer. */
+  screened: string[];
+  /** Non-null when a list could not be screened; named in the answer, never silent. */
+  degraded: string | null;
 }
 let cache: { at: number; state: ListState } | null = null;
 // Single flight: concurrent callers share one download round. A failed flight
@@ -88,21 +100,30 @@ let cache: { at: number; state: ListState } | null = null;
 // reset orphan a flight so it can no longer write the cache.
 let inflight: Promise<ListState> | null = null;
 let generation = 0;
+// The EU body is ~26 MB: it lives in its own background state, refreshed once per
+// TTL, so a graded call never waits on it. Absent state is a disclosed degrade.
+interface EuState { entries: ListEntry[]; hash: { list: string; url: string; sha256: string; fetchedAt: string; published: string } }
+let euCache: { at: number; state: EuState } | null = null;
+let euInflight: Promise<void> | null = null;
+let euFailure: "fetch" | "floor" | null = null;
 // Truncation floors guard against screening against a partial list
 // download; tests serve small real-format fixtures and lower them.
 // The cons floor sits well under the real list size (486 primaries on
 // 2026-11-27) so a delisting round never trips it while a truncated
 // download still fails closed.
-export const SANCTIONS_LIST_FLOORS = { sdn: 1000, un: 100, cons: 300 };
+export const SANCTIONS_LIST_FLOORS = { sdn: 1000, un: 100, cons: 300, eu: 5000 };
 let floors = { ...SANCTIONS_LIST_FLOORS };
-export function resetSanctionsCacheForTests(testFloors?: { sdn: number; un: number; cons?: number }): void {
+export function resetSanctionsCacheForTests(testFloors?: { sdn: number; un: number; cons?: number; eu?: number }): void {
   cache = null;
   inflight = null;
+  euCache = null;
+  euInflight = null;
+  euFailure = null;
   generation++;
   // A test that lowers floors lowers every list it serves; an omitted cons
   // floor follows the small-list default.
   floors = testFloors
-    ? { sdn: testFloors.sdn, un: testFloors.un, cons: testFloors.cons ?? testFloors.un }
+    ? { sdn: testFloors.sdn, un: testFloors.un, cons: testFloors.cons ?? testFloors.un, eu: testFloors.eu ?? testFloors.un }
     : { ...SANCTIONS_LIST_FLOORS };
 }
 
@@ -122,14 +143,49 @@ function refreshLists(): Promise<ListState> {
   return flight;
 }
 
+/** One background EU fetch, or the one already running. Never throws. `force`
+ * ignores freshness so the 5.5 h warm cannot re-serve a 5.5 h old body inside a
+ * rebuilt list cache (which would let EU data reach ~11 h under a 6 h claim). */
+function refreshEu(startedGeneration: number = generation, force = false): Promise<void> {
+  if (!force && euCache && Date.now() - euCache.at < CACHE_TTL_MS) return Promise.resolve();
+  if (euInflight) return euInflight;
+  const flight: Promise<void> = (async () => {
+    try {
+      const raw = await fetchText(EU_URL, EU_TIMEOUT_MS);
+      const parsed = parseEu(raw);
+      if (parsed.length < floors.eu) { euFailure = "floor"; return; }
+      const fetchedAt = new Date().toISOString();
+      const published = /generationDate="([^"]+)"/.exec(raw)?.[1] ?? "unknown";
+      const state: EuState = {
+        entries: parsed.map((e) => ({ list: "EU Consolidated (FSF)", name: e.name, raw: e.raw, kind: e.kind })),
+        hash: { list: "EU Consolidated (FSF)", url: EU_URL, sha256: sha256Hex(Buffer.from(raw, "utf8")), fetchedAt, published },
+      };
+      euFailure = null;
+      if (startedGeneration === generation) euCache = { at: Date.now(), state };
+    } catch {
+      euFailure = "fetch";
+    }
+  })().finally(() => { if (euInflight === flight) euInflight = null; });
+  euInflight = flight;
+  return flight;
+}
+
 /** Boot and refresh warm: never throws, one closed log line, no text, URL or counts. */
 export async function warmSanctionsLists(trigger: "boot" | "refresh" | "retry" = "boot"): Promise<"ok" | "failed"> {
   let outcome: "ok" | "failed" = "ok";
   try {
+    // EU first, and forced: the list cache is built from whatever EU state exists,
+    // so a warm that skipped a fresh-but-old EU body would rebuild the cache
+    // around it. Warming it after the build would leave the first six hours
+    // without EU coverage.
+    await refreshEu(generation, true);
     await refreshLists();
   } catch {
     outcome = "failed";
   }
+  // refreshEu never throws, so an absent EU state is the only signal that the EU
+  // fetch failed; without it the job would report ok and skip its 60 s retry.
+  if (!euCache) outcome = "failed";
   try {
     console.warn(JSON.stringify({ event: "sanctions_warm", outcome, trigger }));
   } catch {
@@ -143,12 +199,23 @@ async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
     fetchText(SDN_URL), fetchText(ALT_URL), fetchText(UN_URL),
     fetchText(CONS_PRIM_URL), fetchText(CONS_ALT_URL),
   ]);
+  // EU comes from its own background state, never from this flight: 26 MB must
+  // not sit on a graded call's latency. A missing state is disclosed, not hidden.
+  const euState = euCache && Date.now() - euCache.at < CACHE_TTL_MS ? euCache.state : null;
+  if (!euState) void refreshEu(startedGeneration);
   const fetchedAt = new Date().toISOString();
   const sdn = parseSdn(sdnRaw);
   const alt = parseAlt(altRaw);
   const un = parseUn(unRaw);
   const consPrim = parseSdn(consPrimRaw);
   const consAlt = parseAlt(consAltRaw);
+  const euScreened = euState !== null;
+  const degraded = euScreened ? null
+    : euFailure === "floor"
+      ? "the EU Consolidated list (FSF) was not screened for this response: its published body parsed to fewer entries than the screening floor, so no result is claimed for it"
+      : euFailure === "fetch"
+        ? "the EU Consolidated list (FSF) was not screened for this response: its feed could not be fetched, so no result is claimed for it"
+        : "the EU Consolidated list (FSF) was not screened for this response: its 26 MB feed is fetched once every 6 hours in the background and is not ready yet, so no result is claimed for it";
   if (sdn.entries.size < floors.sdn) throw upstreamUnavailable("SDN_LIST_DEGRADED", `OFAC SDN parsed to only ${sdn.entries.size} entries; refusing to screen against a truncated list`);
   if (un.length < floors.un) throw upstreamUnavailable("UN_LIST_DEGRADED", `UN consolidated list parsed to only ${un.length} names; refusing to screen against a truncated list`);
   if (consPrim.entries.size < floors.cons) throw upstreamUnavailable("CONS_LIST_DEGRADED", `OFAC Consolidated (non-SDN) parsed to only ${consPrim.entries.size} entries; refusing to screen against a truncated list`);
@@ -165,12 +232,20 @@ async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
     const parent = consPrim.entries.get(a.altNum);
     if (parent) entries.push({ list: "OFAC Consolidated (non-SDN)", name: a.name, raw: `${a.raw} (alias of Consolidated #${a.altNum} "${parent}")`, kind: "alias" });
   }
-  const state: ListState = { entries, hashes: [
+  if (euState) for (const e of euState.entries) entries.push(e);
+  const screened = [
+    "OFAC SDN (and its published aliases)",
+    "OFAC Consolidated (non-SDN) (and its published aliases)",
+    "UN Consolidated",
+    ...(euScreened ? ["EU Consolidated (FSF)"] : []),
+  ];
+  const state: ListState = { entries, screened, degraded, hashes: [
     { list: "OFAC SDN", url: SDN_URL, sha256: sha256Hex(Buffer.from(sdnRaw, "utf8")), fetchedAt, published: "current publication preview" },
     { list: "OFAC SDN aliases", url: ALT_URL, sha256: sha256Hex(Buffer.from(altRaw, "utf8")), fetchedAt, published: "current publication preview" },
     { list: "UN Consolidated", url: UN_URL, sha256: sha256Hex(Buffer.from(unRaw, "utf8")), fetchedAt, published: unDate },
     { list: "OFAC Consolidated (non-SDN)", url: CONS_PRIM_URL, sha256: sha256Hex(Buffer.from(consPrimRaw, "utf8")), fetchedAt, published: "current publication preview" },
     { list: "OFAC Consolidated (non-SDN) aliases", url: CONS_ALT_URL, sha256: sha256Hex(Buffer.from(consAltRaw, "utf8")), fetchedAt, published: "current publication preview" },
+    ...(euState ? [euState.hash] : []),
   ] };
   if (startedGeneration === generation) cache = { at: Date.now(), state };
   return state;
@@ -195,13 +270,20 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
   const best = scored[0]?.score ?? 0;
   const matched = best >= MATCH_THRESHOLD;
   const asOf = new Date().toISOString();
-  const matches = scored.map((x) => ({ list: x.e.list, name: x.e.name, kind: x.e.kind, score: x.score, above_threshold: x.score >= MATCH_THRESHOLD }));
+  const candidate = (x: { e: ListEntry; score: number }) => ({ list: x.e.list, name: x.e.name, kind: x.e.kind, score: x.score, above_threshold: x.score >= MATCH_THRESHOLD });
+  // Above-threshold candidates are matches; the rest are near misses, reported
+  // with their exact scores but never named in a no-match answer sentence.
+  const matches = scored.filter((x) => x.score >= MATCH_THRESHOLD).map(candidate);
+  const nearMisses = scored.filter((x) => x.score < MATCH_THRESHOLD).map(candidate);
   const evidence = JSON.stringify({ query_name: name, as_of: asOf, matched, match_score: best,
     threshold: MATCH_THRESHOLD, candidate_floor: CANDIDATE_FLOOR,
     scoring: "max(Sørensen-Dice on token sets, normalized Levenshtein on the normalized name); names whose token sets are equal once legal-form tokens (pjsc, jsc, llc, ltd, inc, corp, company, gmbh, ...) are dropped score 1; a query core (2+ tokens, 3+ chars each) contained in a listed core whose extra tokens are all Slavic patronymic forms scores max(raw, 0.9); name similarity only, not identity",
-    lists: state.hashes, cache_ttl_ms: CACHE_TTL_MS,
+    lists: state.hashes, lists_screened: state.screened, degraded: state.degraded, cache_ttl_ms: CACHE_TTL_MS,
+    verdict: matched ? "match" : "no_match",
+    matches: matches.map((m) => ({ list: m.list, name: m.name, kind: m.kind, score: m.score })),
+    near_misses: nearMisses.map((m) => ({ list: m.list, name: m.name, kind: m.kind, score: m.score })),
     candidate_raw_lines: scored.map((x) => x.e.raw) });
-  const receipt = makeReceipt(INTENT, SDN_URL, evidence, "OFAC SDN + aliases, OFAC Consolidated (non-SDN) + aliases, and UN consolidated list; list SHA-256 hashes + candidate raw lines; name similarity only");
+  const receipt = makeReceipt(INTENT, SDN_URL, evidence, `${state.screened.join(", ")}; list SHA-256 hashes + candidate raw lines; name similarity only${state.degraded ? "; " + state.degraded : ""}`);
   receipt.fetched_at = state.hashes[0]?.fetchedAt ?? asOf;
   try {
     await saveReceipt(receipt, evidence);
@@ -211,17 +293,18 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
   const listDesc = state.hashes.map((h) => `${h.list} (fetched ${h.fetchedAt}, published ${h.published})`).join("; ");
   const matchDesc = matches.length
     ? matches.map((m) => `${m.name} [${m.list}${m.kind === "alias" ? ", alias" : ""}, score ${m.score}]`).join("; ")
-    : "none";
-  return envelope(INTENT, { name, matched, matches,
+    : `none above threshold; ${nearMisses.length} below-threshold candidate${nearMisses.length === 1 ? "" : "s"} withheld from this sentence (exact scores and raw lines are in the receipt evidence)`;
+  return envelope(INTENT, { name, matched, matches, near_misses: nearMisses,
     lists: state.hashes.map((h) => h.list),
     match_score: best }, receipt, {
-    answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against the OFAC SDN, OFAC Consolidated (non-SDN) and UN consolidated sanctions lists. ` +
+    answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against ${state.screened.join(", ")}. ` +
       `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens). ` +
       `Candidates: ${matchDesc}. Lists checked: ${listDesc}. ` +
+      (state.degraded ? `Degraded: ${state.degraded}. ` : "") +
       "A fuzzy name match is NOT identity confirmation — false positives are common, especially for common names. " +
-      "A non-match is NOT a legal clearance: only these three lists were screened, as of their published dates; other lists (EU, UK OFSI, national lists) were not checked. This is not legal advice.",
-    verdict: "verified",
+      `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice.`,
+    verdict: matched ? "match" : "no_match",
     confidence: 0.9,
-    source: `${SDN_URL} + ${ALT_URL} + ${UN_URL} + ${CONS_PRIM_URL} + ${CONS_ALT_URL}; lists hashed (SHA-256 in receipt) and cached ${CACHE_TTL_MS / 3600000}h; name similarity only, not identity; checked ${asOf}`,
+    source: `${SDN_URL} + ${ALT_URL} + ${UN_URL} + ${CONS_PRIM_URL} + ${CONS_ALT_URL}${state.screened.includes("EU Consolidated (FSF)") ? ` + ${EU_URL}` : ""}; lists hashed (SHA-256 in receipt) and cached ${CACHE_TTL_MS / 3600000}h; name similarity only, not identity; checked ${asOf}`,
   });
 }

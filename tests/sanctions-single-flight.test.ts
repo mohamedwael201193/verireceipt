@@ -8,10 +8,11 @@ import { handleSanctionsScreen, warmSanctionsLists, resetSanctionsCacheForTests 
 // Bodies are the real-format list excerpts already used by the sanctions suite.
 // The fetch stub (call counting, gating, injected outage) is a labelled test double.
 const read = (f: string) => readFileSync(join(__dirname, "fixtures/sanctions", f), "utf8");
-const bodies = { sdn: read("sdn-excerpt.csv"), alt: read("alt-excerpt.csv"), un: read("un-excerpt.xml"), consPrim: read("cons-prim-excerpt.csv"), consAlt: read("cons-alt-excerpt.csv") };
+const bodies = { sdn: read("sdn-excerpt.csv"), alt: read("alt-excerpt.csv"), un: read("un-excerpt.xml"), consPrim: read("cons-prim-excerpt.csv"), consAlt: read("cons-alt-excerpt.csv"), eu: read("eu-fsf-excerpt.xml") };
 function bodyFor(u: string): string {
   return u.includes("CONS_PRIM.CSV") ? bodies.consPrim : u.includes("CONS_ALT.CSV") ? bodies.consAlt
-    : u.includes("SDN.CSV") ? bodies.sdn : u.includes("ALT.CSV") ? bodies.alt : bodies.un;
+    : u.includes("SDN.CSV") ? bodies.sdn : u.includes("ALT.CSV") ? bodies.alt
+    : u.includes("webgate.ec.europa.eu") ? bodies.eu : bodies.un;
 }
 let calls = 0;
 let outage = false;
@@ -19,7 +20,8 @@ let gate: Promise<void> | null = null;
 function stub(): void {
   calls = 0;
   vi.stubGlobal("fetch", async (url: string) => {
-    calls++;
+    // The EU body is fetched in the background, never inside the list flight.
+    if (!String(url).includes("webgate.ec.europa.eu")) calls++;
     if (gate) await gate;
     if (outage) throw new Error("injected outage");
     return new Response(bodyFor(String(url)), { status: 200 });

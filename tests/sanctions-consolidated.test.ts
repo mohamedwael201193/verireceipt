@@ -23,6 +23,7 @@ const alt = readFileSync(join(__dirname, "fixtures/sanctions/alt-excerpt.csv"), 
 const un = readFileSync(join(__dirname, "fixtures/sanctions/un-excerpt.xml"), "utf8");
 const consPrim = readFileSync(join(__dirname, "fixtures/sanctions/cons-prim-excerpt.csv"), "utf8");
 const consAlt = readFileSync(join(__dirname, "fixtures/sanctions/cons-alt-excerpt.csv"), "utf8");
+const eu = readFileSync(join(__dirname, "fixtures/sanctions/eu-fsf-excerpt.xml"), "utf8");
 function stub(opts: { consPrim?: string; consAlt?: string } = {}): void {
   vi.stubGlobal("fetch", async (url: string) => {
     const u = String(url);
@@ -32,6 +33,7 @@ function stub(opts: { consPrim?: string; consAlt?: string } = {}): void {
       : u.includes("CONS_ALT.CSV") ? (opts.consAlt ?? consAlt)
       : u.includes("SDN.CSV") ? sdn
       : u.includes("ALT.CSV") ? alt
+      : u.includes("webgate.ec.europa.eu") ? eu
       : un;
     if (body === "ERR") throw new Error("test outage");
     return new Response(body, { status: 200 });
@@ -63,7 +65,7 @@ describe("OFAC Consolidated (non-SDN) screening", () => {
     expect(body.candidate_raw_lines.some((l: string) => l.includes('alias of Consolidated #30946'))).toBe(true);
     // The answer names the three screened lists truthfully.
     const ans = String(result.answer);
-    expect(ans).toContain("OFAC SDN, OFAC Consolidated (non-SDN) and UN consolidated sanctions lists");
+    expect(ans).toContain("OFAC SDN (and its published aliases), OFAC Consolidated (non-SDN) (and its published aliases), UN Consolidated.");
   });
   it("the alias alone carries the match and is labelled as an alias of the consolidated entry", async () => {
     stub();
@@ -94,7 +96,7 @@ describe("OFAC Consolidated (non-SDN) screening", () => {
     expect(result.match_score).toBeLessThan(0.85);
     const matches = result.matches as { above_threshold: boolean }[];
     expect(matches.every((m) => !m.above_threshold)).toBe(true);
-    expect(String(result.answer)).toContain("only these three lists were screened");
+    expect(String(result.answer)).toContain("only the lists named here were screened");
   });
   it("Harborlight Procurement Solutions Ltd. stays unmatched against the combined lists", async () => {
     stub();
@@ -123,7 +125,7 @@ describe("OFAC Consolidated (non-SDN) screening", () => {
   it("the production default floors are pinned and restored by a bare reset", async () => {
     // The cons default sits under the real list size (486 primaries on
     // 2026-11-27) so a delisting round never trips it.
-    expect(SANCTIONS_LIST_FLOORS).toEqual({ sdn: 1000, un: 100, cons: 300 });
+    expect(SANCTIONS_LIST_FLOORS).toEqual({ sdn: 1000, un: 100, cons: 300, eu: 5000 });
     resetSanctionsCacheForTests(); // bare: production defaults return
     stub();
     await expect(handleSanctionsScreen({ name: "Hikvision" }))

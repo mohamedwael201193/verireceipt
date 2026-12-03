@@ -29,3 +29,14 @@ it('malformed supplied VAT never extracts another valid number into VIES',async(
 it('HTTP completion logs prefix bool and length bucket without vendor or VAT values',async()=>{const log=vi.spyOn(console,'info').mockImplementation(()=>{});vi.stubGlobal('fetch',async()=>new Response(raw));const app=buildServer();try{const res=await app.inject({method:'GET',url:'/v1/vendor-verify?vendor=PRIVATE_VENDOR&vat_number=26375245'});expect(res.statusCode).toBe(200);expect(res.json().valid).toBeNull();const rows=log.mock.calls.map(c=>{try{return JSON.parse(String(c[0]));}catch{return null;}}).filter(r=>r?.event==='request_complete');expect(rows).toHaveLength(1);expect(rows[0].answer_class).toEqual({vat_has_country_prefix:false,vat_length_bucket:'normal',vat_derivation:'no_suffix',vies_outcome:'name_only'});expect(JSON.stringify(rows)).not.toMatch(/PRIVATE_VENDOR|26375245/);expect(res.body).not.toMatch(/vat_has_country_prefix|vat_length_bucket/);}finally{await app.close();log.mockRestore();}});
 
 it('VAT diagnostics are vendor-only and cannot cross into transaction intent',()=>{const value={vat_has_country_prefix:true,vat_length_bucket:'normal'};expect(sanitizeAnswerClass('VENDOR_VERIFY_GENERAL',value)).toEqual(value);expect(sanitizeAnswerClass('ONCHAIN_TX_LOOKUP_GENERAL',value)).toBeUndefined();expect(sanitizeAnswerClass('WEATHER_FORECAST_VERIFY_GENERAL',value)).toBeUndefined();});
+it('the sanctions scope names the lists actually screened, never a fixed list',async()=>{
+  vi.stubGlobal('fetch',async()=>new Response(raw));
+  vi.mocked(handleSanctionsScreen).mockResolvedValueOnce({matched:false,matches:[],lists:['OFAC SDN'],match_score:0,receipt:{receipt_id:'r1'}} as never);
+  const one=await handleVendorVerify({vendor:'Apple Inc.'});
+  const scope=String((one.sanctions as Record<string,unknown>).scope);
+  expect(scope).toContain('Lists screened for this check: OFAC SDN.');
+  expect(scope).not.toContain('EU Consolidated');
+  vi.mocked(handleSanctionsScreen).mockResolvedValueOnce({matched:false,matches:[],lists:['OFAC SDN','EU Consolidated (FSF)'],match_score:0,receipt:{receipt_id:'r2'}} as never);
+  const two=await handleVendorVerify({vendor:'Apple Inc.'});
+  expect(String((two.sanctions as Record<string,unknown>).scope)).toContain('OFAC SDN, EU Consolidated (FSF)');
+});

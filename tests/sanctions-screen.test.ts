@@ -18,7 +18,8 @@ const alt = readFileSync(join(__dirname, "fixtures/sanctions/alt-excerpt.csv"), 
 const un = readFileSync(join(__dirname, "fixtures/sanctions/un-excerpt.xml"), "utf8");
 const consPrim = readFileSync(join(__dirname, "fixtures/sanctions/cons-prim-excerpt.csv"), "utf8");
 const consAlt = readFileSync(join(__dirname, "fixtures/sanctions/cons-alt-excerpt.csv"), "utf8");
-function stub(opts: { sdn?: string; alt?: string; un?: string; consPrim?: string; consAlt?: string } = {}): void {
+const eu = readFileSync(join(__dirname, "fixtures/sanctions/eu-fsf-excerpt.xml"), "utf8");
+function stub(opts: { sdn?: string; alt?: string; un?: string; consPrim?: string; consAlt?: string; eu?: string } = {}): void {
   vi.stubGlobal("fetch", async (url: string) => {
     const u = String(url);
     // CONS_ALT.CSV contains the substring "ALT.CSV", so the consolidated
@@ -27,6 +28,7 @@ function stub(opts: { sdn?: string; alt?: string; un?: string; consPrim?: string
       : u.includes("CONS_ALT.CSV") ? (opts.consAlt ?? consAlt)
       : u.includes("SDN.CSV") ? (opts.sdn ?? sdn)
       : u.includes("ALT.CSV") ? (opts.alt ?? alt)
+      : u.includes("webgate.ec.europa.eu") ? (opts.eu ?? eu)
       : (opts.un ?? un);
     if (body === "ERR") throw new Error("test outage");
     return new Response(body, { status: 200 });
@@ -58,8 +60,10 @@ describe("SANCTIONS_SCREENING_MATCH_GENERAL", () => {
     stub();
     const result = await handleSanctionsScreen({ name: "ANGLO CARIBBEAN SHIPPING" });
     expect(result.matched).toBe(false);
-    const matches = result.matches as { name: string; score: number; above_threshold: boolean }[];
-    const anglo = matches.find((m) => m.name.includes("ANGLO-CARIBBEAN"));
+    // Below-threshold candidates are near misses now, not matches.
+    expect(result.matches).toEqual([]);
+    const nearMisses = result.near_misses as { name: string; score: number; above_threshold: boolean }[];
+    const anglo = nearMisses.find((m) => m.name.includes("ANGLO-CARIBBEAN"));
     expect(anglo).toBeDefined();
     expect(anglo!.score).toBe(0.666667);
     expect(anglo!.above_threshold).toBe(false);

@@ -30,6 +30,7 @@ import { getReceiptEvidence } from "../src/core/storage";
 const sdnKadyrov = readFileSync(join(__dirname, "fixtures/sanctions/sdn-kadyrov-excerpt.csv"), "utf8");
 const altKadyrov = readFileSync(join(__dirname, "fixtures/sanctions/alt-kadyrov-excerpt.csv"), "utf8");
 const un = readFileSync(join(__dirname, "fixtures/sanctions/un-excerpt.xml"), "utf8");
+const eu = readFileSync(join(__dirname, "fixtures/sanctions/eu-fsf-excerpt.xml"), "utf8");
 const consPrim = readFileSync(join(__dirname, "fixtures/sanctions/cons-prim-excerpt.csv"), "utf8");
 const consAlt = readFileSync(join(__dirname, "fixtures/sanctions/cons-alt-excerpt.csv"), "utf8");
 function stubKadyrov(): void {
@@ -41,6 +42,7 @@ function stubKadyrov(): void {
       : u.includes("CONS_ALT.CSV") ? consAlt
       : u.includes("SDN.CSV") ? sdnKadyrov
       : u.includes("ALT.CSV") ? altKadyrov
+      : u.includes("webgate.ec.europa.eu") ? eu
       : un;
     return new Response(body, { status: 200 });
   });
