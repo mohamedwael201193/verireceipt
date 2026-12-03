@@ -130,6 +130,18 @@ export const CHAIN_RPCS: Record<string, string[]> = {
   ],
 };
 
+// Gnosis Chain (chain id 100, native xDAI). WALLET_BALANCE_CHECK_GENERAL ONLY: deliberately NOT in CHAIN_RPCS, which feeds
+// tx lookup, transfer verification, token supply and discovery (their behaviour is unchanged). Three keyless legs, all
+// answering eth_chainId 0x64 and identical eth_getBalance / eth_call values at block 0x2f4b3e0 on 2026-12-03 (real captured
+// bodies, including the balance legs for the zero address and USDC balanceOf(WXDAI), in tests/wallet-gnosis.test.ts). Verified spare, not in the array: https://gnosis.gateway.tenderly.co.
+export const WALLET_ONLY_RPCS: Record<string, string[]> = {
+  gnosis: [
+    "https://rpc.gnosischain.com",
+    "https://gnosis-rpc.publicnode.com",
+    "https://gnosis.drpc.org",
+  ],
+};
+
 export const MAINNET_RPCS: string[] = [
   "https://eth-mainnet.public.blastapi.io",
   "https://eth.drpc.org",

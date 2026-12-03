@@ -40,6 +40,7 @@ export const NATIVE_SYMBOL: Record<string, string> = {
   arbitrum: "ETH",
   optimism: "ETH",
   polygon: "POL",
+  gnosis: "xDAI",
 };
 
 /** Verified token contracts per chain, keyed by UPPERCASE symbol. */
@@ -145,6 +146,14 @@ export const TOKEN_CONTRACTS: Record<string, Record<string, string>> = {
     WPOL: "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270",
     LINK: "0x53E0bca35eC356BD5ddDFebbD1Fc0fD03FaBad39",
   },
+  // Gnosis Chain (wallet balance only). decimals() and symbol() verified by eth_call at block 0x2f4b3e0 on 2026-12-03.
+  gnosis: {
+    WXDAI: "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
+    USDC: "0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83",
+    USDT: "0x4ECaBa5870353805a9F068101A40E0f32ed605C6",
+    WETH: "0x6A023CCd1ff6F2045C3309768eAd9E68F978f6e1",
+    GNO: "0x9C58BAcC331c9aa871AFD802DB6379a98e80CEdb",
+  },
   sepolia: {
     USDC: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
     WETH: "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",
@@ -163,6 +172,7 @@ for(const token of issuerTokens){TOKEN_CONTRACTS[token.chain]??={};if(!TOKEN_CON
 export function isNativeSymbol(chain: string, symbol: string): boolean {
   const s = symbol.trim().toUpperCase();
   if (chain === "polygon") return s === "POL" || s === "MATIC";
+  if (chain === "gnosis") return s === "XDAI";
   return s === "ETH";
 }
 

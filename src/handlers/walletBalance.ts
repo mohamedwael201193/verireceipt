@@ -20,7 +20,7 @@ import {walletRpc as rpcCall,pinWalletBlock} from './walletPinnedRpc';
 import { walletContext } from "./walletContext";
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
-import { CHAIN_RPCS } from "../config/chains";
+import { CHAIN_RPCS, WALLET_ONLY_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
 import { HEX_QTY_RE } from "../core/evmRpc";
 import { normalizeChain, txElapsedBucket } from "./txLookup";
@@ -171,6 +171,7 @@ const SUPPORTED_CHAINS = [
   "polygon",
   "sepolia",
   "base-sepolia",
+  "gnosis",
 ];
 
 const REPOLL_DELAY_MS = 800;
@@ -448,7 +449,7 @@ export async function handleBalance(
   }
   if (chain === "solana") return handleSolanaBalance(addressRaw, query.token?.trim() ?? "", solanaDeps);
   if (chain === "bitcoin") return handleBitcoinBalance(addressRaw, query.token?.trim() ?? "", bitcoinDeps);
-  const rpcs = CHAIN_RPCS[chain];
+  const rpcs = CHAIN_RPCS[chain] ?? WALLET_ONLY_RPCS[chain];
   if (!rpcs || !SUPPORTED_CHAINS.includes(chain)) {
     throw badRequest(
       "UNSUPPORTED_CHAIN",
