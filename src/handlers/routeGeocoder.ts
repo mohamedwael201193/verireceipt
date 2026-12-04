@@ -41,6 +41,20 @@ const READ_TIMEOUT_MS:Record<'Photon'|'Open-Meteo',number>={'Open-Meteo':1200,Ph
 /** Photon is the last resort for a place Open-Meteo does not know, and it is often slow: it may use whatever the request budget still allows, up to this long (never below its base timeout, never past the geocode deadline). */
 export const PHOTON_EXTENDED_READ_MS=4000;
 const readTimeoutMs=(provider:'Photon'|'Open-Meteo',deadlineAt:number)=>provider==='Photon'?Math.min(PHOTON_EXTENDED_READ_MS,Math.max(READ_TIMEOUT_MS.Photon,deadlineAt-Date.now()-100)):READ_TIMEOUT_MS[provider];
+/** Closed label for why a fetch failed before any HTTP answer (a fetch-level TypeError carries the system error as its cause). Never the message, host or address. */
+export const TRANSPORT_CAUSES=['dns','refused','reset','connect_timeout','tls','unreachable','other'] as const;
+export type TransportCause=typeof TRANSPORT_CAUSES[number];
+export function transportCause(e:unknown):TransportCause|null{
+ if(!(e instanceof TypeError))return null;
+ const c=(e as {cause?:unknown}).cause;const code=c!==null&&typeof c==='object'&&typeof (c as {code?:unknown}).code==='string'?(c as {code:string}).code:'';
+ if(/^(ENOTFOUND|EAI_AGAIN|EAI_NODATA|EAI_FAIL)$/.test(code))return 'dns';
+ if(code==='ECONNREFUSED')return 'refused';
+ if(/^(ECONNRESET|EPIPE|UND_ERR_SOCKET|UND_ERR_CLOSED)$/.test(code))return 'reset';
+ if(/^(UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT)$/.test(code))return 'connect_timeout';
+ if(/^(ENETUNREACH|EHOSTUNREACH)$/.test(code))return 'unreachable';
+ if(/^(ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED)/.test(code))return 'tls';
+ return 'other';
+}
 class GeocoderBusy extends Error{}
 let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000),nextStart=0,haltedUntil:Record<'Photon'|'Open-Meteo',number>={Photon:0,'Open-Meteo':0};
 /** A failed Photon read stops further Photon reads for this long (a timeout: a short pause, so a slow read does not turn the next requests into instant refusals). Open-Meteo halts for the same time only on an explicit
@@ -69,7 +83,7 @@ async function read(url:string,deadlineAt:number) {
   if(!budget.take())throw new Error('geocoder conservative budget exhausted');nextStart=Date.now()+wait+1100;
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
   let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();const rt=readTimeoutMs(provider,deadlineAt);
-  try{return await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
+  try{return await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{}),...(transportCause(e)?{transport_cause:transportCause(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
  });
 }
 export type GeocodeOutcome='hit'|'no_result'|'not_city'|'http_429'|'http_403'|'timeout'|'halted'|'budget'|'busy'|'parse'|'other'|'not_asked';

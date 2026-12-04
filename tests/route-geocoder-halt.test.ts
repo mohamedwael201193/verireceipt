@@ -126,3 +126,14 @@ it('Brief 35: Photon never reads past the request deadline, whatever the extende
 it('Brief 35: a place both geocoders cannot place stays an error, never a guess (Photon hung: 502; Photon empty: 422)',async()=>{
  stub({photon:'hang',om:'ok'});const a:any=await run(resolveRoutePlace('Secret Street 12'));expect(a.ok).toBe(false);expect(a.e.status).toBe(502);expect(a.e.code).toBe('GEOCODER_UNREACHABLE');
 });
+import {transportCause,TRANSPORT_CAUSES} from '../src/handlers/routeGeocoder';
+const fetchFail=(code?:string)=>{const e=new TypeError('fetch failed');if(code)(e as any).cause=Object.assign(new Error('secret-host.example:443 10.0.0.1'),{code});return e;};
+it.each([['ENOTFOUND','dns'],['EAI_AGAIN','dns'],['ECONNREFUSED','refused'],['ECONNRESET','reset'],['UND_ERR_SOCKET','reset'],['UND_ERR_CONNECT_TIMEOUT','connect_timeout'],['ETIMEDOUT','connect_timeout'],['ENETUNREACH','unreachable'],['ERR_TLS_CERT_ALTNAME_INVALID','tls'],['CERT_HAS_EXPIRED','tls'],['EWHATEVER','other'],[undefined,'other']] as const)('Brief 37: fetch TypeError cause %s is labelled %s from a closed set',(code,label)=>{expect(transportCause(fetchFail(code))).toBe(label);expect(TRANSPORT_CAUSES).toContain(label);});
+it('Brief 37: only a fetch-level TypeError is labelled; timeouts, HTTP errors and non-errors are not',()=>{expect(transportCause(new Error('geocoder deadline'))).toBeNull();expect(transportCause(Object.assign(new Error('x'),{name:'AbortError'}))).toBeNull();expect(transportCause('boom')).toBeNull();expect(transportCause(null)).toBeNull();});
+it('Brief 37: a Photon transport failure logs transport_cause only, never host, address or error text; halt behaviour unchanged',async()=>{
+ vi.stubGlobal('fetch',async(u:unknown)=>{const url=new URL(String(u));if(url.hostname==='photon.komoot.io')throw fetchFail('ECONNRESET');return new Response(JSON.stringify({results:[]}));});
+ await run(resolveRoutePlace('Space Needle'));
+ const line=warn.mock.calls.map((c:any[])=>String(c[0])).find((l:string)=>l.includes('route_geocoder_read_failed'))!;const j=JSON.parse(line);
+ expect(j.provider).toBe('Photon');expect(j.transport_cause).toBe('reset');expect(j.photon_halt_reason).toBe('other');expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);expect(j.timeout).toBe(false);
+ expect(line).not.toMatch(/secret-host|10\.0\.0\.1|ECONNRESET|komoot|http/i);
+});
