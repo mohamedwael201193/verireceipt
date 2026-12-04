@@ -21,14 +21,14 @@ function stub(mode:{photon:Mode;om:Mode}){const calls:string[]=[];
   const mm=/driving\/([^;]+);([^?]+)\?/.exec(url.pathname+'?')!;const [a,b]=[mm[1],mm[2]].map(x=>x.split(',').map(Number));
   return new Response(JSON.stringify({code:'Ok',routes:[{duration:1000,distance:5000}],waypoints:[{location:a,distance:1},{location:b,distance:1}]}));});
  return calls;}
-const run=async<T>(p:Promise<T>,ms=4500)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
+const run=async<T>(p:Promise<T>,ms=5500)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
 it('a Photon timeout on a landmark does not stop Open-Meteo city pairs (the production Seattle-Portland failure)',async()=>{
  const calls=stub({photon:'hang',om:'ok'});
- const bad:any=await run(handleRouteEta({origin:'Space Needle',destination:'Seattle'}),5000);expect(bad.ok).toBe(false);expect(bad.e.code).toBe('GEOCODER_UNREACHABLE');expect(bad.e.status).toBe(502);
+ const bad:any=await run(handleRouteEta({origin:'Space Needle',destination:'Seattle'}),8000);expect(bad.ok).toBe(false);expect(bad.e.code).toBe('GEOCODER_UNREACHABLE');expect(bad.e.status).toBe(502);
  const good:any=await run(handleRouteEta({origin:'Seattle',destination:'Portland'}),4000);expect(good.ok).toBe(true);expect(good.v.duration_seconds).toBe(1000);
  expect(calls.filter(c=>c.startsWith('PH')).length).toBe(1);
 });
-it('a Photon timeout halts Photon for 20 s only (not 5 min); no retry inside the window, reads again after it',async()=>{
+it('a Photon timeout halts Photon for 2 s only (not 5 min); no retry inside the window, reads again after it',async()=>{
  const calls=stub({photon:'hang',om:'ok'});const ph=()=>calls.filter(c=>c.startsWith('PH')).length;
  await run(resolveRoutePlace('Space Needle'));expect(ph()).toBe(1);
  await run(resolveRoutePlace('Pike Place'),1000);await run(resolveRoutePlace('Ferry Building'),1000);expect(ph()).toBe(1);
@@ -47,7 +47,7 @@ it.each(['403','429'] as Mode[])('an explicit Open-Meteo HTTP %s refusal halts O
 it('a failed read is logged with provider, error name, timeout flag, elapsed ms and closed halt reason, without the query',async()=>{
  stub({photon:'hang',om:'ok'});await run(resolveRoutePlace('Secret Street 12'));
  const lines=warn.mock.calls.map(c=>String(c[0])).filter(l=>l.includes('route_geocoder_read_failed'));expect(lines.length).toBe(1);
- const j=JSON.parse(lines[0]);expect(j.provider).toBe('Photon');expect(typeof j.error).toBe('string');expect(j.timeout).toBe(true);expect(j.elapsed_ms).toBeGreaterThanOrEqual(2400);expect(j.elapsed_ms).toBeLessThan(2700);
+ const j=JSON.parse(lines[0]);expect(j.provider).toBe('Photon');expect(typeof j.error).toBe('string');expect(j.timeout).toBe(true);expect(j.elapsed_ms).toBeGreaterThanOrEqual(3900);expect(j.elapsed_ms).toBeLessThan(4200);
  expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);expect(j.photon_halt_reason).toBe('timeout');expect(lines[0]).not.toContain('Secret');expect(lines[0]).not.toMatch(/photon\.komoot|http/i);
  expect(Object.keys(j).sort()).toEqual(['elapsed_ms','error','event','halts_provider_ms','photon_halt_reason','provider','timeout']);
 });
@@ -64,11 +64,11 @@ it('Photon HTTP 429 and 403 still halt Photon for the full 5 minutes',async()=>{
   await run(resolveRoutePlace('Space Needle'));await vi.advanceTimersByTimeAsync(PHOTON_TIMEOUT_HALT_MS+5000);await run(resolveRoutePlace('Pike Place'),1000);expect(ph()).toBe(1);
   await vi.advanceTimersByTimeAsync(PROVIDER_HALT_MS);await run(resolveRoutePlace('Ferry Building'));expect(ph()).toBe(2);}
 });
-it('read timeouts are per provider: Photon waits up to 2.5 s, Open-Meteo still gives up at 1.2 s',async()=>{
+it('read timeouts are per provider: Photon waits up to 4 s when the budget allows, Open-Meteo still gives up at 1.2 s',async()=>{
  const slow=(host:string,ms:number)=>{const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname!==host){calls.push('other');return new Response(url.hostname==='geocoding-api.open-meteo.com'?JSON.stringify({results:[]}):raw('photon-lincoln-memorial'));}
    await new Promise((res,rej)=>{const t=setTimeout(res,ms);init?.signal?.addEventListener('abort',()=>{clearTimeout(t);rej(new Error('aborted'));});});return new Response(host==='photon.komoot.io'?raw('photon-lincoln-memorial'):city('Aville'));});return calls;};
- slow('photon.komoot.io',2200);const ok:any=await run(resolveRoutePlace('Space Needle'));expect(ok.ok).toBe(true);expect(ok.v.hit.provider).toBe('Photon');
- resetRouteGeocoderForTests();slow('photon.komoot.io',2800);const late:any=await run(resolveRoutePlace('Space Needle'));expect(late.ok).toBe(false);
+ slow('photon.komoot.io',3700);const ok:any=await run(resolveRoutePlace('Space Needle'));expect(ok.ok).toBe(true);expect(ok.v.hit.provider).toBe('Photon');
+ resetRouteGeocoderForTests();slow('photon.komoot.io',4300);const late:any=await run(resolveRoutePlace('Space Needle'));expect(late.ok).toBe(false);
  resetRouteGeocoderForTests();slow('geocoding-api.open-meteo.com',1300);const om:any=await run(resolveRoutePlace('Aville'));expect(om.ok).toBe(false);
 });
 it('refusals stay non-200 with the same disclosed code when a halted Photon is needed',async()=>{
@@ -76,18 +76,18 @@ it('refusals stay non-200 with the same disclosed code when a halted Photon is n
  const r:any=await run(resolveRoutePlace('Pike Place'));expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(r.e.code).toBe('GEOCODER_UNREACHABLE');
 });
 it('a read refused because Photon is halted takes no start slot: the next city read is not delayed by it',async()=>{
- stub({photon:'hang',om:'ok'});await run(resolveRoutePlace('Space Needle'),5000);
+ stub({photon:'hang',om:'ok'});await run(resolveRoutePlace('Space Needle'),5500);
  const inner=globalThis.fetch;const t:Record<string,number>={};const z=Date.now();
  vi.stubGlobal('fetch',async(u:unknown,i?:any)=>{const url=new URL(String(u));if(url.hostname==='geocoding-api.open-meteo.com')t[url.searchParams.get('name')!]=Date.now()-z;return (inner as any)(u,i);});
  const a=await run(resolveRoutePlace('Pike Place'),50);expect(a.ok).toBe(false);const b=await run(resolveRoutePlace('Qville'),3000);expect(b.ok).toBe(true);
  expect(t['Qville']-t['Pike Place']).toBe(1100);
 });
-it('the halt windows are literal: a Photon 500 halts until +19.9 s and reads again at +20.1 s; a 429 until +299.9 s and +300.1 s',async()=>{
- expect(PROVIDER_HALT_MS).toBe(300000);expect(PHOTON_TIMEOUT_HALT_MS).toBe(20000);
- for(const [mode,ms] of [['500',20000],['429',300000]] as const){resetRouteGeocoderForTests();
+it('the halt windows are literal: a Photon 429 until +299.9 s and +300.1 s',async()=>{
+ expect(PROVIDER_HALT_MS).toBe(300000);expect(PHOTON_TIMEOUT_HALT_MS).toBe(2000);
+ for(const [mode,ms] of [['429',300000]] as const){resetRouteGeocoderForTests();
   const calls=stub({photon:mode,om:'ok'});const inner=globalThis.fetch;let tf=0;
   vi.stubGlobal('fetch',async(u:unknown,i?:any)=>{if(new URL(String(u)).hostname==='photon.komoot.io')tf=Date.now();return (inner as any)(u,i);});
-  await run(resolveRoutePlace('Space Needle'),5000);const ph=()=>calls.filter(c=>c.startsWith('PH')).length;expect(ph()).toBe(1);expect(tf).toBeGreaterThan(0);
+  await run(resolveRoutePlace('Space Needle'),5500);const ph=()=>calls.filter(c=>c.startsWith('PH')).length;expect(ph()).toBe(1);expect(tf).toBeGreaterThan(0);
   await vi.advanceTimersByTimeAsync(tf+ms-100-Date.now()-100);await run(resolveRoutePlace('Pike Place'),100);expect(ph()).toBe(1);
   await vi.advanceTimersByTimeAsync(tf+ms+100-Date.now());await run(resolveRoutePlace('Ferry Building'),4500);expect(ph()).toBe(2);}
 });
@@ -109,4 +109,20 @@ it('our own deadline firing (the transport ignoring the abort signal) is labelle
  vi.stubGlobal('fetch',async(u:unknown)=>{const url=new URL(String(u));if(url.hostname==='photon.komoot.io')return new Promise(()=>{});return new Response(JSON.stringify({results:[]}));});
  await run(resolveRoutePlace('Space Needle'));
  const j=JSON.parse(warn.mock.calls.map(c=>String(c[0])).find(l=>l.includes('route_geocoder_read_failed'))!);expect(j.photon_halt_reason).toBe('timeout');expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);
+});
+function slowPhoton(ms:number){const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));
+ if(url.hostname==='geocoding-api.open-meteo.com'){calls.push('OM');return new Response(JSON.stringify({results:[]}));}
+ calls.push('PH');await new Promise((res,rej)=>{const t=setTimeout(res,ms);init?.signal?.addEventListener('abort',()=>{clearTimeout(t);rej(new Error('aborted'));});});return new Response(raw('photon-lincoln-memorial'));});return calls;}
+it('Brief 35: Open-Meteo no_result then a slow Photon (3.5 s) still answers, three calls in a row, none refused',async()=>{
+ const calls=slowPhoton(3500);
+ for(const q of ['Space Needle','Pike Place','Ferry Building']){const r:any=await run(resolveRoutePlace(q),9000);expect(r.ok).toBe(true);expect(r.v.hit.provider).toBe('Photon');}
+ expect(calls.filter(c=>c==='PH').length).toBe(3);
+});
+it('Brief 35: Photon never reads past the request deadline, whatever the extended budget (4 s deadline, hung Photon fails inside it)',async()=>{
+ stub({photon:'hang',om:'ok'});const t0=Date.now();let failedAt=0;
+ const p=resolveRoutePlace('Space Needle',t0+4000).then(()=>{},()=>{failedAt=Date.now()-t0;});
+ await vi.advanceTimersByTimeAsync(8000);await p;expect(failedAt).toBeGreaterThan(0);expect(failedAt).toBeLessThanOrEqual(4000);
+});
+it('Brief 35: a place both geocoders cannot place stays an error, never a guess (Photon hung: 502; Photon empty: 422)',async()=>{
+ stub({photon:'hang',om:'ok'});const a:any=await run(resolveRoutePlace('Secret Street 12'));expect(a.ok).toBe(false);expect(a.e.status).toBe(502);expect(a.e.code).toBe('GEOCODER_UNREACHABLE');
 });

@@ -38,14 +38,17 @@ export const isCityRow=(r:any):boolean=>typeof r?.feature_code==='string'&&/^(PP
 export const ROUTE_GEOCODE_BUDGET_MS=7500;
 /** Per-provider read timeout. Photon is a street geocoder that often needs longer than the city geocoder. */
 const READ_TIMEOUT_MS:Record<'Photon'|'Open-Meteo',number>={'Open-Meteo':1200,Photon:2500};
+/** Photon is the last resort for a place Open-Meteo does not know, and it is often slow: it may use whatever the request budget still allows, up to this long (never below its base timeout, never past the geocode deadline). */
+export const PHOTON_EXTENDED_READ_MS=4000;
+const readTimeoutMs=(provider:'Photon'|'Open-Meteo',deadlineAt:number)=>provider==='Photon'?Math.min(PHOTON_EXTENDED_READ_MS,Math.max(READ_TIMEOUT_MS.Photon,deadlineAt-Date.now()-100)):READ_TIMEOUT_MS[provider];
 class GeocoderBusy extends Error{}
 let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000),nextStart=0,haltedUntil:Record<'Photon'|'Open-Meteo',number>={Photon:0,'Open-Meteo':0};
-/** A failed Photon read stops further Photon reads for this long. Open-Meteo halts for the same time only on an explicit
+/** A failed Photon read stops further Photon reads for this long (a timeout: a short pause, so a slow read does not turn the next requests into instant refusals). Open-Meteo halts for the same time only on an explicit
  * refusal (HTTP 403 or 429), never on a timeout or 5xx. Each halt is per provider, so a Photon outage never stops
  * Open-Meteo city pairs. No retry, no bypass. */
 export const PROVIDER_HALT_MS=300000;
 /** A Photon timeout or other non-refusal failure halts Photon only this long (a refusal, HTTP 403 or 429, keeps PROVIDER_HALT_MS). */
-export const PHOTON_TIMEOUT_HALT_MS=20000;
+export const PHOTON_TIMEOUT_HALT_MS=2000;
 export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart=0;haltedUntil={Photon:0,'Open-Meteo':0};}
 const isRefusal=(e:unknown)=>['http_403','http_429'].includes(publicSourceFailure(e));
 /** How long a failed read halts its provider, by cause. Open-Meteo halts only on an explicit refusal. */
@@ -65,8 +68,8 @@ async function read(url:string,deadlineAt:number) {
   if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now())throw new GeocoderBusy('geocoder queue would exceed the response budget');
   if(!budget.take())throw new Error('geocoder conservative budget exhausted');nextStart=Date.now()+wait+1100;
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
-  let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();
-  try{return await Promise.race([readPublicBody(url,1000000,READ_TIMEOUT_MS[provider]),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),READ_TIMEOUT_MS[provider]);})]).finally(()=>clearTimeout(timer!));}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
+  let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();const rt=readTimeoutMs(provider,deadlineAt);
+  try{return await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
  });
 }
 export type GeocodeOutcome='hit'|'no_result'|'not_city'|'http_429'|'http_403'|'timeout'|'halted'|'budget'|'busy'|'parse'|'other'|'not_asked';

@@ -18,7 +18,7 @@ function stub(o:{om?:Record<string,string>;photon?:'ok'|'500'|'hang'|'empty'}={}
    if(m==='500')return new Response('',{status:500});if(m==='empty')return new Response(JSON.stringify({features:[]}));return new Response(raw(ph[q]));}
   const mm=/driving\/([^;]+);([^?]+)\?/.exec(url.pathname+'?')!;const [a,b]=[mm[1],mm[2]].map(x=>x.split(',').map(Number));
   return new Response(JSON.stringify({code:'Ok',routes:[{duration:900,distance:7000}],waypoints:[{location:a,distance:1},{location:b,distance:1}]}));});return calls;}
-const run=async<T>(p:Promise<T>,ms=5000)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
+const run=async<T>(p:Promise<T>,ms=5500)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
 it('Lincoln Memorial: Open-Meteo rank 1 is a park (PRK), so Photon answers and the place is the DC memorial',async()=>{
  const calls=stub();const r:any=await run(resolveRoutePlace('Lincoln Memorial'));expect(r.ok).toBe(true);
  expect(calls).toEqual(['OM:Lincoln Memorial','PH:Lincoln Memorial']);expect(r.v.hit.provider).toBe('Photon');
@@ -50,7 +50,7 @@ it.each(['500','hang'] as const)('non-city rank 1 and Photon %s: refuses with th
  expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(r.e.code).toBe('GEOCODER_UNREACHABLE');expect(calls).toEqual(['OM:Lincoln Memorial','PH:Lincoln Memorial']);
 });
 it('non-city rank 1 while Photon is halted: refuses with the existing 502 without any Photon read',async()=>{
- const calls=stub({photon:'500'});await run(resolveRoutePlace('Lincoln Memorial'));
+ const calls=stub({photon:'500'});await run(resolveRoutePlace('Lincoln Memorial'),1300);
  const c2=stub({photon:'500',om:{Lincoln:raw('om-lincoln-memorial')}});const r:any=await run(resolveRoutePlace('Lincoln'));
  expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(r.e.code).toBe('GEOCODER_UNREACHABLE');expect(c2).toEqual(['OM:Lincoln']);void calls;
 });
