@@ -91,6 +91,8 @@ export function photonHaltReason(e:unknown):PhotonHaltReason{
  const f=publicSourceFailure(e);if(f==='http_429'||f==='http_403')return f;
  if(f==='timeout'||(e instanceof Error&&e.message==='geocoder deadline'))return 'timeout';return 'other';
 }
+/** Closed bucket for a wait or a remaining budget: a refused read stays explainable without logging a value, a host or a query. */
+const msBucket=(ms:number):'none'|'lt_1s'|'1_2s'|'2_4s'|'4_8s'|'gt_8s'=>ms<=0?'none':ms<1000?'lt_1s':ms<2000?'1_2s':ms<4000?'2_4s':ms<8000?'4_8s':'gt_8s';
 const providerOf=(url:string):'Photon'|'Open-Meteo'|'Nominatim'=>{const h=new URL(url).hostname;return h==='photon.komoot.io'?'Photon':h==='nominatim.openstreetmap.org'?'Nominatim':'Open-Meteo';};
 async function read(url:string,deadlineAt:number) {
  return cache.get(url,async()=>{
@@ -100,7 +102,10 @@ async function read(url:string,deadlineAt:number) {
   // The fallback street geocoder keeps its own slot: a slot already reserved for Photon or Open-Meteo must not starve the fallback
   // (it is only ever read after one of them failed), and Nominatim's own pacing, about one read a second, is what its slot enforces.
   const wait=Math.max(0,(provider==='Nominatim'?nominatimNextStart:nextStart)-Date.now());
-  if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now())throw new GeocoderBusy(wait);
+  if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now()){
+   try{console.warn(JSON.stringify({event:'route_geocode_queue_refused',provider,wait_ms_bucket:msBucket(wait),remaining_ms_bucket:msBucket(deadlineAt-Date.now())}));}catch{/* never throws */}
+   throw new GeocoderBusy(wait);
+  }
   if(!budget.take())throw new Error('geocoder conservative budget exhausted');
   if(provider==='Nominatim')nominatimNextStart=Date.now()+wait+1100;else nextStart=Date.now()+wait+1100;
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
@@ -134,7 +139,10 @@ async function tryNominatim(query:string,deadlineAt:number,which:string,photon:G
   outcome='hit';log();return {hit,candidates:nominatimCandidates(body.raw),captures:[{url,body:body.raw,fetched_at:body.fetchedAt}]};
  }catch(e){outcome=geocodeFailureOutcome(e,parsing);log();return e instanceof GeocoderBusy&&e.waitMs>0?'busy':null;}
 }
-export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
+/** A place name is sent as one space between words: runs of whitespace carry no meaning to a geocoder and would only split one place across two cache entries and two queue slots. The class is the Unicode one, so a non-breaking space becomes an ordinary space too. Nothing else in the text is rewritten. */
+const normalizePlaceQuery=(query:string):string=>query.replace(/\s+/g,' ').trim();
+export async function resolveRoutePlace(rawQuery:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
+ const query=normalizePlaceQuery(rawQuery);
  const captures:{url:string;body:string;fetched_at:string}[]=[];const fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]=[];
  const outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>={'Open-Meteo':'not_asked',Photon:'not_asked'};let qualifierMatched:boolean|undefined;
  for(const provider of ['Open-Meteo','Photon'] as const){
