@@ -22,6 +22,8 @@ import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, type IndicatorMatch } from "./threatIntel";
+import { structureReasons } from "./urlStructure";
+import { withAnswerClass } from "../core/answerClass";
 
 export const INTENT = "URL_SAFE_GENERAL";
 
@@ -52,40 +54,60 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
   }
   const detections = new Set(matches.map((m) => m.feed)).size;
   requireBoundedThreatView(view, raw, detections > 0, true);
-  const verdict = detections > 0 ? "Malicious" : view.unavailable.length ? "Unknown" : "Safe";
+  // The structural tier runs only when no blocklist flags the URL: a listing is
+  // Malicious on evidence, and structure can neither create nor downgrade it.
+  // Structural suspicion is never Malicious, and the graded host is never
+  // contacted — the only lookup is the registrable domain's registry record.
+  const structure = detections === 0
+    ? await structureReasons(host, parsed.pathname)
+    : { reasons: [] as string[], age: { status: "unavailable" as const, ageDays: null }, registrable: null };
+  const structureList = structure.reasons;
+  const verdict = detections > 0 ? "Malicious" : structureList.length ? "Suspicious" : view.unavailable.length ? "Unknown" : "Safe";
   const asOf = new Date().toISOString();
   const feedMeta = states.map((s) => ({ feed: s.feed.name, url: s.feed.url, entries: s.lines.length, sha256: s.sha256, published: s.published }));
   const evidence = JSON.stringify({
     url: raw, host, verdict, detections, as_of: asOf, unavailable_feeds: view.unavailable,
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds: feedMeta,
+    structure: {
+      reasons: structureList, registrable_domain: structure.registrable,
+      rdap_status: structure.age.status, domain_age_days: structure.age.ageDays,
+      rdap_url: structure.registrable ? `https://rdap.org/domain/${structure.registrable}` : null,
+      no_contact: "the graded host was never resolved, connected to or fetched; only the registrable domain's registry record was read",
+    },
     method: "blocklist screening of the exact URL and its host; the URL itself was NOT fetched, rendered or executed",
-    honesty: "Incomplete screening uses Unknown when no available feed flags it; detections counts observed available feeds only, not missing feeds. A positive listing remains Malicious. With complete screening, verdict Safe means zero of the checked blocklists flag this URL or host as of their fetch times; blocklists are not safelists, so absence is not clearance",
+    honesty: "Incomplete screening uses Unknown only when no available feed flags it and no structural signal fires; a structural signal still makes the verdict Suspicious, with the incomplete-screening disclosure attached. detections counts observed available feeds only, not missing feeds. A positive listing remains Malicious. With complete screening, verdict Safe means zero of the checked blocklists flag this URL or host as of their fetch times; blocklists are not safelists, so absence is not clearance",
     fetched_at: fetchedAt,
   });
-  const receipt = makeReceipt(INTENT, `${states.length} keyless blocklists`, evidence, "full-list downloads with truncation floors; every matching raw line receipted; the URL was not fetched");
+  const receipt = makeReceipt(INTENT, `${states.length} keyless blocklists`, evidence, "full-list downloads with truncation floors; every matching raw line receipted; the URL was not fetched, and the structural tier read only the registrable domain's RDAP record");
   receipt.fetched_at = fetchedAt;
   try {
     await saveReceipt(receipt, evidence);
   } catch {
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
-  const summary = view.unavailable.length && detections === 0
-    ? `${raw}: Unknown; zero observed detections in available feeds, incomplete screening, not a clearance.`
-    : detections > 0
+  const summary = detections > 0
     ? `${raw}: Malicious — flagged by ${detections} of ${states.length} blocklists (${matches.map((m) => m.feed).join("; ")}).`
+    : structureList.length
+    ? `${raw}: Suspicious — structural signals only (${structureList.join(", ")}); zero blocklist detections. Structural inference is not blocklist evidence and is not clearance.`
+    : view.unavailable.length
+    ? `${raw}: Unknown; zero observed detections in available feeds, incomplete screening, not a clearance.`
     : `${raw}: no flags in any of the ${states.length} blocklists checked as of ${asOf} — verdict Safe in the blocklist sense only; absence is not clearance.`;
-  const answer = view.unavailable.length && detections === 0
-    ? `Unknown: ${raw}; zero observed detections among available feeds. The unavailable feeds were not screened, so safety cannot be determined. The URL itself was not fetched or analysed.`
-    : detections > 0
+  const answer = detections > 0
     ? `Malicious: ${raw} is flagged by ${detections} of ${states.length} blocklists checked: ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. The URL itself was not fetched or analysed.`
+    : structureList.length
+    ? `Suspicious: ${raw} has zero blocklist detections across ${states.length} blocklists checked, but its structure carries risk signals: ${structureList.join(", ")}` +
+      `${structure.age.status === "ok" && structure.age.ageDays !== null ? ` (the domain was registered ${structure.age.ageDays} days ago)` : ""}. ` +
+      `Structural inference is not blocklist evidence and is not clearance: no blocklist lists this URL, and no site was visited. The URL itself was not fetched or analysed; only the registrable domain's registry record was read.`
+    : view.unavailable.length
+    ? `Unknown: ${raw}; zero observed detections among available feeds. The unavailable feeds were not screened, so safety cannot be determined. The URL itself was not fetched or analysed.`
     : `Safe (blocklist sense): ${raw} has zero flags across ${states.length} blocklists checked (${feedMeta.map((f) => f.feed).join(", ")}) as of ${asOf}. ` +
       `This is a blocklist screening, not a guarantee: blocklists are not safelists, and the URL itself was not fetched or analysed.`;
   // The contract's `verdict` field nests under url_check: the shared
   // envelope reserves the top-level `verdict` for the verification status.
   // miner.yaml maps the schema field at path url_check.verdict (the yaml
   // standard's output path is a dot path into the answer).
-  return envelope(INTENT, {
+  return withAnswerClass(envelope(INTENT, {
     url: raw,
     url_check: { verdict },
     detections,
@@ -95,6 +117,8 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     feeds_checked: states.length,
     unavailable_feeds: view.unavailable,
     screening_complete: view.unavailable.length === 0,
-  }, receipt, { omitCheckedAt: true, answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
-    source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") });
+    structure_signals: structureList,
+    domain_age_days: structure.age.ageDays,
+  }, receipt, { omitCheckedAt: true, answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: structureList.length ? 0.7 : view.unavailable.length ? 0.65 : 0.9,
+    source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }), INTENT, { url_structure_signals: structureList });
 }

@@ -7,6 +7,8 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
 import { handleUrlSafe } from "../src/handlers/urlSafe";
 import { resetThreatIntelCacheForTests } from "../src/handlers/threatIntel";
+import { resetUrlStructureForTests } from "../src/handlers/urlStructure";
+import { answerDiagnostics } from "../src/core/answerClass";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
@@ -23,9 +25,21 @@ const BODIES: Record<string, string> = {
   "hagezi": readFileSync(join(FX, "hagezi-tif.txt"), "utf8"),
   "openphish": readFileSync(join(FX, "openphish.txt"), "utf8"),
 };
-function stub(down: string[] = []): void {
+// Keyless RDAP answers for the registrable domain. Synthetic registry bodies,
+// labelled as such: they carry only a registration date, never a real domain
+// record. "old" keeps a benign control Safe, "recent" is the age signal.
+function rdapBody(daysAgo: number): string {
+  return JSON.stringify({ objectClassName: "domain", events: [{ eventAction: "registration", eventDate: new Date(Date.now() - daysAgo * 86400000).toISOString() }] });
+}
+function stub(down: string[] = [], opts: { rdap?: "old" | "recent" | "down" } = {}): string[] {
+  const seen: string[] = [];
   vi.stubGlobal("fetch", async (url: unknown) => {
     const u = String(url);
+    seen.push(u);
+    if (u.startsWith("https://rdap.org/domain/")) {
+      if (opts.rdap === "down") throw new Error("rdap outage");
+      return new Response(rdapBody(opts.rdap === "recent" ? 10 : 4000), { status: 200 });
+    }
     for (const key of Object.keys(BODIES)) {
       if (u.includes(key)) {
         if (down.includes(key)) throw new Error("feed outage");
@@ -34,8 +48,148 @@ function stub(down: string[] = []): void {
     }
     throw new Error(`unexpected fetch ${u}`);
   });
+  return seen;
 }
-beforeEach(() => resetThreatIntelCacheForTests({})); // zero floors: tiny real excerpts
+beforeEach(() => { resetThreatIntelCacheForTests({}); resetUrlStructureForTests(); }); // zero floors: tiny real excerpts
+
+describe("URL_SAFE_GENERAL structural tier", () => {
+  const verdictOf = (r: Record<string, unknown>) => (r.url_check as { verdict: string }).verdict;
+
+  it("brand impersonation is Suspicious, never Malicious, with named reasons and 0.7 confidence", async () => {
+    stub();
+    const result = await handleUrlSafe({ url: "https://paypal-secure-login.com/account" });
+    expect(verdictOf(result)).toBe("Suspicious");
+    expect(result.structure_signals).toContain("brand_token_hyphenated");
+    expect(result.detections).toBe(0);
+    expect(result.confidence).toBe(0.7);
+    expect(String(result.summary)).toContain("Structural inference is not blocklist evidence and is not clearance");
+    expect(String(result.answer)).toContain("Structural inference is not blocklist evidence and is not clearance");
+    expect(String(result.answer)).toContain("was not fetched");
+    expect(answerDiagnostics("URL_SAFE_GENERAL", result).answerClass).toEqual({ url_structure_signals: ["brand_token_hyphenated", "brand_token_in_host", "credential_token_in_url"] });
+  });
+
+  it("the structural labels are a closed set in the diagnostics", async () => {
+    const { sanitizeAnswerClass } = await import("../src/core/answerClass");
+    expect(sanitizeAnswerClass("URL_SAFE_GENERAL", { url_structure_signals: ["registered_within_90_days", "PRIVATE_LABEL"] }))
+      .toEqual({ url_structure_signals: ["registered_within_90_days"] });
+    expect(sanitizeAnswerClass("URL_SAFE_GENERAL", { url_structure_signals: ["PRIVATE_LABEL"] })).toBeUndefined();
+  });
+
+  it("a brand token on a shared hosting domain is Suspicious", async () => {
+    stub();
+    const result = await handleUrlSafe({ url: "https://apple-id-verify.vercel.app/login" });
+    expect(verdictOf(result)).toBe("Suspicious");
+    expect(result.structure_signals).toContain("brand_token_on_shared_host");
+  });
+
+  it("a money token in the host labels of an otherwise clean domain is Suspicious", async () => {
+    stub();
+    const result = await handleUrlSafe({ url: "https://secure-wallet.example.com/" });
+    expect(verdictOf(result)).toBe("Suspicious");
+    expect(result.structure_signals).toEqual(["credential_token_in_url"]);
+  });
+
+  it("a plain login or verify host with no brand stays Safe", async () => {
+    stub();
+    for (const url of ["https://login.gov/", "https://login.salesforce.com/", "https://login.microsoftonline.com/", "https://verify.example.com/"]) {
+      const result = await handleUrlSafe({ url });
+      expect({ url, verdict: verdictOf(result), signals: result.structure_signals }).toEqual({ url, verdict: "Safe", signals: [] });
+    }
+  });
+
+  it("a site's own login, verify or invoice page stays Safe", async () => {
+    stub();
+    for (const url of [
+      "https://github.com/login", "https://gitlab.com/users/sign_in", "https://wikipedia.org/wiki/Login",
+      "https://nodejs.org/api/verify.html", "https://openssl.org/docs/man3.0/man1/openssl-verify.html",
+      "https://contoso.com/invoice/2026-12", "https://support.example.com/",
+    ]) {
+      const result = await handleUrlSafe({ url });
+      expect({ url, verdict: verdictOf(result), signals: result.structure_signals }).toEqual({ url, verdict: "Safe", signals: [] });
+    }
+  });
+
+  it("a structural signal with a feed down stays Suspicious at 0.7 and says screening was incomplete", async () => {
+    stub(["spamhaus.org"], { rdap: "down" });
+    const result = await handleUrlSafe({ url: "https://paypal-secure-login.com/account" });
+    expect(verdictOf(result)).toBe("Suspicious");
+    expect(Number(result.detections)).toBe(0);
+    expect(result.screening_complete).toBe(false);
+    expect(result.structure_signals).toContain("brand_token_hyphenated");
+    expect(String(result.summary)).toContain("INCOMPLETE SCREENING");
+    expect(String(result.answer)).toContain("INCOMPLETE SCREENING");
+    expect(String(result.answer)).toContain("Suspicious");
+    // The receipted policy sentence must describe what the response actually did.
+    const receipt = result.receipt as { receipt_id: string };
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    if (!stored.evidence) throw new Error("missing evidence");
+    const evidence = JSON.parse(String(stored.evidence)) as { honesty: string };
+    expect(evidence.honesty).toContain("a structural signal still makes the verdict Suspicious");
+    expect(evidence.honesty).not.toContain("Incomplete screening uses Unknown when no available feed flags it;");
+  });
+
+  it("a recent registration is Suspicious with the age named", async () => {
+    stub([], { rdap: "recent" });
+    const result = await handleUrlSafe({ url: "https://brand-new-shop.example/" });
+    expect(verdictOf(result)).toBe("Suspicious");
+    expect(result.structure_signals).toEqual(["registered_within_90_days"]);
+    expect(result.domain_age_days).toBe(10);
+    expect(String(result.answer)).toContain("registered 10 days ago");
+  });
+
+  it("an RDAP failure leaves the age signal absent: a clean host stays Safe, never Unknown or a refusal", async () => {
+    stub([], { rdap: "down" });
+    const result = await handleUrlSafe({ url: "https://example.com/" });
+    expect(verdictOf(result)).toBe("Safe");
+    expect(result.structure_signals).toEqual([]);
+    expect(result.domain_age_days).toBeNull();
+  });
+
+  it("the benign controls stay Safe", async () => {
+    stub();
+    for (const url of [
+      "https://microsoft.com/", "https://shopify.com/", "https://openssl.org/", "https://example.com/", "https://nist.gov/",
+      "https://thepihut.com/products/raspberry-pi-5?variant=12345", "https://dune.com/celo/agents-at-work-hackathon", "https://rfc-editor.org/rfc/rfc9110.html",
+    ]) {
+      const result = await handleUrlSafe({ url });
+      expect({ url, verdict: verdictOf(result), signals: result.structure_signals }).toEqual({ url, verdict: "Safe", signals: [] });
+    }
+  });
+
+  it("a blocklist hit stays Malicious and structure never downgrades it", async () => {
+    stub([], { rdap: "recent" });
+    const result = await handleUrlSafe({ url: "http://malware.wicar.org/data/eicar.com" });
+    expect(verdictOf(result)).toBe("Malicious");
+    expect(Number(result.detections)).toBeGreaterThanOrEqual(1);
+    // A listing is decided on blocklist evidence alone: no structure run, no RDAP.
+    expect(result.structure_signals).toEqual([]);
+    expect(result.domain_age_days).toBeNull();
+  });
+
+  it("never contacts the graded host: only blocklist feeds and rdap.org are fetched", async () => {
+    const seen = stub([], { rdap: "recent" });
+    await handleUrlSafe({ url: "https://paypal-secure-login.example/wallet" });
+    expect(seen.some((u) => u.startsWith("https://rdap.org/domain/"))).toBe(true);
+    const hosts = seen.map((u) => new URL(u).hostname);
+    // The graded host is never a request target: only feed hosts and rdap.org are.
+    expect(hosts).not.toContain("paypal-secure-login.example");
+    expect(hosts.every((h) => h === "rdap.org" || !h.includes("paypal-secure-login"))).toBe(true);
+    expect(seen.every((u) => u.startsWith("https://rdap.org/domain/") || Object.keys(BODIES).some((key) => u.includes(key)))).toBe(true);
+  });
+
+  it("receipts the structural tier and the exact feed bodies", async () => {
+    stub();
+    const result = await handleUrlSafe({ url: "https://paypal-secure-login.com/account" });
+    const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string };
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    if (!stored.evidence) throw new Error("missing evidence");
+    expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
+    const evidence = JSON.parse(String(stored.evidence)) as { structure: { reasons: string[]; rdap_url: string; no_contact: string } };
+    expect(evidence.structure.reasons).toContain("brand_token_hyphenated");
+    expect(evidence.structure.rdap_url).toBe("https://rdap.org/domain/paypal-secure-login.com");
+    expect(evidence.structure.no_contact).toContain("never resolved");
+  });
+});
 
 describe("URL_SAFE_GENERAL", () => {
   it("an unflagged URL answers verdict Safe with detections 0, and names that absence is not clearance", async () => {
