@@ -11,7 +11,7 @@ afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers();res
 const om:Record<string,string>={'Lincoln Memorial':'om-lincoln-memorial','Springfield':'springfield','Paris':'om-paris','London':'om-london','Berlin':'om-berlin','Lyon':'om-lyon','Porto':'om-porto','Florence':'om-florence','Athens':'om-athens','Barcelona':'om-barcelona','Valencia':'om-valencia','Portland':'om-portland','1600 Pennsylvania Ave Washington':'om-1600-pennsylvania'};
 const ph:Record<string,string>={'Lincoln Memorial':'photon-lincoln-memorial','1600 Pennsylvania Ave Washington':'photon-1600-pennsylvania'};
 function stub(o:{om?:Record<string,string>;photon?:'ok'|'500'|'hang'|'empty'}={}){const calls:string[]=[];
- vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));
+ vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname==='nominatim.openstreetmap.org')return new Response('',{status:500});
   if(url.hostname==='geocoding-api.open-meteo.com'){const q=url.searchParams.get('name')!;calls.push('OM:'+q);return new Response(o.om?.[q]??raw(om[q]));}
   if(url.hostname==='photon.komoot.io'){const q=url.searchParams.get('q')!;calls.push('PH:'+q);const m=o.photon??'ok';
    if(m==='hang')return new Promise((_,rej)=>{init?.signal?.addEventListener('abort',()=>rej(new Error('aborted')));});

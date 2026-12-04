@@ -23,6 +23,22 @@ export function rankedCandidates(raw:string,provider:'Open-Meteo'|'Photon',max:n
  }
  return out;
 }
+/** Street-geocoder fallback (OpenStreetMap Nominatim, search, jsonv2): a root array of places with string lat/lon and a display_name. Same validation as the other providers: finite coordinates in range and a label, or the row is invalid. */
+function nominatimRow(h:any,rank:number):RouteCandidate|null{
+ const lat=typeof h?.lat==='string'?Number(h.lat):NaN,lon=typeof h?.lon==='string'?Number(h.lon):NaN;const label=typeof h?.display_name==='string'?h.display_name.trim():'';
+ if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||!label)return null;
+ return {latitude:lat,longitude:lon,label,rank,provider:'Nominatim'};
+}
+export function parseNominatim(raw:string):RankedLocation|null{
+ const rows=JSON.parse(raw);if(!Array.isArray(rows))throw new Error('malformed geocoder response');if(!rows.length)return null;
+ const c=nominatimRow(rows[0],1);if(!c)throw new Error('malformed geocoder response');
+ return {latitude:c.latitude,longitude:c.longitude,label:c.label,count:rows.length,rank:1,provider:'Nominatim'};
+}
+export function nominatimCandidates(raw:string,max:number=5):RouteCandidate[]{
+ const rows=JSON.parse(raw);if(!Array.isArray(rows))return [];const out:RouteCandidate[]=[];
+ for(let i=0;i<Math.min(max,rows.length);i++){const c=nominatimRow(rows[i],i+1);if(c)out.push(c);}
+ return out;
+}
 /** Candidates from every geocoder body already fetched for this one query (Open-Meteo first, then Photon when it was asked), each
  * provider's first 5 rows, de-duplicated by label and coordinates. A candidate keeps its own provider and rank. */
 export function allCandidates(fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]):RouteCandidate[]{
@@ -37,10 +53,10 @@ export const isCityRow=(r:any):boolean=>typeof r?.feature_code==='string'&&/^(PP
  * share of a 9 s request, leaving 1.5 s for the route read. Reads stay 1.1 s apart whatever it is. */
 export const ROUTE_GEOCODE_BUDGET_MS=7500;
 /** Per-provider read timeout. Photon is a street geocoder that often needs longer than the city geocoder. */
-const READ_TIMEOUT_MS:Record<'Photon'|'Open-Meteo',number>={'Open-Meteo':1200,Photon:2500};
+const READ_TIMEOUT_MS:Record<'Photon'|'Open-Meteo'|'Nominatim',number>={'Open-Meteo':1200,Photon:2500,Nominatim:2500};
 /** Photon is the last resort for a place Open-Meteo does not know, and it is often slow: it may use whatever the request budget still allows, up to this long (never below its base timeout, never past the geocode deadline). */
 export const PHOTON_EXTENDED_READ_MS=4000;
-const readTimeoutMs=(provider:'Photon'|'Open-Meteo',deadlineAt:number)=>provider==='Photon'?Math.min(PHOTON_EXTENDED_READ_MS,Math.max(READ_TIMEOUT_MS.Photon,deadlineAt-Date.now()-100)):READ_TIMEOUT_MS[provider];
+const readTimeoutMs=(provider:'Photon'|'Open-Meteo'|'Nominatim',deadlineAt:number)=>provider==='Photon'?Math.min(PHOTON_EXTENDED_READ_MS,Math.max(READ_TIMEOUT_MS.Photon,deadlineAt-Date.now()-100)):READ_TIMEOUT_MS[provider];
 /** Closed label for why a fetch failed before any HTTP answer (a fetch-level TypeError carries the system error as its cause). Never the message, host or address. */
 export const TRANSPORT_CAUSES=['dns','refused','reset','connect_timeout','tls','unreachable','other'] as const;
 export type TransportCause=typeof TRANSPORT_CAUSES[number];
@@ -56,31 +72,35 @@ export function transportCause(e:unknown):TransportCause|null{
  return 'other';
 }
 class GeocoderBusy extends Error{}
-let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000),nextStart=0,haltedUntil:Record<'Photon'|'Open-Meteo',number>={Photon:0,'Open-Meteo':0};
+let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000),nextStart=0,nominatimNextStart=0,haltedUntil:Record<'Photon'|'Open-Meteo'|'Nominatim',number>={Photon:0,'Open-Meteo':0,Nominatim:0};
 /** A failed Photon read stops further Photon reads for this long (a timeout: a short pause, so a slow read does not turn the next requests into instant refusals). Open-Meteo halts for the same time only on an explicit
  * refusal (HTTP 403 or 429), never on a timeout or 5xx. Each halt is per provider, so a Photon outage never stops
  * Open-Meteo city pairs. No retry, no bypass. */
 export const PROVIDER_HALT_MS=300000;
 /** A Photon timeout or other non-refusal failure halts Photon only this long (a refusal, HTTP 403 or 429, keeps PROVIDER_HALT_MS). */
 export const PHOTON_TIMEOUT_HALT_MS=2000;
-export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart=0;haltedUntil={Photon:0,'Open-Meteo':0};}
+export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart=0;nominatimNextStart=0;haltedUntil={Photon:0,'Open-Meteo':0,Nominatim:0};}
 const isRefusal=(e:unknown)=>['http_403','http_429'].includes(publicSourceFailure(e));
 /** How long a failed read halts its provider, by cause. Open-Meteo halts only on an explicit refusal. */
-const haltMs=(provider:'Photon'|'Open-Meteo',e:unknown)=>isRefusal(e)?PROVIDER_HALT_MS:provider==='Photon'?PHOTON_TIMEOUT_HALT_MS:0;
+const haltMs=(provider:'Photon'|'Open-Meteo'|'Nominatim',e:unknown)=>isRefusal(e)?PROVIDER_HALT_MS:provider==='Photon'?PHOTON_TIMEOUT_HALT_MS:0;
 export type PhotonHaltReason='http_429'|'http_403'|'timeout'|'other';
 /** Closed cause label for a failed Photon read. Never the error text. */
 export function photonHaltReason(e:unknown):PhotonHaltReason{
  const f=publicSourceFailure(e);if(f==='http_429'||f==='http_403')return f;
  if(f==='timeout'||(e instanceof Error&&e.message==='geocoder deadline'))return 'timeout';return 'other';
 }
-const providerOf=(url:string)=>new URL(url).hostname==='photon.komoot.io'?'Photon':'Open-Meteo';
+const providerOf=(url:string):'Photon'|'Open-Meteo'|'Nominatim'=>{const h=new URL(url).hostname;return h==='photon.komoot.io'?'Photon':h==='nominatim.openstreetmap.org'?'Nominatim':'Open-Meteo';};
 async function read(url:string,deadlineAt:number) {
  return cache.get(url,async()=>{
   const provider=providerOf(url);const isHalted=()=>Date.now()<haltedUntil[provider];
-  if(isHalted())throw new Error('geocoder reads halted');const wait=Math.max(0,nextStart-Date.now());
+  if(isHalted())throw new Error('geocoder reads halted');
   // Queue: each read reserves the next 1.1 s start slot. It waits for it only if the read can finish inside this request's budget.
+  // The fallback street geocoder keeps its own slot: a slot already reserved for Photon or Open-Meteo must not starve the fallback
+  // (it is only ever read after one of them failed), and Nominatim's own pacing, about one read a second, is what its slot enforces.
+  const wait=Math.max(0,(provider==='Nominatim'?nominatimNextStart:nextStart)-Date.now());
   if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now())throw new GeocoderBusy('geocoder queue would exceed the response budget');
-  if(!budget.take())throw new Error('geocoder conservative budget exhausted');nextStart=Date.now()+wait+1100;
+  if(!budget.take())throw new Error('geocoder conservative budget exhausted');
+  if(provider==='Nominatim')nominatimNextStart=Date.now()+wait+1100;else nextStart=Date.now()+wait+1100;
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
   let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();const rt=readTimeoutMs(provider,deadlineAt);
   try{return await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{}),...(transportCause(e)?{transport_cause:transportCause(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
@@ -101,6 +121,16 @@ export function geocodeFailureOutcome(e:unknown,parsing:boolean):GeocodeOutcome{
 }
 function logGeocodeOutcome(outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>,which:string,qualifierMatched?:boolean):void{
  try{console.info(JSON.stringify({event:'route_geocode_outcome',open_meteo:outcomes['Open-Meteo'],photon:outcomes.Photon,origin_or_dest:which==='origin'||which==='destination'?which:'unknown',...(qualifierMatched===undefined?{}:{qualifier_matched:qualifierMatched})}));}catch{/* never throws */}
+}
+/** Called only from the street geocoder's failure path (never when it answered, even with no result): one read of the second street geocoder inside the same budget. No answer is a null, never a guess; the caller then keeps its existing 502. */
+async function tryNominatim(query:string,deadlineAt:number,which:string,photon:GeocodeOutcome):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}|null>{
+ const url=`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=jsonv2&limit=10`;let outcome:GeocodeOutcome='other',parsing=false;
+ const log=()=>{try{console.info(JSON.stringify({event:'route_geocode_fallback',provider:'Nominatim',photon,nominatim:outcome,origin_or_dest:which==='origin'||which==='destination'?which:'unknown'}));}catch{/* never throws */}};
+ try{
+  const body=await read(url,deadlineAt);parsing=true;const hit=parseNominatim(body.raw);parsing=false;
+  if(!hit){outcome='no_result';log();return null;}
+  outcome='hit';log();return {hit,candidates:nominatimCandidates(body.raw),captures:[{url,body:body.raw,fetched_at:body.fetchedAt}]};
+ }catch(e){outcome=geocodeFailureOutcome(e,parsing);log();return null;}
 }
 export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
  const captures:{url:string;body:string;fetched_at:string}[]=[];const fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]=[];
@@ -134,9 +164,9 @@ export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now(
    const body=await read(url,deadlineAt);captures.push({url,body:body.raw,fetched_at:body.fetchedAt});fetched.push({provider,raw:body.raw});parsing=true;const hit=parseRankedLocation(body.raw,provider);
    // An Open-Meteo rank 1 that is not a populated place or administrative division (a park, a mountain, a monument) is not a city: ask the street geocoder, never fall back to it.
    if(hit&&provider==='Open-Meteo'&&!isCityRow(JSON.parse(body.raw).results[0])){outcomes[provider]='not_city';continue;}
-   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
+   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
  }
  logGeocodeOutcome(outcomes,which??'',qualifierMatched);
  throw unprocessable('PLACE_NOT_FOUND','neither city nor street geocoder returned a location; pass valid lat,lon');
 }
-export const ROUTE_GEOCODER_ATTRIBUTION='Geocoding: Open-Meteo / GeoNames (CC BY 4.0); street fallback Photon, contains OpenStreetMap contributors data under ODbL 1.0, https://www.openstreetmap.org/copyright and https://opendatacommons.org/licenses/odbl/1-0/.';
+export const ROUTE_GEOCODER_ATTRIBUTION='Geocoding: Open-Meteo / GeoNames (CC BY 4.0); street fallback Photon, then Nominatim, both serving OpenStreetMap contributors data under ODbL 1.0, https://www.openstreetmap.org/copyright and https://opendatacommons.org/licenses/odbl/1-0/.';

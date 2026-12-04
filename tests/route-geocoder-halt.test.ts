@@ -12,7 +12,7 @@ const city=(q:string)=>JSON.stringify({results:[{name:q,latitude:10+q.length,lon
 const LANDMARKS=['Space Needle','Pike Place','Ferry Building','Lumen Field','Gas Works Park','Secret Street 12']; // Open-Meteo has no city of these names, so the street geocoder is needed
 type Mode='ok'|'hang'|'429'|'500'|'403';
 function stub(mode:{photon:Mode;om:Mode}){const calls:string[]=[];
- vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));
+ vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname==='nominatim.openstreetmap.org')return new Response('',{status:500});
   const om=url.hostname==='geocoding-api.open-meteo.com';const ph=url.hostname==='photon.komoot.io';const m=om?mode.om:mode.photon;
   if(om||ph){calls.push((om?'OM:':'PH:')+(url.searchParams.get(om?'name':'q')));
    if(m==='hang')return new Promise((_,rej)=>{init?.signal?.addEventListener('abort',()=>rej(new Error('aborted')));});
@@ -65,7 +65,7 @@ it('Photon HTTP 429 and 403 still halt Photon for the full 5 minutes',async()=>{
   await vi.advanceTimersByTimeAsync(PROVIDER_HALT_MS);await run(resolveRoutePlace('Ferry Building'));expect(ph()).toBe(2);}
 });
 it('read timeouts are per provider: Photon waits up to 4 s when the budget allows, Open-Meteo still gives up at 1.2 s',async()=>{
- const slow=(host:string,ms:number)=>{const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname!==host){calls.push('other');return new Response(url.hostname==='geocoding-api.open-meteo.com'?JSON.stringify({results:[]}):raw('photon-lincoln-memorial'));}
+ const slow=(host:string,ms:number)=>{const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname==='nominatim.openstreetmap.org')return new Response('',{status:500});if(url.hostname!==host){calls.push('other');return new Response(url.hostname==='geocoding-api.open-meteo.com'?JSON.stringify({results:[]}):raw('photon-lincoln-memorial'));}
    await new Promise((res,rej)=>{const t=setTimeout(res,ms);init?.signal?.addEventListener('abort',()=>{clearTimeout(t);rej(new Error('aborted'));});});return new Response(host==='photon.komoot.io'?raw('photon-lincoln-memorial'):city('Aville'));});return calls;};
  slow('photon.komoot.io',3700);const ok:any=await run(resolveRoutePlace('Space Needle'));expect(ok.ok).toBe(true);expect(ok.v.hit.provider).toBe('Photon');
  resetRouteGeocoderForTests();slow('photon.komoot.io',4300);const late:any=await run(resolveRoutePlace('Space Needle'));expect(late.ok).toBe(false);
@@ -110,7 +110,7 @@ it('our own deadline firing (the transport ignoring the abort signal) is labelle
  await run(resolveRoutePlace('Space Needle'));
  const j=JSON.parse(warn.mock.calls.map(c=>String(c[0])).find(l=>l.includes('route_geocoder_read_failed'))!);expect(j.photon_halt_reason).toBe('timeout');expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);
 });
-function slowPhoton(ms:number){const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));
+function slowPhoton(ms:number){const calls:string[]=[];vi.stubGlobal('fetch',async(u:unknown,init?:any)=>{const url=new URL(String(u));if(url.hostname==='nominatim.openstreetmap.org')return new Response('',{status:500});
  if(url.hostname==='geocoding-api.open-meteo.com'){calls.push('OM');return new Response(JSON.stringify({results:[]}));}
  calls.push('PH');await new Promise((res,rej)=>{const t=setTimeout(res,ms);init?.signal?.addEventListener('abort',()=>{clearTimeout(t);rej(new Error('aborted'));});});return new Response(raw('photon-lincoln-memorial'));});return calls;}
 it('Brief 35: Open-Meteo no_result then a slow Photon (3.5 s) still answers, three calls in a row, none refused',async()=>{

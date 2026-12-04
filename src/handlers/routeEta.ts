@@ -171,7 +171,7 @@ export async function handleRouteEta(query: Record<string, string | undefined>):
     origin_resolved:o.label, origin_selection:o.selection,
     destination_resolved:dst.label,destination_selection:dst.selection,
     geocoders: [...o.geocoders,...dst.geocoders].map((g) => ({ url: g!.url, sha256: sha256Hex(Buffer.from(g!.body, "utf8")), raw_body: g!.body, fetched_at:g!.fetched_at })),
-    as_of: asOf, route,geocoder_policy:ROUTE_GEOCODER_ATTRIBUTION,geocoder_terms:{photon:'https://photon.komoot.io/',open_meteo:'https://open-meteo.com/en/terms',odbl:'https://opendatacommons.org/licenses/odbl/1-0/',checked_at:'2026-11-24',photon_project_use:'fair use, throttling and no availability guarantee',open_meteo_free_commercial_use:false},
+    as_of: asOf, route,geocoder_policy:ROUTE_GEOCODER_ATTRIBUTION,geocoder_terms:{photon:'https://photon.komoot.io/',nominatim:'https://nominatim.org/release-docs/latest/api/Overview/',open_meteo:'https://open-meteo.com/en/terms',odbl:'https://opendatacommons.org/licenses/odbl/1-0/',checked_at:'2026-11-24',photon_project_use:'fair use, throttling and no availability guarantee',nominatim_policy:'at most one request per second, identifying User-Agent, no bulk geocoding, fallback only',open_meteo_free_commercial_use:false},
     source_policy: "OSRM demo server static car-profile model estimate; no live traffic; snapped waypoints disclosed; fair use: one lightweight request",
     raw_bodies: { route: body }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, url, evidence, "OSRM demo server single source; static model estimate, snapped waypoints disclosed");
