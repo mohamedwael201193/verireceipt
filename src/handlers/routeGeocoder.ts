@@ -80,6 +80,8 @@ export const PROVIDER_HALT_MS=300000;
 /** A Photon timeout or other non-refusal failure halts Photon only this long (a refusal, HTTP 403 or 429, keeps PROVIDER_HALT_MS). */
 export const PHOTON_TIMEOUT_HALT_MS=2000;
 export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart=0;nominatimNextStart=0;haltedUntil={Photon:0,'Open-Meteo':0,Nominatim:0};}
+/** The one wording for a request whose reads could not be given a start slot inside its budget. */
+const GEOCODER_BUSY_MESSAGE='route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly';
 const isRefusal=(e:unknown)=>['http_403','http_429'].includes(publicSourceFailure(e));
 /** How long a failed read halts its provider, by cause. Open-Meteo halts only on an explicit refusal. */
 const haltMs=(provider:'Photon'|'Open-Meteo'|'Nominatim',e:unknown)=>isRefusal(e)?PROVIDER_HALT_MS:provider==='Photon'?PHOTON_TIMEOUT_HALT_MS:0;
@@ -164,7 +166,7 @@ export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now(
    const body=await read(url,deadlineAt);captures.push({url,body:body.raw,fetched_at:body.fetchedAt});fetched.push({provider,raw:body.raw});parsing=true;const hit=parseRankedLocation(body.raw,provider);
    // An Open-Meteo rank 1 that is not a populated place or administrative division (a park, a mountain, a monument) is not a city: ask the street geocoder, never fall back to it.
    if(hit&&provider==='Open-Meteo'&&!isCityRow(JSON.parse(body.raw).results[0])){outcomes[provider]='not_city';continue;}
-   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt==='busy')throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
+   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY',GEOCODER_BUSY_MESSAGE);if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt==='busy')throw upstreamUnavailable('GEOCODER_BUSY',GEOCODER_BUSY_MESSAGE);if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
  }
  logGeocodeOutcome(outcomes,which??'',qualifierMatched);
  throw unprocessable('PLACE_NOT_FOUND','neither city nor street geocoder returned a location; pass valid lat,lon');

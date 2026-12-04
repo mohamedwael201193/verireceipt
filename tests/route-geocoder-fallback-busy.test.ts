@@ -3,7 +3,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 const scratch=mkdtempSync('/tmp/route-fb-busy-');process.env.SQLITE_PATH=join(scratch,'receipts.sqlite');
 import {resolveRoutePlace,resetRouteGeocoderForTests} from '../src/handlers/routeGeocoder';
-// REAL capture: https://nominatim.openstreetmap.org/search?q=Space%20Needle&format=jsonv2&limit=10, taken 2026-12-04.
+// REAL capture: https://nominatim.openstreetmap.org/search?q=Space%20Needle&format=jsonv2&limit=3, taken 2026-12-04 (2 rows). The handler asks with limit=10; a re-capture with limit=10 the same day returned the same two rows with a different place_id, so place_id is not an identity: the identity is osm_type + osm_id + coordinates.
 const real=readFileSync(join(__dirname,'fixtures/route-ranked/nominatim-space-needle.json'),'utf8');
 let warn:ReturnType<typeof vi.spyOn>,info:ReturnType<typeof vi.spyOn>;
 beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime('2026-12-04T12:00:00Z');resetRouteGeocoderForTests();warn=vi.spyOn(console,'warn').mockImplementation(()=>{});info=vi.spyOn(console,'info').mockImplementation(()=>{});});
