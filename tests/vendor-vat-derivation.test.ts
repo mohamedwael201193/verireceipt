@@ -150,7 +150,8 @@ describe("VENDOR_VERIFY_GENERAL with a country derived from the vendor", () => {
     const out = await handleVendorVerify({ vendor: "LUXURYSUN IBIZA, S.L.", vat_number: "A15075062" });
     expect(attempts).toBe(3);
     expect(out.valid).toBeNull();
-    expect(out.vat_number).toBeNull();
+    // The supplied number is echoed; valid stays null because no registry answered.
+    expect(out.vat_number).toBe("A15075062");
     expect(out.verdict).toBe("no_data");
     expect(out.checks_completed).toEqual(["gleif", "sanctions"]);
     expect(String(out.answer)).toContain("a member state was derived from the vendor legal form and the number format, but the VIES lookup failed");

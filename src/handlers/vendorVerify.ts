@@ -27,6 +27,20 @@ import {queryFallback} from '../core/queryFallback';
 // derived, and why. Ambiguous or unrecognised shapes stay name-only exactly as
 // before, and a failed lookup is never turned into a guess.
 //
+// FORMAT-ONLY DERIVATION AND NON-EU LEGAL FORMS (2026-12-04): a bare number
+// whose own format matches exactly one member state's published national format
+// is derived from the format alone, labelled derived_by_format, and the answer
+// says the country came from the number's format and not from the vendor. That
+// derivation runs for every vendor, including one whose trailing legal form no
+// EU member state issues (FZE, LLC, Inc), because a non-EU company can hold an
+// EU VAT number and VIES settles the number authoritatively. A legal form says
+// nothing definite about the number; when no lookup was possible it only
+// supports a statement about the NAME, so the verdict is
+// not_an_eu_registered_form and valid stays null. Ltd is deliberately not in
+// that set: Ireland, Malta and Cyprus all register companies as Ltd. A legal
+// form that points at EU states is never overridden by a format-only match, and
+// ambiguous formats stay refused.
+//
 // SCOPE OF THE ANSWER: VIES confirms the VAT NUMBER is allocated and
 // currently valid in its member state, and returns the registered legal
 // name/address. It does NOT verify that the vendor string IS that
@@ -131,8 +145,16 @@ const LEGAL_FORM_COUNTRIES: Record<string, string[]> = {
   SRL: ["IT", "RO", "BE"],
 };
 
+// Trailing legal forms that no EU member state issues, keyed the same way. Used
+// only to settle a bare number as not an EU VAT number instead of leaving it
+// empty. Ltd / Limited / GmbH-style forms are NOT here on purpose: Ireland,
+// Malta and Cyprus register companies as Ltd, so calling those non-EU would be
+// a false definite verdict.
+const NON_EU_LEGAL_FORMS = new Set(["FZE", "LLC", "INC"]);
+
 export type VatCountryDerivation = { cc: string; num: string; suffix: string; candidates: string[] };
-export type VatDerivationLabel = "derived" | "ambiguous" | "no_suffix" | "format_mismatch";
+export type VatFormatDerivation = { cc: string; num: string; candidates: string[] };
+export type VatDerivationLabel = "derived" | "derived_by_format" | "ambiguous" | "no_suffix" | "format_mismatch";
 
 /** The vendor's trailing legal-form token(s) as written, plus their normalized table key. */
 function trailingLegalForm(vendor: string): { written: string; key: string } | null {
@@ -142,17 +164,25 @@ function trailingLegalForm(vendor: string): { written: string; key: string } | n
     const parts = slice.map((t) => t.replace(/[.,;:]+$/g, "").replace(/\./g, "").toUpperCase());
     if (parts.some((p) => p.length === 0)) continue;
     const key = parts.join("");
-    if (Object.prototype.hasOwnProperty.call(LEGAL_FORM_COUNTRIES, key)) {
+    if (Object.prototype.hasOwnProperty.call(LEGAL_FORM_COUNTRIES, key) || NON_EU_LEGAL_FORMS.has(key)) {
       return { written: slice.join(" ").replace(/[,;:]+$/g, "").trim(), key };
     }
   }
   return null;
 }
 
+/** The vendor's trailing legal form as written when no EU member state issues it, else null. */
+function nonEuLegalForm(vendor: string): string | null {
+  const suffix = trailingLegalForm(vendor);
+  return suffix && NON_EU_LEGAL_FORMS.has(suffix.key) ? suffix.written : null;
+}
+
 function deriveVatCountryDetailed(vendor: string, vatRaw: string): { derivation: VatCountryDerivation | null; label: VatDerivationLabel } {
   const suffix = trailingLegalForm(vendor);
   if (!suffix) return { derivation: null, label: "no_suffix" };
   const candidates = LEGAL_FORM_COUNTRIES[suffix.key];
+  // A legal form no EU member state issues names no EU candidate at all.
+  if (!candidates) return { derivation: null, label: "no_suffix" };
   const num = normalizeVat(vatRaw);
   const matches = candidates.filter((cc) => NATIONAL_VAT_FORMATS[cc].test(num));
   if (matches.length === 0) return { derivation: null, label: "format_mismatch" };
@@ -167,6 +197,23 @@ function deriveVatCountryDetailed(vendor: string, vatRaw: string): { derivation:
  */
 export function deriveVatCountry(vendor: string, vatRaw: string): VatCountryDerivation | null {
   return deriveVatCountryDetailed(vendor, vatRaw).derivation;
+}
+
+/** Shortest number any member state's published format can issue (FI, DK, HU, LU and CZ are 8). */
+const MIN_FORMAT_ONLY_LENGTH = 8;
+
+/**
+ * Derive the member state from the number's own format, with no help from the
+ * vendor: exactly one published national format may match. Numbers shorter than
+ * MIN_FORMAT_ONLY_LENGTH are never derived, because RO's published format spans
+ * 2-10 digits and would otherwise be the sole match for a short garbage value.
+ * Exported for tests.
+ */
+export function deriveVatCountryByFormat(vatRaw: string): VatFormatDerivation | null {
+  const num = normalizeVat(vatRaw);
+  if (num.length < MIN_FORMAT_ONLY_LENGTH) return null;
+  const matches = Object.keys(NATIONAL_VAT_FORMATS).filter((cc) => NATIONAL_VAT_FORMATS[cc].test(num));
+  return matches.length === 1 ? { cc: matches[0], num, candidates: matches } : null;
 }
 
 interface ViesLookup {
@@ -240,8 +287,22 @@ export async function handleVendorVerify(query: Record<string, string | undefine
   // A bare national number plus a vendor whose legal form names exactly one
   // member state is resolved before the name-only fallback. Malformed
   // (prefix-shaped but unparseable) input never takes this path.
-  const derivationAttempt=invalidVat&&vendor&&!inputClass.vat_has_country_prefix?deriveVatCountryDetailed(vendor,vatRaw??''):null;
-  const derivation=derivationAttempt?.derivation??null;
+  const bareWithVendor=invalidVat&&!!vendor&&!inputClass.vat_has_country_prefix;
+  const derivationAttempt=bareWithVendor?deriveVatCountryDetailed(vendor as string,vatRaw??''):null;
+  const legalFormDerivation=derivationAttempt?.derivation??null;
+  // A legal form no EU member state issues says nothing about the number: a
+  // non-EU company can hold an EU VAT number. It only supports a statement about
+  // the NAME when no lookup was possible, so it never blocks the format
+  // derivation or the VIES lookup below.
+  const nonEuForm=bareWithVendor&&!legalFormDerivation?nonEuLegalForm(vendor as string):null;
+  // The number's format alone can name the state only when the vendor's own
+  // legal form does not point at EU states: a stated EU form outranks a bare
+  // format match. A non-EU form does not rule the format out, because the
+  // number is what VIES settles.
+  const formatDerivation=bareWithVendor&&!legalFormDerivation&&derivationAttempt?.label==='no_suffix'
+    ?deriveVatCountryByFormat(vatRaw??''):null;
+  const derivation=legalFormDerivation??formatDerivation;
+  const derivationLabel:VatDerivationLabel|undefined=legalFormDerivation?'derived':formatDerivation?'derived_by_format':undefined;
   if (derivation) parsed = { cc: derivation.cc, num: derivation.num };
   if (!parsed) {
     const found = Object.values(query).filter((v): v is string => typeof v === "string")
@@ -250,7 +311,7 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     if (unique.size > 1) throw badRequest("AMBIGUOUS_VAT", "multiple VAT-shaped numbers found; supply vat_number explicitly");
     parsed = [...unique.values()][0] ?? null;
   }
-  if(invalidVat&&vendor&&!derivation)return withAnswerClass(await vendorNameChecks(vendor,inputClass.vat_has_country_prefix?'malformed':'missing_country_prefix'),INTENT,{...inputClass,vies_outcome:'name_only',...(derivationAttempt?{vat_derivation:derivationAttempt.label}:{})});
+  if(invalidVat&&vendor&&!derivation)return withAnswerClass(await vendorNameChecks(vendor,inputClass.vat_has_country_prefix?'malformed':'missing_country_prefix',{vatNumber:vatRaw,...(nonEuForm?{nonEuForm}:{})}),INTENT,{...inputClass,vies_outcome:'name_only',...(derivationAttempt?{vat_derivation:derivationAttempt.label}:{}),...(nonEuForm?{verdict:'not_an_eu_registered_form'}:{})});
   if (!parsed && vendor) return withAnswerClass(await vendorNameChecks(vendor), INTENT, { ...inputClass, vies_outcome: "name_only" });
   if (!parsed) return {
     intent:INTENT,vendor:vendor||null,vat_number:null,valid:null,receipt:null,
@@ -268,7 +329,7 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     // the name-only research with valid:null and say so, rather than refusing
     // input that used to be answerable.
     if (derivation && vendor && e instanceof ApiError && e.code.startsWith("VIES_")) {
-      return withAnswerClass(await vendorNameChecks(vendor, "derived_unavailable"), INTENT, {...inputClass, vat_derivation: "derived", vies_outcome: "unavailable"});
+      return withAnswerClass(await vendorNameChecks(vendor, legalFormDerivation ? "derived_unavailable" : "derived_by_format_unavailable", {vatNumber:vatRaw}), INTENT, {...inputClass, vat_derivation: derivationLabel ?? "derived", vies_outcome: "unavailable"});
     }
     if (e !== null && typeof e === "object" && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) withAnswerClass(e, INTENT, { ...inputClass, vies_outcome: "unavailable" });
     throw e;
@@ -278,10 +339,11 @@ export async function handleVendorVerify(query: Record<string, string | undefine
   const registeredName = vies.name && vies.name !== "---" ? vies.name.trim() : null;
   const registeredAddress = vies.address && vies.address !== "---" ? vies.address.trim().replace(/\s+/g, " ") : null;
   const asOf = new Date().toISOString();
-  const derivationBasis = derivation ? `vendor legal form ${derivation.suffix} and national number format` : null;
+  const derivationBasis = legalFormDerivation ? `vendor legal form ${legalFormDerivation.suffix} and national number format`
+    : formatDerivation ? `national number format matching exactly one VIES member state (${formatDerivation.cc})` : null;
   const evidence = JSON.stringify({
     vendor_queried: vendor ?? null, vat_number: `${parsed.cc}${parsed.num}`,
-    ...(derivation && derivationBasis ? { vat_country_derivation: { derived: true, country: derivation.cc, suffix: derivation.suffix, candidates: derivation.candidates, basis: derivationBasis } } : {}),
+    ...(derivation && derivationBasis ? { vat_country_derivation: { derived: true, country: derivation.cc, method: legalFormDerivation ? "legal_form_and_format" : "format_only", ...(legalFormDerivation ? { suffix: legalFormDerivation.suffix } : {}), candidates: derivation.candidates, basis: derivationBasis } } : {}),
     valid, registered_name: registeredName, registered_address: registeredAddress,
     vies_request_date: vies.requestDate ?? null,
     scope: "VIES confirms the VAT number's registration in its member state; it does NOT confirm the vendor string is that company, and says nothing about sanctions, solvency or honesty",
@@ -306,8 +368,10 @@ export async function handleVendorVerify(query: Record<string, string | undefine
       `. This verifies the number only: VIES does not confirm that "${vendor ?? "unspecified vendor"}" is that company, and validity says nothing about sanctions, solvency or honesty.`
     : `No, VAT number ${parsed.cc}${parsed.num} is NOT currently valid per the EU VIES service (checked ${vies.requestDate ?? asOf}). That is a registry answer about the number, not a judgment about "${vendor ?? "unspecified vendor"}" as a business.`;
   if (!vendor) answer += " No vendor name was supplied; this is number-only verification.";
-  if (derivation) {
-    answer = `No country prefix was supplied; ${derivation.cc} was derived from the vendor's legal form (${derivation.suffix}) and the number's format. VIES reply: ${valid ? "valid" : "invalid"}. ` + answer;
+  if (legalFormDerivation) {
+    answer = `No country prefix was supplied; ${legalFormDerivation.cc} was derived from the vendor's legal form (${legalFormDerivation.suffix}) and the number's format. VIES reply: ${valid ? "valid" : "invalid"}. ` + answer;
+  } else if (formatDerivation) {
+    answer = `No country prefix was supplied; ${formatDerivation.cc} was inferred from the number's format alone, not from the vendor. VIES reply: ${valid ? "valid" : "invalid"}. ` + answer;
   }
   const payload = envelope(INTENT, {
     vendor: vendor ?? null,
@@ -321,5 +385,5 @@ export async function handleVendorVerify(query: Record<string, string | undefine
       : `${parsed.cc}${parsed.num} not valid per VIES.`,
   }, receipt, { omitCheckedAt: true, answer, verdict: "verified", confidence: 0.9,
     source: `European Commission VIES ${url} (fetched ${asOf}; exact body in receipt)` });
-  return withAnswerClass(payload, INTENT, {...inputClass, ...(derivation ? { vat_derivation: "derived" } : {}), vies_outcome: valid ? "valid" : "invalid"});
+  return withAnswerClass(payload, INTENT, {...inputClass, ...(derivationLabel ? { vat_derivation: derivationLabel } : {}), vies_outcome: valid ? "valid" : "invalid"});
 }
