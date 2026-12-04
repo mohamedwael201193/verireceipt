@@ -80,9 +80,20 @@ function resolveBareSlaHost(input:string):string|null{
 
 /** Aliases that are ordinary words: the free-form "<alias> <component>" prefix form is skipped for them so phrases like "box office" cannot bind a vendor. Exact, "the X service" and possessive forms still bind. */
 const PREFIX_UNSAFE_ALIASES=new Set(['box','render','segment','gusto','asana','canva','wix','discord','snowflake']);
+/** URL-form service: a plain http(s) origin only (no credentials, port, query, fragment or path beyond "/"). The bound host always comes from STATUSPAGES, never from the URL. */
+function urlServiceHost(text:string):string|null{
+ let u:URL;try{u=new URL(text);}catch{return null;}
+ if((u.protocol!=='https:'&&u.protocol!=='http:')||u.username||u.password||u.port||u.search||u.hash||(u.pathname!==''&&u.pathname!=='/'))return null;
+ if(/[?#]/.test(text))return null;
+ const host=u.hostname.toLowerCase().replace(/\.$/,'');
+ const exact=Object.values(STATUSPAGES).find(h=>h===host);if(exact)return exact;
+ const m=/^(?:(?:www|status|api)\.)?([a-z0-9-]+)\.(?:com|io)$/.exec(host);
+ return m&&Object.hasOwn(STATUSPAGES,m[1])?STATUSPAGES[m[1]]:null;
+}
 /** Component syntax binds only an existing alias, never a caller-derived host. */
 export function parseSlaService(input:string):{host:string|null;component:string|null}{
  const text=input.trim().toLowerCase().replace(/\s+/g,' ');
+ if(/^https?:\/\//.test(text)){const h=urlServiceHost(text);return {host:h,component:null};}
  const direct=resolveBareSlaHost(text);if(direct)return {host:direct,component:null};
  const wrapper=/^the (.+) service$/.exec(text);
  if(wrapper){const host=resolveBareSlaHost(wrapper[1]);return {host:host&&Object.values(STATUSPAGES).includes(host)?host:null,component:null};}
