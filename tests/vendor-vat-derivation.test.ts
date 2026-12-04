@@ -134,7 +134,9 @@ describe("VENDOR_VERIFY_GENERAL with a country derived from the vendor", () => {
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", ambiguous).answerClass).toMatchObject({ vat_derivation: "ambiguous" });
     expect(String(ambiguous.answer)).toContain("vat_number had no country prefix, so no VIES lookup was made");
 
-    const unknown = await handleVendorVerify({ vendor: "Acme Widgets Ltd", vat_number: "12345678" });
+    // 2 digits is below the 8-digit floor, so this path probes nothing; a bare
+    // number whose format fits several states is probed instead (vendor-vat-probe).
+    const unknown = await handleVendorVerify({ vendor: "Acme Widgets Ltd", vat_number: "12" });
     expect(unknown.valid).toBeNull();
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", unknown).answerClass).toMatchObject({ vat_derivation: "no_suffix" });
 

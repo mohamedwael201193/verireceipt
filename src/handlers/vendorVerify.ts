@@ -103,7 +103,7 @@ export function vendorVatInputClass(raw:string){const normalized=normalizeVat(ra
 // Every pattern below is at least as strict as that table: a stricter pattern
 // can only decline a derivation, never invent a member state.
 const NATIONAL_VAT_FORMATS: Record<string, RegExp> = {
-  ES: /^[A-Z0-9]\d{7}[A-Z0-9]$/, // EC: 1 block of 9 characters (ESX9999999X)
+  ES: /^(?:[A-Z]\d{7}[A-Z0-9]|\d{8}[A-Z])$/, // EC: 1 block of 9 characters (ESX9999999X); a real NIF/NIE/CIF carries a letter at one end
   DE: /^\d{9}$/,                 // EC: 1 block of 9 digits (DE999999999)
   AT: /^U\d{8}$/,                // EC: 1 block of 9 characters (ATU99999999)
   NL: /^\d{9}B\d{2}$/,           // EC: 1 block of 12 characters (NLSSSSSSSSSSSS); real structure is 9 digits + B + 2 digits
@@ -154,7 +154,7 @@ const NON_EU_LEGAL_FORMS = new Set(["FZE", "LLC", "INC"]);
 
 export type VatCountryDerivation = { cc: string; num: string; suffix: string; candidates: string[] };
 export type VatFormatDerivation = { cc: string; num: string; candidates: string[] };
-export type VatDerivationLabel = "derived" | "derived_by_format" | "ambiguous" | "no_suffix" | "format_mismatch";
+export type VatDerivationLabel = "derived" | "derived_by_format" | "derived_by_vies_probe" | "ambiguous" | "no_suffix" | "format_mismatch";
 
 /** The vendor's trailing legal-form token(s) as written, plus their normalized table key. */
 function trailingLegalForm(vendor: string): { written: string; key: string } | null {
@@ -216,6 +216,98 @@ export function deriveVatCountryByFormat(vatRaw: string): VatFormatDerivation | 
   return matches.length === 1 ? { cc: matches[0], num, candidates: matches } : null;
 }
 
+/** Most member states one bare number may be probed against. */
+const PROBE_MAX_CANDIDATES = 6;
+const PROBE_CONCURRENCY = 3;
+const PROBE_BUDGET_MS = 5000;
+const PROBE_TTL_MS = 24 * 60 * 60 * 1000;
+const PROBE_CACHE_MAX = 256;
+
+/**
+ * The member states in this file's format table whose published pattern the bare
+ * number fits, when between two and PROBE_MAX_CANDIDATES of them do. One match is
+ * derived by format alone; more than PROBE_MAX_CANDIDATES is not probed at all.
+ *
+ * The table covers the states this service has patterns for, not every VIES
+ * state, so this set is NOT the complete set of member states that could have
+ * issued the number. Every sentence built from it says "the N states checked",
+ * never "the states whose format fits", and a probe result is a VIES answer
+ * about the number in those states, not proof about any other state.
+ * Exported for tests.
+ */
+export function deriveVatCandidatesByFormat(vatRaw: string): { num: string; candidates: string[] } | null {
+  const num = normalizeVat(vatRaw);
+  if (num.length < MIN_FORMAT_ONLY_LENGTH) return null;
+  const matches = Object.keys(NATIONAL_VAT_FORMATS).filter((cc) => NATIONAL_VAT_FORMATS[cc].test(num));
+  return matches.length >= 2 && matches.length <= PROBE_MAX_CANDIDATES ? { num, candidates: matches } : null;
+}
+
+interface VatProbeReply { cc: string; status: "valid" | "invalid" | "unavailable"; lookup: ViesLookup | null }
+
+const vatProbeCache = new Map<string, { at: number; value: VatProbeReply }>();
+
+/** Test hook: forget every cached candidate reply. */
+export function resetVatProbeForTests(): void { vatProbeCache.clear(); }
+
+/** One candidate's registry answer, cached per candidate and number. Never throws. */
+async function probeCandidate(cc: string, num: string, signal?: AbortSignal): Promise<VatProbeReply> {
+  const key = `${cc}${num}`;
+  const hit = vatProbeCache.get(key);
+  if (hit && Date.now() - hit.at < PROBE_TTL_MS) return hit.value;
+  let reply: VatProbeReply;
+  try {
+    const lookup = await viesLookup(cc, num, signal);
+    reply = { cc, status: lookup.vies.isValid ? "valid" : "invalid", lookup };
+  } catch {
+    // A registry that cannot answer leaves the set incomplete. It is never read
+    // as "not registered", and the caller says which state was unreachable.
+    reply = { cc, status: "unavailable", lookup: null };
+  }
+  // Only a definite registry answer is worth keeping: an outage is not a fact
+  // about the number and must not be replayed for a day.
+  if (reply.status !== "unavailable") {
+    if (vatProbeCache.size >= PROBE_CACHE_MAX && !vatProbeCache.has(key)) {
+      const oldest = vatProbeCache.keys().next();
+      if (!oldest.done) vatProbeCache.delete(oldest.value);
+    }
+    vatProbeCache.set(key, { at: Date.now(), value: reply });
+  }
+  return reply;
+}
+
+/**
+ * Ask every candidate member state about the same number, at most
+ * PROBE_CONCURRENCY at a time and inside one PROBE_BUDGET_MS step. A candidate
+ * whose lookup has not answered by the budget is reported unavailable.
+ * Exported for tests.
+ */
+export async function probeVatCandidates(num: string, candidates: string[]): Promise<VatProbeReply[]> {
+  const deadline = Date.now() + PROBE_BUDGET_MS;
+  const targets = [...new Set(candidates)].slice(0, PROBE_MAX_CANDIDATES);
+  const replies: VatProbeReply[] = new Array(targets.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < targets.length) {
+      const i = next++;
+      const cc = targets[i];
+      const left = deadline - Date.now();
+      if (left <= 0) { replies[i] = { cc, status: "unavailable", lookup: null }; continue; }
+      const controller = new AbortController();
+      replies[i] = await Promise.race([
+        probeCandidate(cc, num, controller.signal),
+        new Promise<VatProbeReply>((resolve) => setTimeout(() => {
+          // The budget is gone: stop the request instead of leaving it to keep
+          // hitting the registry after this response has been built.
+          controller.abort();
+          resolve({ cc, status: "unavailable", lookup: null });
+        }, left)),
+      ]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, targets.length) }, worker));
+  return replies;
+}
+
 interface ViesLookup {
   url: string;
   body: string;
@@ -225,7 +317,7 @@ interface ViesLookup {
 }
 
 /** Bounded VIES GET with the receipt-bound attempt bodies. */
-async function viesLookup(cc: string, num: string): Promise<ViesLookup> {
+async function viesLookup(cc: string, num: string, external?: AbortSignal): Promise<ViesLookup> {
   const url = `https://ec.europa.eu/taxation_customs/vies/rest-api/ms/${cc}/vat/${encodeURIComponent(num)}`;
   const fetchedAt = new Date().toISOString();
   let body = "";
@@ -234,6 +326,9 @@ async function viesLookup(cc: string, num: string): Promise<ViesLookup> {
     body = "";
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
+    const relay = () => controller.abort();
+    if (external?.aborted) controller.abort();
+    else external?.addEventListener("abort", relay);
     let retry = false;
     let transportError: string | undefined;
     let status: number | undefined;
@@ -243,7 +338,7 @@ async function viesLookup(cc: string, num: string): Promise<ViesLookup> {
       body = await res.text();
     } catch (e) {
       transportError = e instanceof Error ? e.message : "network failure";
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); external?.removeEventListener("abort", relay); }
     attempts.push({ status, body, ...(transportError ? { error: transportError } : {}) });
     if (transportError) {
       if (attempt === 2) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES unavailable after three bounded attempts");
@@ -275,6 +370,77 @@ async function viesLookup(cc: string, num: string): Promise<ViesLookup> {
   return { url, body, attempts, vies, fetchedAt };
 }
 
+/**
+ * A bare number whose format fits two to six member states: ask each of them and
+ * decide only from the replies. One valid state names the country. Anything else
+ * (no valid answer, several, or any lookup missing) stays name-only with
+ * valid:null, because the format table does not cover every VIES state and a
+ * negative from a partial set would overclaim. Every sentence says "the N states
+ * checked", never "the states whose format fits".
+ */
+async function viesProbeAnswer(
+  vendor: string,
+  plan: { num: string; candidates: string[] },
+  vatRaw: string,
+  inputClass: Record<string, unknown>,
+  nonEuForm: string | null,
+): Promise<Record<string, unknown>> {
+  const replies = await probeVatCandidates(plan.num, plan.candidates);
+  const states = replies.map((r) => r.cc);
+  const checkedList = states.join(", ");
+  const validStates = replies.filter((r) => r.status === "valid");
+  const unreachable = replies.filter((r) => r.status === "unavailable").map((r) => r.cc);
+  const complete = unreachable.length === 0;
+  const asOf = new Date().toISOString();
+  const requestDate = replies.find((r) => r.lookup?.vies.requestDate)?.lookup?.vies.requestDate ?? asOf;
+  const scope = "VIES confirms the VAT number's registration in its member state; it does NOT confirm the vendor string is that company, and says nothing about sanctions, solvency or honesty";
+  const nameCaveat = `This verifies the number only: VIES does not confirm that "${vendor}" is that company, and validity says nothing about sanctions, solvency or honesty.`;
+  const probeEvidence = replies.map((r) => ({ cc: r.cc, status: r.status, url: r.lookup?.url ?? null, body: r.lookup?.body ?? null }));
+  if (complete && validStates.length === 1) {
+    const win = validStates[0];
+    const vies = win.lookup!.vies;
+    const cc = win.cc;
+    const registeredName = vies.name && vies.name !== "---" ? vies.name.trim() : null;
+    const registeredAddress = vies.address && vies.address !== "---" ? vies.address.trim().replace(/\s+/g, " ") : null;
+    const basis = `exactly one of the ${states.length} states checked (${checkedList}) recognises the number: ${cc}`;
+    const evidence = JSON.stringify({
+      vendor_queried: vendor, vat_number_supplied: vatRaw, vat_number: `${cc}${plan.num}`,
+      vat_country_derivation: { derived: true, country: cc, method: "vies_probe", states_checked: states, basis },
+      valid: true, registered_name: registeredName, registered_address: registeredAddress,
+      probe: probeEvidence, scope, fetched_at: asOf,
+    });
+    const receipt = makeReceipt(INTENT, win.lookup!.url, evidence, `keyless VIES probe of ${states.length} states; exactly one recognises the number; exact upstream bodies embedded in receipted evidence`);
+    receipt.fetched_at = asOf;
+    try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
+    const answer = `Yes, VAT number ${cc}${plan.num} is valid and currently registered in ${cc} per the EU VIES service (checked ${vies.requestDate ?? asOf})` +
+      (registeredName ? `; registered to ${registeredName}${registeredAddress ? `, ${registeredAddress}` : ""}` : "") +
+      `. No country prefix was supplied, so the number was checked against the ${states.length} states in its format table that fit it (${checkedList}); exactly one of them recognises it. ${nameCaveat}`;
+    const payload = envelope(INTENT, {
+      vendor, vat_number: `${cc}${plan.num}`, vat_country_derived: true, vat_country_basis: basis,
+      valid: true, registered_name: registeredName, registered_address: registeredAddress, probed_states: states,
+      summary: `${cc}${plan.num} valid per VIES${registeredName ? ` (${registeredName})` : ""}; member state found by probing ${states.length} states; number-only verification.`,
+    }, receipt, { omitCheckedAt: true, answer, verdict: "verified", confidence: 0.9,
+      source: `European Commission VIES ${win.lookup!.url} (fetched ${asOf}; exact body in receipt)` });
+    return withAnswerClass(payload, INTENT, { ...inputClass, vat_derivation: "derived_by_vies_probe", vies_outcome: "valid" });
+  }
+  const results = replies.map((r) => `${r.cc} ${r.status === "valid" ? "valid" : r.status === "invalid" ? "not valid" : "no answer"}`).join(", ");
+  const reason = !complete
+    ? `the VIES lookup did not complete for ${unreachable.join(", ")}, so the ${states.length} states checked are not a complete set`
+    : validStates.length === 0
+      ? `VIES returned no valid registration among the ${states.length} states checked (${checkedList}); that is a VIES answer about the number in those states, not proof that it is not registered in any other state`
+      : `more than one of the ${states.length} states checked recognises the number (${validStates.map((v) => v.cc).join(", ")}), so no single state can be named`;
+  const legalFormSentence = nonEuForm
+    ? ` The stated legal form (${nonEuForm}) is not one used by companies registered in an EU member state, so the name does not indicate an EU establishment.`
+    : "";
+  const probeNote = `${reason}.${legalFormSentence} Per-state VIES results: ${results} (checked ${requestDate}). No validity verdict is given (valid:null).`;
+  return withAnswerClass(await vendorNameChecks(vendor, "probe_inconclusive", {
+    vatNumber: vatRaw,
+    ...(nonEuForm ? { nonEuForm } : {}),
+    probeNote,
+    probeEvidence,
+  }), INTENT, { ...inputClass, vies_outcome: "name_only", ...(nonEuForm ? { verdict: "not_an_eu_registered_form" } : {}) });
+}
+
 export async function handleVendorVerify(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"vendor",text=>text);
   const vendor = query.vendor?.trim();
@@ -301,6 +467,10 @@ export async function handleVendorVerify(query: Record<string, string | undefine
   // number is what VIES settles.
   const formatDerivation=bareWithVendor&&!legalFormDerivation&&derivationAttempt?.label==='no_suffix'
     ?deriveVatCountryByFormat(vatRaw??''):null;
+  // A bare number that fits two to six member states is settled by asking each
+  // of those registries, never by picking one of them.
+  const probePlan=bareWithVendor&&!legalFormDerivation&&derivationAttempt?.label==='no_suffix'&&!formatDerivation
+    ?deriveVatCandidatesByFormat(vatRaw??''):null;
   const derivation=legalFormDerivation??formatDerivation;
   const derivationLabel:VatDerivationLabel|undefined=legalFormDerivation?'derived':formatDerivation?'derived_by_format':undefined;
   if (derivation) parsed = { cc: derivation.cc, num: derivation.num };
@@ -311,6 +481,7 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     if (unique.size > 1) throw badRequest("AMBIGUOUS_VAT", "multiple VAT-shaped numbers found; supply vat_number explicitly");
     parsed = [...unique.values()][0] ?? null;
   }
+  if(probePlan&&vendor)return viesProbeAnswer(vendor,probePlan,vatRaw??'',inputClass,nonEuForm);
   if(invalidVat&&vendor&&!derivation)return withAnswerClass(await vendorNameChecks(vendor,inputClass.vat_has_country_prefix?'malformed':'missing_country_prefix',{vatNumber:vatRaw,...(nonEuForm?{nonEuForm}:{})}),INTENT,{...inputClass,vies_outcome:'name_only',...(derivationAttempt?{vat_derivation:derivationAttempt.label}:{}),...(nonEuForm?{verdict:'not_an_eu_registered_form'}:{})});
   if (!parsed && vendor) return withAnswerClass(await vendorNameChecks(vendor), INTENT, { ...inputClass, vies_outcome: "name_only" });
   if (!parsed) return {

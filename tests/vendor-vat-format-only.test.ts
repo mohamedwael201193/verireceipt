@@ -123,20 +123,22 @@ describe("VENDOR_VERIFY_GENERAL with the country derived from the number's forma
 describe("VENDOR_VERIFY_GENERAL with a legal form no EU member state issues", () => {
   it("states what the legal form supports about the name, never a verdict about the number", async () => {
     const requested = stub();
-    const out = await handleVendorVerify({ vendor: "Gulf Trading FZE", vat_number: "123456789" });
+    // 2 digits is below the 8-digit floor, so no member state can be probed:
+    // the name-level statement is all that is left.
+    const out = await handleVendorVerify({ vendor: "Gulf Trading FZE", vat_number: "12" });
     expect(out.verdict).toBe("not_an_eu_registered_form");
     expect(out.confidence).toBe(0.9);
     expect(out.valid).toBeNull();
-    expect(out.vat_number).toBe("123456789");
+    expect(out.vat_number).toBe("12");
     expect(out.checks_completed).toEqual(["gleif", "sanctions"]);
     expect(viesCalls(requested)).toHaveLength(0);
-    expect(String(out.answer)).toContain("the stated legal form (FZE) is not one used by companies registered in an EU member state, so the name does not indicate an EU establishment");
+    expect(String(out.answer)).toContain("The stated legal form (FZE) is not one used by companies registered in an EU member state, so the name does not indicate an EU establishment");
     expect(String(out.answer)).toContain("the number has no country prefix and no VIES lookup was made, so EU VAT validity is unknown (valid:null)");
     expect(String(out.answer)).not.toContain("not an EU VAT number");
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass)
-      .toEqual({ vat_has_country_prefix: false, vat_length_bucket: "normal", vat_derivation: "no_suffix", vies_outcome: "name_only", verdict: "not_an_eu_registered_form" });
+      .toEqual({ vat_has_country_prefix: false, vat_length_bucket: "short", vat_derivation: "no_suffix", vies_outcome: "name_only", verdict: "not_an_eu_registered_form" });
     const evidence = JSON.parse(String((await getReceiptEvidence((out.receipt as { receipt_id: string }).receipt_id)).evidence));
-    expect(evidence.vat_number).toBe("123456789");
+    expect(evidence.vat_number).toBe("12");
     expect(evidence.non_eu_legal_form).toBe("FZE");
     expect(evidence.vies_lookup_made).toBe(false);
     expect(evidence.valid).toBeNull();
@@ -144,7 +146,7 @@ describe("VENDOR_VERIFY_GENERAL with a legal form no EU member state issues", ()
   it.each([["Northwind Holdings LLC", "LLC"], ["Contoso Inc.", "Inc."], ["Gulf Trading FZE", "FZE"]])(
     "%s gets the same name-level statement", async (vendor, form) => {
       const requested = stub();
-      const out = await handleVendorVerify({ vendor, vat_number: "123456789" });
+      const out = await handleVendorVerify({ vendor, vat_number: "12" });
       expect(out.verdict).toBe("not_an_eu_registered_form");
       expect(out.valid).toBeNull();
       expect(viesCalls(requested)).toHaveLength(0);
@@ -152,10 +154,10 @@ describe("VENDOR_VERIFY_GENERAL with a legal form no EU member state issues", ()
     });
   it("does not claim Ltd, because EU states register companies as Ltd", async () => {
     const requested = stub();
-    const out = await handleVendorVerify({ vendor: "Acme Widgets Ltd", vat_number: "123456789" });
+    const out = await handleVendorVerify({ vendor: "Acme Widgets Ltd", vat_number: "12" });
     expect(out.verdict).toBe("no_data");
     expect(out.valid).toBeNull();
-    expect(out.vat_number).toBe("123456789");
+    expect(out.vat_number).toBe("12");
     expect(viesCalls(requested)).toHaveLength(0);
     expect(String(out.answer)).not.toContain("not an EU VAT number");
     expect(String(out.answer)).not.toContain("not one used by companies registered");
@@ -169,16 +171,17 @@ describe("VENDOR_VERIFY_GENERAL with a legal form no EU member state issues", ()
     expect(viesCalls(requested)).toHaveLength(1);
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass).toMatchObject({ vat_derivation: "derived_by_format", vies_outcome: "valid" });
   });
-  it("the FZE pair agrees: the prefixed number is settled by VIES, the underivable bare one carries no number verdict", async () => {
+  it("the FZE pair agrees: the prefixed number is settled by its prefix, the bare one by probing every state whose format fits it", async () => {
     const requested = stub();
     const prefixed = await handleVendorVerify({ vendor: "Gulf Trading FZE", vat_number: "LU26375245" });
     expect(prefixed.valid).toBe(true);
     const bare = await handleVendorVerify({ vendor: "Gulf Trading FZE", vat_number: "26375245" });
+    // The default stub answers valid for every state, so the bare number is
+    // recognised in more than one place and stays undecided rather than guessed.
     expect(bare.valid).toBeNull();
-    expect(bare.verdict).toBe("not_an_eu_registered_form");
-    expect(String(bare.answer)).toContain("EU VAT validity is unknown (valid:null)");
+    expect(String(bare.answer)).toContain("more than one of the 6 states checked recognises the number");
     expect(String(bare.answer)).not.toContain("not an EU VAT number");
-    expect(viesCalls(requested)).toHaveLength(1);
+    expect(viesCalls(requested)).toHaveLength(7);
   });
 });
 
@@ -192,14 +195,20 @@ describe("the format alone never overrides what the vendor said", () => {
     expect(viesCalls(requested)).toHaveLength(0);
     expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass).toMatchObject({ vat_derivation: "format_mismatch" });
   });
-  it("still refuses ambiguous formats", async () => {
+  it("probes an ambiguous bare format instead of guessing a state", async () => {
     const requested = stub();
-    for (const num of ["123456789", "12345678"]) {
-      const out = await handleVendorVerify({ vendor: "Acme Widgets", vat_number: num });
-      expect(out.verdict).toBe("no_data");
-      expect(out.valid).toBeNull();
-      expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass).toMatchObject({ vat_derivation: "no_suffix" });
-    }
+    const out = await handleVendorVerify({ vendor: "Acme Widgets", vat_number: "123456789" });
+    expect(out.valid).toBeNull();
+    expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass).toMatchObject({ vies_outcome: "name_only" });
+    // DE, PT, CZ and RO: ES needs a letter at one end.
+    expect(viesCalls(requested)).toHaveLength(4);
+  });
+  it("still refuses a bare number no state's format can be probed for", async () => {
+    const requested = stub();
+    const out = await handleVendorVerify({ vendor: "Acme Widgets", vat_number: "12" });
+    expect(out.verdict).toBe("no_data");
+    expect(out.valid).toBeNull();
+    expect(answerDiagnostics("VENDOR_VERIFY_GENERAL", out).answerClass).toMatchObject({ vat_derivation: "no_suffix" });
     expect(viesCalls(requested)).toHaveLength(0);
   });
   it("leaves a prefixed number exactly as before, even for a non-EU vendor", async () => {
