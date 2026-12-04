@@ -55,6 +55,12 @@ export const STATUSPAGES: Readonly<Record<string, string>> = Object.freeze({
   dropbox:"status.dropbox.com",npm:"status.npmjs.org",figma:"status.figma.com",
   coinbase:"status.coinbase.com",shopify:"www.shopifystatus.com",sentry:"status.sentry.io",
   mongodb:"status.mongodb.com",circleci:"status.circleci.com",snowflake:"status.snowflake.com",
+  hubspot:"status.hubspot.com",asana:"status.asana.com",box:"status.box.com",newrelic:"status.newrelic.com",
+  bitbucket:"bitbucket.status.atlassian.com",trello:"trello.status.atlassian.com",airtable:"status.airtable.com",
+  canva:"www.canvastatus.com",segment:"status.segment.com",contentful:"www.contentfulstatus.com",
+  render:"status.render.com",cloudinary:"status.cloudinary.com",squarespace:"status.squarespace.com",
+  quickbooks:"status.quickbooks.intuit.com",gusto:"status.gusto.com",wix:"status.wix.com",
+  godaddy:"status.godaddy.com",linode:"status.linode.com",vimeo:"www.vimeostatus.com",mapbox:"status.mapbox.com",
 });
 function resolveBareSlaHost(input:string):string|null{
  const service=input.trim().toLowerCase().replace(/\s+/g,' ');
@@ -72,6 +78,8 @@ function resolveBareSlaHost(input:string):string|null{
  return /^[a-z0-9][a-z0-9-]{1,60}\.statuspage\.io$/.test(service)?service:null;
 }
 
+/** Aliases that are ordinary words: the free-form "<alias> <component>" prefix form is skipped for them so phrases like "box office" cannot bind a vendor. Exact, "the X service" and possessive forms still bind. */
+const PREFIX_UNSAFE_ALIASES=new Set(['box','render','segment','gusto','asana','canva','wix','discord','snowflake']);
 /** Component syntax binds only an existing alias, never a caller-derived host. */
 export function parseSlaService(input:string):{host:string|null;component:string|null}{
  const text=input.trim().toLowerCase().replace(/\s+/g,' ');
@@ -81,6 +89,7 @@ export function parseSlaService(input:string):{host:string|null;component:string
  const possessive=/^(.+?)['’]s ['"]([^'"]+)['"] component$/.exec(text);
  if(possessive){if(!/^[a-z0-9][a-z0-9 -]{0,47}$/.test(possessive[2]))return {host:null,component:null};const host=resolveBareSlaHost(possessive[1]);return {host:host&&Object.values(STATUSPAGES).includes(host)?host:null,component:possessive[2]};}
  for(const [alias,host] of Object.entries(STATUSPAGES)){
+  if(PREFIX_UNSAFE_ALIASES.has(alias))continue;
   if(text.startsWith(alias+' ')){const component=text.slice(alias.length+1);if(/^[a-z0-9][a-z0-9 -]{0,47}$/.test(component))return {host,component};}
  }
  return {host:null,component:null};
