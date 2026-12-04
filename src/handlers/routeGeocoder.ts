@@ -71,7 +71,7 @@ export function transportCause(e:unknown):TransportCause|null{
  if(/^(ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED)/.test(code))return 'tls';
  return 'other';
 }
-class GeocoderBusy extends Error{}
+class GeocoderBusy extends Error{constructor(readonly waitMs=0){super('geocoder queue would exceed the response budget');}}
 let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000),nextStart=0,nominatimNextStart=0,haltedUntil:Record<'Photon'|'Open-Meteo'|'Nominatim',number>={Photon:0,'Open-Meteo':0,Nominatim:0};
 /** A failed Photon read stops further Photon reads for this long (a timeout: a short pause, so a slow read does not turn the next requests into instant refusals). Open-Meteo halts for the same time only on an explicit
  * refusal (HTTP 403 or 429), never on a timeout or 5xx. Each halt is per provider, so a Photon outage never stops
@@ -98,7 +98,7 @@ async function read(url:string,deadlineAt:number) {
   // The fallback street geocoder keeps its own slot: a slot already reserved for Photon or Open-Meteo must not starve the fallback
   // (it is only ever read after one of them failed), and Nominatim's own pacing, about one read a second, is what its slot enforces.
   const wait=Math.max(0,(provider==='Nominatim'?nominatimNextStart:nextStart)-Date.now());
-  if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now())throw new GeocoderBusy('geocoder queue would exceed the response budget');
+  if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now())throw new GeocoderBusy(wait);
   if(!budget.take())throw new Error('geocoder conservative budget exhausted');
   if(provider==='Nominatim')nominatimNextStart=Date.now()+wait+1100;else nextStart=Date.now()+wait+1100;
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
@@ -122,15 +122,15 @@ export function geocodeFailureOutcome(e:unknown,parsing:boolean):GeocodeOutcome{
 function logGeocodeOutcome(outcomes:Record<'Open-Meteo'|'Photon',GeocodeOutcome>,which:string,qualifierMatched?:boolean):void{
  try{console.info(JSON.stringify({event:'route_geocode_outcome',open_meteo:outcomes['Open-Meteo'],photon:outcomes.Photon,origin_or_dest:which==='origin'||which==='destination'?which:'unknown',...(qualifierMatched===undefined?{}:{qualifier_matched:qualifierMatched})}));}catch{/* never throws */}
 }
-/** Called only from the street geocoder's failure path (never when it answered, even with no result): one read of the second street geocoder inside the same budget. No answer is a null, never a guess; the caller then keeps its existing 502. */
-async function tryNominatim(query:string,deadlineAt:number,which:string,photon:GeocodeOutcome):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}|null>{
+/** Called only from the street geocoder's failure path (never when it answered, even with no result): one read of the second street geocoder inside the same budget. No answer is a null, never a guess; the caller then keeps its existing 502. A fallback refused because its own 1.1 s start slot would not fit this request's remaining budget returns 'busy', so the caller says the queue is full instead of blaming the geocoder. */
+async function tryNominatim(query:string,deadlineAt:number,which:string,photon:GeocodeOutcome):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}|'busy'|null>{
  const url=`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=jsonv2&limit=10`;let outcome:GeocodeOutcome='other',parsing=false;
  const log=()=>{try{console.info(JSON.stringify({event:'route_geocode_fallback',provider:'Nominatim',photon,nominatim:outcome,origin_or_dest:which==='origin'||which==='destination'?which:'unknown'}));}catch{/* never throws */}};
  try{
   const body=await read(url,deadlineAt);parsing=true;const hit=parseNominatim(body.raw);parsing=false;
   if(!hit){outcome='no_result';log();return null;}
   outcome='hit';log();return {hit,candidates:nominatimCandidates(body.raw),captures:[{url,body:body.raw,fetched_at:body.fetchedAt}]};
- }catch(e){outcome=geocodeFailureOutcome(e,parsing);log();return null;}
+ }catch(e){outcome=geocodeFailureOutcome(e,parsing);log();return e instanceof GeocoderBusy&&e.waitMs>0?'busy':null;}
 }
 export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
  const captures:{url:string;body:string;fetched_at:string}[]=[];const fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]=[];
@@ -164,7 +164,7 @@ export async function resolveRoutePlace(query:string,deadlineAt:number=Date.now(
    const body=await read(url,deadlineAt);captures.push({url,body:body.raw,fetched_at:body.fetchedAt});fetched.push({provider,raw:body.raw});parsing=true;const hit=parseRankedLocation(body.raw,provider);
    // An Open-Meteo rank 1 that is not a populated place or administrative division (a park, a mountain, a monument) is not a city: ask the street geocoder, never fall back to it.
    if(hit&&provider==='Open-Meteo'&&!isCityRow(JSON.parse(body.raw).results[0])){outcomes[provider]='not_city';continue;}
-   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
+   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt==='busy')throw upstreamUnavailable('GEOCODER_BUSY','route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly');if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
  }
  logGeocodeOutcome(outcomes,which??'',qualifierMatched);
  throw unprocessable('PLACE_NOT_FOUND','neither city nor street geocoder returned a location; pass valid lat,lon');
