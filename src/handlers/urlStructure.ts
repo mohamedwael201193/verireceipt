@@ -57,13 +57,36 @@ const RECENT_REGISTRATION_DAYS = 90;
 
 const RDAP_TTL_MS = 24 * 60 * 60 * 1000;
 const RDAP_CACHE_MAX = 256;
-/** Per-attempt RDAP timeout; RDAP_BUDGET_MS bounds the whole step for this route. */
-const RDAP_TIMEOUT_MS = 1500;
+/**
+ * Per-attempt RDAP timeout; RDAP_BUDGET_MS bounds the whole step for this route.
+ * 2.5 s, not 1.5 s: rdap.org hands the lookup to the registry's own server, and
+ * registries differ — the .uk registry answered in 819 ms from a datacentre
+ * vantage while .com answered in 27 ms. A first attempt that aborts early
+ * leaves too little of the budget for the retry.
+ */
+const RDAP_TIMEOUT_MS = 2500;
 /** Total time this route may spend on RDAP: on expiry the age signal is absent. */
 const RDAP_BUDGET_MS = 3000;
+/**
+ * This lookup is one GET of the registrable domain's registry record. rdap.org
+ * sits behind a filter that answers HTTP 403 with an HTML page to a client that
+ * sends no User-Agent, which is exactly what a bare fetch does, so the age
+ * signal would never fire. Every other observer in this service names itself the
+ * same way, and a named client is answered with the registry redirect.
+ */
+const UA = "VeriReceipt/2.0 url-structure observer (+https://verireceipt.vercel.app)";
 
 export type StructureReason = "brand_token_hyphenated" | "brand_token_on_shared_host" | "brand_token_in_host" | "credential_token_in_url" | "registered_within_90_days";
 export interface DomainAge { status: "ok" | "unavailable"; ageDays: number | null }
+/**
+ * Fixed vocabulary for one RDAP attempt. A redirect chain that never settles is
+ * "transport": the lookup delivered no registry answer, whatever the reason.
+ */
+export type RdapOutcome = "ok" | "timeout" | "http_4xx" | "http_5xx" | "no_event" | "transport";
+/** One diagnostic line per attempt: a closed label, never a URL, host or status text. */
+function logRdapOutcome(outcome: RdapOutcome): void {
+  try { console.info(JSON.stringify({ event: "rdap_outcome", rdap_outcome: outcome })); } catch { /* never throws */ }
+}
 
 const rdapCache = new Map<string, { at: number; value: DomainAge }>();
 
@@ -180,26 +203,40 @@ async function fetchDomainAge(registrable: string): Promise<DomainAge> {
     // An RDAP outage can never hold this route past the step's budget: when the
     // budget is gone the age signal is simply absent.
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return { status: "unavailable", ageDays: null };
+    if (remaining <= 0) {
+      logRdapOutcome("timeout");
+      return { status: "unavailable", ageDays: null };
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(RDAP_TIMEOUT_MS, remaining));
     let body = "";
     let status: number | undefined;
+    let aborted = false;
     try {
-      const res = await fetch(url, { signal: controller.signal, headers: { Accept: "application/rdap+json, application/json" } });
+      // The redirect is the answer, not a detour: rdap.org names the registry
+      // that holds the record, and the registry's own body carries the events.
+      const res = await fetch(url, { signal: controller.signal, redirect: "follow", headers: { Accept: "application/rdap+json, application/json", "User-Agent": UA } });
       status = res.status;
       body = await res.text();
     } catch {
       status = undefined;
+      aborted = controller.signal.aborted;
     } finally {
       clearTimeout(timer);
     }
     if (status !== undefined && status >= 200 && status < 300) {
       const ageDays = registrationAgeDays(body);
+      logRdapOutcome(ageDays === null ? "no_event" : "ok");
       return { status: ageDays === null ? "unavailable" : "ok", ageDays };
     }
+    if (status === undefined) logRdapOutcome(aborted ? "timeout" : "transport");
+    else if (status >= 400 && status < 500) logRdapOutcome("http_4xx");
+    else if (status >= 500 && status < 600) logRdapOutcome("http_5xx");
+    else logRdapOutcome("transport");
     // One retry only, and only for a transport failure or a server-side answer.
-    if (attempt === 0 && (status === undefined || status === 429 || status >= 500)) continue;
+    // A 4xx is the answer — a refusal, a throttle or a filter — and asking again
+    // repeats it, so every 4xx, 429 included, is answered once.
+    if (attempt === 0 && (status === undefined || status >= 500)) continue;
     return { status: "unavailable", ageDays: null };
   }
   return { status: "unavailable", ageDays: null };

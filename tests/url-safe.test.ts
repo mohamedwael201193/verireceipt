@@ -137,6 +137,25 @@ describe("URL_SAFE_GENERAL structural tier", () => {
     expect(String(result.answer)).toContain("registered 10 days ago");
   });
 
+  it("a recent registration adds the age signal only: Suspicious by structure, never Malicious", async () => {
+    stub([], { rdap: "recent" });
+    const result = await handleUrlSafe({ url: "https://brand-new-shop.example/" });
+    expect(verdictOf(result)).toBe("Suspicious");
+    expect(Number(result.detections)).toBe(0);
+    expect(result.structure_signals).toEqual(["registered_within_90_days"]);
+    // Structural inference is not blocklist evidence: the age alone never makes it Malicious.
+    expect(String(result.answer)).not.toContain("Malicious");
+    expect(String(result.summary)).not.toContain("Malicious");
+  });
+
+  it("an old registration keeps a clean host Safe and reports the age it read", async () => {
+    stub([], { rdap: "old" });
+    const result = await handleUrlSafe({ url: "https://example.com/" });
+    expect(verdictOf(result)).toBe("Safe");
+    expect(result.structure_signals).toEqual([]);
+    expect(Number(result.domain_age_days)).toBeGreaterThanOrEqual(4000);
+  });
+
   it("an RDAP failure leaves the age signal absent: a clean host stays Safe, never Unknown or a refusal", async () => {
     stub([], { rdap: "down" });
     const result = await handleUrlSafe({ url: "https://example.com/" });

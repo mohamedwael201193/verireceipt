@@ -3,7 +3,7 @@ import {
   registrableDomain, brandSignals, registrationAgeDays, domainAgeSignal, structureReasons, resetUrlStructureForTests,
 } from "../src/handlers/urlStructure";
 
-afterEach(() => { resetUrlStructureForTests(); vi.unstubAllGlobals(); });
+afterEach(() => { resetUrlStructureForTests(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function rdapBody(daysAgo: number): string {
   const at = new Date(Date.now() - daysAgo * 86400000).toISOString();
@@ -137,6 +137,7 @@ describe("domainAgeSignal", () => {
   });
   it("bounds the whole RDAP step: a hanging registry cannot hold the route past the budget", async () => {
     vi.useFakeTimers();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
     let calls = 0;
     vi.stubGlobal("fetch", (_url: unknown, init?: { signal?: AbortSignal }) => {
       calls++;
@@ -147,17 +148,76 @@ describe("domainAgeSignal", () => {
     try {
       let settled: unknown = "pending";
       void domainAgeSignal("hanging-example.com").then((value) => { settled = value; });
-      // 1.5 s per attempt, 3 s for the whole step: the age signal is absent when
-      // the budget ends, and a second attempt starts only inside what is left.
-      await vi.advanceTimersByTimeAsync(1500);
-      // The first attempt aborted at its 1.5 s and the retry took what was left.
+      // 2.5 s per attempt, 3 s for the whole step: the first attempt aborts at
+      // 2.5 s, the retry takes the 0.5 s that is left, and then the age signal
+      // is absent.
+      await vi.advanceTimersByTimeAsync(2400);
+      // Still the first attempt: a 1.5 s per-attempt timeout would have aborted
+      // and started the retry by now.
+      expect({ calls, settled }).toEqual({ calls: 1, settled: "pending" });
+      await vi.advanceTimersByTimeAsync(100);
       expect({ calls, settled }).toEqual({ calls: 2, settled: "pending" });
-      await vi.advanceTimersByTimeAsync(1500);
+      await vi.advanceTimersByTimeAsync(500);
       expect({ calls, settled }).toEqual({ calls: 2, settled: { status: "unavailable", ageDays: null } });
+      // Both attempts ended on the abort, and each says so with the fixed label.
+      expect(log.mock.calls.map((call) => (JSON.parse(String(call[0])) as { rdap_outcome: string }).rdap_outcome)).toEqual(["timeout", "timeout"]);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+  it("names the client: the registry front door answers a bare fetch with a refusal", async () => {
+    const seen: { url: string; init?: { headers?: Record<string, string>; redirect?: string } }[] = [];
+    vi.stubGlobal("fetch", async (url: unknown, init?: { headers?: Record<string, string>; redirect?: string }) => {
+      seen.push({ url: String(url), init });
+      return new Response(rdapBody(12));
+    });
+    await domainAgeSignal("example.com");
+    const headers = seen[0]?.init?.headers ?? {};
+    // rdap.org answers 403 to a client with no User-Agent; a named client is
+    // answered with the registry redirect.
+    expect(headers["User-Agent"]).toBe("VeriReceipt/2.0 url-structure observer (+https://verireceipt.vercel.app)");
+    expect(headers.Accept).toContain("application/rdap+json");
+    // The redirect is followed on purpose: the record lives on the registry's host.
+    expect(seen[0]?.init?.redirect).toBe("follow");
+  });
+  it("answers a 4xx once: a refusal or a throttle is the answer, not a retry", async () => {
+    for (const status of [403, 429]) {
+      resetUrlStructureForTests();
+      const f = vi.fn(async () => new Response("<html>blocked</html>", { status }));
+      vi.stubGlobal("fetch", f);
+      expect(await domainAgeSignal("refused.example")).toEqual({ status: "unavailable", ageDays: null });
+      expect({ status, calls: f.mock.calls.length }).toEqual({ status, calls: 1 });
+    }
+  });
+  it("retries a server-side answer once, then reports the signal absent", async () => {
+    const f = vi.fn(async () => new Response("bad gateway", { status: 502 }));
+    vi.stubGlobal("fetch", f);
+    expect(await domainAgeSignal("flaky.example")).toEqual({ status: "unavailable", ageDays: null });
+    expect(f.mock.calls.length).toBe(2);
+  });
+  it("logs one closed outcome label per attempt, and never a value from the target", async () => {
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const labels: string[] = [];
+    const run = async (domain: string, impl: () => Promise<Response>) => {
+      resetUrlStructureForTests();
+      log.mockClear();
+      vi.stubGlobal("fetch", impl);
+      await domainAgeSignal(domain);
+      for (const call of log.mock.calls) {
+        const line = JSON.parse(String(call[0])) as { event: string; rdap_outcome: string };
+        expect(line.event).toBe("rdap_outcome");
+        labels.push(line.rdap_outcome);
+      }
+      // The line carries the label and nothing else: no domain, no URL, no host.
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/example|https?:|blocked|gateway/);
+    };
+    await run("old.example", async () => new Response(rdapBody(4000)));
+    await run("noevent.example", async () => new Response(JSON.stringify({ events: [] })));
+    await run("fourxx.example", async () => new Response("blocked", { status: 403 }));
+    await run("fivexx.example", async () => new Response("gateway", { status: 503 }));
+    await run("transport.example", async () => { throw new Error("socket hang up"); });
+    expect(new Set(labels)).toEqual(new Set(["ok", "no_event", "http_4xx", "http_5xx", "transport"]));
   });
   it("returns unavailable for an IP host or a single label without any fetch", async () => {
     const f = vi.fn();
