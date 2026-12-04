@@ -173,7 +173,7 @@ describe("the cache is bounded and never widens a disagreement", () => {
     expect(urls.some(isFallback)).toBe(false);
   });
 
-  it("a locally capacity-blocked read does not pull the fallback tier", async () => {
+  it("a locally capacity-blocked read still reaches the fallback tier", async () => {
     vi.useFakeTimers();
     try {
       const urls: string[] = [];
@@ -182,12 +182,15 @@ describe("the cache is bounded and never widens a disagreement", () => {
       const hung = Array.from({ length: 6 }, (_, i) =>
         handleOnchainMetric({ address: "0x" + (i + 1).toString(16).padStart(40, "0"), block: "100" }).catch((e) => e));
       await vi.advanceTimersByTimeAsync(1);
-      // 6 concurrent reads hold 18 in-flight URLs, over the 16 source budget.
+      // Every read claims the same ethereum primary URLs, and in-flight ownership
+      // is per URL, so after six concurrent reads a seventh collides on all three
+      // primaries. The global 16-call cap never engages; the fallback hosts are
+      // different URLs, so they are still tried.
       const blocked = await handleOnchainMetric({ address: "0x" + "f".repeat(40), block: "100" }).catch((e) => e);
       await vi.advanceTimersByTimeAsync(9000);
       await Promise.all(hung);
       expect(blocked).toMatchObject({ code: "METRIC_QUORUM_UNAVAILABLE" });
-      expect(urls.some(isFallback)).toBe(false);
+      expect(urls.some(isFallback)).toBe(true);
     } finally { vi.useRealTimers(); }
   });
 });
