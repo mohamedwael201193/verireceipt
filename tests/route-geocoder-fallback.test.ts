@@ -28,9 +28,9 @@ it.each([['fail'],['500'],['429']] as const)('Photon %s after Open-Meteo no_resu
  expect(r.ok).toBe(true);expect(r.v.hit.provider).toBe('Nominatim');expect(r.v.hit.latitude).toBeCloseTo(47.6205131,6);expect(calls.filter(c=>c.host==='nominatim.openstreetmap.org').length).toBe(1);
  expect(r.v.captures.at(-1).url).toContain('nominatim.openstreetmap.org/search');
 });
-it('a hung Photon uses its extended read, so the default 7.5 s budget has no room left for the fallback: 502, never a guess; with a longer deadline the fallback answers',async()=>{
- stub('hang','ok');const a:any=await run(resolveRoutePlace('Space Needle'));expect(a.ok).toBe(false);expect(a.e.status).toBe(502);expect(a.e.code).toBe('GEOCODER_UNREACHABLE');
- resetRouteGeocoderForTests();stub('hang','ok');const b:any=await run(resolveRoutePlace('Space Needle',Date.now()+12000),12000);expect(b.ok).toBe(true);expect(b.v.hit.provider).toBe('Nominatim');
+it('a hung Photon still leaves the fallback room now that hosts are paced apart: Nominatim answers inside the default budget, and a fallback with no answer stays 502',async()=>{
+ stub('hang','ok');const a:any=await run(resolveRoutePlace('Space Needle'));expect(a.ok).toBe(true);expect(a.v.hit.provider).toBe('Nominatim');
+ resetRouteGeocoderForTests();stub('hang','empty');const b:any=await run(resolveRoutePlace('Space Needle'));expect(b.ok).toBe(false);expect(b.e.status).toBe(502);expect(b.e.code).toBe('GEOCODER_UNREACHABLE');
 });
 it('Photon answered (hit): Nominatim is never asked',async()=>{const calls=stub('ok','ok');const r:any=await run(resolveRoutePlace('Space Needle'));expect(r.ok).toBe(true);expect(r.v.hit.provider).toBe('Photon');expect(calls.some(c=>c.host==='nominatim.openstreetmap.org')).toBe(false);});
 it('Photon answered with no result: still PLACE_NOT_FOUND 422 and Nominatim is never asked (it is for failures only)',async()=>{
@@ -39,10 +39,9 @@ it('Photon answered with no result: still PLACE_NOT_FOUND 422 and Nominatim is n
 it.each([['empty'],['500'],['hang'],['bad']] as const)('Photon fails and Nominatim gives %s: the existing 502, no guessed location',async nm=>{
  stub('fail',nm);const r:any=await run(resolveRoutePlace('Space Needle'));expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(r.e.code).toBe('GEOCODER_UNREACHABLE');
 });
-it('the primary geocoders stay 1.1 s apart and the fallback has its own slot: a Photon reservation never delays it',async()=>{
+it('each host is paced on its own slot: Open-Meteo and Photon both start at once, and the fallback never waits behind either',async()=>{
  const calls=stub('fail','ok');await run(resolveRoutePlace('Space Needle'));
- const t=calls.map(c=>c.t);expect(t.length).toBe(3);expect(t[1]-t[0]).toBeGreaterThanOrEqual(1100);
- expect(t[2]-t[1]).toBeLessThan(1100);expect(t[2]).toBeGreaterThanOrEqual(t[1]);
+ const t=calls.map(c=>c.t);expect(t.length).toBe(3);expect(t[0]).toBe(0);expect(t[1]).toBe(0);expect(t[2]).toBe(0);
 });
 it('Nominatim reads are kept 1.1 s apart from each other, its own pacing',async()=>{
  const calls=stub('fail','ok');
@@ -64,18 +63,32 @@ it.each(['500','fail'] as const)('an Open-Meteo %s failure is the existing 502 a
  expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(r.e.code).toBe('GEOCODER_UNREACHABLE');
  expect(calls).toContain('geocoding-api.open-meteo.com');expect(calls).not.toContain('nominatim.openstreetmap.org');
 });
-it('after a fallback answer the next request waits for the primary slot, not for the fallback slot',async()=>{
+it('after a fallback answer the next request is paced by its own host, never by the fallback read',async()=>{
  const calls:{host:string;t:number}[]=[];const t0=Date.now();
  vi.stubGlobal('fetch',async(u:unknown)=>{const url=new URL(String(u));calls.push({host:url.hostname,t:Date.now()-t0});
   if(url.hostname==='geocoding-api.open-meteo.com')return new Response(JSON.stringify({results:[]}));
   if(url.hostname==='photon.komoot.io'){await new Promise(r=>setTimeout(r,500));return new Response('',{status:500});}
   if(url.hostname==='nominatim.openstreetmap.org')return new Response(real);
   throw new Error('unexpected host');});
- await run(resolveRoutePlace('Space Needle'),1700);
- const nm1=calls.find(c=>c.host==='nominatim.openstreetmap.org')!.t;expect(nm1).toBe(1600);
- const before=calls.length;await run(resolveRoutePlace('Pike Place'),3000);
+ await run(resolveRoutePlace('Space Needle'),1000);
+ const nm1=calls.find(c=>c.host==='nominatim.openstreetmap.org')!.t;expect(nm1).toBe(500);
+ const before=calls.length;await run(resolveRoutePlace('Pike Place'),2000);
  const om2=calls.slice(before).find(c=>c.host==='geocoding-api.open-meteo.com')!.t;
- expect(om2).toBe(2200);expect(om2-nm1).toBeLessThan(1100);
+ expect(om2).toBe(1100);
+});
+it('two fallback reads issued together are kept 1.1 s apart',async()=>{
+ const nm:number[]=[];const zero=Date.now();let nmMode:'500'|'ok'='500';
+ vi.stubGlobal('fetch',async(u:unknown)=>{const url=new URL(String(u));
+  if(url.hostname==='geocoding-api.open-meteo.com')return new Response(JSON.stringify({results:[]}));
+  if(url.hostname==='photon.komoot.io')return new Response('',{status:429});
+  if(url.hostname==='nominatim.openstreetmap.org'){nm.push(Date.now()-zero);return nmMode==='500'?new Response('',{status:500}):new Response(real);}
+  throw new Error('unexpected host');});
+ await run(resolveRoutePlace('Space Needle'),1500);await run(resolveRoutePlace('Pike Place'),1500);
+ nmMode='ok';
+ const both=Promise.all([run(resolveRoutePlace('Space Needle'),3000),run(resolveRoutePlace('Pike Place'),3000)]);
+ const rs:any[]=await both;
+ expect(rs.every(r=>r.ok)).toBe(true);
+ expect(nm.length).toBe(4);expect(Math.abs(nm[3]-nm[2])).toBeGreaterThanOrEqual(1100);
 });
 it('the fallback log line is a closed event with outcomes only, never the query, host or place text',async()=>{
  stub('fail','ok');await run(resolveRoutePlace('Space Needle'));

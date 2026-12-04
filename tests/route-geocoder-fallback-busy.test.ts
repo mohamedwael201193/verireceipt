@@ -18,20 +18,20 @@ function stub(photon:'429'|'hang'|'slow500'){const calls:{host:string;t:number}[
 const run=async<T>(p:Promise<T>,ms=8000)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
 it('a fallback refused because its own start slot would not fit the budget says the queue is full, not that the geocoder is unreachable',async()=>{
  const calls=stub('slow500');
- const a:any=await run(resolveRoutePlace('Space Needle'),1700);
+ const a:any=await run(resolveRoutePlace('Space Needle'),600);
  expect(a.ok).toBe(true);expect(a.v.hit.provider).toBe('Nominatim');
- const b:any=await run(resolveRoutePlace('Pike Place',Date.now()+3050),4000);
+ const b:any=await run(resolveRoutePlace('Pike Place',Date.now()+2000),4000);
  expect(b.ok).toBe(false);expect(b.e.code).toBe('GEOCODER_BUSY');expect(b.e.status).toBeGreaterThanOrEqual(500);
  expect(calls.filter(c=>c.host==='nominatim.openstreetmap.org').length).toBe(1);
  expect(calls.filter(c=>c.host==='geocoding-api.open-meteo.com').length).toBe(2);
 });
 it('a fallback refused only because the budget is spent (no slot wait) stays the existing 502 GEOCODER_UNREACHABLE',async()=>{
  stub('hang');
- const a:any=await run(resolveRoutePlace('Space Needle'));
+ const a:any=await run(resolveRoutePlace('Space Needle',Date.now()+4200));
  expect(a.ok).toBe(false);expect(a.e.status).toBe(502);expect(a.e.code).toBe('GEOCODER_UNREACHABLE');
 });
 it('the busy fallback is logged as a closed outcome with no query, host or place text',async()=>{
- stub('slow500');await run(resolveRoutePlace('Space Needle'),1700);await run(resolveRoutePlace('Pike Place',Date.now()+3050),4000);
+ stub('slow500');await run(resolveRoutePlace('Space Needle'),600);await run(resolveRoutePlace('Pike Place',Date.now()+2000),4000);
  const lines=info.mock.calls.map((c:any[])=>String(c[0])).filter((l:string)=>l.includes('route_geocode_fallback'));
  expect(lines.length).toBe(2);const j=JSON.parse(lines[1]);
  expect(j.event).toBe('route_geocode_fallback');expect(j.provider).toBe('Nominatim');expect(j.nominatim).toBe('busy');expect(j.origin_or_dest).toBe('unknown');

@@ -55,12 +55,37 @@ it('the budget boundary is exact',async()=>{
  const ok=resolveRoutePlace('Bravo',Date.now()+1100+1200);await vi.advanceTimersByTimeAsync(1100);await expect(ok).resolves.toBeTruthy();
  const tight=resolveRoutePlace('Charlie',Date.now()+1100+1199);await expect(tight).rejects.toMatchObject({code:'GEOCODER_BUSY'});
 });
-it('a street fallback joins the same queue and keeps 1.1 s spacing',async()=>{
+it('the street geocoder is paced on its own host, not behind the city queue',async()=>{
  const log=stub();
- const ps=[settle(handleRouteEta({origin:'street 1',destination:'Bravo'})),settle(handleRouteEta({origin:'Charlie',destination:'Delta'}))];
+ const ps=[settle(handleRouteEta({origin:'street 1',destination:'Bravo'})),settle(handleRouteEta({origin:'street 2',destination:'Delta'}))];
  await vi.advanceTimersByTimeAsync(8000);const rs=await Promise.all(ps);
- expect(rs.every(r=>r.ok)).toBe(true);expect(log.some(l=>l.kind==='street')).toBe(true);
- const t=log.map(l=>l.t);for(let i=1;i<t.length;i++)expect(t[i]-t[i-1]).toBeGreaterThanOrEqual(1100);
+ expect(rs.every(r=>r.ok)).toBe(true);
+ const street=log.filter(l=>l.kind==='street').map(l=>l.t),city=log.filter(l=>l.kind==='city').map(l=>l.t);
+ expect(street.length).toBe(2);expect(street[0]).toBe(0);expect(street[1]-street[0]).toBeGreaterThanOrEqual(1100);
+ for(let i=1;i<city.length;i++)expect(city[i]-city[i-1]).toBeGreaterThanOrEqual(1100);
+ expect(street[0]).toBeLessThan(city[1]);
+});
+it('Photon reads are kept 1.1 s apart on their own slot',async()=>{
+ const log=stub();
+ const ps=[settle(handleRouteEta({origin:'street 1',destination:'street 2'})),settle(handleRouteEta({origin:'street 3',destination:'street 4'}))];
+ await vi.advanceTimersByTimeAsync(8000);const rs=await Promise.all(ps);
+ expect(rs.every(r=>r.ok)).toBe(true);
+ const street=log.filter(l=>l.kind==='street').map(l=>l.t);
+ expect(street.length).toBe(4);for(let i=1;i<street.length;i++)expect(street[i]-street[i-1]).toBeGreaterThanOrEqual(1100);
+});
+it('two Photon reads issued together are still kept 1.1 s apart',async()=>{
+ const ph:number[]=[];const zero=Date.now();let mode:'500'|'ok'='500';
+ vi.stubGlobal('fetch',async(u:unknown)=>{const url=new URL(String(u));
+  if(url.hostname==='geocoding-api.open-meteo.com')return new Response(raw('street-city-negative'));
+  if(url.hostname==='photon.komoot.io'){const q=url.searchParams.get('q')!;ph.push(Date.now()-zero);if(mode==='500')return new Response('',{status:500});const c=coords(q);return new Response(JSON.stringify({features:[{geometry:{type:'Point',coordinates:[c.lon,c.lat]},properties:{name:q,city:'X',country:'C'}}]}));}
+  return new Response('{}');});
+ const one=async(q:string,ms:number)=>{const p=settle(resolveRoutePlace(q));await vi.advanceTimersByTimeAsync(ms);return p;};
+ await one('street A',2600);await one('street B',2600);
+ mode='ok';
+ const both=Promise.all([settle(resolveRoutePlace('street A')),settle(resolveRoutePlace('street B'))]);
+ await vi.advanceTimersByTimeAsync(3000);const rs=await both;
+ expect(rs.every(r=>r.ok)).toBe(true);
+ expect(ph.length).toBe(4);expect(Math.abs(ph[3]-ph[2])).toBeGreaterThanOrEqual(1100);
 });
 it('a source failure still stops later reads with GEOCODER_UNREACHABLE, not BUSY',async()=>{
  vi.stubGlobal('fetch',async()=>new Response('',{status:429}));

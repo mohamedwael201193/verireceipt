@@ -31,7 +31,7 @@ it('a Photon timeout on a landmark does not stop Open-Meteo city pairs (the prod
 it('a Photon timeout halts Photon for 2 s only (not 5 min); no retry inside the window, reads again after it',async()=>{
  const calls=stub({photon:'hang',om:'ok'});const ph=()=>calls.filter(c=>c.startsWith('PH')).length;
  await run(resolveRoutePlace('Space Needle'));expect(ph()).toBe(1);
- await run(resolveRoutePlace('Pike Place'),1000);await run(resolveRoutePlace('Ferry Building'),1000);expect(ph()).toBe(1);
+ await run(resolveRoutePlace('Pike Place'),200);expect(ph()).toBe(1);
  await vi.advanceTimersByTimeAsync(PHOTON_TIMEOUT_HALT_MS+1000);await run(resolveRoutePlace('Gas Works Park'));expect(ph()).toBe(2);
 });
 it('an Open-Meteo timeout or 500 does not halt anything: the next city read goes out',async()=>{
@@ -46,7 +46,7 @@ it.each(['403','429'] as Mode[])('an explicit Open-Meteo HTTP %s refusal halts O
 });
 it('a failed read is logged with provider, error name, timeout flag, elapsed ms and closed halt reason, without the query',async()=>{
  stub({photon:'hang',om:'ok'});await run(resolveRoutePlace('Secret Street 12'));
- const lines=warn.mock.calls.map(c=>String(c[0])).filter(l=>l.includes('route_geocoder_read_failed'));expect(lines.length).toBe(1);
+ const lines=warn.mock.calls.map(c=>String(c[0])).filter(l=>l.includes('route_geocoder_read_failed')&&l.includes('"provider":"Photon"'));expect(lines.length).toBe(1);
  const j=JSON.parse(lines[0]);expect(j.provider).toBe('Photon');expect(typeof j.error).toBe('string');expect(j.timeout).toBe(true);expect(j.elapsed_ms).toBeGreaterThanOrEqual(3900);expect(j.elapsed_ms).toBeLessThan(4200);
  expect(j.halts_provider_ms).toBe(PHOTON_TIMEOUT_HALT_MS);expect(j.photon_halt_reason).toBe('timeout');expect(lines[0]).not.toContain('Secret');expect(lines[0]).not.toMatch(/photon\.komoot|http/i);
  expect(Object.keys(j).sort()).toEqual(['elapsed_ms','error','event','halts_provider_ms','photon_halt_reason','provider','timeout']);
@@ -99,7 +99,7 @@ it('a Photon read already queued for its slot re-checks the halt after the wait 
 });
 it('the queue check uses the provider\'s own timeout: a Photon read that cannot finish its 2.5 s inside the budget is not started',async()=>{
  const calls=stub({photon:'ok',om:'ok'});
- const r:any=await run(resolveRoutePlace('Space Needle',Date.now()+3000),4500);
+ const r:any=await run(resolveRoutePlace('Space Needle',Date.now()+2000),4500);
  expect(r.ok).toBe(false);expect(r.e.status).toBe(502);expect(calls.filter(c=>c.startsWith('PH')).length).toBe(0);
  resetRouteGeocoderForTests();vi.setSystemTime('2026-11-26T13:00:00Z');const calls2=stub({photon:'ok',om:'ok'});
  const ok:any=await run(resolveRoutePlace('Space Needle',Date.now()+4500),4500);
