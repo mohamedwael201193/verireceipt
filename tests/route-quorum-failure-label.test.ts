@@ -85,8 +85,8 @@ it("two legs answer 429 at once: one labelled line, same QUORUM_UNREACHABLE erro
   const found = lines();
   expect(found).toHaveLength(1);
   expect(found[0]).toEqual({
-    event: "route_quorum_failed", leg_count: 3, leg_classes: { http_429: 2, timeout_pending: 1 },
-    leg_positions: { http_429: [0, 1], timeout_pending: [2] },
+    event: "route_quorum_failed", leg_count: 3, leg_classes: { http_429: 2 },
+    leg_positions: { http_429: [0, 1] }, // Brief 36: both legs were retried once (0.3 s) and refused again; the healthy leg had finished by then
     elapsed_ms_bucket: expect.stringMatching(/^le_(100|1000)$/), header_success_count: expect.any(Number),
   });
   // closed vocabulary only: no url, host, port or text anywhere in the line
@@ -174,14 +174,20 @@ it("leg_positions names the rate limited leg by index, whichever leg it is", asy
   const [la] = lines();
   expect((la.leg_positions as Record<string, number[]>).http_429).toEqual([1, 2]);
   vi.mocked(console.warn).mockClear();
-  await run(["http429", "garbage", "http403"]);
+  await run(["http429", "http403", "ok"]);
   const [lb] = lines();
   expect((lb.leg_positions as Record<string, number[]>).http_429).toEqual([0]);
   expect(Object.keys(lb.leg_positions as object).every(k => k === "http_429" || k === "timeout_pending")).toBe(true);
   expect(JSON.stringify(lb.leg_positions)).not.toMatch(/http_403|garbage/);
 });
 it("a leg still pending at the early reject is listed by index, finished timeouts are not", async () => {
+  // Brief 36: a 429 leg is retried once, so it is still in flight (pending) when two other legs have already failed outright.
+  await run(["http429", "garbage", "http403"]);
+  const [l] = lines();
+  expect(l.leg_positions).toEqual({ timeout_pending: [0] });
+});
+it("Brief 36: after its one retry a rate limited leg is listed as http_429, a healthy leg is not listed", async () => {
   await run(["http429", "http429", "ok"]);
   const [l] = lines();
-  expect(l.leg_positions).toEqual({ http_429: [0, 1], timeout_pending: [2] });
+  expect(l.leg_positions).toEqual({ http_429: [0, 1] });
 });

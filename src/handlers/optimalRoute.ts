@@ -2428,6 +2428,30 @@ export function classifyLegFailure(err: unknown): LegFailureClass {
   if (typeof code === "string" && /^E[A-Z0-9_]+$/.test(code)) return "transport";
   return "other";
 }
+/** Brief 36: a header leg answered HTTP 429 once. It may retry that one call a single time after a short backoff, only while the
+ * quorum budget still has room for the whole retry. The retry is a real second request whose own answer is used as is; a second
+ * failure is recorded exactly like the first. Other failures (timeouts, 5xx, garbage) are never retried. */
+export const LEG_RATE_LIMIT_BACKOFF_MS = 300;
+export const LEG_RATE_LIMIT_MIN_RETRY_MS = 800;
+export async function withLegRateLimitRetry<T>(
+  call: (timeoutMs: number) => Promise<T>,
+  legStartedAtMs: number,
+  state: { retried: boolean },
+  signal?: AbortSignal,
+  now: () => number = Date.now,
+): Promise<T> {
+  try {
+    return await call(QUORUM_TIMEOUT_MS);
+  } catch (err) {
+    if (state.retried || classifyLegFailure(err) !== "http_429" || signal?.aborted === true) throw err;
+    const remaining = QUORUM_TIMEOUT_MS - (now() - legStartedAtMs) - LEG_RATE_LIMIT_BACKOFF_MS;
+    if (remaining < LEG_RATE_LIMIT_MIN_RETRY_MS) throw err;
+    state.retried = true;
+    await new Promise<void>((resolve) => setTimeout(resolve, LEG_RATE_LIMIT_BACKOFF_MS));
+    if ((signal as AbortSignal | undefined)?.aborted === true) throw err;
+    return call(remaining);
+  }
+}
 export function quorumElapsedBucket(ms: number): "le_100" | "le_1000" | "le_4000" | "gt_4000" {
   return ms <= 100 ? "le_100" : ms <= 1000 ? "le_1000" : ms <= 4000 ? "le_4000" : "gt_4000";
 }
@@ -2567,7 +2591,12 @@ async function handleRouteInner(
     return async (): Promise<QuorumBlock> => {
       try {
         try {
-          const numCall = await rpcCall(rpcUrl, "eth_blockNumber", [], QUORUM_TIMEOUT_MS, ctx.signal);
+          const legStartedAtMs = Date.now();
+          const rateLimitState = { retried: false };
+          const numCall = await withLegRateLimitRetry(
+            (timeoutMs) => rpcCall(rpcUrl, "eth_blockNumber", [], timeoutMs, ctx.signal),
+            legStartedAtMs, rateLimitState, ctx.signal,
+          );
           const blockNumber = Number.parseInt(numCall.result, 16);
           if (!Number.isSafeInteger(blockNumber) || blockNumber <= 0) {
             throw new HeaderGarbageError(
@@ -2575,12 +2604,9 @@ async function handleRouteInner(
             );
           }
           const blockHex = "0x" + blockNumber.toString(16);
-          const blockCall = await rpcCallRaw(
-            rpcUrl,
-            "eth_getBlockByNumber",
-            [blockHex, false],
-            QUORUM_TIMEOUT_MS,
-            ctx.signal,
+          const blockCall = await withLegRateLimitRetry(
+            (timeoutMs) => rpcCallRaw(rpcUrl, "eth_getBlockByNumber", [blockHex, false], timeoutMs, ctx.signal),
+            legStartedAtMs, rateLimitState, ctx.signal,
           );
           const blockResult = blockCall.result as {
             hash?: unknown;
