@@ -17,7 +17,8 @@ import {withAnswerClass} from '../core/answerClass';
 // whenever a tx exists — pending, confirmed and reverted all return the
 // attempted value. value_eth is null ONLY when no tx exists (not_found).
 // block_number is null for truly pending and not_found. An observed block
-// without an execution receipt is re-polled once, then refused with evidence.
+// without an execution receipt is re-polled once, then up to three extra polls
+// (1500 ms apart, only legs lacking a receipt, ending 25 s after the request started), then refused with evidence.
 // Split votes (some legs return the tx, others null — e.g. propagation lag
 // on a just-mined tx) are NEVER answered as a confident not_found: the null
 // legs are re-polled once after 800 ms; if a non-empty pair agrees after
@@ -174,6 +175,12 @@ const OP_STACK_CHAINS = new Set(["base", "optimism", "base-sepolia"]);
 const RPC_TIMEOUT_MS = 12000;
 /** Delay before the single re-poll of null legs on a split vote (F3). */
 const REPOLL_DELAY_MS = 800;
+/** A transaction seen in a block whose receipt no leg serves yet is usually index lag
+ * (inferred from timing, not reproduced): up to this many extra polls, spaced this far
+ * apart, and the whole phase ends 25 s after the request started, each call bounded by what is left. */
+const RECEIPT_EXTRA_POLLS = 3;
+const RECEIPT_EXTRA_POLL_DELAY_MS = 1500;
+const RECEIPT_EXTRA_POLL_DEADLINE_MS = 25000;
 const INTENT = "ONCHAIN_TX_LOOKUP_GENERAL";
 
 interface RpcTx {
@@ -354,13 +361,21 @@ function parseReceipt(result: unknown, txHash: string): RpcReceipt | null {
  * both calls of a leg concurrently; with sequential calls each POST must
  * time out on its own, or a slow first call would steal the second
  * call's budget. */
+function callBudgetMs(deadlineAt?: number): number {
+  if (deadlineAt === undefined) return RPC_TIMEOUT_MS;
+  const left = deadlineAt - Date.now();
+  if (left <= 0) throw new Error("extra-poll deadline reached");
+  return Math.min(RPC_TIMEOUT_MS, left);
+}
+
 async function rpcCall(
   url: string,
   method: string,
   params: unknown[],
+  deadlineAt?: number,
 ): Promise<{ result: unknown; rawText: string }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), callBudgetMs(deadlineAt));
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -390,9 +405,10 @@ async function rpcCall(
 async function rpcBatchCall(
   url: string,
   calls: Array<{ method: string; params: unknown[] }>,
+  deadlineAt?: number,
 ): Promise<unknown[]> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), callBudgetMs(deadlineAt));
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -424,7 +440,7 @@ async function rpcBatchCall(
   }
 }
 
-async function fetchFromRpc(rpcUrl: string, txHash: string): Promise<RpcOutcome> {
+async function fetchFromRpc(rpcUrl: string, txHash: string, deadlineAt?: number): Promise<RpcOutcome> {
   // A2-fix (F1): the two upstream calls run SEQUENTIALLY — one POST at a
   // time — never concurrently. The old shape fired batch + receipt
   // concurrently per leg and all legs concurrently (6 simultaneous
@@ -441,8 +457,8 @@ async function fetchFromRpc(rpcUrl: string, txHash: string): Promise<RpcOutcome>
   // tx-call result must survive parsing.
   const batchResults = await rpcBatchCall(rpcUrl, [
     { method: "eth_getTransactionByHash", params: [txHash] },
-  ]);
-  const rcRes = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [txHash]);
+  ], deadlineAt);
+  const rcRes = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [txHash], deadlineAt);
   const outcome: RpcOutcome = {
     rpcUrl,
     tx: parseTx(batchResults[0], txHash),
@@ -1094,6 +1110,36 @@ export async function handleTx(
     votes = votes2;
   }
 
+  // Receipt-lag recovery: only when the vote settled on a transaction in a block
+  // with no receipt. Re-poll just the legs that still lack one; a receipt is
+  // accepted only through the same 2-of-N agreement, never from a single leg.
+  // receipt_polls: 2 = round 0 plus the one re-poll above (no extra poll ran), up to 5.
+  let receiptPolls: number | undefined;
+  if (value.tx !== null && value.tx.blockNumber != null && value.receipt === null) {
+    receiptPolls = 2;
+    const deadlineAt = diag.startedAtMs + RECEIPT_EXTRA_POLL_DEADLINE_MS;
+    for (let extra = 0; extra < RECEIPT_EXTRA_POLLS; extra++) {
+      if (Date.now() + RECEIPT_EXTRA_POLL_DELAY_MS >= deadlineAt) break;
+      await new Promise((resolve) => setTimeout(resolve, RECEIPT_EXTRA_POLL_DELAY_MS));
+      receiptPolls++;
+      const next: RpcOutcome[] = [];
+      for (const outcome of successes) {
+        if (outcome.receipt !== null) { next.push(outcome); continue; }
+        try { next.push(await fetchFromRpc(outcome.rpcUrl, txHash, deadlineAt)); } catch { next.push(outcome); }
+      }
+      successes = next;
+      try {
+        const picked = pickQuorum(successes, total, errored, l1FeeApplies, "receipt re-poll: no agreement", undefined);
+        // Adopt only a result that still shows the transaction in a block; an all-null
+        // or block-less re-poll must never turn a seen inclusion into not_found/pending.
+        if (picked.value.tx !== null && picked.value.tx.blockNumber != null) {
+          value = picked.value;
+          votes = picked.votes;
+        }
+      } catch { /* keep the earlier agreed value */ }
+      if (value.receipt !== null) break;
+    }
+  }
   const tx = value.tx;
   const receipt = value.receipt;
   if (tx !== null && tx.blockNumber !== null && receipt === null) {
@@ -1102,7 +1148,8 @@ export async function handleTx(
     const document = makeReceipt(INTENT, value.rpcUrl, evidence, votes);
     try { await saveReceipt(document,evidence); }
     catch { throw new ApiError(502,"RECEIPT_PERSIST_FAILED","receipt evidence could not be stored; answer unavailable"); }
-    const error = new ApiError(502,"RECEIPT_UNAVAILABLE",`Transaction was observed in block ${observedBlock}, but no agreeing execution receipt was served after one re-poll; execution status is unknown`);
+    const error = new ApiError(502,"RECEIPT_UNAVAILABLE",`Transaction was observed in block ${observedBlock}, but no agreeing execution receipt was served after ${receiptPolls} polls; execution status is unknown`);
+    withAnswerClass(error,INTENT,{status:"receipt_unavailable",chain,receipt_polls:receiptPolls,retry_used:true});
     error.responseBody = {error:"receipt_unavailable",code:error.code,message:error.message,observed_block_number:observedBlock,status:null,receipt:document};
     throw error;
   }
@@ -1247,5 +1294,5 @@ export async function handleTx(
     verdict,
     confidence,
     source: `Archive RPC quorum (${chain}, 2-of-${total})`,
-  }),INTENT,{status,chain,quorum_votes:Number(/^(\d+)\//.exec(votes)?.[1]),retry_used:retryUsed});
+  }),INTENT,{status,chain,quorum_votes:Number(/^(\d+)\//.exec(votes)?.[1]),retry_used:retryUsed,...(receiptPolls!==undefined?{receipt_polls:receiptPolls}:{})});
 }
