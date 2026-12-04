@@ -24,7 +24,7 @@ function stub(body: string | null): void {
 describe("ACADEMIC_SEARCH_GENERAL", () => {
   it("validates before fetching", async () => {
     await expect(handleAcademicSearch({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleAcademicSearch({ query: "x".repeat(300) })).rejects.toMatchObject({ status: 400, code: "QUERY_TOO_LONG" });
+    await expect(handleAcademicSearch({ query: "x".repeat(2001) })).rejects.toMatchObject({ status: 400, code: "QUERY_TOO_LONG" });
   });
   it("serves the real Crossref ranking with aligned titles and DOIs", async () => {
     stub(works);

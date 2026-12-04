@@ -68,8 +68,8 @@ describe("refusal_param_class shapes (real handler refusals)", () => {
     const done = complete()[0];
     expect(done).toMatchObject({ intent: "NEWS_SEARCH_GENERAL", error_code: "QUERY_TOO_LONG", answer_class: { query_len_bucket: "257-1024" } });
   });
-  it("academic: 300-byte query", async () => {
-    const q = "é".repeat(150); // 300 bytes
+  it("academic: 2002-byte query", async () => {
+    const q = "é".repeat(1001); // 2002 bytes
     const res = await get("/v1/academic-search?query=" + encodeURIComponent(q) + "&year=2020");
     expect(res.json().code).toBe("QUERY_TOO_LONG");
     expect(Object.keys(refusal()[0]).sort()).toEqual(["error_code", "event", "has_non_ascii", "has_recent_word", "has_year_param", "intent", "query_len_bucket", "query_word_bucket", "status", "year_in_text"]);
