@@ -6,6 +6,7 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
 import { handleEventOutcome, matchMarket, parseSearch, resolveMarket } from "../src/handlers/eventOutcome";
+import { answerDiagnostics } from "../src/core/answerClass";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
@@ -57,6 +58,7 @@ describe("EVENT_OUTCOME_RESOLUTION_GENERAL", () => {
     expect(amb).toMatchObject({ measured: false, reason_code: "AMBIGUOUS_EVENT", outcome: null, resolved_yes: null, event: null, winner: null, resolved_at: null, sources: [], receipt_stored: false, verdict: "unverified", confidence: 0 });
     expect(amb.receipt.quorum_votes).toBeNull();
     expect(String(amb.reason)).toContain("ask the exact market question");
+    expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL', amb).answerClass).toMatchObject({outcome: 'unresolved', source: 'none'});
     expect(await handleEventOutcome({ event: "zzq nonexistent market" })).toMatchObject({outcome:"unresolved",resolved_yes:false});
   });
   it("unresolved or unclean markets are refused, never inferred", () => {

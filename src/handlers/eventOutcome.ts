@@ -125,7 +125,9 @@ export async function handleEventOutcome(query: Record<string, string | undefine
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{const result=await Promise.race([handleEvent(query,deadlineAt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(upstreamUnavailable('EVENT_SOURCE_TIMEOUT','event request budget exceeded')),2900);})]);return withAnswerClass(result,INTENT,{...answerDiagnostics(INTENT,result).answerClass,event_class:eventInputClass(query.event)});}
   catch(error){
-    if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')return withAnswerClass(await eventUnmeasured(error.message),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});
+    // A limitation is a 200 answer with no outcome asserted, so it is classified like the
+    // other no-outcome answers rather than as a refusal.
+    if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')return withAnswerClass(await eventUnmeasured(error.message),INTENT,{outcome:'unresolved',source:'none',event_class:eventInputClass(query.event)});
     throw withAnswerClass(error instanceof ApiError?error:upstreamUnavailable('EVENT_SOURCE_UNAVAILABLE','event source response could not be read'),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});
   }
   finally{clearTimeout(timer);}
