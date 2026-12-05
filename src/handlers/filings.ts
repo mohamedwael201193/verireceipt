@@ -17,6 +17,7 @@
 // filer, so one primary source is the whole verification.
 
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
+import { withIgnoredKeys } from '../core/exactQuery';
 import { envelope, makeReceipt, sha256Hex } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import {parseSecCompanyAtom,matchSecCompany,hasNextSecCompanyPage} from './filingsSearch';
@@ -2105,6 +2106,21 @@ async function fetchOlderSubmissionPages(
 }
 
 export async function handleFilings(
+  query: Record<string, string | undefined>,
+  deps: FilingsDeps = {},
+): Promise<Record<string, unknown>> {
+  // An undeclared key that is not form-shaped is not read and the answer names it. A form-shaped key
+  // (doc, kind, ...) still refuses with 422, because its value could carry a filter the count would not reflect.
+  const kept: Record<string, string | undefined> = {};
+  const ignored: string[] = [];
+  for (const key of Object.keys(query ?? {})) {
+    if (FILINGS_QUERY_KEYS.has(key) || /form|type|filing|doc|kind|categ|amend/i.test(key)) kept[key] = query[key];
+    else ignored.push(key);
+  }
+  return withIgnoredKeys(await handleFilingsCore(kept, deps), ignored);
+}
+
+async function handleFilingsCore(
   query: Record<string, string | undefined>,
   deps: FilingsDeps = {},
 ): Promise<Record<string, unknown>> {

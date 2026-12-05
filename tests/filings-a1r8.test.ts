@@ -299,9 +299,16 @@ describe('A1 r8 stubbed: findings', () => {
     expect(clash.message).not.toContain('ignored');
   });
 
-  it('J1-m2: an unknown query key is 400 UNKNOWN_PARAM; a form-like key is 422 UNSUPPORTED_FORM_PARAM', async () => {
-    await refuse({ entity: 'Apple Inc.', period: '2023', note: 'hello' }, 400, 'UNKNOWN_PARAM');
-    await refuse({ entity: 'Apple Inc.', period: '2023', foo: '10-K' }, 400, 'UNKNOWN_PARAM');
+  it('J1-m2: an unknown query key is not read and the answer names it; a form-like key is 422 UNSUPPORTED_FORM_PARAM', async () => {
+    // Round 9: refusing an undeclared key can only lose the count for a filter we never
+    // applied, so it is skipped and disclosed instead. A form-shaped key still refuses,
+    // because its value could carry a form the count would not reflect.
+    const note = await handleFilings({ entity: 'Apple Inc.', period: '2023', note: 'hello' }, { fetchImpl: stub() });
+    expect(note.ignored_parameters).toEqual(['note']);
+    expect(note.ignored_parameter_count).toBe(1);
+    expect(String(note.answer)).toContain(' Parameter not used by this intent: note.');
+    const foo = await handleFilings({ entity: 'Apple Inc.', period: '2023', foo: '10-K' }, { fetchImpl: stub() });
+    expect(foo.ignored_parameters).toEqual(['foo']);
     await refuse({ entity: 'Apple Inc.', period: '2023', doc: '10-K' }, 422, 'UNSUPPORTED_FORM_PARAM');
     expect(await n({ entity: 'Apple Inc.', period: '2023', cik: '320193' })).toMatchObject({ cik: 320193 });
   });

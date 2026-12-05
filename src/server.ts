@@ -64,7 +64,7 @@ import { handleWeatherCheck } from "./handlers/weatherCheck";
 import { handleEventOutcome } from "./handlers/eventOutcome";
 import { handleTravelDisruption } from "./handlers/travelDisruption";
 import { handleEmailSecurity } from "./handlers/emailSecurity";
-import { exactQuery, firstValueQuery } from "./core/exactQuery";
+import { exactQuery, firstValueQuery, ignoredQueryKeys, repeatedQueryKeys, withIgnoredKeys, withQueryNotes } from "./core/exactQuery";
 import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
 import { handleMacro } from "./handlers/macroEconomic";
 import { handleWashTrading } from "./handlers/washTrading";
@@ -197,6 +197,16 @@ function asQuery(raw: unknown): Query {
 /** Build (but do not listen on) the Fastify instance. Used by tests and scripts. */
 export function buildServer(): FastifyInstance {
   const app = Fastify({ logger: false });
+  // A query parameter sent twice arrives as an array, and a handler that calls a string method on
+  // it then throws a 500 we chose ourselves. Read the first value everywhere, before any handler
+  // sees it; the route discloses the names it read once through withQueryNotes.
+  app.addHook("onRequest", async (request) => {
+    const query = request.query as unknown;
+    if (!query || typeof query !== "object") return;
+    for (const [key, value] of Object.entries(query as Record<string, unknown>)) {
+      if (Array.isArray(value)) (query as Record<string, unknown>)[key] = value[0];
+    }
+  });
   const requestStart = new WeakMap<object, bigint>();
   const requestErrors = new WeakMap<object, string>();
   const requestRawErrors = new WeakMap<object, string>(); // server-owned error constants, for the refusal_param_class log line only
@@ -312,25 +322,25 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/code-patch", async (request) => trackIntent("code-patch", () => handleCodePatchVerify(asQuery(request.query))));
   app.get("/v1/stock-price", async (request) => trackIntent("stock-price", () => handleStockPrice(asQuery(request.query))));
   app.get("/v1/sanctions-screen", async (request) => trackIntent("sanctions-screen", () => handleSanctionsScreen(asQuery(request.query))));
-  app.get("/v1/ip-geolocation", async (request) => trackIntent("ip-geolocation", () => handleIpGeolocation(asQuery(request.query))));
-  app.get("/v1/onchain-metric", async (request) => trackIntent("onchain-metric", () => handleOnchainMetric(firstValueQuery(request.raw.url ?? "", ["address", "wallet", "addr", "account", "wallet_address", "block", "block_number", "blocknumber", "at_block", "chain", "network", "metric", "metric_kind", "query"]))));
-  app.get("/v1/security-review", async (request) => trackIntent("security-review", () => handlePackageSecurity(exactQuery(request.raw.url ?? "", ["target"]))));
+  app.get("/v1/ip-geolocation", async (request) => trackIntent("ip-geolocation", async () => { const url = request.raw.url ?? ""; return withQueryNotes(await handleIpGeolocation(asQuery(request.query)), [], repeatedQueryKeys(url)); }));
+  app.get("/v1/onchain-metric", async (request) => trackIntent("onchain-metric", async () => { const url = request.raw.url ?? "", allowed = ["address", "wallet", "addr", "account", "wallet_address", "block", "block_number", "blocknumber", "at_block", "chain", "network", "metric", "metric_kind", "query"]; return withQueryNotes(await handleOnchainMetric(firstValueQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/security-review", async (request) => trackIntent("security-review", async () => { const url = request.raw.url ?? "", allowed = ["target"]; return withQueryNotes(await handlePackageSecurity(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/game-result", async (request) => trackIntent("game-result", () => handleGameResult(asQuery(request.query))));
   app.get("/v1/corporate-registry", async (request) => trackIntent("corporate-registry", () => handleCorporateRegistry(asQuery(request.query))));
-  app.get("/v1/air-quality", async (request) => trackIntent("air-quality", () => handleAirQuality(exactQuery(request.raw.url ?? "", ["lat", "lon"]))));
+  app.get("/v1/air-quality", async (request) => trackIntent("air-quality", async () => { const url = request.raw.url ?? "", allowed = ["lat", "lon"]; return withQueryNotes(await handleAirQuality(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/storm-alert", async (request) => trackIntent("storm-alert", () => handleStormAlert(asQuery(request.query))));
   app.get("/v1/news-headlines", async (request) => trackIntent("news-headlines", () => handleNewsHeadlines(asQuery(request.query))));
   app.get("/v1/news-search", async (request) => trackIntent("news-search", () => handleNewsSearch(asQuery(request.query))));
   app.get("/v1/route-eta", async (request) => trackIntent("route-eta", () => handleRouteEta(asQuery(request.query))));
-  app.get("/v1/api-health", async (request) => trackIntent("api-health", () => handleApiHealth(exactQuery(request.raw.url ?? "", ["url"]))));
-  app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", () => handleServerUptime(exactQuery(request.raw.url ?? "", ["host"]))));
+  app.get("/v1/api-health", async (request) => trackIntent("api-health", async () => { const url = request.raw.url ?? "", allowed = ["url"]; return withQueryNotes(await handleApiHealth(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", async () => { const url = request.raw.url ?? "", allowed = ["host"]; return withQueryNotes(await handleServerUptime(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/mining-hashprice", async (request) => trackIntent("mining-hashprice", () => handleMiningHashprice(asQuery(request.query))));
   app.get("/v1/crypto-price", async (request) => trackIntent("crypto-price", () => handleCryptoPrice(asQuery(request.query))));
   app.get("/v1/crypto-transfer", async (request) => trackIntent("crypto-transfer", () => handleCryptoTransferVerify(asQuery(request.query))));
   app.get("/v1/weather-check", async (request) => trackIntent("weather-check", () => handleWeatherCheck(asQuery(request.query))));
   app.get("/v1/event-outcome", async (request) => trackIntent("event-outcome", () => handleEventOutcome(asQuery(request.query))));
   app.get("/v1/travel-disruption", async (request) => trackIntent("travel-disruption", () => handleTravelDisruption(asQuery(request.query))));
-  app.get("/v1/email-security", async (request) => trackIntent("email-security", () => handleEmailSecurity(exactQuery(request.raw.url ?? "", ["domain", "record_type", "query"])), "dns.google"));
+  app.get("/v1/email-security", async (request) => trackIntent("email-security", async () => { const url = request.raw.url ?? "", allowed = ["domain", "record_type", "query"]; return withQueryNotes(await handleEmailSecurity(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }, "dns.google"));
   app.get("/v1/filings", async (request) =>
     trackIntent("filings", () => {
       // A1 (2026-11-21): asQuery keeps only the FIRST value of a repeated

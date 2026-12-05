@@ -209,13 +209,11 @@ describe("handleValidator validation", () => {
     expect(res.validator_index).toBe(0);
   });
 
-  it("undeclared `index` alias is 400 UNKNOWN_PARAM, not served", async () => {
-    await expectApiError(handleValidator({ index: "1" }), 400, "UNKNOWN_PARAM");
-    await expectApiError(
-      handleValidator({ validator_index: "1", index: "2" }),
-      400,
-      "UNKNOWN_PARAM",
-    );
+  it("undeclared `index` alias is never read: alone it is the missing-index refusal, beside the real field it changes nothing", async () => {
+    // Round 9: the alias is not a declared name, so it is skipped rather than refused.
+    // With no validator_index left the answer is the same 400 the field's own absence gives.
+    await expectApiError(handleValidator({ index: "1" }), 400, "INVALID_VALIDATOR_INDEX");
+    await expectApiError(handleValidator({ validator_index: "abc", index: "2" }), 400, "INVALID_VALIDATOR_INDEX");
   });
 
   it("validator_index at the official max 1000000000 is accepted; 1000000001 is 400 MAX_PARAM_VALUE", async () => {
@@ -724,7 +722,7 @@ describe("GET /v1/validator routing", () => {
       expect(bad.statusCode).toBe(400);
       const alias = await app.inject({ method: "GET", url: "/v1/validator?index=1" });
       expect(alias.statusCode).toBe(400);
-      expect((alias.json() as Record<string, unknown>).code).toBe("UNKNOWN_PARAM");
+      expect((alias.json() as Record<string, unknown>).code).toBe("INVALID_VALIDATOR_INDEX");
       const overMax = await app.inject({ method: "GET", url: "/v1/validator?validator_index=1000000001" });
       expect(overMax.statusCode).toBe(400);
       expect((overMax.json() as Record<string, unknown>).code).toBe("MAX_PARAM_VALUE");

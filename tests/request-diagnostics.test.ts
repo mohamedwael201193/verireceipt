@@ -38,7 +38,7 @@ it("wires the actual HTTP validation failure into the bounded completion log", a
   try {
     const response = await app.inject({ method: "GET", url: "/v1/validator?validator_index=PRIVATE_VALUE&PRIVATE_KEY=PRIVATE_SECRET" });
     expect(response.statusCode).toBe(400);
-    expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({ path: "/v1/validator", param_keys: ["validator_index"], error_code: "UNKNOWN_PARAM", status: "400" });
+    expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({ path: "/v1/validator", param_keys: ["validator_index"], error_code: "INVALID_VALIDATOR_INDEX", status: "400" });
     expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE");
   } finally { await app.close(); }
 });

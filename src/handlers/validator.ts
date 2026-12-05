@@ -104,6 +104,7 @@ import {withAnswerClass} from "../core/answerClass";
 // upstream_url is that leg's full request URL.
 
 import { ApiError, badRequest } from "../core/errors";
+import { splitQuery, withIgnoredKeys } from "../core/exactQuery";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { TIMEOUT_MS } from "../config/limits";
@@ -1931,6 +1932,7 @@ async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: Validato
 
 /** Log-only metadata. Public response and evidence are unchanged. */
 export async function handleValidator(query:Record<string,string|undefined>,deps:ValidatorDeps={}):Promise<Record<string,unknown>> {
- try{return await handleValidatorObserved(query,deps);}
+ const {kept,ignored}=splitQuery(query,new Set(["validator_index","validator_pubkey"]));
+ try{return withIgnoredKeys(await handleValidatorObserved(kept,deps),ignored);}
  catch(error){try{if(error&&typeof error==='object')withAnswerClass(error,INTENT,{validator_outcome:'refused'});}catch{}throw error;}
 }

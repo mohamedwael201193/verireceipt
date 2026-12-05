@@ -425,6 +425,7 @@
 import { request as httpsRequest, Agent as HttpsAgent } from "https";
 import { request as httpRequest, Agent as HttpAgent } from "http";
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { splitQuery, withIgnoredKeys } from "../core/exactQuery";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { quorum2of3 } from "../core/quorum";
@@ -2490,20 +2491,22 @@ function logQuorumFailure(
   }
 }
 
+// QA-09: a key other than pair (amount, slippage, ...) is never applied to the quote. It is not read,
+// and the answer says so, because a quote for one unit must not pass for a quote for the amount asked.
 async function handleRouteInner(
   query: Record<string, string | undefined>,
   rpcUrls: string[],
   ctx: RouteRequestContext = {},
 ): Promise<Record<string, unknown>> {
-  // QA-09: strict contract, checked before any RPC work.
-  for (const key of Object.keys(query)) {
-    if (key !== "pair") {
-      throw badRequest(
-        "UNKNOWN_PARAM",
-        `Query parameter "${key}" is not supported; /v1/route takes only pair`,
-      );
-    }
-  }
+  const { kept, ignored } = splitQuery(query, new Set(["pair"]));
+  return withIgnoredKeys(await handleRouteCore(kept, rpcUrls, ctx), ignored);
+}
+
+async function handleRouteCore(
+  query: Record<string, string | undefined>,
+  rpcUrls: string[],
+  ctx: RouteRequestContext = {},
+): Promise<Record<string, unknown>> {
   const requestedPair = query.pair;
   // Accept only explicit one-unit language; do not silently change quantities.
   const pair = normalizeRoutePhrase(requestedPair);

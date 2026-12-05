@@ -5298,10 +5298,14 @@ describe('A1 handler (stubbed upstream): form filter, amendments, residue guard,
     for (const key of ['document_type', 'filing_type', 'type', 'forms', 'amendment']) {
       await expectApiError(handleFilings({ entity: 'Apple Inc.', period: '2023', [key]: '10-K' }, { fetchImpl: a1Fetch() }), 422, 'UNSUPPORTED_FORM_PARAM');
     }
-    // ROUND 8 (J1-m2): an unknown key is a 400 UNKNOWN_PARAM whatever its value
-    // (it used to be scanned for form tokens and otherwise ignored).
-    await expectApiError(handleFilings({ entity: 'Apple Inc.', period: '2023', note: 'only 10-K please' }, { fetchImpl: a1Fetch() }), 400, 'UNKNOWN_PARAM');
-    await expectApiError(handleFilings({ entity: 'Apple Inc.', period: '2023', note: 'hello' }, { fetchImpl: a1Fetch() }), 400, 'UNKNOWN_PARAM');
+    // ROUND 9: an unknown key is never read, whatever its value, and the answer says so
+    // instead of refusing. A form token inside an unknown key's value does not filter the count.
+    const tokenNote = await handleFilings({ entity: 'Apple Inc.', period: '2023', note: 'only 10-K please' }, { fetchImpl: a1Fetch() });
+    expect(tokenNote.ignored_parameters).toEqual(['note']);
+    expect(tokenNote.requested_forms).toBeUndefined();
+    expect(String(tokenNote.answer)).toContain(' Parameter not used by this intent: note.');
+    const plainNote = await handleFilings({ entity: 'Apple Inc.', period: '2023', note: 'hello' }, { fetchImpl: a1Fetch() });
+    expect(plainNote.ignored_parameters).toEqual(['note']);
     await expectApiError(handleFilings({ entity: 'Apple Inc.', period: 'fiscal 2023' }, { fetchImpl: a1Fetch() }), 400, 'FISCAL_PERIOD_UNSUPPORTED');
   });
 
