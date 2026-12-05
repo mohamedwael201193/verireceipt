@@ -917,6 +917,50 @@ describe("generic ERC-20 pair resolution (2026-11-22)", () => {
     }
   });
 
+  it("legs that all answered with malformed hashes: no_source says no USABLE header, because they did answer", async () => {
+    // The receipt's own leg_classes says garbage for every leg, so an answer saying no leg returned a
+    // header contradicts the evidence beside it. One word - usable - keeps the two consistent.
+    const mk = () => startStubRpc({ blockNumber: FRESH_BLOCK, blockHash: "0x12", failCalls: false, v3AmountOut: 1740000000n, v2AmountOut: 1740000000n });
+    const a = await mk();
+    const b = await mk();
+    const c = await mk();
+    try {
+      const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url, c.url]) as any;
+      expect(body.quorum_status).toBe("no_source");
+      expect(body.amount_out).toBeNull();
+      expect(String(body.reason)).toContain("no usable block header");
+      expect(String(body.answer)).toContain("returned a usable block header");
+      expect(String(body.source)).toContain("none returned a usable block header");
+    } finally {
+      await a.close();
+      await b.close();
+      await c.close();
+    }
+  });
+
+  it("a degraded pin that reaches the generic no-liquidity refusal does not claim a quorum attested the block", async () => {
+    // Two legs fail their header call, so the pin is single-leg; every venue then reverts, which reaches
+    // the generic no-liquidity summary. That sentence used to say the quotes were attested by a 2-of-3
+    // quorum, next to an answer saying no quorum formed.
+    const dead = await startStubRpc({ blockNumber: FRESH_BLOCK, blockHash: HASH, failCalls: false, failBlock: true, v3AmountOut: 0n, v2AmountOut: 0n, failV3: true, failV2: true });
+    const dead2 = await startStubRpc({ blockNumber: FRESH_BLOCK, blockHash: HASH, failCalls: false, failBlock: true, v3AmountOut: 0n, v2AmountOut: 0n, failV3: true, failV2: true });
+    const alive = await startStubRpc({ blockNumber: FRESH_BLOCK, blockHash: HASH, failCalls: false, v3AmountOut: 0n, v2AmountOut: 0n, failV3: true, failV2: true });
+    try {
+      const body = await expectUnavailable(
+        handleRouteWithRpcs({ pair: "SHIB/USDC" }, [dead.url, dead2.url, alive.url]),
+        "NO_ROUTE",
+      );
+      const summary = String(body.summary);
+      expect(summary).toContain("block-pinned eth_call quotes");
+      expect(summary).not.toContain("2-of-3");
+      expect(summary).not.toContain("quorum");
+    } finally {
+      await dead.close();
+      await dead2.close();
+      await alive.close();
+    }
+  });
+
   it("venue calls failing at transport level -> 502 ALL_QUOTERS_FAILED (no false no-liquidity claim)", async () => {
     const mk = () =>
       startStubRpc({

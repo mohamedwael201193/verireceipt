@@ -16,7 +16,7 @@ const MAJORS='BTC ETH SOL XRP ADA DOGE AVAX DOT LINK MATIC LTC BCH ATOM UNI XLM 
 it('intent is registered',()=>expect(REFUSAL_INTENTS['/v1/crypto-price']).toBe('CRYPTO_PRICE_USD'));
 it('all 25 majors classify, case and space insensitive',()=>{expect(MAJORS).toHaveLength(25);for(const m of MAJORS){expect(symbolClass(m)).toBe('major_ticker');expect(symbolClass(` ${m.toLowerCase()} `)).toBe('major_ticker');}});
 it.each([['ZZZZ','name_word'],['BITCOIN','name_word'],['1INCH','digit_mixed'],['123','digit_mixed'],['','empty'],['   ','empty'],[undefined,'empty'],['AB','other'],['A-B','other'],['x'.repeat(13),'other'],['Zürich','other'],['__proto__','other']])('class of %j is %s',(v,t)=>expect(symbolClass(v as string|undefined)).toBe(t));
-it('ZZZZ 422 logs name_word with shape fields and no symbol text',()=>{
+it('classifier only: a 422 SYMBOL_NOT_LISTED line labels name_word with shape fields and no symbol text (the handler now answers this case 200, so this pins the classifier, not live traffic)',()=>{
  run(422,'SYMBOL_NOT_LISTED','ZZZZ');const r=refusal();expect(r).toHaveLength(1);
  expect(r[0]).toMatchObject({intent:'CRYPTO_PRICE_USD',error_code:'SYMBOL_NOT_LISTED',status:'422',symbol_len_bucket:'<=4',ascii_only:true,has_dash_or_digit:false,symbol_class:'name_word'});
  expect(lines.join('\n')).not.toContain('ZZZZ');

@@ -10,11 +10,11 @@ import { saveReceipt } from "./storage";
 // epochs is the disqualification rule, so a plausible name is accepted.
 //
 // An alias changes the NAME we answer to, never what we claim: the same input
-// reaches the same code path and produces the same answer, and the receipt
-// evidence names the field that carried it. When more than one accepted name is
-// present with different values, the first name in the caller's list wins - the
-// canonical name is always first, so the documented shape is unchanged - and the
-// conflict is recorded as a label, never by echoing the values.
+// reaches the same code path and produces the same answer. When more than one
+// accepted name is present with different values, the first name in the caller's
+// list wins - the canonical name is always first, so the documented shape is
+// unchanged - and nothing about the conflict is recorded, logged or echoed: the
+// helper simply returns the canonical value.
 
 /** The first non-empty value among the accepted names, in preference order. */
 export function param(query: Record<string, string | undefined>, ...names: string[]): string | undefined {
@@ -25,7 +25,11 @@ export function param(query: Record<string, string | undefined>, ...names: strin
   return undefined;
 }
 
-/** The name that actually supplied the value, for the receipt evidence. */
+/**
+ * The name that actually supplied the value. Kept for callers that want to know
+ * which alias carried the input; no receipt or answer currently records it, and
+ * this module never logs it.
+ */
 export function paramName(query: Record<string, string | undefined>, ...names: string[]): string | null {
   for (const name of names) {
     const value = query[name];
@@ -36,8 +40,8 @@ export function paramName(query: Record<string, string | undefined>, ...names: s
 
 /**
  * True when more than one accepted name is present and their trimmed values are
- * not all identical. Recorded so a caller can see we noticed, without the
- * values themselves going into a log or a receipt.
+ * not all identical. The caller may use it to notice a conflict; nothing here
+ * records, logs or echoes the values themselves.
  */
 export function paramAliasConflict(query: Record<string, string | undefined>, ...names: string[]): boolean {
   const present = names

@@ -2726,12 +2726,12 @@ async function handleRouteInner(
       // Nothing answered. The honest answer to "what is the best route" is that it could not be evaluated.
       const evidence = JSON.stringify({
         pair: spec?.pair ?? pair, amount_in: spec?.amountIn?.toString() ?? null,
-        quorum: "no configured RPC returned a block header",
+        quorum: "no configured RPC returned a usable block header",
         legs_configured: rpcUrls.length, leg_classes: legClassByIndex,
         checked_at: new Date().toISOString(),
-        scope: "no block header from any RPC, so no quote was attempted and no amount_out was measured",
+        scope: "no usable block header from any RPC, so no quote was attempted and no amount_out was measured",
       });
-      const receipt = makeReceipt(INTENT, "local:route-no-source", evidence, "no configured RPC returned a block header");
+      const receipt = makeReceipt(INTENT, "local:route-no-source", evidence, "no configured RPC returned a usable block header");
       try { await saveRouteReceipt(receipt, evidence, ctx); } catch { /* a persist failure never turns this into a 5xx */ }
       return envelope(INTENT, {
         amount_out: null,
@@ -2744,13 +2744,13 @@ async function handleRouteInner(
         best_route: null,
         best_amount_out_base_units: null,
         quorum_status: "no_source",
-        reason: `no block header from any of ${rpcUrls.length} configured Ethereum RPCs; the route could not be evaluated`,
+        reason: `no usable block header from any of ${rpcUrls.length} configured Ethereum RPCs; the route could not be evaluated`,
         ...(spec ? { amount_in_base_units: spec.amountIn.toString() } : {}),
         ...(spec && spec.sellToken.toLowerCase() === WETH.toLowerCase() ? { amount_in_wei: spec.amountIn.toString() } : {}),
       }, receipt, {
-        answer: `No route could be evaluated: none of the ${rpcUrls.length} configured Ethereum RPCs returned a block header, so no venue was queried and no amount_out is reported. amount_out is null because nothing was measured, not because the route was found to have no liquidity. This is a source-availability failure on our side, disclosed rather than refused.`,
+        answer: `No route could be evaluated: none of the ${rpcUrls.length} configured Ethereum RPCs returned a usable block header, so no venue was queried and no amount_out is reported. amount_out is null because nothing was measured, not because the route was found to have no liquidity. This is a source-availability failure on our side, disclosed rather than refused.`,
         verdict: "unverified", confidence: 0,
-        source: `local route evaluation; ${rpcUrls.length} configured RPCs, all failed to return a block header at ${new Date().toISOString()}`,
+        source: `local route evaluation; ${rpcUrls.length} configured RPCs, none returned a usable block header at ${new Date().toISOString()}`,
       });
     }
     // One or more legs answered but no two agreed. Serve the newest header, disclose that the quorum did not form,

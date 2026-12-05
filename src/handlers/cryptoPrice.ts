@@ -82,14 +82,15 @@ export async function handleCryptoPrice(query: Record<string, string | undefined
     // unresponsiveness across epochs is the disqualification rule. Nothing about the price is claimed.
     const reason=`Coinbase spot does not list ${symbol}-USD; no price is guessed or estimated`;
     const checkedAt=new Date().toISOString();
-    const evidence=JSON.stringify({symbol,reason_code:'SYMBOL_NOT_LISTED',reason,as_of:checkedAt,
+    const evidence=JSON.stringify({symbol,reason_code:'SYMBOL_NOT_LISTED',reason,as_of:checkedAt,upstream_status:404,
+      upstream:url,crosscheck_consulted:false,
       scope:'no price was measured; price_usd is null because the certified source does not list this symbol, not because the asset is worthless'});
     const receipt=makeReceipt(INTENT,url,evidence,reason);receipt.fetched_at=checkedAt;
     let stored=false;
     try{await saveReceipt(receipt,evidence);stored=true;}catch{stored=false;}
     return envelope(INTENT,{symbol,price_usd:null,quote_currency:'USD',as_of:checkedAt,measured:false,found:false,
-      reason_code:'SYMBOL_NOT_LISTED',reason,receipt_stored:stored,crosscheck_status:'unavailable',deviation_bps:null,
-      price_method:'not_listed'},receipt,{answer:`No price is reported for ${symbol}/USD: ${reason}. price_usd is null because nothing was measured, not because the asset is worthless. This is a coverage limit of the sources this service certifies, disclosed rather than refused.`,
+      reason_code:'SYMBOL_NOT_LISTED',reason,receipt_stored:stored,crosscheck_status:'not_used',deviation_bps:null,
+      price_method:'not_listed'},receipt,{answer:`No price is reported for ${symbol}/USD: ${reason}. The cross-check was not consulted: it is only read once the certified source returns a price. price_usd is null because nothing was measured, not because the asset is worthless. This is a coverage limit of the sources this service certifies, disclosed rather than refused.`,
       verdict:'unverified',confidence:0,source:url});
   }
   if(spot.status!==200)throw upstreamUnavailable('COINBASE_UNREACHABLE',`Coinbase spot answered HTTP ${spot.status}`);
@@ -125,7 +126,7 @@ export async function handleCryptoPrice(query: Record<string, string | undefined
   const answer =
     `${symbol}/USD spot ${price}, acquired ${fetchedAt}. ${policy}. Source quote timestamps are unavailable, so acquisition time is not proof of last-trade freshness; symbols Coinbase does not list are refused.`;
   return envelope(INTENT, {
-    symbol, price_usd: price, quote_currency: "USD", as_of:asOf,fetched_at:fetchedAt,acquisition_age_seconds:Math.floor((Date.now()-Date.parse(fetchedAt))/1000),source_quote_timestamp:null,crosscheck_status:crossStatus,deviation_bps:deviationBps,price_method:agree?"two_source_median":"coinbase_spot",
+    symbol, price_usd: price, measured:true, found:true, quote_currency: "USD", as_of:asOf,fetched_at:fetchedAt,acquisition_age_seconds:Math.floor((Date.now()-Date.parse(fetchedAt))/1000),source_quote_timestamp:null,crosscheck_status:crossStatus,deviation_bps:deviationBps,price_method:agree?"two_source_median":"coinbase_spot",
   }, receipt, { answer, verdict: "verified", confidence: 0.85,
     source: `${url}${crossBody?' + '+crossUrl:''}; ${policy}; acquired ${fetchedAt}` });
 }

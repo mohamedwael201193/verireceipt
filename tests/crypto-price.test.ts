@@ -54,6 +54,10 @@ describe("CRYPTO_PRICE_USD", () => {
     expect(String(body.answer)).toContain("not because the asset is worthless");
     expect(body.receipt).toMatchObject({ intent: "CRYPTO_PRICE_USD" });
     expect(body.receipt_stored).toBe(true);
+    // The cross-check is only read once the certified source returns a price, and the label says so
+    // rather than claiming the cross-check was unavailable while Kraken may well have answered.
+    expect(body.crosscheck_status).toBe("not_used");
+    expect(String(body.answer)).toContain("cross-check was not consulted");
   });
   it("an outage is an honest 502", async () => {
     stub("ERR");
