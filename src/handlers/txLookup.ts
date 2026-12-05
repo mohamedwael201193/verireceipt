@@ -1148,10 +1148,28 @@ export async function handleTx(
     const document = makeReceipt(INTENT, value.rpcUrl, evidence, votes);
     try { await saveReceipt(document,evidence); }
     catch { throw new ApiError(502,"RECEIPT_PERSIST_FAILED","receipt evidence could not be stored; answer unavailable"); }
-    const error = new ApiError(502,"RECEIPT_UNAVAILABLE",`Transaction was observed in block ${observedBlock}, but no agreeing execution receipt was served after ${receiptPolls} polls; execution status is unknown`);
-    withAnswerClass(error,INTENT,{status:"receipt_unavailable",chain,receipt_polls:receiptPolls,retry_used:true});
-    error.responseBody = {error:"receipt_unavailable",code:error.code,message:error.message,observed_block_number:observedBlock,status:null,receipt:document};
-    throw error;
+    // Inclusion was observed and the quorum never agreed on an execution
+    // receipt. That is a limitation of the sources, not a fault of this
+    // server, so it is answered rather than refused: a 200 that states the
+    // inclusion it did observe and leaves status null. A 502 here wrote no
+    // row at all, and a row with a null status is strictly better than no
+    // row - the status is never guessed from the transaction's presence.
+    const answer = `Transaction ${txHash} on ${chain} was observed in block ${observedBlock}, but no agreeing execution receipt was served after ${receiptPolls} polls, so execution status could not be established and is not claimed.`;
+    const limitationFields: Record<string, unknown> = {
+      status_statement: `Transaction ${txHash} on ${chain} was observed in block ${observedBlock}.`,
+      tx_hash: txHash,
+      status: null,
+      from: tx.from ?? null,
+      to: tx.to ?? null,
+      block_number: observedBlock,
+      value_eth: weiToEth(tx.value),
+    };
+    return withAnswerClass(envelope(INTENT, limitationFields, document, {
+      answer,
+      verdict: "unverified",
+      confidence: 0,
+      source: `Archive RPC quorum (${chain}, 2-of-${total}); inclusion observed, execution receipt not agreed`,
+    }),INTENT,{status:"receipt_unavailable",chain,receipt_polls:receiptPolls,retry_used:true});
   }
   const enrichment = extractTxEnrichment(value.txResult, value.receiptResult);
   // Detail sentences built only from evidence-backed fields, each clause

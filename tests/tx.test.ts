@@ -2264,13 +2264,15 @@ describe("handleTx winning-leg enrichment (stubbed, no network)", () => {
 async function timed<T>(fn:()=>Promise<T>):Promise<{v?:T;e?:unknown}>{vi.useFakeTimers();try{const p=fn().then(v=>({v}),e=>({e}));await vi.advanceTimersByTimeAsync(120000);return await p;}finally{vi.useRealTimers();}}
 describe('tx observed inclusion without an execution receipt',()=>{
  afterEach(()=>vi.unstubAllGlobals());
- it('re-polls (1 re-poll + 3 extra receipt polls), refuses pending claim, and preserves exact observed block evidence',async()=>{
+ it('re-polls (1 re-poll + 3 extra receipt polls), answers with the observed inclusion and a null status, and preserves exact observed block evidence',async()=>{
   const {requests}=installStub(()=>({tx:stubTx(),receipt:null}));
-  const error:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).e;
-  expect(error).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE',responseBody:{observed_block_number:26454409,status:null}});
-  expect(error.message).not.toContain('is pending');
+  const out:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).v;
+  expect(out).toMatchObject({status:null,block_number:26454409,verdict:'unverified',confidence:0});
+  expect(String(out.answer)).not.toContain('is pending');
+  expect(String(out.answer)).toContain('was observed in block 26454409');
+  expect(String(out.answer)).toContain('is not claimed');
   expect(requests.filter(r=>Array.isArray(r.body))).toHaveLength(15);
-  const doc=error.responseBody.receipt;const saved=await getReceiptEvidence(doc.receipt_id);expect(sha256Hex(saved.evidence!)).toBe(doc.raw_response_sha256);expect(JSON.parse(Buffer.from(saved.evidence!).toString()).tx.blockNumber).toBe('0x193a989');
+  const doc=out.receipt;const saved=await getReceiptEvidence(doc.receipt_id);expect(sha256Hex(saved.evidence!)).toBe(doc.raw_response_sha256);expect(JSON.parse(Buffer.from(saved.evidence!).toString()).tx.blockNumber).toBe('0x193a989');
  });
  it('uses recovered agreeing receipts after one re-poll',async()=>{
   installStub((_url,round)=>round===0?{tx:stubTx(),receipt:null}:CONFIRMED_LEG);
@@ -2290,12 +2292,12 @@ describe('tx receipt-lag extra polls',()=>{
   expect(batches(requests)).toBe(12);
   expect(polls(out)).toBe(4);
  });
- it('a receipt that never arrives is the same 502 with receipt_polls 5 and status null',async()=>{
+ it('a receipt that never arrives answers 200 with receipt_polls 5 and status null',async()=>{
   const {requests}=installStub(()=>({tx:stubTx(),receipt:null}));
-  const e:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).e;
-  expect(e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE',responseBody:{status:null}});
+  const out:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).v;
+  expect(out).toMatchObject({status:null,verdict:'unverified',confidence:0});
   expect(batches(requests)).toBe(15);
-  expect(polls(e)).toBe(5);
+  expect(polls(out)).toBe(5);
  });
  it('not_found gets no extra polls and no receipt_polls label',async()=>{
   const {requests}=installStub(()=>({tx:null,receipt:null}));
@@ -2304,11 +2306,11 @@ describe('tx receipt-lag extra polls',()=>{
   expect(batches(requests)).toBe(3);
   expect(polls(out)).toBeUndefined();
  });
- it('a receipt served by one leg only is never accepted: still 502 after all polls',async()=>{
+ it('a receipt served by one leg only is never accepted: answered as unverified after all polls',async()=>{
   const first=CHAIN_RPCS.ethereum[0];
   const {requests}=installStub((u)=>u===first?CONFIRMED_LEG:{tx:stubTx(),receipt:null});
-  const e:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).e;
-  expect(e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE'});
+  const out:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).v;
+  expect(out).toMatchObject({status:null,verdict:'unverified'});
   // the leg that already served a receipt is not asked again: 3 + 2 + 3x2 batches
   expect(batches(requests)).toBe(11);
  });
@@ -2321,33 +2323,33 @@ describe('tx receipt-lag extra polls',()=>{
  });
  it('extra polls stop once 15 s have elapsed since the request started',async()=>{
   const {requests}=installStub(()=>({tx:stubTx(),receipt:null,delayMs:6000}));
-  const e:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).e;
-  expect(e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE'});
+  const out:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).v;
+  expect(out).toMatchObject({status:null,verdict:'unverified'});
   expect(batches(requests)).toBe(6);
-  expect(polls(e)).toBe(2);
+  expect(polls(out)).toBe(2);
  });
  it('a re-poll where every leg now says null never becomes not_found: same 502',async()=>{
   const {requests}=installStub((_u,round)=>round<2?{tx:stubTx(),receipt:null}:{tx:null,receipt:null});
   const r:any=await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}));
-  expect(r.v).toBeUndefined();
-  expect(r.e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE',responseBody:{observed_block_number:26454409,status:null}});
+  expect(r.e).toBeUndefined();
+  expect(r.v).toMatchObject({status:null,block_number:26454409,verdict:'unverified'});
   expect(batches(requests)).toBe(15);
  });
  it('a re-poll where every leg returns the tx without a block never becomes pending: same 502',async()=>{
   installStub((_u,round)=>round<2?{tx:stubTx(),receipt:null}:{tx:stubTx({blockNumber:null}),receipt:null});
   const r:any=await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}));
-  expect(r.v).toBeUndefined();
-  expect(r.e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE',responseBody:{observed_block_number:26454409}});
+  expect(r.e).toBeUndefined();
+  expect(r.v).toMatchObject({status:null,block_number:26454409,verdict:'unverified'});
  });
  it('extra polls are 1500 ms apart and the 502 names its poll count and label',async()=>{
   installStub(()=>({tx:stubTx(),receipt:null}));
   const real=globalThis.fetch;const at:number[]=[];
   globalThis.fetch=(async(u:any,i:any)=>{if(Array.isArray(JSON.parse(String(i?.body)))&&String(u)===CHAIN_RPCS.ethereum[0])at.push(Date.now());return real(u,i);}) as any;
-  const e:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).e;
+  const out:any=(await timed(()=>handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}))).v;
   expect(at).toHaveLength(5);
   expect(at.slice(2).map((t,i,a)=>i?t-a[i-1]:t-at[1])).toEqual([1500,1500,1500]);
-  expect(e.message).toContain('after 5 polls');expect(e.message).not.toContain('one re-poll');
-  expect(answerDiagnostics('ONCHAIN_TX_LOOKUP_GENERAL',e).answerClass).toMatchObject({status:'receipt_unavailable',chain:'ethereum',receipt_polls:5});
+  expect(String(out.answer)).toContain('after 5 polls');expect(String(out.answer)).not.toContain('one re-poll');
+  expect(answerDiagnostics('ONCHAIN_TX_LOOKUP_GENERAL',out).answerClass).toMatchObject({status:'receipt_unavailable',chain:'ethereum',receipt_polls:5});
  });
  it('a fast batch call and a slow receipt call in the extra phase are still cut at 25 s',async()=>{
   const {requests}=installStub((_u,round)=>round<2?{tx:stubTx(),receipt:null}:{tx:stubTx(),receipt:null});
@@ -2355,20 +2357,22 @@ describe('tx receipt-lag extra polls',()=>{
   globalThis.fetch=(async(u:any,i:any)=>{const b=JSON.parse(String(i?.body));if(!Array.isArray(b)&&(globalThis as any).__lagSlow)await new Promise<void>((res,rej)=>{const t=setTimeout(res,20000);i?.signal?.addEventListener('abort',()=>{clearTimeout(t);rej(new Error('abort'));});});return real(u,i);}) as any;
   (globalThis as any).__lagSlow=false;
   vi.useFakeTimers();let end=0;
-  const p=handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}).then(()=>null,e=>{end=Date.now();return e;});
+  const p=handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}).then(v=>{end=Date.now();return {v}},e=>{end=Date.now();return {e}});
   const start=Date.now();
   // rounds 0 and 1 are fast; the extra phase's receipt calls then hang for 20 s
   await vi.advanceTimersByTimeAsync(900);(globalThis as any).__lagSlow=true;
-  await vi.advanceTimersByTimeAsync(120000);const e:any=await p;vi.useRealTimers();(globalThis as any).__lagSlow=false;void requests;
-  expect(e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE'});
+  await vi.advanceTimersByTimeAsync(120000);const r:any=await p;vi.useRealTimers();(globalThis as any).__lagSlow=false;void requests;
+  expect(r.e).toBeUndefined();
+  expect(r.v).toMatchObject({status:null,verdict:'unverified'});
   expect(end-start).toBeLessThanOrEqual(25000);expect(end-start).toBeGreaterThan(20000);
  });
- it('slow legs in the extra phase are cut at 25 s since the request started, same 502',async()=>{
+ it('slow legs in the extra phase are cut at 25 s since the request started, still answered',async()=>{
   installStub((_u,round)=>round<2?{tx:stubTx(),receipt:null}:{tx:stubTx(),receipt:null,delayMs:10000});
   const t0=Date.now();vi.useFakeTimers();let end=0;
-  const p=handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}).then(()=>null,e=>{end=Date.now();return e;});
-  const start=Date.now();await vi.advanceTimersByTimeAsync(120000);const e:any=await p;vi.useRealTimers();void t0;
-  expect(e).toMatchObject({status:502,code:'RECEIPT_UNAVAILABLE'});
+  const p=handleTx({tx_hash:CONFIRMED_TX,chain:'ethereum'}).then(v=>{end=Date.now();return {v}},e=>{end=Date.now();return {e}});
+  const start=Date.now();await vi.advanceTimersByTimeAsync(120000);const r:any=await p;vi.useRealTimers();void t0;
+  expect(r.e).toBeUndefined();
+  expect(r.v).toMatchObject({status:null,verdict:'unverified'});
   expect(end-start).toBeLessThanOrEqual(25000);expect(end-start).toBeGreaterThan(20000);
  });
 });
