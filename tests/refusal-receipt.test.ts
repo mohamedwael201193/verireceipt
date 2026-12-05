@@ -44,34 +44,19 @@ describe("refusals carry receipts", () => {
     expect(evidence).not.toContain(reference);
   });
 
-  it("CODE_PATCH_VERIFY refuses an input that resolves to no GitHub ref with a receipt, a hashed patch and no upstream read", async () => {
+  it("CODE_PATCH_VERIFY answers an input that resolves to no GitHub ref with nothing measured and writes no receipt row", async () => {
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
     const out = await handleCodePatchVerify({ patch: "abcdef1" }) as Record<string, any>;
-    expect(out.passed).toBe(false);
-    expect(out.conclusion).toBe("neutral");
-    expect(out.verdict).toBe("unverified");
-    expect(out.confidence).toBe(0);
-    const receipt = out.receipt as Record<string, any>;
-    expect(String(receipt?.receipt_id)).toMatch(/^rcpt_/);
-    expect(receipt?.upstream_url).toBe("no upstream read (input did not resolve to a GitHub ref)");
+    expect(out.answer).toBe("No value was measured: the input does not resolve to a GitHub repository, commit, pull request or Actions run, so no CI result was read. No result is claimed, and no receipt was written for this answer.");
+    expect(out).toMatchObject({ conclusion: null, passed: null, commit: null, pipeline: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false });
     expect(f).not.toHaveBeenCalled();
-    expect(saveReceipt).toHaveBeenCalledTimes(1);
-    const evidence = evidenceOf();
-    expect(evidence).toContain(sha256Hex("abcdef1"));
-    expect(evidence).toContain('"patch_input_class":"sha_only"');
-    expect(evidence).not.toContain('"patch":"abcdef1"');
+    expect(saveReceipt).not.toHaveBeenCalled();
   });
 
   it("CROSS_CHAIN_STATE fails the refusal when its receipt cannot be stored", async () => {
     vi.mocked(saveReceipt).mockRejectedValueOnce(new Error("storage down"));
     await expect(handleCrossChainState({ reference: "4NwXq7JgZ9AbcD123base58Signature", chains: "solana" }))
-      .rejects.toMatchObject({ code: "RECEIPT_PERSIST_FAILED" });
-  });
-
-  it("CODE_PATCH_VERIFY fails the refusal when its receipt cannot be stored", async () => {
-    vi.mocked(saveReceipt).mockRejectedValueOnce(new Error("storage down"));
-    await expect(handleCodePatchVerify({ patch: "abcdef1" }))
       .rejects.toMatchObject({ code: "RECEIPT_PERSIST_FAILED" });
   });
 });

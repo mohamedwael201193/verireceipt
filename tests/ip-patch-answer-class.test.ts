@@ -95,7 +95,7 @@ it('PRIVATE_IP return is tagged with the range family; INVALID_IP and the over-l
 
 it('unparseable patch return is tagged with the fixed input class and length bucket',async()=>{
  const r=await handleCodePatchVerify({patch:'https://gitlab.example/a/b/commit/1234567'});
- expect(r.passed).toBe(false);
+ expect(r.passed).toBeNull();
  expect(answerDiagnostics('CODE_PATCH_VERIFY_GENERAL',r).answerClass).toEqual({patch_input_class:'other_host_url',length_bucket:'41-100'});
 });
 
@@ -154,8 +154,8 @@ it('a parseable patch refusal carries no patch input class',async()=>{
  vi.stubGlobal('fetch',async()=>new Response('not found',{status:404}));
  const app=buildServer();
  const res=await app.inject({method:'GET',url:'/v1/code-patch?patch=owner/repo@0123456789abcdef0123456789abcdef01234567'});
- expect(res.statusCode).toBe(422);
- expect(completions().at(-1)).toMatchObject({intent:'CODE_PATCH_VERIFY_GENERAL',status:'422'});
+ expect(res.statusCode).toBe(200);
+ expect(completions().at(-1)).toMatchObject({intent:'CODE_PATCH_VERIFY_GENERAL',status:'200'});
  expect(completions().at(-1)!.answer_class).toBeUndefined();
  await app.close();
 });

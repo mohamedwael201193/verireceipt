@@ -32,6 +32,8 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { withAnswerClass } from "../core/answerClass";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
+import { unmeasuredAnswer } from "../core/params";
+import { queryFallback } from "../core/queryFallback";
 
 const SOURCE_TIMEOUT_MS = 5000;
 const UA = "verireceipt-code-patch-verify";
@@ -108,7 +110,51 @@ export function parsePatchRef(input: string): PatchRef {
 }
 function checked(owner: string, repo: string, kind: "commit" | "pr" | "run" | "head", ref: string): PatchRef {
   if (!SEGMENT.test(owner) || !SEGMENT.test(repo)) throw badRequest("INVALID_PATCH", "owner and repository must be GitHub name characters");
-  return { owner, repo, kind, ref };
+  return { owner, repo: repo.replace(/\.git$/i, "") || repo, kind, ref };
+}
+
+const NAME = "[A-Za-z0-9._-]{1,100}";
+/** A strict spelling, or null. Never throws. */
+function strictRef(s: string): PatchRef | null { try { return parsePatchRef(s); } catch { return null; } }
+const trimToken = (t: string): string => t.replace(/^[\s"'`<([{]+/, "").replace(/[\s"'`>)\]},;:!?]+$/, "");
+/** Every spelling callers send for one GitHub commit, pull request, run or repository.
+ *  An explicit reference is only re-spelled, never guessed: a bare SHA, a bare PR number or free text with no repository is null,
+ *  and so is a request that names two different references. */
+export function extractPatchRef(raw: string): { ref: PatchRef | null; many: boolean } {
+  const ck = (...a: Parameters<typeof checked>): PatchRef | null => { try { return checked(...a); } catch { return null; } };
+  const whole = strictRef(raw);
+  if (whole) return { ref: whole, many: false };
+  const found = new Map<string, PatchRef>();
+  const add = (r: PatchRef | null) => { if (r) found.set(`${r.owner}/${r.repo}/${r.kind}/${r.ref}`.toLowerCase(), r); };
+  const tokens = raw.split(/\s+/).map(trimToken).filter(Boolean);
+  for (const t0 of tokens) {
+    let t = t0.replace(/^https?:\/\/(?:www\.)?github\.com\//i, "").replace(/^(?:www\.)?github\.com\//i, "");
+    const wasUrl = t !== t0 || /^github\.com\//i.test(t0);
+    if (!wasUrl) { const at = strictRef(t); if (at && /[@#]/.test(t)) { add(at); continue; } }
+    t = t.replace(/[?#].*$/, "").replace(/\/+$/, "");
+    let m = new RegExp(`^(${NAME})/(${NAME})/(?:commit|commits)/([0-9a-fA-F]{7,40})(?:/.*)?$`).exec(t);
+    if (m) { add(ck(m[1], m[2], "commit", m[3])); continue; }
+    m = new RegExp(`^(${NAME})/(${NAME})/pull/(\\d{1,10})(?:/.*)?$`).exec(t);
+    if (m) { add(ck(m[1], m[2], "pr", m[3])); continue; }
+    m = new RegExp(`^(${NAME})/(${NAME})/actions/runs/(\\d{1,20})(?:/.*)?$`).exec(t);
+    if (m) { add(ck(m[1], m[2], "run", m[3])); continue; }
+    m = new RegExp(`^(${NAME})/(${NAME})/(?:tree|releases/tag)/(.{1,100})$`).exec(t);
+    if (m && wasUrl) { add(ck(m[1], m[2], "commit", m[3])); continue; }
+    m = new RegExp(`^(${NAME})/(${NAME})(?:@|#)[^\\s]+$`).exec(t);
+    if (m) { add(strictRef(t)); continue; }
+    m = new RegExp(`^(${NAME})/(${NAME})\\.git$`).exec(t);
+    if (m && wasUrl) { add(ck(m[1], m[2].replace(/\.git$/, ""), "head", "HEAD")); continue; }
+    if (wasUrl) { m = new RegExp(`^(${NAME})/(${NAME})$`).exec(t); if (m) add(ck(m[1], m[2], "head", "HEAD")); }
+  }
+  const prose = [
+    [new RegExp(`(${NAME})/(${NAME})\\s+(?:commit|sha)\\s+([0-9a-fA-F]{7,40})(?![0-9A-Za-z])`, "i"), (m: RegExpExecArray) => ck(m[1], m[2], "commit", m[3])],
+    [new RegExp(`(${NAME})/(${NAME})\\s+(?:pull(?:\\s+request)?|pr)\\s*#?\\s*(\\d{1,10})(?![0-9A-Za-z])`, "i"), (m: RegExpExecArray) => ck(m[1], m[2], "pr", m[3])],
+    [new RegExp(`(?:pull(?:\\s+request)?|pr)\\s*#?\\s*(\\d{1,10})\\s+(?:in|of|on|for|from)\\s+(${NAME})/(${NAME})(?![0-9A-Za-z])`, "i"), (m: RegExpExecArray) => ck(m[2], m[3], "pr", m[1])],
+    [new RegExp(`(?:commit|sha)\\s+([0-9a-fA-F]{7,40})\\s+(?:in|of|on|for|from)\\s+(${NAME})/(${NAME})(?![0-9A-Za-z])`, "i"), (m: RegExpExecArray) => ck(m[2], m[3], "commit", m[1])],
+  ] as const;
+  for (const [re, make] of prose) { const m = re.exec(raw); if (m) add(make(m as RegExpExecArray)); }
+  const all = [...found.values()];
+  return { ref: all.length === 1 ? all[0] : null, many: all.length > 1 };
 }
 
 type Conclusion = "success" | "failure" | "cancelled" | "skipped" | "neutral" | "timed_out" | "pending";
@@ -155,30 +201,32 @@ export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; sta
 
 export const INTENT = "CODE_PATCH_VERIFY_GENERAL";
 
+const PATCH_EMPTY = { conclusion: null, passed: null, commit: null, pipeline: null };
+function patchUnmeasured(code: string, reason: string, raw?: string): Promise<Record<string, unknown>> {
+  return unmeasuredAnswer(INTENT, code, reason, PATCH_EMPTY).then((out) => raw === undefined ? out : withAnswerClass(out, INTENT, patchInputClass(raw)));
+}
+const FAILURE_REASONS: Record<string, string> = {
+  PATCH_NOT_FOUND: "GitHub has no repository, commit, pull request or run matching that reference, so no CI result was read",
+  GITHUB_RATE_LIMITED: "GitHub's unauthenticated API refused the request (rate limit), so no CI result was read",
+  GITHUB_UNREACHABLE: "GitHub could not be reached, so no CI result was read",
+  GITHUB_BAD_BODY: "GitHub returned a response that could not be matched to the requested commit, so no CI result was read",
+  RECEIPT_PERSIST_FAILED: "the CI result could not be evidenced because the receipt could not be stored, so no result is claimed",
+};
 export async function handleCodePatchVerify(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const raw = query.patch;
-  if (!raw?.trim()) throw badRequest("MISSING_PARAM", "patch is required (owner/repo@commit, owner/repo#pr, or a github.com commit/pull URL)");
-  let ref: PatchRef;
-  try { ref = parsePatchRef(raw); }
-  catch {
-    // A refusal is an answer: it carries a receipt, records the input as a hash plus
-    // closed labels instead of echoing it, and states that no CI source was read.
-    const shape = patchInputClass(raw);
-    const refusedAt = new Date().toISOString();
-    const refusalEvidence = JSON.stringify({ patch_sha256: createHash("sha256").update(raw.trim(), "utf8").digest("hex"), ...shape, as_of: refusedAt,
-      source_policy: "no upstream read: the input does not resolve to a GitHub repository, commit, pull request or Actions run" });
-    const refusalReceipt = makeReceipt(INTENT, "no upstream read (input did not resolve to a GitHub ref)", refusalEvidence, "input refused; no CI source was read");
-    refusalReceipt.fetched_at = refusedAt;
-    try {
-      await saveReceipt(refusalReceipt, refusalEvidence);
-    } catch {
-      throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
-    }
-    return withAnswerClass(envelope(INTENT, { conclusion: "neutral", passed: false, commit: null, pipeline: null }, refusalReceipt, {
-      answer: "passed=false; conclusion=neutral; failing checks: unknown. The input does not resolve to a GitHub repository, commit, pull request or Actions run. No CI result was fetched or verified.",
-      verdict: "unverified", confidence: 0, source: `no upstream read; input refused at ${refusedAt}`,
-    }), INTENT, shape);
+  try {
+    return await verifyCodePatch(query ?? {});
+  } catch (error) {
+    const code = error instanceof ApiError ? error.code : "GITHUB_BAD_BODY";
+    return patchUnmeasured(code, FAILURE_REASONS[code] ?? FAILURE_REASONS.GITHUB_BAD_BODY);
   }
+}
+async function verifyCodePatch(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  query = queryFallback(query, "patch", (text) => text);
+  const raw = typeof query.patch === "string" ? query.patch : undefined;
+  if (!raw?.trim()) return patchUnmeasured("MISSING_PATCH", "no patch reference was supplied, so no CI result was read; send owner/repo@commit, owner/repo#pr or a github.com commit, pull or Actions URL");
+  const { ref, many } = extractPatchRef(raw);
+  if (many) return patchUnmeasured("MULTIPLE_PATCH", "the request names more than one GitHub commit, pull request or run, so no single CI result was read; send exactly one", raw);
+  if (!ref) return patchUnmeasured("UNRESOLVED_PATCH", "the input does not resolve to a GitHub repository, commit, pull request or Actions run, so no CI result was read", raw);
   const base = `https://api.github.com/repos/${ref.owner}/${ref.repo}`;
   let sha = ref.ref;
   let prRaw: string | null = null;

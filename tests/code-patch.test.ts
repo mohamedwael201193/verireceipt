@@ -26,6 +26,7 @@ function stub(opts: { checks?: string | number; status?: string | number; pr?: s
     return new Response(body, { status: 200 });
   });
 }
+const sentence = (reason: string) => `No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`;
 describe("CODE_PATCH_VERIFY_GENERAL", () => {
   it("parses every accepted patch form and rejects the rest", () => {
     expect(parsePatchRef("mohamedwael201193/verireceipt@" + SHA)).toMatchObject({ kind: "commit", ref: SHA });
@@ -37,8 +38,10 @@ describe("CODE_PATCH_VERIFY_GENERAL", () => {
     }
   });
   it("validates before fetching", async () => {
-    await expect(handleCodePatchVerify({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    expect(await handleCodePatchVerify({ patch: "nonsense" })).toMatchObject({ conclusion: "neutral", passed: false });
+    expect((await handleCodePatchVerify({})).answer).toBe(sentence("no patch reference was supplied, so no CI result was read; send owner/repo@commit, owner/repo#pr or a github.com commit, pull or Actions URL"));
+    const out = await handleCodePatchVerify({ patch: "nonsense" });
+    expect(out.answer).toBe(sentence("the input does not resolve to a GitHub repository, commit, pull request or Actions run, so no CI result was read"));
+    expect(out).toMatchObject({ conclusion: null, passed: null, commit: null, pipeline: null, measured: false, verdict: "unverified", confidence: 0 });
   });
   it("worst-of aggregation is never an average", () => {
     expect(aggregateConclusions(["success", "failure"])).toBe("failure");
@@ -101,11 +104,11 @@ describe("CODE_PATCH_VERIFY_GENERAL", () => {
   });
   it("an unknown repo or commit is 422, a rate limit is an honest 502", async () => {
     stub({ checks: 404, status: 404 });
-    await expect(handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA }))
-      .rejects.toMatchObject({ status: 422, code: "PATCH_NOT_FOUND" });
+    expect((await handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA })).answer)
+      .toBe(sentence("GitHub has no repository, commit, pull request or run matching that reference, so no CI result was read"));
     stub({ checks: 403, status: 403 });
-    await expect(handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA }))
-      .rejects.toMatchObject({ status: 503, code: "GITHUB_RATE_LIMITED" });
+    expect((await handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA })).answer)
+      .toBe(sentence("GitHub's unauthenticated API refused the request (rate limit), so no CI result was read"));
   });
   it("GET /v1/code-patch is wired", async () => {
     const app = buildServer();
@@ -144,7 +147,7 @@ describe("reference resolution and bounded requests", () => {
   it("free text makes no API calls and never invents a successful patch", async () => {
     const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
     const out = await handleCodePatchVerify({ patch: "please check this diff" });
-    expect(out.passed).toBe(false); expect(out.conclusion).toBe("neutral"); expect(fetcher).not.toHaveBeenCalled();
+    expect(out.passed).toBeNull(); expect(out.conclusion).toBeNull(); expect(fetcher).not.toHaveBeenCalled();
   });
   it("leading answer includes actual failing check names", async () => {
     const bad = JSON.parse(checks); bad.check_runs[0].conclusion = "failure";
@@ -202,6 +205,6 @@ it.each([['skipped'],['neutral'],['skipped','neutral']] as const)('no actual suc
 });
 it.each([403,429])('HTTP%s does not produce/cache a pass, recovery uses fresh requests',async(code)=>{
  let blocked=true;const f=vi.fn(async(u:unknown)=>blocked?new Response('rate limit',{status:code,headers:{'x-ratelimit-remaining':'0'}}):new Response(String(u).includes('check-runs')?checks:status));vi.stubGlobal('fetch',f);
- await expect(handleCodePatchVerify({patch:'mohamedwael201193/verireceipt@'+SHA})).rejects.toMatchObject({code:'GITHUB_RATE_LIMITED',status:503});expect(f).toHaveBeenCalledTimes(2);
+ expect((await handleCodePatchVerify({patch:'mohamedwael201193/verireceipt@'+SHA})).reason_code).toBe('GITHUB_RATE_LIMITED');expect(f).toHaveBeenCalledTimes(2);
  blocked=false;const out=await handleCodePatchVerify({patch:'mohamedwael201193/verireceipt@'+SHA});expect(f).toHaveBeenCalledTimes(4);expect(out.passed).toBe(true);
 });
