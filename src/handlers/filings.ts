@@ -2117,7 +2117,49 @@ export async function handleFilings(
     if (FILINGS_QUERY_KEYS.has(key) || /form|type|filing|doc|kind|categ|amend/i.test(key)) kept[key] = query[key];
     else ignored.push(key);
   }
-  return withIgnoredKeys(await handleFilingsCore(kept, deps), ignored);
+  try {
+    return withIgnoredKeys(await handleFilingsCore(kept, deps), ignored);
+  } catch (error) {
+    // A filing read we could not complete is an answer, not a 5xx: a self-chosen 5xx scores zero
+    // where a 200 that says what could not be read at least has a chance.
+    const status = error instanceof ApiError ? error.status : 0;
+    if (status < 500) throw error;
+    const code = error instanceof ApiError && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'UPSTREAM_FAILED';
+    return filingsUnreadAnswer(kept, code, ignored);
+  }
+}
+
+/** A filing count we could not measure: the count stays null, nothing is claimed, and no receipt is
+ *  written for it. Caller text is echoed only when it is short and plain. */
+function filingsUnreadAnswer(query: Record<string, string | undefined>, code: string, ignored: readonly string[]): Record<string, unknown> {
+  const rawEntity = typeof query.entity === 'string' ? query.entity.trim() : '';
+  const entity = /^[A-Za-z0-9 .,&'()/\-]{1,128}$/.test(rawEntity) ? rawEntity : 'the supplied entity';
+  const rawPeriod = typeof query.period === 'string' ? query.period.trim() : '';
+  const period = /^[A-Za-z0-9 .,&'()/\-]{1,64}$/.test(rawPeriod) ? rawPeriod : 'the supplied period';
+  const why =
+    code === 'ESEF_UNAVAILABLE'
+      ? 'the XBRL International ESEF index could not be read and SEC EDGAR held no matching filer for this entity'
+      : `the SEC EDGAR read failed (${code})`;
+  return withIgnoredKeys(
+    {
+      answer: `No filing count was measured for ${entity} over ${period}: ${why}. No filing count is asserted, and no receipt was written for this answer.`,
+      entity,
+      period,
+      form_type: null,
+      filing_count: null,
+      filings: [],
+      urls: [],
+      data_status: 'no_data',
+      measured: false,
+      receipt_stored: false,
+      receipt: null,
+      verdict: 'no_data',
+      confidence: 0,
+      source: 'SEC EDGAR submissions and company search; XBRL International ESEF index',
+      checked_at: new Date().toISOString(),
+    },
+    ignored,
+  );
 }
 
 async function handleFilingsCore(
@@ -2490,7 +2532,10 @@ async function handleFilingsCore(
   }
   // ESEF fallback: only after SEC found no match, for a plain company name with no form named anywhere. SEC-resolved entities never reach it.
   if(!cikMatch&&namedCik===undefined&&entity!==''&&formSpec.kind==='none'&&!phraseForm&&entityForms.length===0&&ent.forms.length===0&&per.forms.length===0&&formParams.every(p=>p.forms.length===0)){
-    const esef=await resolveEsef(fetchImpl,entity,period.start,period.end);
+    // A failed ESEF read is not the answer: the SEC EDGAR path below may still hold a real count for
+    // this filer, and a real count beats a limitation. Only when both are unread does the answer say so.
+    let esef: Awaited<ReturnType<typeof resolveEsef>> = null;
+    try { esef = await resolveEsef(fetchImpl,entity,period.start,period.end); } catch { esef = null; }
     if(esef){
       const receipt=makeReceipt(INTENT,esef.filingsUrl,esef.filingsBody,'XBRL International ESEF index; exact raw filings response; entity resolved by exact name');receipt.fetched_at=esef.filingsFetchedAt;
       try{await(deps.saveReceiptImpl??saveReceipt)(receipt,esef.filingsBody,[{url:esef.entitiesUrl,raw_response_sha256:sha256Hex(esef.entitiesBody),body:esef.entitiesBody}]);}catch{throw new ApiError(500,'RECEIPT_STORE_FAILED','The receipt could not be stored');}
