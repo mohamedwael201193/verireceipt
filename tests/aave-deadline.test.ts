@@ -14,6 +14,6 @@ it('yield deadline aborts an over-budget source and refuses late output',async()
  vi.useFakeTimers();let signal:AbortSignal|undefined;const now=new Date().toISOString();
  const source:ObservationSource<YieldQuery,YieldValue>={name:'synthetic hung source',approval:{commercialUse:true,redistribution:true,termsUrl:'https://example.org',checkedAt:now},read:async(_q,s)=>{signal=s;return new Promise(()=>{});}};
  const pending=createFinanceObservationHandlers({price:[],liquidity:[],yield:[source]}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'});
- const refused=expect(pending).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});
+ const refused=expect(pending).resolves.toMatchObject({supply_apy:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});
  await vi.advanceTimersByTimeAsync(5001);await refused;expect(signal?.aborted).toBe(true);
 });

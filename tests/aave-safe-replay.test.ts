@@ -28,14 +28,14 @@ it('real safe-head capture replays with explicit weaker-finality disclosure and 
 });
 it.each(['hash','timestamp','return'] as const)('safe-head %s disagreement refuses without persistence',async tamper=>{
  vi.useFakeTimers();vi.setSystemTime(new Date(capture.fetched_at));replay(tamper);
- await expect(createWiredFinanceHandlers({}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'})).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();
+ await expect(createWiredFinanceHandlers({}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'})).resolves.toMatchObject({supply_apy:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});expect(saveReceipt).not.toHaveBeenCalled();
 });
 it('safe-head does not widen the15minute freshness limit',async()=>{
  vi.useFakeTimers();const blockTime=parseInt(capture.results[0].block_timestamp,16)*1000;vi.setSystemTime(blockTime+900001);replay();
- await expect(createWiredFinanceHandlers({}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'})).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();
+ await expect(createWiredFinanceHandlers({}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'})).resolves.toMatchObject({supply_apy:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});expect(saveReceipt).not.toHaveBeenCalled();
 });
 
 it('a numbered reread timestamp change alone refuses without a receipt',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date(capture.fetched_at));replay('reread-timestamp');
- await expect(createWiredFinanceHandlers({}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'})).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();
+ await expect(createWiredFinanceHandlers({}).yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'})).resolves.toMatchObject({supply_apy:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});expect(saveReceipt).not.toHaveBeenCalled();
 });

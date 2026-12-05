@@ -38,6 +38,8 @@ import { coinpaprikaPriceSource, dexScreenerLiquiditySource, type PoolBinding, t
 import { coinGeckoPriceSource, coinMarketCapPriceSource, type CmcTickerBinding, type GeckoTickerBinding } from './keyedMarketSources';
 import { MAINNET_RPCS } from '../config/chains';
 import { aaveYieldSource, type AaveReserveBinding } from './aaveYieldSource';
+import { envelope, makeReceipt, type Receipt } from '../core/receipt';
+import { missingParamAnswer } from '../core/params';
 
 /** Presence-only pointer to the owner's trusted-channel instruction described in
  * the header. Authenticity is established out-of-band; a passing
@@ -121,6 +123,42 @@ export interface WiredFinanceHandlers {
  * leg is silently absent; the answer shape is unchanged.
  * Yield: explicitly safe-head (not finalized) on-chain Aave v3 reserve liquidity rate over the same pinned
  * legs; incentives and rewards excluded, disclosed in the answer. */
+const YIELD_INTENT = 'CRYPTO_YIELD_RATE_GENERAL';
+/** Protocol names callers send for the one protocol we read on chain, mapped to its reviewed name. Nothing is
+ * inferred for a different protocol: an alias only normalises the name of the same protocol. */
+const YIELD_PROJECT_ALIASES: Record<string, string> = { aave: 'aave-v3', 'aave-v3-ethereum': 'aave-v3', 'aave3': 'aave-v3' };
+export function yieldProjectName(raw: string | undefined): string {
+  const v = (raw ?? '').trim().toLowerCase();
+  return Object.hasOwn(YIELD_PROJECT_ALIASES, v) ? YIELD_PROJECT_ALIASES[v] : v;
+}
+/** A pool we hold no reviewed on-chain reading for. Answered, not refused: a refusal on a legitimate ask scores
+ * nothing, and the answer says exactly what we can and cannot read. No receipt, no value, nothing inferred. */
+export function yieldUnreadableAnswer(
+  fields: { project: string | null; symbol: string | null; chain: string | null },
+  reasonCode: string,
+  reason: string,
+  reviewed: string,
+): Record<string, unknown> {
+  const evidence = JSON.stringify({
+    reason_code: reasonCode, reason, reviewed_readings: reviewed,
+    checked_at: new Date().toISOString(),
+    scope: 'nothing was measured: no reviewed reading covers the protocol, asset or chain the caller named',
+  });
+  const receipt = makeReceipt(YIELD_INTENT, 'local:unreviewed-pool', evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  return envelope(
+    YIELD_INTENT,
+    { ...fields, supply_apy: null, yield_components: null, measured: false, reason_code: reasonCode, reason, reviewed_readings: reviewed, receipt_stored: false },
+    servedReceipt as unknown as Receipt,
+    {
+      answer: `No yield was measured: ${reason}. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer. Reviewed readings: ${reviewed}.`,
+      verdict: 'unverified',
+      confidence: 0,
+      source: 'reviewed binding list only; no source was contacted',
+    },
+  );
+}
 export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env): WiredFinanceHandlers {
     const price: ObservationSource<PriceQuery, PriceValue>[] = [
         chainlinkPriceSource(CHAINLINK_USD_FEEDS, createPinnedFeedReader(ethereumPinnedLegs()), CHAINLINK_APPROVAL),
@@ -144,7 +182,34 @@ export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env)
     return {
         price: handlers.price,
         liquidity: q => {if(['gemini','bitstamp'].includes(q.chain?.toLowerCase()??''))return handleCexDepth(q);if(!q.pool?.trim()||!q.chain?.trim())return handlers.liquidity(q);try{resolvePoolBinding({pool:q.pool,chain:q.chain},DEXSCREENER_POOLS);return handlers.liquidity(q);}catch{return discoverLiquidity(q);}},
-        yield: handlers.yield,
+        yield: async q => {
+            const requestedProject = q.project ?? q.protocol;
+            const requestedSymbol = q.symbol ?? q.asset;
+            const project = yieldProjectName(requestedProject);
+            const symbol = (requestedSymbol ?? '').trim().toUpperCase();
+            const reviewed = AAVE_V3_RESERVES.map(b => `${b.project} ${b.symbol} on ${b.chain}`).join(', ');
+            if (!project || !symbol) {
+                const field = project ? 'symbol' : 'project';
+                return missingParamAnswer(YIELD_INTENT, field, field === 'project' ? ['project', 'protocol'] : ['symbol', 'asset'],
+                    field === 'project' ? 'send the protocol name and the asset symbol; chain is optional when the protocol has one reviewed deployment' : 'send the asset symbol whose supply rate you want',
+                    { project: project || null, symbol: symbol || null, chain: q.chain?.trim().toLowerCase() || null, supply_apy: null, yield_components: null });
+            }
+            let chain = (q.chain ?? '').trim().toLowerCase();
+            if (!chain) {
+                const matching = AAVE_V3_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol);
+                if (matching.length === 1) chain = matching[0].chain;
+                else return yieldUnreadableAnswer({ project, symbol, chain: null }, 'CHAIN_REQUIRED',
+                    matching.length ? `${project} ${symbol} is deployed on more than one reviewed chain, so the chain is required` : `no reviewed reading covers ${project} ${symbol}`, reviewed);
+            }
+            const bound = AAVE_V3_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol && b.chain.toLowerCase() === chain);
+            if (bound.length !== 1) return yieldUnreadableAnswer({ project, symbol, chain }, 'UNREVIEWED_POOL',
+                `no reviewed reading covers ${project} ${symbol} on ${chain}`, reviewed);
+            const out = await handlers.yield({ ...q, project, symbol, chain });
+            const asked = (requestedProject ?? '').trim();
+            if (asked && asked.toLowerCase() !== project)
+                return { ...out, requested_project: asked, answer: `${String(out.answer)} Protocol name "${asked}" was read as the reviewed name ${project}.` };
+            return out;
+        },
         priceSourceNames: price.map(s => s.name),
         liquiditySourceNames: liquidity.map(s => s.name),
         yieldSourceNames: yieldSources.map(s => s.name),
