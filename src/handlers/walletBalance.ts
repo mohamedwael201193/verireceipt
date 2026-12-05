@@ -443,6 +443,19 @@ type WalletQuorumLog = {
   startedAtMs: number;
   isNative: boolean;
 };
+/** Fixed-label class of one pin leg's failure, from the same vocabulary as the route legs. */
+function pinLegFailureClass(error: unknown): LegFailureClass {
+  const prop = (key: string): unknown => { try { const d = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, key) : undefined; return d && "value" in d ? d.value : undefined; } catch { return undefined; } };
+  const status = prop("status");
+  if (status === 429) return "http_429";
+  if (status === 403) return "http_403";
+  if (typeof status === "number" && status >= 500 && status <= 599) return "http_5xx";
+  if (typeof status === "number" && status >= 400) return "http_other";
+  if (prop("timeout") === true) return "timeout";
+  const message = error instanceof Error ? error.message : "";
+  if (message === "wallet RPC envelope" || message === "wallet RPC size" || message === "wallet RPC body" || message === "wallet RPC head shape") return "garbage";
+  return classifyLegFailure(error);
+}
 function logWalletQuorumFailed(l: WalletQuorumLog): void {
   try {
     let leg_classes: Record<string, number> | null = null;
@@ -598,7 +611,13 @@ export async function handleBalance(
   try{pin=await pinWalletBlock(rpcs);}catch(pinErr){
     // pinWalletBlock swallows per-leg errors, so only its own fixed refusal strings are labelled here.
     const pm = pinErr instanceof Error ? pinErr.message : "";
-    logWalletQuorumFailed({ stage: "pin", reason: "pin_failed", chainClass, legCount: total, answered: null, classes: null,
+    const legErrors = (pinErr as { legErrors?: unknown[] } | null)?.legErrors;
+    const legAnswered = (pinErr as { legAnswered?: number } | null)?.legAnswered;
+    // Only legs that actually failed are classified: a leg that answered leaves an undefined slot, and
+    // counting that as a failure would name a transport fault that does not exist.
+    const classes = Array.isArray(legErrors) ? legErrors.filter((e) => e !== undefined).map((e) => pinLegFailureClass(e)) : null;
+    logWalletQuorumFailed({ stage: "pin", reason: "pin_failed", chainClass, legCount: total, answered: typeof legAnswered === "number" ? legAnswered : null,
+      classes: classes !== null && classes.length > 0 ? classes : null,
       pinFailure: pm === "finalized heads unavailable" ? "heads_unavailable" : pm === "finalized head too low" ? "head_too_low" : "other",
       startedAtMs, isNative: contract === null });
     throw upstreamUnavailable('QUORUM_UNREACHABLE','at least two finalized heads required to pin a source block');}
