@@ -141,7 +141,7 @@ describe("MINING_HASHPRICE reads the height spellings callers send", () => {
     expect(parseBlockHeight(840000)).toBe(840000);
     expect(parseBlockHeight("")).toBeNull();
     expect(parseBlockHeight(undefined)).toBeNull();
-    for (const bad of ["84,00", "840000.5", "8 4 0", "0x", "1e9"]) expect(Number.isNaN(parseBlockHeight(bad) as number)).toBe(true);
+    for (const bad of ["84,00", "12,3456", "1,2345", "1,,000", "840000.5", "8 4 0", "0x", "1e9"]) expect(Number.isNaN(parseBlockHeight(bad) as number)).toBe(true);
   });
 });
 
