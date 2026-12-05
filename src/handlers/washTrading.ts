@@ -207,7 +207,7 @@ function sourceLimitationAnswer(address: string, code: string, detail: string): 
     answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
     verdict: "inconclusive",
     confidence: 0,
-    source: "pool trade source unavailable; nothing was measured",
+    source: code === "WASH_DEADLINE" ? "No measurement completed" : "pool trade source unavailable; nothing was measured",
   });
 }
 

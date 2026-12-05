@@ -38,6 +38,10 @@ async function limitation(p: Promise<unknown>, code: string) {
   expect(r.wash_volume_pct).toBeNull();
   expect(r.receipt_stored).toBe(false);
   expect(String(r.answer)).toContain("null (not zero)");
+  expect(r.verdict).toBe("inconclusive");
+  expect(String(r.answer).startsWith("No wash-trading share was measured for ")).toBe(true);
+  expect(String(r.answer)).not.toMatch(/no wash[- ]trading (was )?detected/i);
+  expect(String(r.answer)).toContain("no receipt was written for this answer");
   return r;
 }
 function route(map: { search?: string; trades?: string }, urls: string[] = []) {
