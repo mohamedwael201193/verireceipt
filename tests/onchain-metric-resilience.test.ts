@@ -105,7 +105,7 @@ describe("a positive quorum result is cached by the resolved block", () => {
   it("a refusal is never cached", async () => {
     let broken = true;
     const { f } = stub(() => broken);
-    await expect(handleOnchainMetric({ address, block: "100" })).rejects.toMatchObject({ status: 502 });
+    expect(await handleOnchainMetric({ address, block: "100" })).toMatchObject({status:'unavailable',measured:false,verdict:'unverified',confidence:0});
     const calls = f.mock.calls.length;
     broken = false;
     const out = await handleOnchainMetric({ address, block: "100" });
@@ -169,7 +169,7 @@ describe("the cache is bounded and never widens a disagreement", () => {
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
     });
     vi.stubGlobal("fetch", f);
-    await expect(handleOnchainMetric({ address, block: "100" })).rejects.toMatchObject({ code: "METRIC_QUORUM_UNAVAILABLE" });
+    expect(await handleOnchainMetric({ address, block: "100" })).toMatchObject({ reason_code: "METRIC_QUORUM_UNAVAILABLE", measured: false });
     expect(urls.some(isFallback)).toBe(false);
   });
 
@@ -189,7 +189,7 @@ describe("the cache is bounded and never widens a disagreement", () => {
       const blocked = await handleOnchainMetric({ address: "0x" + "f".repeat(40), block: "100" }).catch((e) => e);
       await vi.advanceTimersByTimeAsync(9000);
       await Promise.all(hung);
-      expect(blocked).toMatchObject({ code: "METRIC_QUORUM_UNAVAILABLE" });
+      expect(blocked).toMatchObject({ reason_code: "METRIC_QUORUM_UNAVAILABLE", measured: false });
       expect(urls.some(isFallback)).toBe(true);
     } finally { vi.useRealTimers(); }
   });

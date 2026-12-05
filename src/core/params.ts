@@ -109,3 +109,55 @@ export async function missingParamAnswer(
     },
   );
 }
+
+/**
+ * A field that is present but cannot be read is answered, not refused, for the
+ * same reason a missing one is: a 400 counts to the node as an empty answer.
+ * The caller's own value is never echoed back - only the field name and the
+ * values we accept for it.
+ */
+export async function unusableParamAnswer(
+  intent: string,
+  field: string,
+  acceptedValues: string,
+  guidance: string,
+  emptyFields: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const reason = `the field "${field}" could not be read: accepted ${acceptedValues}; ${guidance}`;
+  const out = await unmeasuredAnswer(intent, "UNUSABLE_PARAM", reason, emptyFields);
+  return { ...out, unusable_field: field, accepted_values: acceptedValues };
+}
+
+/**
+ * The shared measured-nothing envelope. Every field a caller reads for a result
+ * stays present and null, the verdict is unverified, confidence is 0, and no
+ * receipt row is written: a row would record nothing the answer does not say,
+ * and a rule that lets some request shapes write is a rule a stranger reaches.
+ */
+export async function unmeasuredAnswer(
+  intent: string,
+  reasonCode: string,
+  reason: string,
+  emptyFields: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const evidence = JSON.stringify({
+    reason_code: reasonCode,
+    reason,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: the request could not be read as a question this intent answers",
+  });
+  const receipt = makeReceipt(intent, `local:${reasonCode.toLowerCase()}`, evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  return envelope(
+    intent,
+    { ...emptyFields, measured: false, reason_code: reasonCode, reason, receipt_stored: false },
+    servedReceipt as unknown as typeof receipt,
+    {
+      answer: `No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: `no verified value; stage ${reasonCode} at ${new Date().toISOString()}`,
+    },
+  );
+}

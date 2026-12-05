@@ -26,8 +26,11 @@ it.each([...BALANCE,...TX])('metric %s is served and matches the canonical metri
 it.each(['Balance ','NONCE','  Native-Balance','TX COUNT','Transaction__Count','eth - balance','BALANCE_OF'])('%j is accepted',async m=>{
  stub();const r=await handleOnchainMetric({address,block:'100',metric:m});expect(r.tx_count).toBe(3);expect(r.balance_wei).toBe('1000000000000000000');
 });
-it.each(['token_balance','gas','received','','   ','balance;nonce','balances','erc20_balance','tx count x'])('%j still 400 INVALID_METRIC with no network call',async m=>{
- const f=stub();await expect(handleOnchainMetric({address,block:'100',metric:m})).rejects.toMatchObject({status:400,code:'INVALID_METRIC'});expect(f).not.toHaveBeenCalled();
+it.each(['token_balance','gas','received','balance;nonce','balances','erc20_balance','tx count x'])('%j answers measured-nothing for an unreadable metric with no network call',async m=>{
+ const f=stub();expect(await handleOnchainMetric({address,block:'100',metric:m})).toMatchObject({measured:false,unusable_field:'metric',verdict:'unverified',confidence:0,balance_gwei:null,tx_count:null});expect(f).not.toHaveBeenCalled();
+});
+it.each(['','   '])('an empty metric %j is the documented default, not a refusal',async m=>{
+ stub();const r=await handleOnchainMetric({address,block:'100',metric:m});expect(r.metric).toBe('balance');expect(r.verdict).toBe('verified');
 });
 it('normalizeMetric returns the canonical value only',()=>{
  expect(normalizeMetric(' Pol-Balance ')).toBe('balance');expect(normalizeMetric('TX_NONCE')).toBe('tx_count');expect(normalizeMetric('nope')).toBeNull();expect(normalizeMetric('__proto__')).toBeNull();expect(normalizeMetric('constructor')).toBeNull();
@@ -37,11 +40,14 @@ it('arbitrum with a numeric block still goes through the quorum with an alias me
  expect(r.chain).toBe('arbitrum');expect(r.block).toBe('100');expect(r.block_hash).toBe(hash);expect(f.mock.calls.length).toBeGreaterThanOrEqual(2);
  const ev=JSON.parse(vi.mocked(saveReceipt).mock.calls[0][1] as string);expect(ev.chain).toBe('arbitrum');
 });
-it('chain and block validation are unchanged for an alias metric',async()=>{
+it('an unreadable chain answers measured-nothing, and block=latest is served from the derived head',async()=>{
  const f=stub();
- await expect(handleOnchainMetric({address,block:'100',chain:'sepolia',metric:'nonce'})).rejects.toMatchObject({code:'UNSUPPORTED_CHAIN'});
- await expect(handleOnchainMetric({address,block:'latest',metric:'nonce'})).rejects.toMatchObject({code:'INVALID_BLOCK'});
+ expect(await handleOnchainMetric({address,block:'100',chain:'sepolia',metric:'nonce'})).toMatchObject({measured:false,unusable_field:'chain',verdict:'unverified',confidence:0});
  expect(f).not.toHaveBeenCalled();
+ vi.stubGlobal('fetch',async(_u:unknown,o:any)=>{const q=JSON.parse(o.body);const tag=q.params[0];const result=q.method==='eth_chainId'?'0x1':q.method==='eth_getBlockByNumber'?{number:tag==='finalized'?'0x100':tag,hash}:q.method==='eth_getBalance'?'0xde0b6b3a7640000':'0x3';return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result}));});
+ const r=await handleOnchainMetric({address,block:'latest',metric:'nonce'});
+ expect(r.block).toBe('256');expect(r.block_source).toBe('derived_finalized_head');expect(r.tx_count).toBe(3);expect(r.verdict).toBe('verified');
+ expect(String(r.answer)).toContain('derived because the request named no block');
 });
 it('the free-text query path is unchanged',async()=>{
  stub();const r=await handleOnchainMetric({query:`nonce of ${address} at block 100`});expect(r.tx_count).toBe(3);
@@ -53,7 +59,7 @@ it('metricClass labels',()=>{
 it('canary: a rejected metric value and alias values never appear in any log line',async()=>{
  stub();
  const secret='Token-Balance-Canary-7731';
- await expect(handleOnchainMetric({address,block:'100',metric:secret})).rejects.toMatchObject({code:'INVALID_METRIC'});
+ expect(await handleOnchainMetric({address,block:'100',metric:secret})).toMatchObject({measured:false,unusable_field:'metric'});
  recordRequestCompletion('/v1/onchain-metric',400,3,{query:{address,block:'100',metric:secret},errorCode:'INVALID_METRIC',rawErrorCode:'INVALID_METRIC'});
  recordRequestCompletion('/v1/onchain-metric',400,3,{query:{address,block:'latest',metric:'Native Balance '},errorCode:'INVALID_BLOCK',rawErrorCode:'INVALID_BLOCK'});
  const all=info.join('\n');for(const bad of ['Canary','7731','Token-Balance','Native Balance'])expect(all).not.toContain(bad);

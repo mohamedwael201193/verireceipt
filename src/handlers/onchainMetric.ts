@@ -1,12 +1,12 @@
 import {markFailure,failureKind,combineFailures,metricUpstream,type FailureClass} from '../core/upstreamFailureDiagnostics';
 import {answerDiagnostics,withAnswerClass} from "../core/answerClass";
-import { badRequest, upstreamUnavailable } from '../core/errors';
 import { envelope, makeReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { CHAIN_RPCS } from '../config/chains';
 import { normalizeChain } from './txLookup';
 import { ADDRESS_RE } from './tokenContracts';
 import {queryFallback} from '../core/queryFallback';
+import {param, missingParamAnswer, unusableParamAnswer, unmeasuredAnswer} from '../core/params';
 /** Exact native-unit text for presentation only; canonical numeric Gwei is unchanged. */
 export function metricNativeText(wei: bigint): string {
     const fraction = (wei % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, '');
@@ -29,6 +29,20 @@ export const METRIC_EXTRA_RPCS:Record<string,string[]>={
     gnosis:['https://gnosis.publicnode.com'],
 };
 const METRIC_RPCS:Record<string,string[]>={...CHAIN_RPCS,gnosis:['https://rpc.gnosischain.com','https://gnosis.drpc.org','https://gnosis-rpc.publicnode.com']};
+// The names a caller actually sends for a chain we can measure. Every entry maps to
+// a chain in IDS with a real RPC set; a name with no measurable chain behind it is
+// never mapped onto one, because answering for the wrong chain is worse than a
+// limitation.
+export const CHAIN_ALIASES:Record<string,string>={
+    ethereum:'ethereum',eth:'ethereum',mainnet:'ethereum','ethereum-mainnet':'ethereum','eth-mainnet':'ethereum',erc20:'ethereum',
+    polygon:'polygon',matic:'polygon','polygon-mainnet':'polygon','polygon-pos':'polygon',
+    arbitrum:'arbitrum',arb:'arbitrum','arbitrum-one':'arbitrum','arbitrum-mainnet':'arbitrum',
+    base:'base','base-mainnet':'base',
+    optimism:'optimism',op:'optimism','op-mainnet':'optimism','optimism-mainnet':'optimism',
+    bsc:'bsc',bnb:'bsc','bnb-chain':'bsc','binance-smart-chain':'bsc','bsc-mainnet':'bsc',
+    avalanche:'avalanche',avax:'avalanche','avalanche-c-chain':'avalanche','avalanche-mainnet':'avalanche',
+    gnosis:'gnosis',xdai:'gnosis','gnosis-chain':'gnosis','gnosis-mainnet':'gnosis',
+};
 const NATIVE:Record<string,string>={polygon:'POL',bsc:'BNB',avalanche:'AVAX',gnosis:'xDAI'};
 class ArchiveUnavailable extends Error {constructor(readonly raw:string){super('archive state unavailable');}}
 export function metricQueryFallback(q:Record<string,string|undefined>){
@@ -176,23 +190,81 @@ const qty = (x: unknown): bigint => { if (typeof x !== 'string' || !/^0x(?:0|[1-
 // Diagnostics only: track questions without joining, blocking or changing their work.
 interface OverlapGroup { active: number; sawOverlap: boolean }
 const metricOverlaps = new Map<string,OverlapGroup>();
+export const INTENT = 'ONCHAIN_METRIC_VERIFY_GENERAL';
+// A block word is not a block number: these are the words a caller uses for the
+// head, and each one resolves to the finalized head this read derives.
+const LATEST_BLOCK_WORDS = new Set(['latest', 'finalized', 'head', 'newest', 'now', 'current']);
+const MAX_BLOCK = 1000000000000n;
+type BlockSpec = { kind: 'explicit'; block: bigint } | { kind: 'latest' };
+// Every field a caller reads for a result stays present and null when nothing was
+// measured: unknown is not zero, and a refusal is not an answer.
+function noValue(over: Record<string, unknown> = {}): Record<string, unknown> {
+    return {address: null, chain: null, block: null, block_source: null, block_hash: null,
+        balance_gwei: null, balance_wei: null, balance_eth: null, balance_eth_unit: 'ETH',
+        tx_count: null, metric: null, status: 'no_data', ...over};
+}
+/** The lowest finalized head any source reports. Every source is at or past it, so a
+ * read pinned there can still reach quorum; null when no source answered at all. */
+async function resolveFinalizedHead(chain: string, deadline: number): Promise<{ block: bigint; sources: number } | null> {
+    const urls = [...(METRIC_RPCS[chain] ?? []), ...(metricExtras[chain] ?? [])].slice(0, 5);
+    const settled = await Promise.allSettled(urls.map(async url => {
+        const r = await call(url, 'eth_getBlockByNumber', ['finalized', false], deadline);
+        if (!r.result) throw new Error('no finalized head');
+        return qty(r.result.number);
+    }));
+    const heads = settled.flatMap(s => s.status === 'fulfilled' ? [s.value] : []);
+    if (!heads.length) return null;
+    return {block: heads.reduce((a, b) => (b < a ? b : a)), sources: heads.length};
+}
 export async function handleOnchainMetric(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-    query=metricQueryFallback(query);
-    const address = query.address?.trim();
-    if (!address || !ADDRESS_RE.test(address))
-        throw badRequest('INVALID_ADDRESS', 'an explicit EVM address is required');
-    const b = query.block?.trim();
-    if (!b || !/^\d{1,13}$/.test(b) || BigInt(b) > 1000000000000n)
-        throw badRequest('INVALID_BLOCK', 'block must be an integer from 0 to 1000000000000');
-    const block = BigInt(b);
-    const tag = '0x' + block.toString(16);
-    const chain = normalizeChain(query.chain?.trim().toLowerCase()==='bnb'?'bsc':query.chain ?? 'ethereum');
+    query = metricQueryFallback(query);
+    const address = param(query, 'address', 'wallet', 'addr', 'account', 'wallet_address')?.trim();
+    if (!address)
+        return missingParamAnswer(INTENT, 'address', ['address', 'wallet', 'addr', 'account'],
+            'send the wallet address as 0x followed by 40 hex characters', noValue());
+    if (!ADDRESS_RE.test(address))
+        return unusableParamAnswer(INTENT, 'address', 'one EVM address: 0x followed by 40 hex characters',
+            'no address was read, so nothing was measured; send exactly one address', noValue());
+    const rawChain = param(query, 'chain', 'network');
+    const chainName = (rawChain ?? 'ethereum').trim().toLowerCase();
+    const chain = CHAIN_ALIASES[chainName] ?? normalizeChain(chainName === 'bnb' ? 'bsc' : chainName);
     if (!chain || !IDS[chain])
-        throw badRequest('UNSUPPORTED_CHAIN', 'supported chains: ethereum, polygon, arbitrum, base, optimism, bsc, avalanche, gnosis');
-    const metric = normalizeMetric(query.metric ?? 'balance');
+        return unusableParamAnswer(INTENT, 'chain', `one of ${Object.keys(IDS).join(', ')}`,
+            'no chain was read, so nothing was measured', noValue({address}));
+    const metric = normalizeMetric(param(query, 'metric', 'metric_kind') ?? 'balance');
     if (metric === null)
-        throw badRequest('INVALID_METRIC', 'metric must be balance or tx_count');
-    const key=JSON.stringify([address.toLowerCase(),block.toString(),chain,metric]);
+        return unusableParamAnswer(INTENT, 'metric', 'balance or tx_count',
+            'no metric was read, so nothing was measured', noValue({address, chain}));
+    const rawBlock = param(query, 'block', 'block_number', 'blocknumber', 'at_block')?.trim();
+    let spec: BlockSpec;
+    if (!rawBlock || LATEST_BLOCK_WORDS.has(rawBlock.toLowerCase())) spec = {kind: 'latest'};
+    else if (/^\d{1,13}$/.test(rawBlock) && BigInt(rawBlock) <= MAX_BLOCK) spec = {kind: 'explicit', block: BigInt(rawBlock)};
+    else
+        return unusableParamAnswer(INTENT, 'block', 'a block number from 0 to 1000000000000, or latest',
+            'no block was read, so nothing was measured; omit the block to read the finalized head',
+            noValue({address, chain, metric}));
+    // An omitted block is the common shape: derive the finalized head, name it in
+    // the answer, and run the same block-pinned quorum at that number.
+    const readDeadline = Date.now() + 9000;
+    let block: bigint;
+    let blockSource: 'explicit' | 'derived_finalized_head';
+    if (spec.kind === 'explicit') {
+        block = spec.block;
+        blockSource = 'explicit';
+    } else {
+        // The head probe and the read share one budget, so a derived request can
+        // never take longer than the explicit one.
+        const head = await resolveFinalizedHead(chain, Math.min(readDeadline, Date.now() + 3000));
+        if (!head)
+            return unmeasuredAnswer(INTENT, 'HEAD_UNAVAILABLE',
+                'no public RPC source returned a finalized head, so no block could be derived and no balance or transaction count was measured',
+                noValue({address, chain, metric}));
+        block = head.block;
+        blockSource = 'derived_finalized_head';
+    }
+    // The in-flight key carries the block source for the same reason the positive
+    // cache key does: a joiner must never inherit the leader's provenance.
+    const key=JSON.stringify([address.toLowerCase(),block.toString(),chain,metric,blockSource]);
     const group=metricOverlaps.get(key)??{active:0,sawOverlap:false};
     if(group.active>0)group.sawOverlap=true;
     group.active++;
@@ -202,15 +274,15 @@ export async function handleOnchainMetric(query: Record<string, string | undefin
         let work = metricInflight.get(key);
         const joined = work !== undefined;
         if (!work) {
-            work = runMetricWorkflow(address,block,tag,chain,metric);
+            work = runMetricWorkflow(address,block,chain,metric,blockSource,blockSource==='derived_finalized_head'?readDeadline:undefined);
             metricInflight.set(key, work);
             const owned = work;
             const release = () => { if (metricInflight.get(key) === owned) metricInflight.delete(key); };
             void owned.then(release, release);
         }
         const result=await work;
-        return withAnswerClass({...result},'ONCHAIN_METRIC_VERIFY_GENERAL',{
-            ...answerDiagnostics('ONCHAIN_METRIC_VERIFY_GENERAL',result).answerClass,
+        return withAnswerClass({...result},INTENT,{
+            ...answerDiagnostics(INTENT,result).answerClass,
             concurrent_identical_in_flight:(joined||group.sawOverlap)?'some':'none',
         });
     } catch(err) {
@@ -224,8 +296,8 @@ export async function handleOnchainMetric(query: Record<string, string | undefin
         if(failure instanceof Error && err instanceof Error)Object.defineProperty(failure,'stack',{value:err.stack,writable:true,configurable:true});
         // The copy carries no process-local metadata of its own, so the class the
         // failing read already recorded is read from the original and re-attached.
-        const inherited=answerDiagnostics('ONCHAIN_METRIC_VERIFY_GENERAL',err).answerClass;
-        if(failure && typeof failure==='object')withAnswerClass(failure,'ONCHAIN_METRIC_VERIFY_GENERAL',{
+        const inherited=answerDiagnostics(INTENT,err).answerClass;
+        if(failure && typeof failure==='object')withAnswerClass(failure,INTENT,{
             ...inherited,
             concurrent_identical_in_flight:group.sawOverlap?'some':'none',
         });
@@ -235,8 +307,28 @@ export async function handleOnchainMetric(query: Record<string, string | undefin
         if(group.active===0 && metricOverlaps.get(key)===group)metricOverlaps.delete(key);
     }
 }
-async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:string,metric:string):Promise<Record<string,unknown>> {
-    const cacheKey = JSON.stringify([chain, address.toLowerCase(), block.toString(), metric]);
+async function runMetricWorkflow(address:string,block:bigint,chain:string,metric:string,blockSource:'explicit'|'derived_finalized_head',sharedDeadline?:number):Promise<Record<string,unknown>> {
+    const tag = '0x' + block.toString(16);
+    // The source of the block is part of the identity: a derived read and an
+    // explicit read at the same number are different questions, and the stored
+    // envelope names which one it answered.
+    const limitation = (reasonCode: string, status: string, notice: string, fields: Record<string, unknown>, evidenceExtra: Record<string, unknown>, refusalReason?: string) => {
+        const evidence = JSON.stringify({chain, address: address.toLowerCase(), block: block.toString(), metric, reason_code: reasonCode, ...evidenceExtra});
+        const receipt = makeReceipt(INTENT, `local:${reasonCode.toLowerCase()}`, evidence, notice);
+        const served: Record<string, unknown> = {...receipt};
+        delete served.audit_url;
+        return withAnswerClass(envelope(INTENT,
+            noValue({address, chain, block: block.toString(), block_source: blockSource, metric, measured: false,
+                status, reason_code: reasonCode, reason: notice, receipt_stored: false, ...fields}),
+            served as unknown as typeof receipt,
+            {answer: notice, verdict: 'unverified', confidence: 0,
+                source: `block-pinned RPC agreement only; ${legs.length} of ${pendingUrls.length} sources produced a leg; no verified value`}),
+            INTENT, {...combineFailures(diagnosticFailures), metric_kind: metric, leg: 'none', result: 'refused', refusal_reason: refusalReason ?? limitationReason,
+                ...providerDiagnostics(providerFailures, legs.length),
+                ...(providerFailures.includes('not_finalized') ? {block_ahead_of_finalized: finalizedGapLabel(finalizedGaps)} : {})});
+    };
+
+    const cacheKey = JSON.stringify([chain, address.toLowerCase(), block.toString(), metric, blockSource]);
     const cached = positiveCache.get(cacheKey);
     if (cached && Date.now() - cached.at < POSITIVE_CACHE_TTL_MS) {
         // The stored envelope is reused as-is: same fields, same receipt, same
@@ -249,13 +341,16 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
         };
         return withAnswerClass(result, 'ONCHAIN_METRIC_VERIFY_GENERAL', answerDiagnostics('ONCHAIN_METRIC_VERIFY_GENERAL', cached.result).answerClass ?? {});
     }
-    const deadline = Date.now() + 9000;
+    // One budget for the whole read: a derived head that spent part of it leaves
+    // the rest to the quorum rather than starting a second clock.
+    const deadline = sharedDeadline ?? Date.now() + 9000;
     const legs: Leg[] = [];
     const errors: string[] = [];
     const archiveEvidence:{url:string;raw:string}[]=[];
     let deadlineHit = false;
     const providerFailures: ProviderFailure[] = [];
     const finalizedGaps: Array<bigint | undefined> = [];
+    const finalizedHeads: Array<bigint | undefined> = [];
     const diagnosticFailures:Array<{upstream_name:string;upstream_failure:FailureClass}>=[];
     // Primary legs first, exactly as before. The extra legs are consulted only
     // when the primaries have not reached quorum and the deadline is still open,
@@ -275,6 +370,7 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
             const finalized = await request('eth_getBlockByNumber', ['finalized', false]);
             let finalizedNumber: bigint | undefined;
             try { finalizedNumber = finalized ? qty(finalized.number) : undefined; } catch { finalizedNumber = undefined; }
+            finalizedHeads.push(finalizedNumber);
             if (!finalized || qty(finalized.number) < block)
                 throw new MetricProviderFailure('not_finalized','block is not finalized', finalizedNumber === undefined ? undefined : block - finalizedNumber);
             const before = await request('eth_getBlockByNumber', [tag, false]);
@@ -315,11 +411,20 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
         const balanceGwei = Number(wei / 1000000000n) + Number(wei % 1000000000n) / 1e9;
         const count = Number(w.nonce);
         const nativeSymbol = NATIVE[chain]??'ETH';
-        const balanceSentence = `${address} held exactly ${metricNativeText(wei)} ${nativeSymbol} (${balanceGwei} Gwei) on ${chain} at finalized block ${block}.`;
+        const derived = blockSource === 'derived_finalized_head';
+        const balanceSentence = `${address} held exactly ${metricNativeText(wei)} ${nativeSymbol} (${balanceGwei} Gwei) on ${chain} at finalized block ${block}${derived ? ', the head this read derived because the request named no block' : ''}.`;
         const evidence = JSON.stringify({ chain, address: address.toLowerCase(), block: block.toString(), block_hash: w.hash, balance_wei: w.balance, tx_count: w.nonce, sources: legs, unavailable_sources: errors });
         const receipt = makeReceipt('ONCHAIN_METRIC_VERIFY_GENERAL', w.url, evidence, `${wins.length}/${pendingUrls.length} same finalized block hash, balance and nonce`);
-        await saveReceipt(receipt, evidence);
-        const value = withAnswerClass(envelope('ONCHAIN_METRIC_VERIFY_GENERAL', { address, chain, block: block.toString(), block_hash: w.hash, balance_gwei: balanceGwei, balance_wei: w.balance, balance_eth: metricNativeText(wei),balance_eth_unit:nativeSymbol,balance_eth_semantics:"Exact decimal native-token units (10^18 wei per unit); field name is ETH-compatible, not an ETH asset claim on non-ETH chains", tx_count: count, metric }, receipt, { answer: metric === 'balance' ? balanceSentence : `${address} had sent ${count} transactions (nonce) on ${chain} at finalized block ${block}. ${balanceSentence}`, verdict: 'verified', confidence: wins.length === primaryUrls.length ? 1 : 0.95, source: `Block-pinned RPC agreement; ${w.url}; balance is Gwei (10^-9 native units); nonce is not received transfers.` }),'ONCHAIN_METRIC_VERIFY_GENERAL',{metric_kind:metric,leg:'quorum',result:'value',...providerDiagnostics(providerFailures,legs.length)});
+        try { await saveReceipt(receipt, evidence); }
+        catch {
+            // The value was measured but cannot be evidenced: answer with the
+            // limitation rather than losing it to a 5xx, which the node counts as
+            // no answer at all.
+            return limitation('RECEIPT_PERSIST_FAILED', 'unavailable',
+                `The value was read at finalized block ${block} on ${chain} but could not be stored as evidence, so no value is claimed for it. Unavailable is not zero.`,
+                {}, { provider_failures: providerFailures }, 'receipt_persist_failed');
+        }
+        const value = withAnswerClass(envelope('ONCHAIN_METRIC_VERIFY_GENERAL', { address, chain, block: block.toString(), block_source: blockSource, block_hash: w.hash, balance_gwei: balanceGwei, balance_wei: w.balance, balance_eth: metricNativeText(wei),balance_eth_unit:nativeSymbol,balance_eth_semantics:"Exact decimal native-token units (10^18 wei per unit); field name is ETH-compatible, not an ETH asset claim on non-ETH chains", tx_count: count, metric }, receipt, { answer: metric === 'balance' ? balanceSentence : `${address} had sent ${count} transactions (nonce) on ${chain} at finalized block ${block}${derived ? ', the head this read derived because the request named no block' : ''}. ${balanceSentence}`, verdict: 'verified', confidence: wins.length === primaryUrls.length ? 1 : 0.95, source: `Block-pinned RPC agreement; ${w.url}; balance is Gwei (10^-9 native units); nonce is not received transfers.` }),'ONCHAIN_METRIC_VERIFY_GENERAL',{metric_kind:metric,leg:'quorum',result:'value',...providerDiagnostics(providerFailures,legs.length)});
         // Only a real agreed quorum value is stored, keyed by the resolved block.
         if (positiveCache.size >= POSITIVE_CACHE_MAX) {
             const oldest = positiveCache.keys().next().value;
@@ -331,17 +436,41 @@ async function runMetricWorkflow(address:string,block:bigint,tag:string,chain:st
     if(archiveEvidence.length>=2&&archiveEvidence.length===errors.length&&legs.length<2){
         const notice='Archive-block disclosure: the public RPC sources did not provide enough historical state for this exact block. No balance or transaction count is verified; unavailable is not zero.';
         const evidence=JSON.stringify({chain,address:address.toLowerCase(),block:block.toString(),metric,reason_code:'archive_state_unavailable',archive_errors:archiveEvidence,partial_sources:legs});
-        const receipt=makeReceipt('ONCHAIN_METRIC_VERIFY_GENERAL',archiveEvidence[0].url,evidence,'archive state unavailable; no value quorum');await saveReceipt(receipt,evidence);
-        return withAnswerClass(envelope('ONCHAIN_METRIC_VERIFY_GENERAL',{address,chain,block:block.toString(),block_hash:null,balance_gwei:null,balance_wei:null,balance_eth:null,balance_eth_unit:NATIVE[chain]??'ETH',tx_count:null,metric,status:'no_data',reason_code:'archive_state_unavailable'},receipt,{answer:notice,verdict:'unverified',confidence:0,source:'Public block-pinned RPC archive availability only; no verified metric value'}),'ONCHAIN_METRIC_VERIFY_GENERAL',{metric_kind:metric,leg:'none',result:'null',full_leg_count:legs.length});
+        const receipt=makeReceipt('ONCHAIN_METRIC_VERIFY_GENERAL',archiveEvidence[0].url,evidence,'archive state unavailable; no value quorum');
+        try{await saveReceipt(receipt,evidence);}catch{return limitation('RECEIPT_PERSIST_FAILED','unavailable',`The archive-state limitation at block ${block} on ${chain} could not be stored as evidence, so no value is claimed. Unavailable is not zero.`,{}, {provider_failures: providerFailures}, 'receipt_persist_failed');}
+        return withAnswerClass(envelope('ONCHAIN_METRIC_VERIFY_GENERAL',{address,chain,block:block.toString(),block_source:blockSource,block_hash:null,balance_gwei:null,balance_wei:null,balance_eth:null,balance_eth_unit:NATIVE[chain]??'ETH',tx_count:null,metric,status:'no_data',reason_code:'archive_state_unavailable'},receipt,{answer:notice,verdict:'unverified',confidence:0,source:'Public block-pinned RPC archive availability only; no verified metric value'}),'ONCHAIN_METRIC_VERIFY_GENERAL',{metric_kind:metric,leg:'none',result:'null',full_leg_count:legs.length});
     }
-    // The global budget being spent is a deadline refusal even when no call was
-    // still running to raise it.
+    // A 5xx is indistinguishable from being down to the caller, and two epochs of
+    // that disqualifies the intent, so a read that did not reach agreement answers
+    // with what limited it. Nothing here is dressed as a measurement: the fields
+    // stay null, the verdict stays unverified, and no receipt row is written.
     if (Date.now() >= deadline) deadlineHit = true;
-    let refusalReason = deadlineHit ? 'deadline' : 'insufficient_providers';
-    if (!deadlineHit && legs.length >= 2) {
-        refusalReason = new Set(legs.map(l => l.hash)).size > 1 ? 'hash_mismatch'
-            : new Set(legs.map(l => l.balance)).size > 1 ? 'balance_mismatch' : 'nonce_mismatch';
+    const limitationReason = deadlineHit ? 'deadline'
+        : legs.length >= 2 ? (new Set(legs.map(l => l.hash)).size > 1 ? 'hash_mismatch'
+            : new Set(legs.map(l => l.balance)).size > 1 ? 'balance_mismatch' : 'nonce_mismatch')
+        : providerFailures.length > 0 && providerFailures.every(f => f === 'not_finalized') ? 'block_not_finalized'
+        : 'insufficient_providers';
+    if (limitationReason === 'block_not_finalized') {
+        const heads = finalizedHeads.filter((h): h is bigint => typeof h === 'bigint');
+        const head = heads.length ? heads.reduce((a, b) => (b > a ? b : a)) : null;
+        return limitation('BLOCK_NOT_FINALIZED', 'no_data',
+            head === null
+                ? `Block ${block} could not be confirmed finalized: no source returned a readable finalized head, so no balance or transaction count is measured there. Unavailable is not zero.`
+                : `Block ${block} is ahead of the finalized head the sources reported (${head}), so no source holds finalized state at that block and no balance or transaction count was measured there. Unavailable is not zero.`,
+            {finalized_head: head === null ? null : head.toString()},
+            {finalized_heads: heads.map(h => h.toString()), provider_failures: providerFailures});
     }
-    throw withAnswerClass(upstreamUnavailable('METRIC_QUORUM_UNAVAILABLE', 'two sources did not agree on the exact finalized block identity, balance and nonce'),
-        'ONCHAIN_METRIC_VERIFY_GENERAL', {...combineFailures(diagnosticFailures),metric_kind:metric,leg:'none',result:'refused',refusal_reason:refusalReason,...providerDiagnostics(providerFailures,legs.length),...(providerFailures.includes('not_finalized')?{block_ahead_of_finalized:finalizedGapLabel(finalizedGaps)}:{})});
+    const answered = legs.length;
+    const notices: Record<string, string> = {
+        deadline: `No verified value was measured for this address at finalized block ${block} on ${chain}: the read did not finish inside its time budget, and ${answered} of ${pendingUrls.length} sources produced a leg. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
+        insufficient_providers: `No verified value was measured for this address at finalized block ${block} on ${chain}: ${answered} of ${pendingUrls.length} sources answered, so no two-source agreement was reached. Unavailable is not zero.`,
+        hash_mismatch: `No verified value was measured for this address at finalized block ${block} on ${chain}: the sources that answered returned different block identities for that block, so no two-source agreement was reached. Unavailable is not zero.`,
+        balance_mismatch: `No verified value was measured for this address at finalized block ${block} on ${chain}: the sources that answered agreed on the block but reported different balances, so no value is claimed. Unavailable is not zero.`,
+        nonce_mismatch: `No verified value was measured for this address at finalized block ${block} on ${chain}: the sources that answered agreed on the block and the balance but reported different transaction counts, so no value is claimed. Unavailable is not zero.`,
+    };
+    return limitation('METRIC_QUORUM_UNAVAILABLE', 'unavailable', notices[limitationReason] ?? notices.insufficient_providers,
+        {sources_answered: answered, sources_attempted: pendingUrls.length,
+            distinct_block_identities: new Set(legs.map(l => l.hash)).size},
+        {legs: legs.map(l => ({url: l.url, hash: l.hash, balance: l.balance, nonce: l.nonce})),
+            unavailable_sources: errors, provider_failures: providerFailures});
 }
