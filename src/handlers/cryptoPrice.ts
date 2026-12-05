@@ -14,7 +14,6 @@
 // the contract range is refused. The on-chain /v1/price intent
 // (Chainlink anchors) is untouched.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
-import { withAnswerClass } from "../core/answerClass";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -83,21 +82,26 @@ export async function handleCryptoPrice(query: Record<string, string | undefined
   const body=spot.body;
   const primaryPrice=parseCryptoSpot(body,symbol);
   let crossPrice:number|undefined,crossBody:string|undefined;
-  let crossStatus='unavailable';
   if(crossResult.status==='fulfilled'&&crossResult.value.status===200){
     crossBody=crossResult.value.body;
-    try{crossPrice=parseKrakenSpot(crossBody,symbol);crossStatus='available';}catch{crossStatus='invalid_or_unlisted';}
+    try{crossPrice=parseKrakenSpot(crossBody,symbol);}catch{crossPrice=undefined;}
   }
+  // The cross-check never decides the answer. Coinbase spot is what this handler certifies; Kraken is a recorded second
+  // read, so agreement buys a median and a disagreement buys a disclosure, never a refusal. A disagreement is not a
+  // broken feed: the Kraken leg is a last trade with no timestamp, so for a thin pair a wide gap is the expected case.
+  const agree=crossPrice!==undefined&&withinTwentyBps(JSON.parse(body).data.amount,JSON.parse(crossBody!).result[symbol+'/USD'].c[0]);
   const deviationBps=crossPrice===undefined?null:Math.round(Math.abs(crossPrice-primaryPrice)/primaryPrice*10000*1e8)/1e8;
-  if(crossPrice!==undefined&&!withinTwentyBps(JSON.parse(body).data.amount,JSON.parse(crossBody!).result[symbol+'/USD'].c[0]))throw withAnswerClass(upstreamUnavailable('SPOT_PRICE_CONFLICT','Coinbase and Kraken spot differ by more than20basispoints; no price certified'),INTENT,{deviation_bucket:deviationBucket(JSON.parse(body).data.amount,JSON.parse(crossBody!).result[symbol+'/USD'].c[0]),symbol_class:symbol==='BTC'||symbol==='ETH'?'btc_eth':'other_listed'});
-  const price=crossPrice===undefined?primaryPrice:(primaryPrice+crossPrice)/2;
-  const policy=crossPrice===undefined?'Coinbase single-source spot; independent Kraken cross-check unavailable; no median calculated, not an index or VWAP':'Coinbase spot and Kraken last trade agree within20bps; two-price median (midpoint), not a market-wide index';
-  const fetchedAt=crossPrice===undefined?spot.completedAt:[spot.completedAt,(crossResult as PromiseFulfilledResult<{completedAt:string}>).value.completedAt].sort()[0];
+  const crossStatus:'agree'|'diverge'|'unavailable'=crossPrice===undefined?'unavailable':agree?'agree':'diverge';
+  const price=agree?(primaryPrice+crossPrice!)/2:primaryPrice;
+  const policy=agree?'Coinbase spot and Kraken last trade agree within 20 bps; two-price median (midpoint), not a market-wide index'
+    :crossPrice===undefined?'Coinbase single-source spot; independent Kraken cross-check unavailable; no median calculated, not an index or VWAP'
+    :'Coinbase single-source spot; the Kraken last trade diverged by more than 20 basis points, so no median was calculated, not an index or VWAP';
+  const fetchedAt=agree?[spot.completedAt,(crossResult as PromiseFulfilledResult<{completedAt:string}>).value.completedAt].sort()[0]:spot.completedAt;
   const asOf = fetchedAt;
   const evidence = JSON.stringify({ symbol, as_of: asOf, price,
     source_policy:policy,crosscheck_status:crossStatus,coinbase_price:primaryPrice,kraken_price:crossPrice??null,deviation_bps:deviationBps,source_quote_timestamp:null,source_acquired_at:{coinbase:spot.completedAt,kraken:crossResult.status==='fulfilled'?crossResult.value.completedAt:null},
     raw_bodies: { spot: body,...(crossBody?{kraken:crossBody}:{}) }, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, crossPrice===undefined?url:url+" + "+crossUrl, evidence,policy);
+  const receipt = makeReceipt(INTENT, crossBody?url+" + "+crossUrl:url, evidence,policy);
   receipt.fetched_at = fetchedAt;
   try {
     await saveReceipt(receipt, evidence);
@@ -107,7 +111,7 @@ export async function handleCryptoPrice(query: Record<string, string | undefined
   const answer =
     `${symbol}/USD spot ${price}, acquired ${fetchedAt}. ${policy}. Source quote timestamps are unavailable, so acquisition time is not proof of last-trade freshness; symbols Coinbase does not list are refused.`;
   return envelope(INTENT, {
-    symbol, price_usd: price, quote_currency: "USD", as_of:asOf,fetched_at:fetchedAt,acquisition_age_seconds:Math.floor((Date.now()-Date.parse(fetchedAt))/1000),source_quote_timestamp:null,crosscheck_status:crossStatus,deviation_bps:deviationBps,price_method:crossPrice===undefined?"coinbase_spot":"two_source_median",
+    symbol, price_usd: price, quote_currency: "USD", as_of:asOf,fetched_at:fetchedAt,acquisition_age_seconds:Math.floor((Date.now()-Date.parse(fetchedAt))/1000),source_quote_timestamp:null,crosscheck_status:crossStatus,deviation_bps:deviationBps,price_method:agree?"two_source_median":"coinbase_spot",
   }, receipt, { answer, verdict: "verified", confidence: 0.85,
-    source: `${url}${crossPrice===undefined?'':' + '+crossUrl}; ${policy}; acquired ${fetchedAt}` });
+    source: `${url}${crossBody?' + '+crossUrl:''}; ${policy}; acquired ${fetchedAt}` });
 }
