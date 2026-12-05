@@ -167,6 +167,12 @@ function supplyReason(code: string, message: string): [string, string] {
     default: return ["SUPPLY_UNAVAILABLE", "the total supply read could not be completed, so no total supply was measured"];
   }
 }
+/** A symbol is quoted back only when it is a short, plain symbol: 1 to 24 characters of
+ * A-Z0-9 after control characters are dropped. Anything else is left out of the sentence. */
+export function quotedReportedSymbol(raw: string): string | null {
+ const symbol = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().toUpperCase();
+ return /^[A-Z0-9]{1,24}$/.test(symbol) ? symbol : null;
+}
 export async function handleTokenSupply(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -331,9 +337,14 @@ async function tokenSupply(
 
   const winner = pair.leg;
   if (requestedLabel !== null && requestedLabel !== winner.symbol.toUpperCase()) {
+    // Only a short, plain symbol is quoted back: anything else the contract reports is
+    // left out of the sentence rather than repeated into an answer.
+    const reported = quotedReportedSymbol(winner.symbol);
     throw unprocessable(
       "TOKEN_CONTRACT_MISMATCH",
-      `${requestedLabel} is not the symbol ${contract} reports on ${chain} (it reports ${winner.symbol}); no supply is served for a label the contract contradicts`,
+      reported
+        ? `${requestedLabel} is not the symbol ${contract} reports on ${chain} (it reports ${reported}); no supply is served for a label the contract contradicts`
+        : `${requestedLabel} is not the symbol ${contract} reports on ${chain}; no supply is served for a label the contract contradicts`,
     );
   }
   const totalSupply = toWholeUnits(winner.supply, winner.decimals);

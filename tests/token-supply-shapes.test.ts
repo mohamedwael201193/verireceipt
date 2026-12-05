@@ -12,7 +12,7 @@ vi.mock("../src/core/storage", async (orig) => {
     },
   };
 });
-import { handleTokenSupply } from "../src/handlers/tokenSupply";
+import { handleTokenSupply, quotedReportedSymbol } from "../src/handlers/tokenSupply";
 import { CHAIN_RPCS } from "../src/config/chains";
 import { TOKEN_CONTRACTS } from "../src/handlers/tokenContracts";
 
@@ -169,6 +169,19 @@ describe("TOKEN_TOTAL_SUPPLY reads a label and an address together", () => {
     expect(out.total_supply).toBeNull();
     expect(String(out.answer)).toContain("no supply is served for a label the contract contradicts");
   });
+
+  it("quotes the reported symbol only when it is a short plain symbol", async () => {
+    stubQuorum("DAI");
+    const plain = await handleTokenSupply({ token: "USDC 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 on Ethereum" });
+    expect(plain.answer).toBe(S("USDC is not the symbol 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 reports on ethereum (it reports DAI); no supply is served for a label the contract contradicts"));
+    expect(quotedReportedSymbol("DAI")).toBe("DAI");
+    expect(quotedReportedSymbol("usdc")).toBe("USDC");
+    expect(quotedReportedSymbol("B".repeat(24))).toBe("B".repeat(24));
+    expect(quotedReportedSymbol("A".repeat(25))).toBeNull();
+    expect(quotedReportedSymbol("USD$")).toBeNull();
+    expect(quotedReportedSymbol("DAI\u0000\u0000")).toBe("DAI");
+    expect(quotedReportedSymbol("   ")).toBeNull();
+  }, 30000);
 });
 
 describe("a solana mint packed with its chain in the token string", () => {
@@ -193,6 +206,56 @@ describe("a solana mint packed with its chain in the token string", () => {
     expect(out.answer).toBe(`No value was measured: no reviewed Solana supply source is wired for token supply, so the supply of ${mints[0]} on solana was not measured. No result is claimed, and no receipt was written for this answer.`);
     expect(out).toMatchObject({ chain: "solana", token_address: mints[0], measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null });
   });
+  it("a mint glued to the chain word is not read as a packed chain", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    const out: any = await handleTokenSupply({ token: `${mints[0]}solana` });
+    expect(out.answer).toBe(S('no token was supplied, so no total supply was measured; send a symbol with its chain ("USDC on ethereum") or a 0x contract address with a chain'));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "MISSING_TOKEN" });
+    expect(out.token_address).toBeUndefined();
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("a string that is not 32 to 44 base58 characters is not a mint", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    for (const token of [mints[0].slice(0, 31), mints[0] + "x"]) {
+      const out: any = await handleTokenSupply({ token, chain: "solana" });
+      expect(out.reason_code).toBe("UNSUPPORTED_CHAIN");
+      expect(out.token_address).toBeUndefined();
+      expect(out.total_supply).toBeNull();
+    }
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("a label glued to an address is neither a label nor an address", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    const out: any = await handleTokenSupply({ token: "USDC0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" });
+    expect(out.reason_code).toBe("MISSING_TOKEN");
+    expect(out.token_symbol).toBeNull();
+    expect(out.token_address).toBeUndefined();
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("every limitation answer leaves the vote slot empty", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    const shapes = [
+      { token: `${mints[0]} solana` },
+      { token: "", chain: "ethereum" },
+      { token: "USDC on wrong-chain" },
+      { token: `${mints[0]} solana`, chain: "ethereum" },
+    ];
+    for (const shape of shapes) {
+      const out: any = await handleTokenSupply(shape as any);
+      expect(out.measured).toBe(false);
+      expect(out.receipt_stored).toBe(false);
+      expect(out.receipt.quorum_votes).toBeNull();
+    }
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
   it("a conflicting declared chain answers the mismatch limitation", async () => {
     const out: any = await handleTokenSupply({ token: `${mints[0]} solana`, chain: "ethereum" });
     expect(out.answer).toBe("No value was measured: conflicting chain: token names 'solana' but chain parameter is 'ethereum'. No result is claimed, and no receipt was written for this answer.");
