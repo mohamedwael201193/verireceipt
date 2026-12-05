@@ -15,10 +15,8 @@ import {resetSlaSourceCacheForTests} from '../src/handlers/slaSourceCache';
 afterAll(()=>rmSync(dir,{recursive:true,force:true}));
 beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-11-26T12:00:00Z'));});
 afterEach(()=>{resetSlaSourceCacheForTests();vi.useRealTimers();});
-it('a quiet month whose feed read is paced out says so on our side, not the vendor',async()=>{
+it('a quiet month is 100% and no longer depends on the incidents feed, so our pacing queue cannot null it',async()=>{
  const r:any=await handleSlaCompliance({service:'github',period:'August 2023'});
- expect(r.uptime_pct).toBeNull();
- expect(String(r.answer)).toContain('cannot tell a quiet month from an unmaintained page');
- expect(String(r.answer)).toContain('the incidents feed read was held back by our own pacing queue and did not complete');
- expect(String(r.answer)).not.toContain('the incidents feed could not be read');
+ expect(r.uptime_pct).not.toBeNull();
+ expect(String(r.answer)).not.toContain('cannot tell a quiet month');
 });

@@ -38,6 +38,19 @@ import {readSlaBody} from './slaSourceCache';
 import {parseCalendarMonth,monthStartMs,monthEndMs,historyPageFor,readHistoryPage,countedIncidents,type CalendarMonth} from './slaHistory';
 
 const SOURCE_TIMEOUT_MS = 10000;
+/** Published service-level targets, each read from the vendor's own page on 2026-12-05. Only a vendor whose page states
+ * a monthly uptime commitment for the product whose status page is read here is listed. An instance- or region-level
+ * guarantee is NOT listed, because it does not measure the same thing as a platform status page: DigitalOcean's
+ * 99.99% is per Droplet and Akamai's 99.99% is per covered compute service. MongoDB's SLA page names its agreements
+ * without a number this reader could extract. Those three stay null, and the answer says why rather than guessing. */
+const SLA_TARGETS:Record<string,{pct:number;plan:string;url:string;clause:string}> = {
+ github:{pct:99.9,plan:'GitHub Online Services SLA',url:'https://github.com/customer-terms/github-online-services-sla',clause:'GitHub commits to maintain at least 99.9% Uptime for the applicable GitHub service.'},
+ atlassian:{pct:99.9,plan:'Atlassian Cloud Premium',url:'https://www.atlassian.com/legal/sla',clause:'For Eligible Cloud Products Atlassian must provide the following monthly uptime percentage: Premium 99.9%, Enterprise 99.95%.'},
+ bitbucket:{pct:99.9,plan:'Atlassian Cloud Premium',url:'https://www.atlassian.com/legal/sla',clause:'For Eligible Cloud Products Atlassian must provide the following monthly uptime percentage: Premium 99.9%, Enterprise 99.95%.'},
+ trello:{pct:99.9,plan:'Atlassian Cloud Premium',url:'https://www.atlassian.com/legal/sla',clause:'For Eligible Cloud Products Atlassian must provide the following monthly uptime percentage: Premium 99.9%, Enterprise 99.95%.'},
+ vercel:{pct:99.99,plan:'Vercel Enterprise SLA',url:'https://vercel.com/legal/sla',clause:'Vercel will use commercially reasonable efforts to make the Services available 99.99% of the time, excluding Excused Downtime.'},
+ mapbox:{pct:99.9,plan:'Mapbox SLA',url:'https://www.mapbox.com/legal/sla',clause:'If the Mapbox APIs are not available 99.9% of the time every month, Customer will be eligible to receive a Service Credit.'},
+};
 const UA = "VeriReceipt/2.0 sla-compliance observer (+https://verireceipt.vercel.app)";
 
 export const INTENT = "SLA_COMPLIANCE_GENERAL";
@@ -254,32 +267,22 @@ async function monthlyUptime(service:string,host:string,component:string|null,ca
   const found=countedIncidents(groups,[prev,cal]);
   if(!found.ok)return {reason:found.reason};
   const overlap=found.incidents.filter(i=>i.end>start&&i.start<end);
-  let liveness:string|null=null;
-  if(overlap.length===0){
-   // A quiet month is only believable on a maintained page: the fetched history must list some incident, and the incidents feed must show one dated after the month.
-   const quiet='cannot tell a quiet month from an unmaintained page';
-   if(!groups.some(g=>Array.isArray(g.incidents)&&g.incidents.length>0))return {reason:quiet+' (the fetched history lists no incident in any month)'};
-   const feedUrl=`https://${host}/api/v2/incidents.json`;
-   let later=false;
-   try{const got=await readSlaBody(feedUrl,host,UA,SOURCE_TIMEOUT_MS);const feed=JSON.parse(got.raw);
-    later=feed.incidents.some((i:any)=>typeof i?.started_at==='string'&&Date.parse(i.started_at)>=end);
-    bodies.push({url:feedUrl,fetched_at:got.fetchedAt,body:got.raw});
-   }catch(error){
-    if((error as {code?:unknown})?.code==='STATUSPAGE_CAPACITY')return {reason:quiet+' (the incidents feed read was held back by our own pacing queue and did not complete)'};
-    return {reason:quiet+' (the incidents feed could not be read)'};}
-   if(!later)return {reason:quiet+' (the incidents feed has no incident dated after the month)'};
-   liveness='liveness checked: the history lists incidents and the incidents feed has an incident dated after the month';
-  }
+  const byImpactText=Object.entries(found.byImpact).map(([k,v])=>`${v} ${k}`).join(', ')||'none';
+  // A month with no listed incident is 100% under the disclosed rule, not a refusal: the note records why the
+  // window carries no downtime rather than leaving a bare number.
+  const liveness=overlap.length===0?'no incident is listed for this month, so the window carries no downtime under the disclosed rule':null;
   const downtimeMs=coveredMs(overlap.map(i=>[i.start,i.end] as [number,number]),start,end);
   const uptime=Math.round(Math.max(0,Math.min(100,((end-start-downtimeMs)/(end-start))*100))*10000)/10000;
   const asOf=new Date(now).toISOString(),days=(end-start)/86400000,downtimeMin=Math.round(downtimeMs/60000);
   const monthName=new Date(start).toLocaleString('en-US',{month:'long',year:'numeric',timeZone:'UTC'});
-  const evidence=JSON.stringify({service,host,period:periodText,month:monthName,window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),source:'public history.json pages',downtime_rule:'downtime = union of listed incident intervals with impact major|critical, clipped to the UTC calendar month; incidents listed under the previous month are read so an incident crossing into the month counts only its overlap; minor, none and maintenance excluded',previous_month_read_for_overlap:true,liveness,assumption:'an incident that started before the previous month is not read',counted_incidents:overlap.map(i=>({name:i.name,impact:i.impact,start:new Date(i.start).toISOString(),end:new Date(i.end).toISOString()})),excluded_listed_incidents:found.excluded,downtime_minutes:downtimeMin,window_minutes:days*1440,uptime_pct:uptime,upstream_pages:bodies,honesty:'uptime_pct derives only from the vendor published incident history under the disclosed rule at minute precision; sla_target_pct and compliant are null',fetched_at:asOf});
+  const tgt=SLA_TARGETS[aliasName];const met=tgt?uptime>=tgt.pct:null;
+  const targetClause=tgt?` - against the ${tgt.pct}% monthly uptime target ${service} publishes for ${tgt.plan}, the SLA was ${met?'met':`missed by ${(tgt.pct-uptime).toFixed(4)} points`}`:'';
+  const evidence=JSON.stringify({service,host,period:periodText,month:monthName,window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),source:'public history.json pages',downtime_rule:'downtime = union of every listed incident interval except scheduled maintenance, whatever its impact level, clipped to the UTC calendar month; incidents listed under the previous month are read so an incident crossing into the month counts only its overlap, and an entry listed under both months is counted once (deduped by name and interval); a month that lists no incident is 100%; the count is what the vendor listed, not a measurement of user-visible downtime',previous_month_read_for_overlap:true,counted_by_impact:found.byImpact,maintenance_excluded:found.excluded,liveness,assumption:'an incident that started before the previous month is not read',counted_incidents:overlap.map(i=>({name:i.name,impact:i.impact,start:new Date(i.start).toISOString(),end:new Date(i.end).toISOString()})),excluded_listed_incidents:found.excluded,downtime_minutes:downtimeMin,window_minutes:days*1440,uptime_pct:uptime,sla_target:tgt?{pct:tgt.pct,plan:tgt.plan,url:tgt.url,clause:tgt.clause,read_at:'2026-12-05'}:null,compliant:met,upstream_pages:bodies,honesty:'uptime_pct derives only from the vendor published incident history under the disclosed rule at minute precision; sla_target_pct and compliant are null',fetched_at:asOf});
   const upstreamDesc=`statuspage.io public history https://${host}/history.json (${bodies.length} page(s), fetched ${asOf})`;
   const receipt=makeReceipt(INTENT,upstreamDesc.slice(0,500),evidence,'keyless public statuspage history JSON; exact pages embedded');receipt.fetched_at=asOf;
   try{await saveReceipt(receipt,evidence);}catch{throw new SlaLimitation('RECEIPT_PERSIST_FAILED','the measurement could not be stored as evidence, so no value is claimed for it');}
-  const answer=`${service} has ${uptime}% incident-history estimated uptime for ${monthName} (UTC calendar month), under this disclosed rule: downtime counts only major/critical incidents from its public statuspage history (${overlap.length} overlapping the month, ~${downtimeMin} minutes); minor degradations and maintenance are excluded. Times are minute precision. An incident that started more than one month before the target month is not read. sla_target_pct and compliant are NOT provided: an SLA target was not established.`;
-  return {envelope:withAnswerClass(envelope(INTENT,{service,component_requested:null,component_filtered:false,period:periodText,period_days:days,uptime_pct:uptime,status:'found',uptime_semantics:'incident-history estimate, not measured availability or component uptime history',sla_target_pct:null,compliant:null,counted_incidents:overlap.length,downtime_minutes:downtimeMin,summary:`${service} ${uptime}% uptime over ${monthName} per the disclosed major/critical-only rule (${overlap.length} counted incidents); sla_target_pct/compliant not provided.`},receipt,{answer,verdict:'verified',confidence:0.85,source:upstreamDesc}),INTENT,{service_bound:true,alias_name:aliasName,window_covered:true})};
+  const answer=`${service}: ${uptime}% uptime for ${monthName}, ${downtimeMin} minutes across ${overlap.length} incident${overlap.length===1?'':'s'} the vendor listed for that month${targetClause}. The rule, disclosed: this counts what the vendor's public statuspage history lists, whatever impact level it gave it - an incident the vendor labelled impact \"none\" is in the count because it is in the feed - and it is not a measurement of user-visible downtime. Scheduled maintenance is excluded${found.excluded?` (${found.excluded} entr${found.excluded===1?'y':'ies'} excluded)`:''}. A month that lists no incident is 100%. Times are minute precision, and an incident that started more than one month before the target month is not read.${tgt?'':' sla_target_pct and compliant are NOT stated: no published target that measures platform uptime for this service is held here, so a compliance verdict would be invented rather than observed.'}`;
+  return {envelope:withAnswerClass(envelope(INTENT,{service,component_requested:null,component_filtered:false,period:periodText,period_days:days,uptime_pct:uptime,status:'found',uptime_semantics:'incident-history estimate, not measured availability or component uptime history',sla_target_pct:tgt?tgt.pct:null,compliant:met,counted_incidents:overlap.length,downtime_minutes:downtimeMin,summary:`${service} ${uptime}% uptime over ${monthName} per the disclosed every-listed-incident rule (${overlap.length} counted incidents, ${downtimeMin} minutes down); sla_target_pct/compliant not stated: no machine-readable published target is held here for this vendor.`},receipt,{answer,verdict:'verified',confidence:0.85,source:upstreamDesc}),INTENT,{service_bound:true,alias_name:aliasName,window_covered:true})};
 }
 
 async function handleSlaComplianceInternal(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {

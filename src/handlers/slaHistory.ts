@@ -60,19 +60,25 @@ export function readHistoryPage(body:string,page:number,need:CalendarMonth[]):Pa
  for(const c of need)if(monthStartMs(c)<st||monthEndMs(c)-1000>en)return {ok:false,reason:'history page range does not cover the requested month'};
  return {ok:true,groups};
 }
-/** Major/critical incidents listed under the groups, as intervals. Refuses on any counted incident whose time cannot be parsed. */
-export function countedIncidents(groups:Group[],months:CalendarMonth[]):{ok:true;incidents:HistIncident[];excluded:number}|{ok:false;reason:string}{
- const out:HistIncident[]=[];let excluded=0;
+/** Every listed incident except scheduled maintenance, as intervals, deduped by name and interval so a page served
+ * twice cannot count twice. Refuses on any counted incident whose time cannot be parsed: an incident that cannot be
+ * placed in time is never skipped silently, whatever its impact level. */
+export function countedIncidents(groups:Group[],months:CalendarMonth[]):{ok:true;incidents:HistIncident[];excluded:number;byImpact:Record<string,number>}|{ok:false;reason:string}{
+ const out:HistIncident[]=[];let excluded=0;const byImpact:Record<string,number>={};
  for(const c of months){
   const g=groups.find(x=>MONTHS.indexOf(x.name.toLowerCase())===c.month&&x.year===c.year);
   if(!g)return {ok:false,reason:`${MONTHS[c.month]} ${c.year} is not listed`};
   for(const i of g.incidents){
    if(typeof i.impact!=='string')return {ok:false,reason:'an incident has no impact value'};
-   if(i.impact!=='major'&&i.impact!=='critical'){excluded++;continue;}
+   // Scheduled maintenance is announced work rather than an unplanned degradation. It is excluded and named.
+   if(i.impact==='maintenance'){excluded++;continue;}
    const iv=parseHistoryTimestamp(i.timestamp,c.year);
-   if(!iv)return {ok:false,reason:'a major/critical incident has a time that cannot be parsed; no uptime computed'};
-   out.push({name:String(i.name??''),impact:i.impact,start:iv[0],end:iv[1]});
+   if(!iv)return {ok:false,reason:`a listed ${i.impact} incident has a time that cannot be parsed; no uptime computed`};
+   const name=String(i.name??'');
+   if(out.some(x=>x.name===name&&x.start===iv[0]&&x.end===iv[1]))continue;
+   out.push({name,impact:i.impact,start:iv[0],end:iv[1]});
+   byImpact[i.impact]=(byImpact[i.impact]??0)+1;
   }
  }
- return {ok:true,incidents:out,excluded};
+ return {ok:true,incidents:out,excluded,byImpact};
 }
