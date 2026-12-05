@@ -299,6 +299,10 @@ async function expectQuorumLimitation(promise: Promise<Record<string, unknown>>,
     reason_code: reasonCode, status: null, from: null, to: null, block_number: null, value_eth: null,
     measured: false, receipt_stored: false, verdict: "unverified", confidence: 0,
   });
+  // The answer names the transaction it is about - the validated hash, never the raw query text -
+  // and leaves chain to the diagnostic class, as the handler's other limitation answer does.
+  expect(out.tx_hash).toBe(CONFIRMED_TX);
+  expect(out.chain).toBeNull();
   // Every limitation answer carries a receipt object, and it is never a stored one.
   expect(out.receipt).toMatchObject({ intent: expect.any(String), upstream_url: expect.any(String) });
   expect(String(out.receipt.receipt_id)).toMatch(/^rcpt_[A-Z0-9]{26}$/);

@@ -65,7 +65,7 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
     expect(out).toMatchObject({
       reason_code: "QUORUM_UNREACHABLE", status: null, from: null, to: null, block_number: null,
-      value_eth: null, measured: false, receipt_stored: false, verdict: "unverified", confidence: 0, tx_hash: null, chain: null,
+      value_eth: null, measured: false, receipt_stored: false, verdict: "unverified", confidence: 0, tx_hash: TX, chain: null,
     });
     expect(String(out.answer)).toContain("neither a confirmation nor a not_found could be established");
     expect(String(out.answer)).toContain("are null, not zero");
@@ -77,6 +77,18 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     // it did before and still never claims a value.
     expect(requests.length).toBe(6);
   });
+
+  it("echoes the validated hash, never the raw caller text", async () => {
+    // A 0X-prefixed, upper-case hash validates; the answer echoes the normalised 0x form. Echoing
+    // the query text instead would serve "0X..." back and fail here.
+    const raw = "0X" + TX.slice(2).toUpperCase();
+    installStub(() => ({ tx: null, receipt: null, throwError: "down" }));
+    const out: any = await handleTx({ tx_hash: raw, chain: "ethereum" });
+    expect(out.reason_code).toBe("QUORUM_UNREACHABLE");
+    expect(out.tx_hash).toBe("0x" + TX.slice(2).toUpperCase());
+    expect(out.tx_hash).not.toBe(raw);
+    expect(JSON.stringify(out)).not.toContain(raw);
+  }, 30000);
 
   it("only one of three sources succeeded after one re-poll: 200 QUORUM_UNREACHABLE, never a 502", async () => {
     installStub((url) => (byUrl(url) === 0 ? { tx: txBody("0x193a989"), receipt: null } : { tx: null, receipt: null, throwError: "timeout" }));

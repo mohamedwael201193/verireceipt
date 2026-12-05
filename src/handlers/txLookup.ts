@@ -876,6 +876,9 @@ class TxQuorumLimitation extends Error {
     /** The leg whose bytes this answer's receipt is taken over, or null when no leg answered at
      * all (then the receipt is taken over the reason alone and named as local evidence). */
     readonly evidence: { rpcUrl: string; txResult: unknown; receiptResult: unknown } | null,
+    /** What was asked about, already validated: the 0x-prefixed 64-hex hash and the closed chain
+     * name. Never the raw caller text. */
+    readonly subject: { txHash: string; chain: string },
   ) { super(reason); this.name = "TxQuorumLimitation"; }
 }
 
@@ -889,6 +892,7 @@ function pickQuorum(
   errored: string[],
   l1FeeApplies: boolean,
   disagreementMessage: string,
+  subject: { txHash: string; chain: string },
   diag?: TxQuorumDiag,
 ): { value: RpcOutcome; votes: string } {
   for (let i = 0; i < successes.length; i++) {
@@ -913,6 +917,7 @@ function pickQuorum(
           : `${successes.length} of ${total} sources answered with nothing and ${errored.length} errored or timed out, so neither a confirmation nor a not_found could be established`,
         successes.length === 0 ? "no source answered" : `${successes.length}/${total} sources returned nothing`,
         quorumEvidence(successes[0]),
+        subject,
       );
     }
     return { value: successes[0], votes: `${successes.length}/${total} sources agreed` };
@@ -925,6 +930,7 @@ function pickQuorum(
     disagreementMessage,
     null,
     quorumEvidence(successes.find((o) => !isEmptyOutcome(o)) ?? successes[0]),
+    subject,
   );
 }
 
@@ -933,9 +939,10 @@ export function rejectedTxInputClass(hash:string|undefined,chain:string|undefine
  return{tx_hash_length:value.length===0?'missing':bare.length<64?'short':bare.length===64?'exact':'long',tx_hash_has_0x:/^0x/i.test(value),tx_hash_is_hex:bare.length>0&&/^[0-9a-f]+$/i.test(bare),tx_input_chain:normalized&&SUPPORTED_CHAINS.includes(normalized)?normalized:normalized?'unsupported':'missing'};
 }
 /** The quorum answers are the request's outcome, not a fault of this server: they carry what the
- * vote actually reached and claim nothing about the transaction. tx_hash and chain stay null rather
- * than echoing the caller's text, as every other unreadable-input answer in this handler does; the
- * sentence and the reason code carry the substance.
+ * vote actually reached and claim nothing about the transaction. The subject is echoed only when it
+ * validated as an exact 0x-prefixed 64-hex hash - never the raw caller text - and the chain rides in
+ * the diagnostic class, as the handler's other limitation answer carries it; the sentence and the
+ * reason code carry the substance.
  *
  * The receipt is built the way every other limitation answer in this handler builds one, but over
  * the bytes this answer actually rests on: the two raw results of the leg named in `evidence`, or -
@@ -943,6 +950,9 @@ export function rejectedTxInputClass(hash:string|undefined,chain:string|undefine
  * so the served receipt drops the audit_url (it would point at a page that does not exist) and
  * receipt_stored stays false. */
 function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unknown> {
+  // Echoing the subject is what tells a caller which transaction this answer is about; only a hash
+  // that already validated as an exact 0x-prefixed 64-hex string is echoed, never the raw text.
+  const echoHash = /^0x[0-9a-f]{64}$/i.test(err.subject.txHash) ? err.subject.txHash : null;
   const evidence = err.evidence === null
     ? JSON.stringify({
         reason_code: err.reasonCode,
@@ -956,7 +966,7 @@ function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unkno
   const servedReceipt: Record<string, unknown> = { ...rawReceipt };
   delete servedReceipt.audit_url;
   return withAnswerClass(envelope(INTENT, {
-    intent: INTENT, tx_hash: null, chain: null, status: null, from: null, to: null,
+    intent: INTENT, tx_hash: echoHash, chain: null, status: null, from: null, to: null,
     block_number: null, value_eth: null, measured: false, reason_code: err.reasonCode,
     reason: err.reason, quorum_votes: err.votes, receipt_stored: false,
   }, servedReceipt as unknown as Receipt, {
@@ -964,7 +974,7 @@ function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unkno
     verdict: "unverified",
     confidence: 0,
     source: `no settled quorum (${err.votes ?? "no source answered"}); nothing was served from a single source and no value is claimed`,
-  }), INTENT, { status: "quorum_limitation", reason_code: err.reasonCode });
+  }), INTENT, { status: "quorum_limitation", chain: err.subject.chain, reason_code: err.reasonCode });
 }
 
 export async function handleTx(
@@ -1107,6 +1117,7 @@ async function loadTx(
         `only ${successes.length} of ${total} sources succeeded after one re-poll of the errored legs, so neither a confirmation nor a not_found could be established`,
         successes.length ? `${successes.length}/${total} sources answered` : "no source answered",
         quorumEvidence(successes[0]),
+        { txHash, chain },
       );
     }
     ({ value, votes } = pickQuorum(
@@ -1115,6 +1126,7 @@ async function loadTx(
       errored,
       l1FeeApplies,
       `quorum disagreement: ${successes.filter((o) => !isEmptyOutcome(o)).length} of ${total} sources returned the transaction and the rest returned nothing after a re-poll; refusing to claim not_found`,
+      { txHash, chain },
       diag,
     ));
   } else {
@@ -1205,6 +1217,7 @@ async function loadTx(
         errored,
         l1FeeApplies,
         `quorum disagreement: ${successes.filter((o) => !isEmptyOutcome(o)).length} of ${total} sources returned the transaction and the rest returned nothing after a re-poll; refusing to claim not_found`,
+        { txHash, chain },
         diag,
       ));
     } else {
@@ -1214,6 +1227,7 @@ async function loadTx(
         errored,
         l1FeeApplies,
         `quorum unreachable: ${successes.length} sources succeeded but none agreed`,
+        { txHash, chain },
         diag,
       ));
     }
@@ -1240,7 +1254,7 @@ async function loadTx(
       }
       successes = next;
       try {
-        const picked = pickQuorum(successes, total, errored, l1FeeApplies, "receipt re-poll: no agreement", undefined);
+        const picked = pickQuorum(successes, total, errored, l1FeeApplies, "receipt re-poll: no agreement", { txHash, chain }, undefined);
         // Adopt only a result that still shows the transaction in a block; an all-null
         // or block-less re-poll must never turn a seen inclusion into not_found/pending.
         if (picked.value.tx !== null && picked.value.tx.blockNumber != null) {
