@@ -107,7 +107,7 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
   const checkedDesc = `${states.length} feeds (${feedMeta.map((f) => `${f.feed}: ${f.entries} entries`).join(", ")})`;
   const answer = safe
     ? `Yes, ${raw} appears safe to visit: no phishing or malware report for this URL or its host ${host} in any of the ${states.length} blocklists checked (${checkedDesc}) as of ${asOf}, and its structure carries no risk signal. ` +
-      `This is a blocklist screening, not a guarantee: blocklists are not safelists, page body was not fetched or analysed, and a site with no listing can still be hostile. Header-only observation: ${liveProbe.stop}; it does not change the safe field, which is blocklist-based plus the structural check above.`
+      `This is a blocklist screening, not a guarantee: blocklists are not safelists, page body was not fetched or analysed, and a site with no listing can still be hostile. Header-only observation: ${(liveProbe as {stop_note?:string|null}).stop_note ?? liveProbe.stop}; it does not change the safe field, which is blocklist-based plus the structural check above.`
     : matches.length
       ? `No, ${raw} is NOT safe to visit: reported by ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. ` +
         `Checked against ${checkedDesc}. The URL itself was not fetched or analysed.`

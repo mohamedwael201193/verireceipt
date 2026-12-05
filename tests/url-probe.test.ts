@@ -43,3 +43,22 @@ it('real captured public header observations replay without cookies',async()=>{
   expect(out.hops[0].status).toBe(200);expect(out.hops[0].tls_verified).toBe(true);expect(out.hops[0].raw_headers).toEqual(row.raw_headers);expect(out.hops[0].raw_headers.map(x=>x.toLowerCase())).not.toContain('set-cookie');
  }
 });
+
+it('a target past the length limit stops with a plain sentence and no connection',async()=>{
+ const measure=vi.fn(async()=>result(200));
+ const raw='https://public.example/'+'a'.repeat(300);
+ const out=await probeUrlHeaders(raw,{measure});
+ expect(out.stop).toBe('URL_TOO_LONG');
+ expect(out.hops).toHaveLength(0);
+ expect(out.stop_note).toContain('longer than the 300 characters this observation reads');
+ expect(out.stop_note).toContain('not shortened');
+ expect(measure).not.toHaveBeenCalled();
+ expect(JSON.stringify(out)).not.toContain('aaaaaaaaaa');
+});
+it('every stop code a caller can cause carries a sentence, not just a code',async()=>{
+ const measure=vi.fn(async()=>result(200));
+ const out=await probeUrlHeaders('https://user:password@public.example/',{measure});
+ expect(out.stop).toBe('BAD_URL');
+ expect(out.stop_note).toContain('no connection was made');
+ expect(out.stop_note).not.toContain('password');
+});
