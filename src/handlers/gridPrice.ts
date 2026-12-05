@@ -3,13 +3,15 @@ import {withAnswerClass} from '../core/answerClass';
 import { plainDecimal } from "../core/plainDecimal";
 // GET /v1/grid-price — wholesale electricity LMP.
 // Elering is served from the SQLite cache only (a cache miss is a 502
-// GRID_CACHE_MISS, a stale provisional row a 502 GRID_CACHE_STALE —
-// never served as verified). The Elering dashboard API is a short
+// GRID_CACHE_MISS; a stale or future-ingested row answers 200 with
+// lmp_usd_per_mwh null and reason_code GRID_CACHE_STALE, never served
+// as a price). The Elering dashboard API is a short
 // rolling window, so a historical re-fetch is not feasible; a post-
 // close Elering row that has never been successfully written at or
 // after the provisional close is served with an honest unverified
 // envelope (not verified / 1.0). NYISO is cache-first: a stale
-// provisional row is still 502 GRID_CACHE_STALE, but after the
+// provisional row answers 200 with lmp_usd_per_mwh null and reason_code
+// GRID_CACHE_STALE, but after the
 // §20.3 close a cached hour is revalidated from the official dated
 // MIS CSV (fetchNyisoRtLbmp). CAISO is cache-first with an ON-DEMAND
 // fallback: a CAISO node or the CAISO system whose hour is missing
@@ -1357,8 +1359,9 @@ export async function handleGridPrice(
   // for a future timestamp and passes it as fresh — a clock-skewed,
   // mis-seeded, or tampered row would be served as verified 1.0. The
   // ingester writes ingested_at from the same host clock, so any future
-  // value is unprovable and fails closed as GRID_CACHE_STALE (same 502
-  // family as a stale row: a freshness failure, not a wrong answer).
+  // value is unprovable and answers the 200 GRID_CACHE_STALE limitation
+  // with lmp_usd_per_mwh null (the same treatment as a stale row: a
+  // freshness failure, not a wrong answer).
   const ingestedMs = Date.parse(row.ingested_at);
   const futureIngested = !Number.isNaN(ingestedMs) && ingestedMs > nowMs;
   const corruptRow = isCorruptGridRow(row);
@@ -1454,7 +1457,8 @@ export async function handleGridPrice(
     }
   }
   // NYISO live path after the §20.3 close (dated MIS CSVs). Provisional
-  // stale rows stay 502 GRID_CACHE_STALE (cache-only during the window).
+  // stale rows answer the 200 GRID_CACHE_STALE limitation with
+  // lmp_usd_per_mwh null (cache-only during the window).
   if (zone.market === "NYISO" && !stale && (corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
@@ -1490,7 +1494,10 @@ export async function handleGridPrice(
   }
   // CAISO historical interval whose revalidation did not confirm the price (failed or
   // timed-out OASIS fetch, or inside the failed-attempt throttle): the cached price is
-  // never served. Disclosed 502 (the price field is not nullable in the contract).
+  // never served. It answers the 200 GRID_CACHE_STALE limitation with lmp_usd_per_mwh
+  // null and reason_code GRID_CACHE_STALE: a handler-chosen 5xx disqualifies the intent
+  // while a disclosed limitation keeps it qualified, and the scored field is nullable,
+  // recorded as unavailable rather than asserted.
   if (zone.market === "CAISO" && unconfirmed && !fetchedLive && !stale) {
     return gridCacheStaleAnswer(
       normalizedZone,

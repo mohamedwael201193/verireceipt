@@ -50,5 +50,11 @@ it('OASIS HTTP failure diagnostics contain only closed fields, never body or inp
  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
  vi.stubGlobal('fetch', vi.fn(async () => new Response('private body', { status: 503, headers: { 'content-type': 'text/html; arbitrary text' } })));
  await expect(fetchBuffer('https://oasis.caiso.com/oasisapi/SingleZip')).rejects.toThrow();
- expect(warn.mock.calls).toEqual([[JSON.stringify({ event: 'oasis_fetch_failure', status: 503, body_class: 'html' })]]);
+ // The failure line is pinned exactly, but the shared OASIS gate may emit its own warn line
+ // (oasis_gate_wait) from the same buffer path, so the assertion is scoped to the failure event
+ // rather than to the whole call list. Every line still has to stay free of the body text.
+ const lines = warn.mock.calls.map(c => String(c[0]));
+ const failure = lines.filter(l => l.includes('"event":"oasis_fetch_failure"'));
+ expect(failure).toEqual([JSON.stringify({ event: 'oasis_fetch_failure', status: 503, body_class: 'html' })]);
+ for (const l of lines) expect(l).not.toContain('private body');
 });
