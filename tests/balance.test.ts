@@ -137,33 +137,32 @@ function tokenBehavior(balance: bigint, decimals: number, symbol: string): RpcBe
   };
 }
 
-describe("handleBalance validation (stubbed, no network use)", () => {
-  it("rejects missing params with 400 MISSING_PARAM", async () => {
-    await expectApiError(handleBalance({}), 400, "MISSING_PARAM");
+async function expectUnmeasured(p: Promise<unknown>, code: string, clause: string): Promise<void> {
+  const out = (await p) as Record<string, any>;
+  expect(out.reason_code).toBe(code);
+  expect(out.measured).toBe(false);
+  expect(out.balance).toBeNull();
+  expect(out.receipt_stored).toBe(false);
+  expect(out.verdict).toBe("unverified");
+  expect(out.confidence).toBe(0);
+  expect(String(out.answer)).toContain(clause);
+}
+
+describe("handleBalance validation (stubbed, no network use): unmeasured shapes are answered, never refused", () => {
+  it("a missing param is answered MISSING_PARAM with nothing measured", async () => {
+    await expectUnmeasured(handleBalance({}), "MISSING_PARAM", 'the required field "address" was not supplied');
   });
 
-  it("rejects an unsupported chain with 400 UNSUPPORTED_CHAIN", async () => {
-    await expectApiError(
-      handleBalance({ address: VITALIK, chain: "dogecoin" }),
-      400,
-      "UNSUPPORTED_CHAIN",
-    );
+  it("an unsupported chain is answered UNSUPPORTED_CHAIN with the chain named", async () => {
+    await expectUnmeasured(handleBalance({ address: VITALIK, chain: "dogecoin" }), "UNSUPPORTED_CHAIN", 'chain "dogecoin" is not one this intent reads');
   });
 
-  it("rejects a malformed address with 400 INVALID_ADDRESS", async () => {
-    await expectApiError(
-      handleBalance({ address: "0x1234", chain: "ethereum" }),
-      400,
-      "INVALID_ADDRESS",
-    );
+  it("a malformed address is answered INVALID_ADDRESS", async () => {
+    await expectUnmeasured(handleBalance({ address: "0x1234", chain: "ethereum" }), "INVALID_ADDRESS", 'address "0x1234" could not be read');
   });
 
-  it("rejects an unknown token symbol with 422 UNSUPPORTED_TOKEN", async () => {
-    await expectApiError(
-      handleBalance({ address: VITALIK, chain: "ethereum", token: "NOPECOIN" }),
-      422,
-      "UNSUPPORTED_TOKEN",
-    );
+  it("an unknown token symbol is answered UNSUPPORTED_TOKEN", async () => {
+    await expectUnmeasured(handleBalance({ address: VITALIK, chain: "ethereum", token: "NOPECOIN" }), "UNSUPPORTED_TOKEN", 'token "NOPECOIN" is not one this intent reads on ethereum');
   });
 });
 

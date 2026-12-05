@@ -34,6 +34,11 @@ function transport(over: Partial<Record<"bs" | "mp", () => Response | Promise<Re
 let warns: string[];
 beforeEach(() => { resetBitcoinCacheForTests(); warns = []; vi.spyOn(console, "warn").mockImplementation((m: unknown) => { warns.push(String(m)); }); });
 afterEach(() => vi.restoreAllMocks());
+async function unmeasured(p: Promise<unknown>, code: string, clause: string) {
+  const out = (await p) as Record<string, any>;
+  expect(out).toMatchObject({ reason_code: code, measured: false, balance: null, receipt_stored: false, verdict: "unverified", confidence: 0 });
+  expect(String(out.answer)).toContain(clause);
+}
 async function err(p: Promise<unknown>, status: number, code: string) {
   try { await p; } catch (e) { expect(e).toBeInstanceOf(ApiError); expect((e as ApiError).status).toBe(status); expect((e as ApiError).code).toBe(code); return; }
   throw new Error("expected an ApiError");
@@ -65,9 +70,9 @@ describe("address validation (local, before any network)", () => {
     ["mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn", "testnet base58"],
     ["0x" + "a".repeat(40), "evm address"], ["", "empty"], ["1", "too short"], ["1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfN0", "bad alphabet"],
   ])("refuses %s (%s)", (a) => expect(parseBitcoinAddress(a)).toBeUndefined());
-  it("an invalid address is a 400 INVALID_ADDRESS and makes no network call", async () => {
+  it("an invalid address is answered INVALID_ADDRESS and makes no network call", async () => {
     const t = transport();
-    await err(run({ address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", chain: "bitcoin" }, t), 400, "INVALID_ADDRESS");
+    await unmeasured(run({ address: "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNb", chain: "bitcoin" }, t), "INVALID_ADDRESS", "could not be read as a Bitcoin mainnet address");
     expect(t.calls).toHaveLength(0);
   });
 });
@@ -94,7 +99,7 @@ describe("answer from the two recorded sources", () => {
       resetBitcoinCacheForTests();
       expect(((await run({ ...q }, transport())) as any).chain).toBe("bitcoin");
     }
-    await err(run({ address: `${GENESIS} on ethereum`, chain: "bitcoin" }), 400, "CHAIN_MISMATCH");
+    await unmeasured(run({ address: `${GENESIS} on ethereum`, chain: "bitcoin" }), "CHAIN_MISMATCH", "this intent will not pick one of two named chains");
   });
   it("lower-cases a bech32 address and reports it so", async () => {
     const a = "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4";
@@ -107,9 +112,9 @@ describe("answer from the two recorded sources", () => {
     const res = await run({ address: GENESIS, chain: "bitcoin" }, transport({ bs: () => resp(body), mp: () => resp(body) })) as any;
     expect(res.balance_base_units).toBe("2099999999999999");
   });
-  it("token other than empty or BTC is 422 UNSUPPORTED_TOKEN with no network call", async () => {
+  it("token other than empty or BTC is answered UNSUPPORTED_TOKEN with no network call", async () => {
     const t = transport();
-    await err(run({ address: GENESIS, chain: "bitcoin", token: "USDC" }, t), 422, "UNSUPPORTED_TOKEN");
+    await unmeasured(run({ address: GENESIS, chain: "bitcoin", token: "USDC" }, t), "UNSUPPORTED_TOKEN", 'token "USDC" is not one this intent reads on bitcoin');
     expect(t.calls).toHaveLength(0);
   });
 });
@@ -199,8 +204,8 @@ describe("other chains and logs", () => {
     const all = warns.join("\n"); expect(all).toContain("bitcoin_balance_outcome");
     for (const bad of [GENESIS, "5772186754", "blockstream"]) expect(all).not.toContain(bad);
   });
-  it("unsupported chains are unchanged", async () => {
-    await err(handleBalance({ address: GENESIS, chain: "dogecoin" }), 400, "UNSUPPORTED_CHAIN");
-    await err(handleBalance({ address: GENESIS }), 400, "MISSING_PARAM");
+  it("unsupported chains and a missing chain are answered, not refused", async () => {
+    await unmeasured(handleBalance({ address: GENESIS, chain: "dogecoin" }), "UNSUPPORTED_CHAIN", 'chain "dogecoin" is not one this intent reads');
+    await unmeasured(handleBalance({ address: GENESIS }), "MISSING_PARAM", 'the required field "chain" was not supplied');
   });
 });
