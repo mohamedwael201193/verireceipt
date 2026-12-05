@@ -5,7 +5,7 @@ const scratch = mkdtempSync("/tmp/crypto-price-tests-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
-import { handleCryptoPrice } from "../src/handlers/cryptoPrice";
+import { handleCryptoPrice, normalizeSymbol } from "../src/handlers/cryptoPrice";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
@@ -19,10 +19,15 @@ function stub(body: string | "ERR" = eth, status = 200): void {
   });
 }
 describe("CRYPTO_PRICE_USD", () => {
-  it("validates the symbol", async () => {
-    await expect(handleCryptoPrice({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleCryptoPrice({ symbol: "x" })).rejects.toMatchObject({ status: 400, code: "BAD_SYMBOL" });
-    await expect(handleCryptoPrice({ symbol: "BTC-USD" })).rejects.toMatchObject({ status: 400, code: "BAD_SYMBOL" });
+  it("answers every symbol it cannot read, and reads the pair spellings", async () => {
+    expect(await handleCryptoPrice({})).toMatchObject({ measured: false, reason_code: "MISSING_SYMBOL", price_usd: null });
+    for (const bad of ["x", "not a symbol at all", "!!"]) {
+      expect((await handleCryptoPrice({ symbol: bad })).reason_code).toBe("UNREADABLE_SYMBOL");
+    }
+    stub();
+    for (const good of ["ETH-USD", "eth/usd", "$ETH", " ETH "]) {
+      expect((await handleCryptoPrice({ symbol: good })).price_usd).toBe(1710.305);
+    }
   });
   it("serves the real spot quote, honestly scoped to one named exchange", async () => {
     stub();
@@ -59,10 +64,9 @@ describe("CRYPTO_PRICE_USD", () => {
     expect(body.crosscheck_status).toBe("not_used");
     expect(String(body.answer)).toContain("cross-check was not consulted");
   });
-  it("an outage is an honest 502", async () => {
+  it("an outage answers with nothing measured", async () => {
     stub("ERR");
-    await expect(handleCryptoPrice({ symbol: "ETH" }))
-      .rejects.toMatchObject({ status: 502, code: "COINBASE_UNREACHABLE" });
+    expect(await handleCryptoPrice({ symbol: "ETH" })).toMatchObject({ measured: false, reason_code: "PRICE_SOURCES_UNAVAILABLE", price_usd: null });
   });
   it("GET /v1/crypto-price is wired", async () => {
     const app = buildServer();

@@ -13,7 +13,8 @@
 // 422 (the source's 404 is surfaced, never guessed). A price outside
 // the contract range is refused. The on-chain /v1/price intent
 // (Chainlink anchors) is untouched.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -67,8 +68,39 @@ async function readSpot(url:string):Promise<{status:number;body:string}> {
  try{return await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();if(reader)void reader.cancel().catch(()=>{});reject(new Error('deadline'));},SOURCE_TIMEOUT_MS);})]);}finally{clearTimeout(timer!);}
 }
 
+const PRICE_EMPTY = { symbol: null, price_usd: null, quote_currency: "USD", as_of: null, crosscheck_status: "not_used", deviation_bps: null, price_method: "not_measured" };
+function priceReason(code: string, message: string): [string, string] {
+  const own = message.replace(/[.\s]+$/, "");
+  switch (code) {
+    case "MISSING_PARAM": return ["MISSING_SYMBOL", "no symbol was supplied, so no price was measured; send a symbol such as BTC or ETH"];
+    case "BAD_SYMBOL": return ["UNREADABLE_SYMBOL", "the symbol could not be read as a 2 to 12 character asset symbol, so no price was measured; send the base asset, for example BTC, and not a whole pair"];
+    case "OUT_OF_CONTRACT_RANGE": return ["OUT_OF_CONTRACT_RANGE", "the quoted price falls outside the contract range of 0.0001 to 10,000,000 USD, so nothing is claimed"];
+    case "COINBASE_UNREACHABLE": case "COINBASE_BAD_BODY": case "COINBASE_IDENTITY_MISMATCH": return ["PRICE_SOURCES_UNAVAILABLE", "the price source could not be read as an answer for this symbol within the time budget, so no price was measured"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the price could not be evidenced because the receipt could not be stored, so no result is claimed"];
+    default: return ["PRICE_UNAVAILABLE", "the price read could not be completed, so no price was measured"];
+  }
+}
+/** "btc", " BTC ", "$BTC", "BTC-USD", "BTC/USD" and "BTC USD" are one asset: the base of a USD pair. */
+export function normalizeSymbol(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return raw === undefined ? undefined : String(raw);
+  let t = raw.trim();
+  if (t === "") return undefined;
+  t = t.replace(/^\$+/, "").trim();
+  const pair = /^([A-Za-z0-9]{2,12})\s*[-/:\s]\s*(?:USD|USDT|USDC|\$|DOLLARS?)$/i.exec(t);
+  if (pair) t = pair[1];
+  return t.toUpperCase();
+}
+
 export async function handleCryptoPrice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const symbol = query.symbol?.trim().toUpperCase();
+  try { return await cryptoPrice(query ?? {}); }
+  catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "crypto_price_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
+    const [code, reason] = priceReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
+    return unmeasuredAnswer(INTENT, code, reason, PRICE_EMPTY);
+  }
+}
+async function cryptoPrice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  const symbol = normalizeSymbol(query.symbol);
   if (!symbol) throw badRequest("MISSING_PARAM", "symbol is required (e.g. BTC, ETH)");
   if (!/^[A-Z0-9]{2,12}$/.test(symbol)) throw badRequest("BAD_SYMBOL", "symbol must be 2-12 letters or digits");
   const url = `https://api.coinbase.com/v2/prices/${symbol}-USD/spot`;
