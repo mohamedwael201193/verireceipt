@@ -173,3 +173,19 @@ describe("URL_SCAN_VERDICT shares the URL_SAFE input contract", () => {
     expect(body.measured).toBe(false);
   });
 });
+
+describe("URL_SCAN_VERDICT shares the host canonicalisation", () => {
+  it("a trailing dot is a fully-qualified name, not a clean host", async () => {
+    stub();
+    const dotted = await handleUrlScan({ url: "http://malware.wicar.org./data/eicar.com" });
+    const plain = await handleUrlScan({ url: "http://malware.wicar.org/data/eicar.com" });
+    expect(dotted.safe).toBe(false);
+    expect(dotted.safe).toBe(plain.safe);
+  });
+
+  it("a space inside the path is encoded and screened, not refused", async () => {
+    stub();
+    const body = await handleUrlScan({ url: "example.com/a path" });
+    expect(String(body.url)).toBe("https://example.com/a%20path");
+  });
+});

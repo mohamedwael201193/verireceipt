@@ -404,3 +404,43 @@ describe("URL_SAFE_GENERAL parameter aliases and the missing-field answer", () =
     expect(body.receipt).toMatchObject({ intent: "URL_SAFE_GENERAL" });
   });
 });
+
+// The claim behind the bare-hostname fix is that a bare hostname is actually
+// screened, not defaulted to Safe. The reviewer disabled host screening outright
+// and the whole file stayed green, because every Malicious case was matched on
+// the URL feed. This is the case that makes the claim true: the host is listed in
+// a DOMAIN feed, and the bare form returns the same Malicious verdict as the
+// absolute form.
+describe("URL_SAFE_GENERAL screens a bare hostname on the domain feeds", () => {
+  it("a domain-feed listing makes the bare form Malicious, the same as the absolute form", async () => {
+    stub();
+    const bare = await handleUrlSafe({ url: "malware.wicar.org" });
+    const absolute = await handleUrlSafe({ url: "http://malware.wicar.org/data/eicar.com" });
+    expect((bare.url_check as { verdict: string }).verdict).toBe("Malicious");
+    expect((absolute.url_check as { verdict: string }).verdict).toBe("Malicious");
+    expect(bare.detections).toBe(absolute.detections);
+    expect(bare.detections).toBeGreaterThan(0);
+  });
+
+  it("a trailing dot is a fully-qualified name, not a clean host", async () => {
+    stub();
+    // The unit assertion is the discriminating one: the end-to-end verdict below can also be reached
+    // through a URL-feed match, which is why disabling host screening left the suite green.
+    const { canonicalScreeningHost } = await import("../src/handlers/threatIntel");
+    expect(canonicalScreeningHost("https://example.com./x")).toBe("example.com");
+    expect(canonicalScreeningHost("https://EXAMPLE.COM./")).toBe("example.com");
+    const dotted = await handleUrlSafe({ url: "https://malware.wicar.org./data/eicar.com" });
+    const plain = await handleUrlSafe({ url: "https://malware.wicar.org/data/eicar.com" });
+    // Left unstripped, the listed domain misses and the verdict comes back Safe - a false Safe, which is
+    // worse than any refusal because it reads as a clean bill of health.
+    expect((dotted.url_check as { verdict: string }).verdict).toBe("Malicious");
+    expect(dotted.detections).toBe(plain.detections);
+  });
+
+  it("a space inside the path is encoded and screened, not refused", async () => {
+    stub();
+    const body = await handleUrlSafe({ url: "example.com/a path" });
+    expect(body.url).toBe("https://example.com/a%20path");
+    expect((body.url_check as { verdict: string }).verdict).toBe("Safe");
+  });
+});

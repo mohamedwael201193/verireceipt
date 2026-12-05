@@ -23,9 +23,8 @@ import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { probeUrlHeaders } from './urlProbe';
-import { normalizeUrlInput } from "./urlSafe";
 import { missingParamAnswer, param } from "../core/params";
-import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, type IndicatorMatch } from "./threatIntel";
+import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, normalizeUrlInput, type IndicatorMatch } from "./threatIntel";
 
 export const INTENT = "URL_SCAN_VERDICT";
 
@@ -38,7 +37,7 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
   }
   if (sent.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
   // One validator, one fix: a bare hostname is a URL with an implied scheme, and
-  // the spot check sends exactly that shape. See urlSafe.normalizeUrlInput.
+  // the spot check sends exactly that shape. See threatIntel.normalizeUrlInput.
   const raw = normalizeUrlInput(sent);
   let parsed: URL;
   try {
