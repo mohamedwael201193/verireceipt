@@ -219,6 +219,20 @@ it("chain names: solana, sol, solana-mainnet in any case, and the ' on <chain>' 
   expect(String(out.answer)).toContain("will not pick one of two named chains");
 });
 
+it("an ' on <chain>' suffix that names the same chain as the chain parameter is read, never called a mismatch", async () => {
+  // Both sides are normalised before they are compared: "sol", "Solana", "solana-mainnet" and "SOL" are one chain, so a
+  // caller who writes the address suffix and the parameter differently gets a balance, not a CHAIN_MISMATCH.
+  const c = clock();
+  for (const [suffix, chain] of [["sol", "solana"], ["Solana", "SOL"], ["solana-mainnet", "Solana-Mainnet"], ["SOL", "sol"]] as const) {
+    const t = transport({ m: [native.m], p: [native.p] });
+    const out: any = await run({ address: `${OWNER} on ${suffix}`, chain }, t, c);
+    expect(out.reason_code).toBeUndefined();
+    expect(out).toMatchObject({ chain: "solana", address: OWNER, balance: 66.08453, verdict: "verified" });
+    expect(String(out.answer)).toContain("holds 66.08453 SOL on solana (finalized, 2/2 sources agreed)");
+    c.advance(1000);
+  }
+});
+
 it("labels carry only closed vocabulary: no address, mint, URL, amount or slot", async () => {
   const t = transport({ m: [usdc.m], p: [usdc.p] });
   await run({ address: OWNER, chain: "solana", token: "USDC" }, t);

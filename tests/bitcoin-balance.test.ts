@@ -99,6 +99,13 @@ describe("answer from the two recorded sources", () => {
       resetBitcoinCacheForTests();
       expect(((await run({ ...q }, transport())) as any).chain).toBe("bitcoin");
     }
+    // The suffix and the parameter naming the same chain in different spellings is one chain, not two.
+    for (const [suffix, chain] of [["btc", "bitcoin"], ["Bitcoin", "BTC"], ["bitcoin-mainnet", "btc"]] as const) {
+      resetBitcoinCacheForTests();
+      const out: any = await run({ address: `${GENESIS} on ${suffix}`, chain }, transport());
+      expect(out.reason_code).toBeUndefined();
+      expect(String(out.answer)).toContain("holds 57.721867 BTC on bitcoin (confirmed, 2/2 sources agreed)");
+    }
     await unmeasured(run({ address: `${GENESIS} on ethereum`, chain: "bitcoin" }), "CHAIN_MISMATCH", "this intent will not pick one of two named chains");
   });
   it("lower-cases a bech32 address and reports it so", async () => {
@@ -114,8 +121,14 @@ describe("answer from the two recorded sources", () => {
   });
   it("token other than empty or BTC is answered UNSUPPORTED_TOKEN with no network call", async () => {
     const t = transport();
-    await unmeasured(run({ address: GENESIS, chain: "bitcoin", token: "USDC" }, t), "UNSUPPORTED_TOKEN", 'token "USDC" is not one this intent reads on bitcoin');
+    await unmeasured(run({ address: GENESIS, chain: "bitcoin", token: "USDC" }, t), "UNSUPPORTED_TOKEN", 'token "USDC" is not one this intent reads on bitcoin (BTC, or leave the token empty for the native coin)');
     expect(t.calls).toHaveLength(0);
+  });
+  it("the BTC token that sentence offers is read, and the answer is the native coin", async () => {
+    const out: any = await run({ address: GENESIS, chain: "bitcoin", token: "BTC" }, transport());
+    expect(out.reason_code).toBeUndefined();
+    expect(out).toMatchObject({ chain: "bitcoin", token_symbol: "BTC", balance: 57.721867 });
+    expect(String(out.answer)).toContain("holds 57.721867 BTC on bitcoin (confirmed, 2/2 sources agreed)");
   });
 });
 
