@@ -76,7 +76,7 @@ const RDAP_BUDGET_MS = 3000;
  */
 const UA = "VeriReceipt/2.0 url-structure observer (+https://verireceipt.vercel.app)";
 
-export type StructureReason = "brand_token_hyphenated" | "brand_token_on_shared_host" | "brand_token_in_host" | "credential_token_in_url" | "registered_within_90_days";
+export type StructureReason = "brand_token_hyphenated" | "brand_token_on_shared_host" | "brand_token_in_host" | "credential_token_in_url" | "credential_token_in_registrable_domain" | "registered_within_90_days";
 export interface DomainAge { status: "ok" | "unavailable"; ageDays: number | null }
 /**
  * Fixed vocabulary for one RDAP attempt. A redirect chain that never settles is
@@ -179,6 +179,26 @@ export function brandSignals(host: string, _pathname: string): StructureReason[]
     credentialTokens.push(...hostLabels.flatMap((label) => credentialTokensIn(label).contextual));
   }
   if (!brandOwned && credentialTokens.length) reasons.add("credential_token_in_url");
+  // (e) a credential token as ONE HYPHEN-PART of the registrable domain's own label.
+  // This is the rule that catches a lookalike nobody has listed and no brand token
+  // matches: ng-secure-login.com compounds ordinary words with "login" in the domain
+  // itself, which no bank registers. It is deliberately narrower than "the domain
+  // contains a credential word":
+  //   - login.gov passes by name, not by luck: its registrable label is the single
+  //     word "login", one part and not a compound. A one-word domain is how a real
+  //     service names itself; a lure compounds a prefix with a credential word.
+  //   - login.salesforce.com and verify.example.com pass because their registrable
+  //     domains (salesforce.com, example.com) carry no credential token at all.
+  //   - login.microsoftonline.com passes because "microsoftonline" is one part.
+  // A brand's own domain never fires, as with every rule here.
+  if (!brandOwned && registrable) {
+    const registrableLabel = registrable.split(".")[0];
+    const parts = registrableLabel.split("-").filter(Boolean);
+    const hasCredentialPart = parts.some(
+      (part) => STANDALONE_CREDENTIAL_TOKENS.has(part) || CONTEXT_CREDENTIAL_TOKENS.has(part),
+    );
+    if (parts.length >= 2 && hasCredentialPart) reasons.add("credential_token_in_registrable_domain");
+  }
   return [...reasons];
 }
 

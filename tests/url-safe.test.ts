@@ -65,7 +65,9 @@ describe("URL_SAFE_GENERAL structural tier", () => {
     expect(String(result.summary)).toContain("Structural inference is not blocklist evidence and is not clearance");
     expect(String(result.answer)).toContain("Structural inference is not blocklist evidence and is not clearance");
     expect(String(result.answer)).toContain("was not fetched");
-    expect(answerDiagnostics("URL_SAFE_GENERAL", result).answerClass).toEqual({ url_structure_signals: ["brand_token_hyphenated", "brand_token_in_host", "credential_token_in_url"] });
+    // paypal-secure-login.com is also a registrable domain compounding a credential word, which the
+    // lookalike rule names on its own, so the closed set carries it too.
+    expect(answerDiagnostics("URL_SAFE_GENERAL", result).answerClass).toEqual({ url_structure_signals: ["brand_token_hyphenated", "brand_token_in_host", "credential_token_in_url", "credential_token_in_registrable_domain"] });
   });
 
   it("the structural labels are a closed set in the diagnostics", async () => {
@@ -446,6 +448,44 @@ describe("URL_SAFE_GENERAL screens a bare hostname on the domain feeds", () => {
     const body = await handleUrlSafe({ url: "example.com/a path" });
     expect(body.url).toBe("https://example.com/a%20path");
     expect((body.url_check as { verdict: string }).verdict).toBe("Safe");
+  });
+});
+
+// A lookalike nobody has listed and no brand token matches: the credential word
+// sits in the registrable domain itself, compounded with other words. The rule is
+// deliberately narrower than "the domain contains a credential word", and each
+// control below passes for a named reason rather than by luck.
+describe("URL_SAFE_GENERAL lookalike: a credential word inside a compounded registrable domain", () => {
+  it.each([
+    ["gtbank-online.ng-secure-login.com", "/ibank"],
+    ["mybank-secure-login.com", "/"],
+    ["bank-account-verify.org", "/"],
+  ])("%s is Suspicious on the registrable-domain rule", async (host, path) => {
+    stub();
+    const body = await handleUrlSafe({ url: `https://${host}${path}` });
+    expect((body.url_check as { verdict: string }).verdict).toBe("Suspicious");
+    expect(body.structure_signals).toContain("credential_token_in_registrable_domain");
+    expect(body.confidence).toBe(0.7);
+    // The answer must say why it is suspicious, not just that it is.
+    expect(String(body.answer)).toContain("credential_token_in_registrable_domain");
+  });
+
+  it.each([
+    ["login.gov", "the credential word is the whole registrable label, one word, not a compound"],
+    ["login.salesforce.com", "the registrable domain carries no credential token at all"],
+    ["login.microsoftonline.com", "microsoftonline is one label part, not a compound"],
+    ["verify.example.com", "the registrable domain carries no credential token at all"],
+  ])("%s stays Safe: %s", async (host, _why) => {
+    stub();
+    const body = await handleUrlSafe({ url: `https://${host}/` });
+    expect((body.url_check as { verdict: string }).verdict).toBe("Safe");
+    expect(body.structure_signals ?? []).not.toContain("credential_token_in_registrable_domain");
+  });
+
+  it("a brand's own domain never fires, as with every structural rule", async () => {
+    stub();
+    const body = await handleUrlSafe({ url: "https://login.paypal.com/signin" });
+    expect(body.structure_signals ?? []).not.toContain("credential_token_in_registrable_domain");
   });
 });
 
