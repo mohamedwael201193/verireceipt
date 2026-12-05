@@ -61,6 +61,28 @@ const UNREADABLE_HOST: Record<string, string> = {
     "the url's host is a numeric address written in a form that can be rewritten into a different address, so no blocklist verdict was read for it",
 };
 
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const IPV4_HOST = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+/**
+ * Whether this host can be screened at all. An IPv4 address can; a DNS name can when every label is non-empty,
+ * 1 to 63 characters of RFC 1123 characters, the whole name is at most 253 characters, and the top-level label is
+ * alphabetic or a punycode A-label. A name failing this - an empty label ("a..", "example..com"), a label over 63,
+ * an illegal character, an over-long name, a numeric top-level label - is not a name any blocklist match could be
+ * read against, so it is answered as unscreenable rather than screened.
+ *
+ * The alphabetic-TLD rule is what keeps a bare numeric form from passing as a name: "example.123" is not a domain.
+ * Punycode is allowed on both counts because an internationalised name is a real name.
+ */
+export function isScreenableHost(host: string): boolean {
+  if (IPV4_HOST.test(host)) return true;
+  if (host.length > 253) return false;
+  const labels = host.split(".");
+  if (labels.length < 2) return false;
+  if (!labels.every((label) => DNS_LABEL.test(label))) return false;
+  return /^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i.test(labels[labels.length - 1]);
+}
+
 export function screeningHost(raw: string): ScreeningHost {
   try {
     const host = canonicalScreeningHost(raw);
@@ -124,6 +146,15 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     return unmeasuredAnswer(INTENT, "UNSUPPORTED_INDICATOR_TYPE",
       "the url's host is a single label with no dot, so it is neither a DNS domain nor an IPv4 address and no blocklist verdict can be read for it",
       { url: null, url_check: { verdict: "Unknown" }, detections: null, structure_signals: [] });
+  }
+  // A host that carries a dot but is not a well-formed DNS name reaches the feed path and is refused there by the
+  // shared reader's own domain validation - after the feeds have already been downloaded. That refusal is a 4xx on a
+  // shape a caller sends, which is the one outcome this handler is removing, and the placement matters for a second
+  // reason: deciding here means an unscreenable host never pays for feed downloads it cannot use. Same class, same
+  // envelope, decided before any source is read.
+  if (!isScreenableHost(host)) {
+    return unscreenableUrl("UNSUPPORTED_INDICATOR_TYPE",
+      "the url's host is neither a well-formed DNS domain nor an IPv4 address, so no blocklist verdict can be read for it");
   }
 
   const view = await loadFeedView();
