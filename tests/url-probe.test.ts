@@ -52,6 +52,7 @@ it('a target past the length limit stops with a plain sentence and no connection
  expect(out.hops).toHaveLength(0);
  expect(out.stop_note).toContain('longer than the 300 characters this observation reads');
  expect(out.stop_note).toContain('not shortened');
+ expect(out.stop_note).toContain('a shortened target is a different host');
  expect(measure).not.toHaveBeenCalled();
  expect(JSON.stringify(out)).not.toContain('aaaaaaaaaa');
 });
@@ -61,4 +62,15 @@ it('every stop code a caller can cause carries a sentence, not just a code',asyn
  expect(out.stop).toBe('BAD_URL');
  expect(out.stop_note).toContain('no connection was made');
  expect(out.stop_note).not.toContain('password');
+});
+
+it('a rate-limited target carries its own sentence rather than the bare code',async()=>{
+ __setLookupForTests((async()=>[{address:'93.184.215.14',family:4}]) as any);
+ const measure=vi.fn(async()=>result(200));
+ const first=await probeUrlHeaders('https://paced.example/',{measure});
+ expect(first.stop).toBe('complete');
+ const second=await probeUrlHeaders('https://paced.example/',{measure});
+ expect(second.stop).toBe('RATE_LIMITED');
+ expect(second.stop_note).toContain('less than a minute ago');
+ expect(second.hops).toHaveLength(0);
 });

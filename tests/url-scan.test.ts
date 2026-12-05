@@ -266,3 +266,11 @@ describe("URL_SCAN_VERDICT structural tier: a lookalike is not safe to visit", (
     }
   });
 });
+
+it("the served scan answer shows the probe sentence, not the bare stop code", async () => {
+  stub();
+  vi.mocked(probeUrlHeaders).mockResolvedValueOnce({ kind: "header-only public-target observation", stop: "URL_TOO_LONG", stop_note: "the target is longer than the 300 characters this observation reads; it was not shortened, because a shortened target is a different host, so no connection was made", hops: [] } as any);
+  const out: any = await handleUrlScan({ url: "https://example.com/" });
+  expect(String(out.answer)).toContain("longer than the 300 characters this observation reads");
+  expect(String(out.answer)).not.toContain("Header-only observation: URL_TOO_LONG");
+});

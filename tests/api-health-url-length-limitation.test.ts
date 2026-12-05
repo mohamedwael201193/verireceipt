@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 process.env.SQLITE_PATH = join(mkdtempSync("/tmp/api-health-len-"), "receipts.sqlite");
-import { handleApiHealth } from "../src/handlers/apiHealth";
+import { handleApiHealth, resetHealthReuseForTests } from "../src/handlers/apiHealth";
 import { answerDiagnostics } from "../src/core/answerClass";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -50,5 +50,16 @@ describe("API_HEALTH_CHECK_GENERAL target length", () => {
     try { out = await handleApiHealth({ url: at }); } catch (error) { err = error; }
     expect(out?.reason_code).not.toBe("URL_TOO_LONG");
     expect(String(err?.code ?? "")).not.toBe("URL_TOO_LONG");
+  });
+});
+
+describe("API_HEALTH_CHECK_GENERAL answer class on the measured path", () => {
+  it("labels a measured answer as measured", async () => {
+    resetHealthReuseForTests();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("ok", { status: 200 })));
+    const r: any = await handleApiHealth({ url: "https://example.com/" });
+    expect(r.reachable).toBe(true);
+    expect(answerDiagnostics("API_HEALTH_CHECK_GENERAL", r).answerClass?.health_result).toBe("measured");
+    resetHealthReuseForTests();
   });
 });

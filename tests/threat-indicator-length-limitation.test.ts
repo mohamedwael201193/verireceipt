@@ -36,6 +36,9 @@ describe("THREAT_INTELLIGENCE_INDICATOR length", () => {
     expect(String(r.answer)).toContain("at most 2048 characters");
     expect(String(r.answer)).toContain("malicious is null (not false)");
     expect(String(r.answer)).toContain("an indicator that was not screened is not an indicator that was cleared");
+    // The anti-clearance closing, verbatim, and the reason we do not shorten.
+    expect(String(r.answer)).toContain("This is not a clean result");
+    expect(String(r.answer)).toContain("a shortened indicator is a different indicator");
     expect(JSON.stringify(r)).not.toContain("aaaaaaaaaa");
     expect(r.verdict).not.toBe("not_listed");
   });
