@@ -185,6 +185,32 @@ function subjectNotAnAddress(subject: string): Record<string, unknown> {
   });
 }
 
+
+/** Codes that mean the pool trade source did not give us a measurement. None of them is a refusal: the intent
+ * answers 200 with the limitation stated and nothing claimed, because a 5xx disqualifies the intent at the node
+ * while a disclosed limitation keeps it qualified and tells the caller exactly what was not measured. */
+const SOURCE_LIMITATION_CODES = new Set(["UPSTREAM_RATE_LIMITED", "TRADE_SOURCE_UNREACHABLE", "INVALID_SOURCE_BODY", "WASH_DEADLINE"]);
+function sourceLimitationAnswer(address: string, code: string, detail: string): Record<string, unknown> {
+  const reason = code === "UPSTREAM_RATE_LIMITED"
+    ? "the pool trade source rate limited this server, so no trades were read for this window"
+    : code === "TRADE_SOURCE_UNREACHABLE"
+      ? "the pool trade source did not answer, so no trades were read for this window"
+      : code === "INVALID_SOURCE_BODY"
+        ? "the pool trade source returned a body this reader could not parse, so no trades were read"
+        : "the lookup ran out of its time budget before the trades were read";
+  const evidence = JSON.stringify({ reason_code: code, subject_address: address, checked_at: new Date().toISOString(), detail, scope: "nothing was measured; no wash-trading share is asserted" });
+  const receipt = makeReceipt(INTENT, "local:" + code.toLowerCase(), evidence, "");
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  served.quorum_votes = null as unknown as string;
+  return envelope(INTENT, { subject: address, subject_address: address, wash_volume_pct: null, signals: [], summary: `No wash-trading share was measured: ${reason}.`, measured: false, reason_code: code, receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
+    verdict: "inconclusive",
+    confidence: 0,
+    source: code === "WASH_DEADLINE" ? "No measurement completed" : "pool trade source unavailable; nothing was measured",
+  });
+}
+
 export async function handleWashTrading(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const startedAt = Date.now();
   const subject = query.subject?.trim();
@@ -199,14 +225,21 @@ export async function handleWashTrading(query: Record<string, string | undefined
   if (hit && Date.now() - hit.at > CACHE_MS) { cache.delete(key); hit = undefined; }
   let computed = hit?.value;
   if (!computed) {
-    let flight = inflight.get(key);
-    if (!flight) {
-      flight = compute(address, startedAt + TOTAL_BUDGET_MS - 500).finally(() => { if (inflight.get(key) === flight) inflight.delete(key); });
-      inflight.set(key, flight);
+    try {
+      let flight = inflight.get(key);
+      if (!flight) {
+        flight = compute(address, startedAt + TOTAL_BUDGET_MS - 500).finally(() => { if (inflight.get(key) === flight) inflight.delete(key); });
+        inflight.set(key, flight);
+      }
+      computed = await flight;
+      if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+      cache.set(key, { at: Date.now(), value: computed });
+    } catch (e) {
+      // A source that will not give us trades is a limitation of this answer, not a refusal of it.
+      const code = String((e as any)?.code ?? "");
+      if (SOURCE_LIMITATION_CODES.has(code)) return sourceLimitationAnswer(address, code, String((e as any)?.message ?? ""));
+      throw e;
     }
-    computed = await flight;
-    if (cache.size >= 64) cache.delete(cache.keys().next().value!);
-    cache.set(key, { at: Date.now(), value: computed });
   }
   // Only a word that is a KNOWN chain word can be a chain claim. "on uniswap", "at 3pm" and "in the last 24 hours" are
   // not chain claims, so they are ignored and the pool is measured as usual.

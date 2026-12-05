@@ -29,6 +29,21 @@ async function err(p: Promise<unknown>, status: number, code?: string) {
   try { await p; } catch (e) { expect(e).toBeInstanceOf(ApiError); expect((e as ApiError).status).toBe(status); if (code) expect((e as ApiError).code).toBe(code); return; }
   throw new Error("expected rejection");
 }
+
+/** A source that gives us no trades is a limitation of the answer, not a refusal: 200, nothing claimed. */
+async function limitation(p: Promise<unknown>, code: string) {
+  const r: any = await p;
+  expect(r.measured).toBe(false);
+  expect(r.reason_code).toBe(code);
+  expect(r.wash_volume_pct).toBeNull();
+  expect(r.receipt_stored).toBe(false);
+  expect(String(r.answer)).toContain("null (not zero)");
+  expect(r.verdict).toBe("inconclusive");
+  expect(String(r.answer).startsWith("No wash-trading share was measured for ")).toBe(true);
+  expect(String(r.answer)).not.toMatch(/no wash[- ]trading (was )?detected/i);
+  expect(String(r.answer)).toContain("no receipt was written for this answer");
+  return r;
+}
 function route(map: { search?: string; trades?: string }, urls: string[] = []) {
   setWashFetchForTests(async (url) => { urls.push(url); if (url.includes("/search/pools")) return map.search ?? "{\"data\":[]}"; if (url.endsWith("/trades")) return map.trades ?? "{\"data\":[]}"; throw new Error("unexpected " + url); });
   return urls;
@@ -134,24 +149,24 @@ describe("handleWashTrading", () => {
     setWashFetchForTests(async (u) => (u.includes("/search/") ? JSON.stringify({ data: [tok.data[0], base] }) : T_ORGANIC));
     await err(handleWashTrading({ subject: USDT }), 422, "AMBIGUOUS_SUBJECT");
   });
-  it("source failures and bad bodies are non-200 and never produce a verdict", async () => {
+  it("source failures and bad bodies answer 200 with the limitation stated and nothing claimed", async () => {
     setWashFetchForTests(async () => { throw Object.assign(new Error("x"), { status: 429 }); });
-    await err(handleWashTrading({ subject: POOL }), 502, "UPSTREAM_RATE_LIMITED");
+    await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
     expect(getUpstreamsSnapshot().geckoterminal?.last_error).toBe("UPSTREAM_RATE_LIMITED");
     resetUpstreamsForTests();
     setWashFetchForTests(async () => { throw new Error("down"); });
-    await err(handleWashTrading({ subject: POOL }), 502, "TRADE_SOURCE_UNREACHABLE");
+    await limitation(handleWashTrading({ subject: POOL }), "TRADE_SOURCE_UNREACHABLE");
     expect(getUpstreamsSnapshot().geckoterminal?.last_error).toBe("INDEXER_UNREACHABLE");
     setWashFetchForTests(async () => "<html>");
-    await err(handleWashTrading({ subject: POOL }), 502, "INVALID_SOURCE_BODY");
+    await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: S_POOL, trades: synth([{ attributes: { kind: "swap" } }]) });
-    await err(handleWashTrading({ subject: POOL }), 502, "INVALID_SOURCE_BODY");
+    await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: S_POOL, trades: synth([{ ...trade(1, "buy", 1, 5), attributes: { ...trade(1, "buy", 1, 5).attributes, kind: "swap" } }]) });
-    await err(handleWashTrading({ subject: POOL }), 502, "INVALID_SOURCE_BODY");
+    await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: S_POOL, trades: "{}" });
-    await err(handleWashTrading({ subject: POOL }), 502, "INVALID_SOURCE_BODY");
+    await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: "{}", trades: T_ORGANIC });
-    await err(handleWashTrading({ subject: POOL }), 502, "INVALID_SOURCE_BODY");
+    await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: S_POOL, trades: synth([]) });
     await err(handleWashTrading({ subject: POOL }), 422, "NO_RECENT_TRADES");
   });
@@ -185,9 +200,9 @@ describe("unpriced, oversized and flagged rows (SYNTHETIC)", () => {
     await err(handleWashTrading({ subject: POOL }), 422, "NO_RECENT_TRADES");
   });
   for (const [label, v] of [["negative", "-5"], ["non-numeric", "abc"], ["boolean", true], ["NaN number", "NaN"]] as const) {
-    it(`${label} volume is a malformed row (502)`, async () => {
+    it(`${label} volume is a malformed row and answers 200 with nothing claimed`, async () => {
       route({ search: S_POOL, trades: synth([...washRows(30), nullRow(7000, v)]) });
-      await err(handleWashTrading({ subject: POOL }), 502, "INVALID_SOURCE_BODY");
+      await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     });
   }
   it("only the latest 300 rows are used (rows past 300 are ignored, even malformed ones)", async () => {
@@ -199,7 +214,7 @@ describe("unpriced, oversized and flagged rows (SYNTHETIC)", () => {
   it("source_anomalous_flags is n/a when the source omits the flag, a count when present", async () => {
     route({ search: S_POOL, trades: synth(washRows(30)) });
     expect(((await handleWashTrading({ subject: POOL })) as any).signals).toContain("source_anomalous_flags=n/a");
-    const rows = washRows(30); rows[0].attributes.is_anomalous = true; rows[1].attributes.is_anomalous = false; rows[2].attributes.is_anomalous = true;
+    const rows: any[] = washRows(30); rows[0].attributes.is_anomalous = true; rows[1].attributes.is_anomalous = false; rows[2].attributes.is_anomalous = true;
     route({ search: S_POOL, trades: synth(rows) });
     expect(((await handleWashTrading({ subject: POOL })) as any).signals).toContain("source_anomalous_flags=2");
   });
@@ -278,7 +293,7 @@ describe("source failure classes through the real public-source reader", () => {
       setWashFetchForTests(null); resetUpstreamsForTests();
       const info = vi.spyOn(console, "info").mockImplementation(() => {});
       vi.stubGlobal("fetch", async () => impl());
-      await err(handleWashTrading({ subject: POOL }), 502, code);
+      await limitation(handleWashTrading({ subject: POOL }), code);
       const lines = classLines(info);
       expect(lines).toEqual([{ event: "wash_source_failure", step: "search", class: cls }]);
       expect(JSON.stringify(info.mock.calls)).not.toContain(POOL);
@@ -292,31 +307,31 @@ describe("source failure classes through the real public-source reader", () => {
     try {
       const info = vi.spyOn(console, "info").mockImplementation(() => {});
       vi.stubGlobal("fetch", (_u: string, init: any) => new Promise((_res, rej) => { init.signal.addEventListener("abort", () => rej(new Error("aborted"))); }));
-      const p = handleWashTrading({ subject: POOL }).then(() => null, (e: any) => e);
+      const p = handleWashTrading({ subject: POOL });
       await vi.advanceTimersByTimeAsync(2600);
-      const e: any = await p;
-      expect(e).toBeInstanceOf(ApiError); expect(e.code).toBe("TRADE_SOURCE_UNREACHABLE");
+      const r: any = await p;
+      expect(r.measured).toBe(false); expect(r.reason_code).toBe("TRADE_SOURCE_UNREACHABLE"); expect(r.wash_volume_pct).toBeNull();
       expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "timeout" }]);
     } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
   });
   it("our own start budget exhaustion is labelled budget and stays rate limited", async () => {
     setWashFetchForTests(async () => { throw Object.assign(new Error("x"), { status: 429 }); });
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    await err(handleWashTrading({ subject: POOL }), 502, "UPSTREAM_RATE_LIMITED");
+    await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
     expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "budget" }]);
   });
   it("an out-of-set reader label (body_read) is logged as class other, never the raw label", async () => {
     setWashFetchForTests(null); resetUpstreamsForTests();
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     vi.stubGlobal("fetch", async () => new Response(new ReadableStream({ pull(c) { c.error(new Error("broken body")); } }), { status: 200 }));
-    await err(handleWashTrading({ subject: POOL }), 502, "TRADE_SOURCE_UNREACHABLE");
+    await limitation(handleWashTrading({ subject: POOL }), "TRADE_SOURCE_UNREACHABLE");
     expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "other" }]);
     vi.unstubAllGlobals();
   });
   it("an unlabelled failure is class other", async () => {
     setWashFetchForTests(async () => { throw new Error("weird"); });
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    await err(handleWashTrading({ subject: POOL }), 502, "TRADE_SOURCE_UNREACHABLE");
+    await limitation(handleWashTrading({ subject: POOL }), "TRADE_SOURCE_UNREACHABLE");
     expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "other" }]);
   });
 });
@@ -326,11 +341,11 @@ describe("wash_source_failure step label", () => {
   it("a failing /search/pools call is step search; a failing /trades call after a good search is step trades", async () => {
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     setWashFetchForTests(async (url) => { if (url.includes("/search/pools")) throw new Error("x"); return T_ORGANIC; });
-    await err(handleWashTrading({ subject: POOL }), 502, "TRADE_SOURCE_UNREACHABLE");
+    await limitation(handleWashTrading({ subject: POOL }), "TRADE_SOURCE_UNREACHABLE");
     expect(lines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "other" }]);
     info.mockClear();
     setWashFetchForTests(async (url) => { if (url.endsWith("/trades")) throw new Error("y"); return S_POOL; });
-    await err(handleWashTrading({ subject: POOL }), 502, "TRADE_SOURCE_UNREACHABLE");
+    await limitation(handleWashTrading({ subject: POOL }), "TRADE_SOURCE_UNREACHABLE");
     expect(lines(info)).toEqual([{ event: "wash_source_failure", step: "trades", class: "other" }]);
     expect(JSON.stringify(info.mock.calls)).not.toContain(POOL);
   });
@@ -338,8 +353,32 @@ describe("wash_source_failure step label", () => {
     setWashFetchForTests(null);
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
     vi.stubGlobal("fetch", async (u: string) => (String(u).includes("/search/pools") ? new Response(S_POOL) : new Response("slow", { status: 429 })));
-    await err(handleWashTrading({ subject: POOL }), 502, "UPSTREAM_RATE_LIMITED");
+    await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
     expect(lines(info)).toEqual([{ event: "wash_source_failure", step: "trades", class: "http_429" }]);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("a pool source that gives us no trades is a limitation of the answer, not a refusal", () => {
+  afterEach(() => { setWashFetchForTests(null); });
+  it("answers 200 with nothing claimed when the pool source rate limits us", async () => {
+    setWashFetchForTests(async () => { throw Object.assign(new Error("too many requests"), { status: 429 }); });
+    const r: any = await handleWashTrading({ subject: POOL });
+    expect(r.wash_volume_pct).toBeNull();
+    expect(r.measured).toBe(false);
+    expect(r.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    expect(r.receipt_stored).toBe(false);
+    const a = String(r.answer);
+    expect(a).toContain("rate limited this server");
+    expect(a).toContain("null (not zero)");
+    expect(a).not.toContain("wash_volume_pct 0");
+  });
+  it("answers 200 when the pool source returns a body this reader cannot parse", async () => {
+    setWashFetchForTests(async () => "this is not json");
+    const r: any = await handleWashTrading({ subject: POOL });
+    expect(r.wash_volume_pct).toBeNull();
+    expect(r.measured).toBe(false);
+    expect(r.reason_code).toBe("INVALID_SOURCE_BODY");
+    expect(String(r.answer)).toContain("could not parse");
   });
 });
