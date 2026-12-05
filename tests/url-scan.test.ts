@@ -8,6 +8,8 @@ afterEach(() => vi.unstubAllGlobals());
 vi.mock('../src/handlers/urlProbe',()=>({probeUrlHeaders:vi.fn(async()=>({kind:'test-disabled header probe',stop:'probe-unavailable',hops:[]}))}));
 import {probeUrlHeaders} from '../src/handlers/urlProbe';
 import { handleUrlScan } from "../src/handlers/urlScan";
+import { handleUrlSafe } from "../src/handlers/urlSafe";
+import { resetUrlStructureForTests } from "../src/handlers/urlStructure";
 import { resetThreatIntelCacheForTests } from "../src/handlers/threatIntel";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
@@ -28,6 +30,12 @@ const BODIES: Record<string, string> = {
 function stub(down: string[] = []): void {
   vi.stubGlobal("fetch", async (url: unknown) => {
     const u = String(url);
+    // Keyless RDAP, synthetic registry body labelled as such: an old registration
+    // keeps the domain-age signal out of every case here, so only the structural
+    // rules under test can move a verdict.
+    if (u.startsWith("https://rdap.org/domain/")) {
+      return new Response(JSON.stringify({ objectClassName: "domain", events: [{ eventAction: "registration", eventDate: new Date(Date.now() - 4000 * 86400000).toISOString() }] }), { status: 200 });
+    }
     for (const key of Object.keys(BODIES)) {
       if (u.includes(key)) {
         if (down.includes(key)) throw new Error("feed outage");
@@ -37,7 +45,7 @@ function stub(down: string[] = []): void {
     throw new Error(`unexpected fetch ${u}`);
   });
 }
-beforeEach(() => resetThreatIntelCacheForTests({})); // zero floors: tiny real excerpts
+beforeEach(() => { resetThreatIntelCacheForTests({}); resetUrlStructureForTests(); }); // zero floors: tiny real excerpts
 
 describe("URL_SCAN_VERDICT", () => {
   it("judged keys google.com and example.com are safe=true, with the not-a-guarantee caveat named", async () => {
@@ -74,7 +82,7 @@ describe("URL_SCAN_VERDICT", () => {
     const matches = result.matches as { feed: string }[];
     expect(matches.some((m) => m.feed === "stamparm ipsum")).toBe(true);
   });
-  it("the URL itself is never fetched: only the seven feed URLs are requested", async () => {
+  it("the URL itself is never fetched: the only requests are the seven feeds and the registry lookup", async () => {
     stub();
     const requested: string[] = [];
     vi.stubGlobal("fetch", async (url: unknown) => {
@@ -83,10 +91,16 @@ describe("URL_SCAN_VERDICT", () => {
       for (const key of Object.keys(BODIES)) {
         if (u.includes(key)) return new Response(BODIES[key], { status: 200 });
       }
+      if (u.startsWith("https://rdap.org/domain/")) {
+        return new Response(JSON.stringify({ objectClassName: "domain", events: [{ eventAction: "registration", eventDate: new Date(Date.now() - 4000 * 86400000).toISOString() }] }), { status: 200 });
+      }
       throw new Error(`unexpected fetch ${u}`);
     });
     await handleUrlScan({ url: "https://example.com/some/deep/path?q=1" });
-    expect(requested.every((u) => Object.keys(BODIES).some((k) => u.includes(k)))).toBe(true);
+    // The one non-feed request is the keyless registry lookup for the registrable
+    // domain. The target page is never requested, path and query included.
+    expect(requested.every((u) => Object.keys(BODIES).some((k) => u.includes(k)) || u.startsWith("https://rdap.org/domain/"))).toBe(true);
+    expect(requested.some((u) => u.includes("some/deep/path"))).toBe(false);
     expect(requested.some((u) => u.includes("example.com/some"))).toBe(false);
   });
   it("the receipt is persisted and its evidence sha256 matches", async () => {
@@ -205,4 +219,50 @@ describe("URL_SCAN missing-field answer: no receipt row, whatever the shape", ()
       expect(String(body.answer)).toContain("No receipt was written");
     },
   );
+});
+
+describe("URL_SCAN_VERDICT structural tier: a lookalike is not safe to visit", () => {
+  it.each([
+    ["gtbank-online.ng-secure-login.com/ibank"],
+    ["mybank-secure-login.com/"],
+    ["bank-account-verify.org/"],
+  ])("%s is safe=false, Suspicious, and names the reason", async (h) => {
+    stub();
+    const r = await handleUrlScan({ url: `https://${h}` });
+    expect(r.safe).toBe(false);
+    expect((r.url_check as { verdict: string }).verdict).toBe("Suspicious");
+    expect(r.structure_signals).toContain("credential_token_in_registrable_domain");
+    // The answer cannot read as a clearance, and it says why it is not safe.
+    expect(String(r.answer)).not.toContain("appears safe");
+    expect(String(r.answer)).toContain("NOT safe to visit");
+    expect(String(r.answer)).toContain("credential_token_in_registrable_domain");
+    // A structurally suspicious host is never contacted.
+    expect((r.live_probe as { stop: string }).stop).toBe("structural-signal-not-contacted");
+  });
+
+  it.each([
+    ["login.gov"],
+    ["login.salesforce.com"],
+    ["login.microsoftonline.com"],
+    ["verify.example.com"],
+  ])("%s stays safe to visit, exactly as on URL_SAFE", async (h) => {
+    stub();
+    const r = await handleUrlScan({ url: `https://${h}/` });
+    expect(r.safe).toBe(true);
+    expect((r.url_check as { verdict: string }).verdict).toBe("Safe");
+    expect(r.structure_signals ?? []).toEqual([]);
+    expect(String(r.answer)).toContain("appears safe");
+  });
+
+  it("both endpoints give the same verdict and the same reason string for the same host", async () => {
+    for (const h of ["gtbank-online.ng-secure-login.com/ibank", "mybank-secure-login.com/", "login.gov/", "login.salesforce.com/", "login.microsoftonline.com/", "verify.example.com/"]) {
+      stub();
+      const scan = await handleUrlScan({ url: `https://${h}` });
+      stub();
+      const safeAnswer = await handleUrlSafe({ url: `https://${h}` });
+      expect((scan.url_check as { verdict: string }).verdict).toBe((safeAnswer.url_check as { verdict: string }).verdict);
+      expect(scan.structure_signals ?? []).toEqual(safeAnswer.structure_signals ?? []);
+      expect(scan.safe).toBe((safeAnswer.url_check as { verdict: string }).verdict === "Safe");
+    }
+  });
 });
