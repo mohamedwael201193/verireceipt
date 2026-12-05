@@ -222,7 +222,7 @@ describe('A1 r9 stubbed: J2-r8 findings', () => {
       ] },
       pages: { [pageName(1)]: pageOf(upper), [pageName(2)]: pageOf(lower) },
     });
-    const e = await refuse({ entity: 'AAPL', period: '2020-07-01..2020-07-31' }, 502, 'SEC_UNAVAILABLE', f);
+    const e = await refuse({ entity: 'AAPL', period: '2020-07-01..2020-07-31' }, 502, 'FILING_INDEX_MISMATCH', f);
     expect(e.message).toContain('does not match its index entry');
     expect(calls.pages.sort()).toEqual([pageName(1), pageName(2)]);
   });
@@ -234,7 +234,7 @@ describe('A1 r9 stubbed: J2-r8 findings', () => {
       files: { 320193: [{ name: pageName(1), filingCount: 2, filingFrom: '2020-07-10', filingTo: '2020-12-31' }] },
       pages: { [pageName(1)]: pageOf(later) },
     });
-    await refuse({ entity: 'AAPL', period: '2020-06-01..2020-06-30' }, 502, 'SEC_UNAVAILABLE', f);
+    await refuse({ entity: 'AAPL', period: '2020-06-01..2020-06-30' }, 502, 'FILING_INDEX_MISMATCH', f);
   });
 
   it('m1: drift of exactly 7 days in a neighbour page is inside the slack and the answer stays exact', async () => {
@@ -255,7 +255,7 @@ describe('A1 r9 stubbed: J2-r8 findings', () => {
       files: { 320193: [{ name: pageName(1), filingFrom: '2020-01-01', filingTo: '2020-06-20' }] },
       pages: { [pageName(1)]: pageOf(rows) },
     });
-    const e = await refuse({ entity: 'AAPL', period: '2020' }, 502, 'SEC_UNAVAILABLE', f);
+    const e = await refuse({ entity: 'AAPL', period: '2020' }, 502, 'FILING_INDEX_MISMATCH', f);
     expect(e.message).toContain('filingCount');
   });
 

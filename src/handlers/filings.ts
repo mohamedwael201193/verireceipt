@@ -2080,7 +2080,7 @@ async function fetchOlderSubmissionPages(
         // Round 9 (J2-r8 m2): without the index's row count a truncated
         // page cannot be detected, so it is never accepted.
         throw upstreamUnavailable(
-          'SEC_UNAVAILABLE',
+          'FILING_INDEX_MISMATCH',
           `SEC EDGAR filings.files entry ${ref.name} has no filingCount; the page cannot be checked for truncation`,
         );
       }
@@ -2090,7 +2090,7 @@ async function fetchOlderSubmissionPages(
         dates.some((d) => typeof d !== 'string' || !isValidDateString(d) || d < lo(ref.filingFrom) || d > hi(ref.filingTo))
       ) {
         throw upstreamUnavailable(
-          'SEC_UNAVAILABLE',
+          'FILING_INDEX_MISMATCH',
           `SEC EDGAR submissions page ${ref.name} does not match its index entry (${rows} rows; index ${ref.filingCount ?? '?'} rows ${ref.filingFrom}..${ref.filingTo})`,
         );
       }
@@ -2152,7 +2152,6 @@ const ANSWERABLE_READ_FAILURES: ReadonlySet<string> = new Set([
   'SEC_UNAVAILABLE',
   'SEC_TIMEOUT',
   'ESEF_UNAVAILABLE',
-  'SEC_DOCUMENT_TOO_LARGE',
 ]);
 
 /** A filing count we could not measure: the count stays null, nothing is claimed, and no receipt is
