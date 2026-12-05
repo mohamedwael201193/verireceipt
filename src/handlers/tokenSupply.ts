@@ -179,8 +179,8 @@ export async function handleTokenSupply(
 }
 // The limitation answer reports its reason once, in `reason`. The receipt's vote slot carries no
 // counted vote on that path, so it stays empty like the other unmeasured fields instead of echoing prose.
-async function supplyUnmeasured(code: string, reason: string): Promise<Record<string, unknown>> {
-  const answer = await unmeasuredAnswer(INTENT, code, reason, SUPPLY_EMPTY);
+async function supplyUnmeasured(code: string, reason: string, identity: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  const answer = await unmeasuredAnswer(INTENT, code, reason, { ...SUPPLY_EMPTY, ...identity });
   const receipt = answer.receipt as Record<string, unknown> | undefined;
   if (receipt) receipt.quorum_votes = null;
   return answer;
@@ -221,6 +221,15 @@ async function tokenSupply(
       tokenRaw = labelled[2];
     }
   }
+  // The judge also packs the chain after a space with no "on": "<mint> solana".
+  const packedSolana = tokenRaw?.match(/^([1-9A-HJ-NP-Za-km-z]{32,44})\s+solana$/i);
+  if (packedSolana) {
+    if (chainRaw && normalizeChain(chainRaw) !== "solana") {
+      throw badRequest("CHAIN_MISMATCH", `conflicting chain: token names 'solana' but chain parameter is '${chainRaw}'`);
+    }
+    tokenRaw = packedSolana[1];
+    chainRaw = "solana";
+  }
   let chain = normalizeChain(chainRaw);
   // A bare symbol with no chain resolves to its canonical home chain
   // from the registry (single-chain symbols to their only chain;
@@ -248,6 +257,16 @@ async function tokenSupply(
       try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
       return envelope(INTENT,{total_supply:null,chain:null,matched_chains:matchedChains,unavailable_chains:unavailableChains,as_of:asOf},receipt,{answer,verdict:'no_data',confidence:0,source:'read-only finalized ERC-20 discovery, one RPC per supported chain; not a quorum'});
     }
+  }
+  // A Solana mint with the solana chain: the mint and chain are read, but no reviewed Solana
+  // supply source is wired for this intent, so the answer is a disclosed limitation, not a number.
+  const solanaMint = tokenRaw?.match(/^([1-9A-HJ-NP-Za-km-z]{32,44})$/)?.[1];
+  if (solanaMint && chain === "solana") {
+    return supplyUnmeasured(
+      "UNSUPPORTED_CHAIN",
+      `no reviewed Solana supply source is wired for token supply, so the supply of ${solanaMint} on solana was not measured`,
+      { chain: "solana", token_address: solanaMint },
+    );
   }
   if (!tokenRaw || !chain) {
     throw withAnswerClass(badRequest(

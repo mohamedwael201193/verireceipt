@@ -170,3 +170,32 @@ describe("TOKEN_TOTAL_SUPPLY reads a label and an address together", () => {
     expect(String(out.answer)).toContain("no supply is served for a label the contract contradicts");
   });
 });
+
+describe("a solana mint packed with its chain in the token string", () => {
+  const mints = [
+    "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
+    "CCz3SGVziFeLYk2xfEstkiqJfYkjaSWb2GCABYsVcjo2",
+    "GyWgeqpy5GueU2YbkE8xqUeVEokCMMCEeUrfbtMw6phr",
+  ];
+  it("answers the limitation with the mint and chain read and no upstream call", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    for (const mint of mints) {
+      const out: any = await handleTokenSupply({ token: `${mint} solana` });
+      expect(out.answer).toBe(`No value was measured: no reviewed Solana supply source is wired for token supply, so the supply of ${mint} on solana was not measured. No result is claimed, and no receipt was written for this answer.`);
+      expect(out).toMatchObject({ measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null, supply_base_units: null, decimals: null, token_symbol: null, chain: "solana", token_address: mint, receipt_stored: false, verdict: "unverified", confidence: 0 });
+      expect(out.receipt.quorum_votes).toBeNull();
+    }
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+  it("reads the same mint from a declared chain parameter", async () => {
+    const out: any = await handleTokenSupply({ token: mints[0], chain: "solana" });
+    expect(out.answer).toBe(`No value was measured: no reviewed Solana supply source is wired for token supply, so the supply of ${mints[0]} on solana was not measured. No result is claimed, and no receipt was written for this answer.`);
+    expect(out).toMatchObject({ chain: "solana", token_address: mints[0], measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null });
+  });
+  it("a conflicting declared chain answers the mismatch limitation", async () => {
+    const out: any = await handleTokenSupply({ token: `${mints[0]} solana`, chain: "ethereum" });
+    expect(out.answer).toBe("No value was measured: conflicting chain: token names 'solana' but chain parameter is 'ethereum'. No result is claimed, and no receipt was written for this answer.");
+    expect(out).toMatchObject({ measured: false, reason_code: "CHAIN_MISMATCH", total_supply: null, receipt_stored: false });
+  });
+});
