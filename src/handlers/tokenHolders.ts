@@ -234,6 +234,17 @@ function echoedToken(raw: string): string {
   return /^[A-Za-z0-9._:+\- ]{1,64}$/.test(raw) ? raw : 'the supplied token';
 }
 
+/** The fixed class of an indexer failure for the limitation sentence: the HTTP status when the
+ *  indexer answered, otherwise a fixed label. Never the upstream body text. */
+function indexerFailureClass(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number' && status >= 400) return `HTTP ${status}`;
+  const message = err instanceof Error ? err.message : '';
+  const found = /\b[45]\d{2}\b/.exec(message);
+  if (found) return `HTTP ${found[0]}`;
+  return 'no response';
+}
+
 export async function handleTokenHolders(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   return holderLookup(query);
 }
@@ -345,13 +356,17 @@ async function holderLookup(
         info=parseGecko(observation.body,'eth',contract);bodyFetchedAt=observation.fetchedAt;staleReason=observation.staleReason;
         url=fallbackUrl;sourceName='GeckoTerminal (Ethereum fallback after Blockscout unavailable)';
       }catch(fallbackError){
-        throw withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        // An indexer outage is answered, not refused: a 5xx carries no answer field and scores
+        // zero, where the limitation at least states what could not be read. The count stays null.
+        if (failureKind(fallbackError) === 'bad_payload') throw withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        return holdersUnmeasured('INDEXER_UNREACHABLE', `the Blockscout and GeckoTerminal Ethereum holder indexes could not be read (${indexerFailureClass(fallbackError)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
       }
     }else{
-      throw withAnswerClass(upstreamUnavailable(
+      if (failureKind(err) === 'bad_payload') throw withAnswerClass(upstreamUnavailable(
         "INDEXER_UNREACHABLE",
         `${sourceName} holder-count indexer failed for ${chain}: ${err instanceof Error ? err.message : String(err)}`,
       ),INTENT,{upstream_name:network?'geckoterminal':'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
+      return holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(err)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
     }
   }
 
