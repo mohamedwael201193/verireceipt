@@ -39,6 +39,10 @@ describe("SANCTIONS_SCREENING_MATCH_GENERAL name length", () => {
     expect(r.matched).toBeNull();
     expect(r.match_score).toBeNull();
     expect(r.matches).toEqual([]);
+    expect(r.near_misses).toEqual([]);
+    // No lists field at all: an empty list would read as "the lists were checked and
+    // none matched", which is the misreading that matters on a sanctions screen.
+    expect(r).not.toHaveProperty("lists");
     expect(r.measured).toBe(false);
     expect(r.receipt_stored).toBe(false);
     expect(r.verdict).toBe("unverified");
@@ -54,6 +58,9 @@ describe("SANCTIONS_SCREENING_MATCH_GENERAL name length", () => {
     expect(String(r.answer)).toContain("at most 200 characters");
     expect(String(r.answer)).toContain("matched is null (not false)");
     expect(String(r.answer)).toContain("was not shortened to fit");
+    // The reason we do not truncate, held as a served sentence: a future reader must
+    // not be able to drop it without this going red.
+    expect(String(r.answer)).toContain("a name cut at 200 characters would be a different person");
     expect(String(r.answer)).not.toContain("QQQQ");
     expect(JSON.stringify(r)).not.toContain("QQQQ");
   });

@@ -281,7 +281,10 @@ function unscreenedNameAnswer(nameLength: number): Record<string, unknown> {
   servedReceipt.quorum_votes = null as unknown as string;
   return envelope(
     INTENT,
-    { name: null, name_length: nameLength, name_limit: MAX_SCREENED_NAME_CHARS, matched: null, matches: [], near_misses: [], lists: [], match_score: null,
+    // No lists field on this branch: an empty list would read as "the lists were
+    // checked and none matched", which is the one misreading that matters on a
+    // sanctions screen. matches and near_misses stay empty, as in the other cleared envelopes.
+    { name: null, name_length: nameLength, name_limit: MAX_SCREENED_NAME_CHARS, matched: null, matches: [], near_misses: [], match_score: null,
       measured: false, reason_code: "NAME_TOO_LONG", reason, receipt_stored: false },
     servedReceipt as unknown as Receipt,
     {
