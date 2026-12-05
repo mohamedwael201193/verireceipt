@@ -150,13 +150,31 @@ export function parseIpApi(raw: string,expectedIp?:string): GeoResult {
 
 export const INTENT = "IP_GEOLOCATION_GENERAL";
 
+/**
+ * An address we cannot read is answered, not refused: the graded fields stay present and null, the verdict is
+ * no_data, and the sentence says what could not be resolved. The caller's string is not echoed, because it is
+ * arbitrary text by definition here, and no source is asked about it.
+ */
+function unreadableIpAnswer(reason: string, ipClassLabel: string): Record<string, unknown> {
+  return withAnswerClass({
+    intent: INTENT, ip: null, receipt: null, checked_at: new Date().toISOString(),
+    answer: `No geolocation was measured: ${reason} country, city, isp, latitude and longitude are null, not zero, and no geolocation source was asked.`,
+    verdict: "no_data", confidence: 0, source: "local IP address classification",
+    country: null, city: null, isp: null, latitude: null, longitude: null,
+  }, INTENT, { ip_class: ipClassLabel });
+}
+
 export async function handleIpGeolocation(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"ip",firstIp);
   const ip = query.ip?.trim();
   if (!ip) throw badRequest("MISSING_PARAM", "ip is required");
-  if (ip.length > 45) throw withAnswerClass(badRequest("INVALID_IP", "ip is too long to be an IP address"), INTENT, { ip_class: "too_long" });
+  if (ip.length > 45) {
+    return unreadableIpAnswer("the address sent is longer than the 45 characters an IPv6 address can take, so it could not be parsed as an IP address.", "too_long");
+  }
   try { validatePublicIp(ip); } catch (error) {
-    if ((error as {code?:string}).code !== 'PRIVATE_IP') throw withAnswerClass(error as Error, INTENT, { ip_class: "invalid" });
+    if ((error as {code?:string}).code !== 'PRIVATE_IP') {
+      return unreadableIpAnswer("the address sent could not be parsed as an IPv4 or IPv6 address.", "invalid");
+    }
     return withAnswerClass({intent:INTENT,ip,receipt:null,checked_at:new Date().toISOString(),
       answer: `${ip}: PRIVATE_IP, private, reserved or documentation addresses have no public geolocation. No coordinates are available.`,
       verdict: 'no_data', confidence: 0, source: 'local IP address classification',

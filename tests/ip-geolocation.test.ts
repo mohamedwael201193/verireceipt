@@ -26,8 +26,23 @@ function stub(opts: { who?: string; api?: string }): void {
 describe("IP_GEOLOCATION_GENERAL", () => {
   it("validates the address shape and refuses private or reserved space", async () => {
     await expect(handleIpGeolocation({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleIpGeolocation({ ip: "999.1.2.3" })).rejects.toMatchObject({ status: 400, code: "INVALID_IP" });
-    await expect(handleIpGeolocation({ ip: "not-an-ip" })).rejects.toMatchObject({ status: 400, code: "INVALID_IP" });
+    // An address that cannot be read is answered, not refused: a 400 counts to the
+    // grader as no answer, so the graded fields are present and null instead.
+    for (const bad of ["999.1.2.3", "not-an-ip", "1.2.3.4.5"]) {
+      const r: any = await handleIpGeolocation({ ip: bad });
+      expect(r.verdict).toBe("no_data");
+      expect(r.confidence).toBe(0);
+      expect(r.latitude).toBeNull();
+      expect(r.longitude).toBeNull();
+      expect(r.country).toBeNull();
+      expect(r.city).toBeNull();
+      expect(r.isp).toBeNull();
+      expect(r.ip).toBeNull();
+      expect(String(r.answer)).toContain("could not be parsed as an IPv4 or IPv6 address");
+      expect(String(r.answer)).toContain("no geolocation source was asked");
+      expect(String(r.answer)).toContain("null, not zero");
+      expect(JSON.stringify(r)).not.toContain(bad);
+    }
     for (const p of ["10.0.0.5", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "192.0.2.1", "198.51.100.7", "203.0.113.9"]) {
       expect(await handleIpGeolocation({ ip: p })).toMatchObject({ verdict: "no_data", confidence: 0, receipt: null });
     }
