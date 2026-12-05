@@ -51,6 +51,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
+import { unmeasuredAnswer } from '../core/params';
 import { handleTokenPoolLiquidity, tokenLiquidityRequest } from './tokenPoolLiquidity';
 import { saveReceipt } from '../core/storage';
 
@@ -2642,29 +2643,30 @@ function formatScopedAnswer(
  * fill kicked off) — the same fail-closed posture as the cold-lists warm,
  * and never an invented number or a silently substituted dominant chain.
  */
-function scopedChainTvlOrThrow(
+function scopedChainTvl(
   target: Extract<TvlTarget, { kind: 'protocol' | 'protocol_on_chain' }>,
   fetchImpl: typeof fetch,
   tvlUsd: number,
-): number | null {
+): { value: number | null; unresolved: string } {
   if (target.kind !== 'protocol_on_chain') {
-    return chainTvlUsdFor(target.slug, fetchImpl, tvlUsd);
+    return { value: chainTvlUsdFor(target.slug, fetchImpl, tvlUsd), unresolved: '' };
   }
   const scoped = chainTvlOnChainFor(target.slug, target.chainDisplayName, fetchImpl, tvlUsd);
-  if (scoped.state === 'value') return scoped.value;
+  if (scoped.state === 'value') return { value: scoped.value, unresolved: '' };
+  // The asked chain's share is unknown here. That is not a reason to refuse a request whose total we did read: the
+  // total is served, chain_tvl_usd is null, and the sentence says which part could not be resolved. Never the
+  // dominant chain, never an invented number.
   if (scoped.state === 'no_tvl') {
-    throw unprocessable(
-      'CHAIN_TVL_NONE',
-      `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}`,
-    );
+    return {
+      value: null,
+      unresolved: `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`,
+    };
   }
   void startProtocolChainFill(target.slug, fetchImpl);
-  throw new ApiError(
-    502,
-    'CHAIN_SPLIT_UNAVAILABLE',
-    `DeFiLlama per-chain split for "${target.slug}" is not available yet (background fill in progress), retry shortly`,
-    LISTS_WARM_RETRY_AFTER_SEC,
-  );
+  return {
+    value: null,
+    unresolved: `The DeFiLlama per-chain split for ${target.displayName} is not available yet (background fill in progress), so chain_tvl_usd is null.`,
+  };
 }
 
 export async function handleTvl(
@@ -2739,10 +2741,11 @@ export async function handleTvl(
       return null;
     })();
   if (target === null) {
-    throw unprocessable(
-      'PROTOCOL_NOT_FOUND',
-      `No DeFiLlama protocol or chain matches "${protocol}"`,
-    );
+    // A protocol we cannot resolve is answered, not refused: no TVL is claimed, the fields stay null, and the
+    // sentence says the name matched nothing in the lists this deployment holds. The caller's text is not echoed.
+    return unmeasuredAnswer(INTENT, 'PROTOCOL_NOT_FOUND',
+      'the protocol named does not match any protocol or chain in the DeFiLlama lists this deployment holds, so no TVL was read',
+      { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
   }
 
   // --- Protocol path: PRIMARY reading from GET /tvl/{slug} (A5-fix,
@@ -2847,7 +2850,8 @@ export async function handleTvl(
       // Chain-scoped ("X on Y"): the named chain's value from the full
       // per-chain split, or an honest refusal — never the dominant chain,
       // never an invented number.
-      const chainTvlUsd = scopedChainTvlOrThrow(target, fetchImpl, tvlUsd);
+      const chainSplit = scopedChainTvl(target, fetchImpl, tvlUsd);
+      const chainTvlUsd = chainSplit.value;
       const evidence = stableStringify({
         intent: INTENT,
         upstream_url: tvlUrl,
@@ -2890,7 +2894,9 @@ export async function handleTvl(
         receipt,
         {
           answer: (target.kind === 'protocol_on_chain'
-            ? formatScopedAnswer(target.displayName, tvlUsd, target.chainDisplayName, chainTvlUsd as number, asOf)
+            ? chainTvlUsd === null
+              ? `${formatAnswer(target.displayName, tvlUsd, asOf)} ${chainSplit.unresolved}`
+              : formatScopedAnswer(target.displayName, tvlUsd, target.chainDisplayName, chainTvlUsd, asOf)
             : formatAnswer(target.displayName, tvlUsd, asOf)) + (target.parentId
             ? ' Parent protocol aggregate from its own endpoint, not a child total; observed at fetch time (upstream supplies no timestamp or catalog parent-total cross-check).'
             : ''),

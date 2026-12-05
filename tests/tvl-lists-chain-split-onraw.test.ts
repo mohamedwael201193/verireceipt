@@ -76,12 +76,14 @@ describe('chain-scoped TVL is served from the live lists via the real onRaw path
     expect(out.chain_tvl_usd).toBe(bySlug('arrakis-modular').chainTvls.Base);
     expect(fills()).toEqual([]);
   });
-  it('a chain with no recorded TVL is 422 CHAIN_TVL_NONE, no fill', async () => {
-    const err = await refusal('Aave V3 on Solana');
-    expect([err.status, err.code]).toEqual([422, 'CHAIN_TVL_NONE']);
+  it('a chain with no recorded TVL answers with the total and a null chain share, no fill', async () => {
+    const out = await handleTvl({ protocol: 'Aave V3 on Solana' }, { fetchImpl });
+    expect(out.tvl_usd).not.toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).toContain('records no TVL for');
     expect(fills()).toEqual([]);
   });
-  it('a protocol without chainTvls still refuses 502 CHAIN_SPLIT_UNAVAILABLE and starts the fill', async () => {
+  it('a protocol without chainTvls answers with the total, a null chain share, and starts the fill', async () => {
     // The only real chainTvls-less entry in the capture (synthetix-v1+v2) is a
     // TVL-less placeholder the resolver skips, so the same real arrakis-modular
     // entry is served with its chainTvls key removed (the sole change).
@@ -89,15 +91,19 @@ describe('chain-scoped TVL is served from the live lists via the real onRaw path
       ? Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'chainTvls')) as unknown as Entry : e);
     __setTvlListsCacheDirForTests(mkdtempSync(join(tmpdir(), 'tvl-onraw-cache2-')));
     await warm();
-    const err = await refusal('Arrakis Modular on Base');
-    expect([err.status, err.code]).toEqual([502, 'CHAIN_SPLIT_UNAVAILABLE']);
+    const out = await handleTvl({ protocol: 'Arrakis Modular on Base' }, { fetchImpl });
+    expect(out.tvl_usd).not.toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).toContain('is not available yet (background fill in progress)');
     await __awaitTvlProtocolFillForTests('arrakis-modular');
     expect(fills()).toEqual(['https://api.llama.fi/protocol/arrakis-modular']);
   });
   it('staking and borrowed keys are never the answer', async () => {
     // the-graph: plain chains are 0 and only staking keys are positive.
-    const graph = await refusal('The Graph on Ethereum');
-    expect([graph.status, graph.code]).toEqual([502, 'CHAIN_SPLIT_UNAVAILABLE']);
+    const graph = await handleTvl({ protocol: 'The Graph on Ethereum' }, { fetchImpl });
+    expect(graph.tvl_usd).not.toBeNull();
+    expect(graph.chain_tvl_usd).toBeNull();
+    expect(String(graph.answer)).toContain('is not available yet (background fill in progress)');
     // aave-v3 Ethereum answer is the plain bucket, not Ethereum-borrowed.
     const out = await handleTvl({ protocol: 'Aave V3 on Ethereum' }, { fetchImpl });
     expect(out.chain_tvl_usd).toBe(bySlug('aave-v3').chainTvls.Ethereum);
