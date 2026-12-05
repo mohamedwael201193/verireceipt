@@ -55,8 +55,9 @@ async function leg(mode: Mode): Promise<string> {
 }
 async function run(modes: Mode[]) {
   const urls = await Promise.all(modes.map(leg));
-  const error = await handleRouteWithRpcs({ pair: "ETH/USDC" }, urls).then(() => undefined, e => e);
-  return { error, urls };
+  // A failed quorum is answered, not thrown: the run resolves with the envelope and its quorum_status.
+  const outcome = await handleRouteWithRpcs({ pair: "ETH/USDC" }, urls).then(v => ({ body: v as any, error: undefined as any }), e => ({ body: undefined as any, error: e }));
+  return { ...outcome, urls };
 }
 function lines(): Array<Record<string, unknown>> {
   return vi.mocked(console.warn).mock.calls
@@ -79,9 +80,11 @@ afterAll(async () => {
   for (const suffix of ["", "-wal", "-shm"]) rmSync(fixture.path + suffix, { force: true });
 });
 
-it("two legs answer 429 at once: one labelled line, same QUORUM_UNREACHABLE error", async () => {
-  const { error, urls } = await run(["http429", "http429", "ok"]);
-  expect(error).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+it("two legs answer 429 at once: one labelled line, and the healthy leg is served as a disclosed single-leg answer", async () => {
+  const { error, body, urls } = await run(["http429", "http429", "ok"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("single_leg");
+  expect(String(body.answer)).toContain("Quorum not formed");
   const found = lines();
   expect(found).toHaveLength(1);
   expect(found[0]).toEqual({
@@ -94,9 +97,10 @@ it("two legs answer 429 at once: one labelled line, same QUORUM_UNREACHABLE erro
   for (const url of urls) expect(raw).not.toContain(url.replace("http://", ""));
   expect(raw).not.toMatch(/127\.0\.0\.1|rate limited|localhost/);
 });
-it("legs hanging past the quorum budget: timeout classes, bucket at the budget", async () => {
-  const { error } = await run(["hang", "hang", "ok"]);
-  expect(error).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+it("legs hanging past the quorum budget: timeout classes, bucket at the budget, one leg disclosed", async () => {
+  const { error, body } = await run(["hang", "hang", "ok"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("single_leg");
   const [line] = lines();
   expect(lines()).toHaveLength(1);
   const classes = line.leg_classes as Record<string, number>;
@@ -105,9 +109,10 @@ it("legs hanging past the quorum budget: timeout classes, bucket at the budget",
   expect(["le_4000", "gt_4000"]).toContain(line.elapsed_ms_bucket);
   expect(line.header_success_count).toBe(1);
 }, 20000);
-it("one garbage leg, one 403, one success: classes counted, success counted", async () => {
-  const { error } = await run(["garbage", "http403", "ok"]);
-  expect(error).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+it("one garbage leg, one 403, one success: classes counted, success counted, one leg disclosed", async () => {
+  const { error, body } = await run(["garbage", "http403", "ok"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("single_leg");
   const [line] = lines();
   // the healthy leg is either still in flight at the early reject (timeout_pending)
   // or already counted as a header success; both are the same one leg.
@@ -118,18 +123,21 @@ it("one garbage leg, one 403, one success: classes counted, success counted", as
   expect(pending + (line.header_success_count as number)).toBe(1);
 });
 it("a leg with a valid height but a malformed block hash is labelled garbage (header garbage path)", async () => {
-  const { error } = await run(["badhash", "http429", "ok"]);
-  expect(error).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+  const { error, body } = await run(["badhash", "http429", "ok"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("single_leg");
   expect(lines()[0].leg_classes).toMatchObject({ garbage: 1, http_429: 1 });
 });
 it("5xx leg class is counted apart from 429", async () => {
-  const { error } = await run(["http503", "http429", "ok"]);
-  expect(error).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+  const { error, body } = await run(["http503", "http429", "ok"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("single_leg");
   expect(lines()[0].leg_classes).toMatchObject({ http_5xx: 1, http_429: 1 });
 });
 it("three healthy legs that agree log nothing and answer", async () => {
-  const { error } = await run(["ok", "ok", "ok"]);
+  const { error, body } = await run(["ok", "ok", "ok"]);
   expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("quorum_2of3");
   expect(lines()).toHaveLength(0);
 });
 it("a quorum that forms despite one failed leg logs nothing", async () => {
@@ -137,15 +145,19 @@ it("a quorum that forms despite one failed leg logs nothing", async () => {
   expect(error).toBeUndefined();
   expect(lines()).toHaveLength(0);
 });
-it("legs that answer but disagree: failure line with no leg class and 3 headers", async () => {
-  const { error } = await run(["ok", "other_block", "garbage"]);
-  expect(error).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+it("legs that answer but disagree: failure line with no leg class, and the disagreement is quantified in the answer", async () => {
+  const { error, body } = await run(["ok", "other_block", "garbage"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("legs_disagree");
+  // Two headers at the same number with different hashes: 0 blocks apart, named in the answer rather than implied.
+  expect(String(body.answer)).toContain("0 block(s) apart");
   expect(lines()).toHaveLength(1);
 });
-it("a throwing logger cannot change the rethrown error", async () => {
+it("a throwing logger cannot change the disclosed answer", async () => {
   vi.mocked(console.warn).mockImplementation(() => { throw new Error("log sink down"); });
-  const { error } = await run(["http429", "http429", "ok"]);
-  expect(error).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+  const { error, body } = await run(["http429", "http429", "ok"]);
+  expect(error).toBeUndefined();
+  expect(body.quorum_status).toBe("single_leg");
 });
 it("classifier and bucket edges (injected error objects, labelled)", () => {
   expect(classifyLegFailure(new Error("JSON-RPC HTTP 429 from http://h"))).toBe("http_429");
@@ -170,7 +182,8 @@ it("classifier and bucket edges (injected error objects, labelled)", () => {
 // Brief 12: leg_position indices (injected leg behaviour, labelled synthetic like the rest of this file).
 it("leg_positions names the rate limited leg by index, whichever leg it is", async () => {
   const a = await run(["ok", "http429", "http429"]);
-  expect(a.error).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+  expect(a.error).toBeUndefined();
+  expect(a.body.quorum_status).toBe("single_leg");
   const [la] = lines();
   expect((la.leg_positions as Record<string, number[]>).http_429).toEqual([1, 2]);
   vi.mocked(console.warn).mockClear();

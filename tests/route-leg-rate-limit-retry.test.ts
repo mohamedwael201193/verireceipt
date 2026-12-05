@@ -72,14 +72,17 @@ it("Brief 36 (incident shape): one leg rate limited once, one hung, one healthy:
   expect(r.e).toBeUndefined();expect(r.v).toBeDefined();
   expect(hits["1"]).toBeGreaterThanOrEqual(3); // 429 on blockNumber, then retry ok, then block header
 }, 20000);
-it("Brief 36: a leg that is rate limited every time still fails after the one retry; with a hung leg quorum stays unreachable, never fabricated", async () => {
+it("Brief 36: a leg that is rate limited every time still fails after the one retry; with a hung leg the quorum does not form and the answer is disclosed, never fabricated", async () => {
   const r = await go(["ok", "http429", "hang"]);
-  expect(r.v).toBeUndefined();expect(r.e?.status).toBe(502);expect(r.e?.code).toBe("QUORUM_UNREACHABLE");
+  // The quorum is a preference: one answering leg is served with quorum_status single_leg, never a 5xx.
+  expect(r.e).toBeUndefined();expect(r.v).toBeDefined();
+  expect(r.v.quorum_status).toBe("single_leg");
+  expect(r.v.answer).toContain("Quorum not formed");
   expect(hits["1"]).toBe(2); // exactly one retry, not a loop
 }, 20000);
 it("Brief 36: a 503 leg is not retried", async () => {
   const r = await go(["ok", "http503", "hang"]);
-  expect(r.e?.code).toBe("QUORUM_UNREACHABLE");expect(hits["1"]).toBe(1);
+  expect(r.e).toBeUndefined();expect(r.v.quorum_status).toBe("single_leg");expect(hits["1"]).toBe(1);
 }, 20000);
 it("Brief 36: withLegRateLimitRetry retries only a 429, once, and only while the quorum budget has room", async () => {
   const e429 = new Error("JSON-RPC HTTP 429 from http://x");

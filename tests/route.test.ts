@@ -1540,7 +1540,7 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
   );
 
   it(
-    "block-hash disagreement at the same height -> 502 QUORUM_UNREACHABLE (no fork passes quorum)",
+    "block-hash disagreement at the same height -> a disclosed 200 that says the legs disagreed and by how much (no quorum is claimed)",
     { timeout: 15000 },
     async () => {
       const blockNumber = FRESH_BLOCK;
@@ -1559,9 +1559,13 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
         v2AmountOut: 1730000000n,
       });
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        // A quorum that does not form is answered, not thrown: the pin is single-source and the answer says so.
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url]) as any;
+        expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.answer)).toContain("Quorum not formed");
+        expect(String(body.answer)).toContain("0 block(s) apart");
+        expect(String(body.answer)).toContain("no 2-of-3 agreement exists");
+        expect(body.confidence as number).toBeLessThanOrEqual(0.5);
       } finally {
         await stubA.close();
         await stubB.close();
@@ -1570,7 +1574,7 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
   );
 
   it(
-    "block-number disagreement -> 502 QUORUM_UNREACHABLE",
+    "block-number disagreement -> a disclosed 200 with the distance between the legs named",
     { timeout: 15000 },
     async () => {
       const blockHash = "0x" + "ab".repeat(32);
@@ -1589,9 +1593,9 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
         v2AmountOut: 1730000000n,
       });
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url]) as any;
+        expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.answer)).toContain("1 block(s) apart");
       } finally {
         await stubA.close();
         await stubB.close();
@@ -2567,17 +2571,20 @@ describe("round 6: quorum-block freshness bound (J2 B1)", () => {
   );
 
   it(
-    "header-fetch failure (round 6, failure mode d): every header omits the timestamp -> the legs cannot vote -> 502 QUORUM_UNREACHABLE, never a served pin of unprovable age",
+    "header-fetch failure (round 6, failure mode d): every header omits the timestamp -> no leg can vote -> a disclosed 200 with amount_out null, never a served pin of unprovable age",
     { timeout: 15000 },
     async () => {
       const ss = await stubs({ blockNumber: FRESH_BLOCK, omitBlockTimestamp: true });
       try {
-        await expect(
-          handleRouteWithRpcs(
-            { pair: "ETH/USDC" },
-            ss.map((s) => s.url),
-          ),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        const body = await handleRouteWithRpcs(
+          { pair: "ETH/USDC" },
+          ss.map((s) => s.url),
+        ) as any;
+        expect(body.quorum_status).toBe("no_source");
+        expect(body.amount_out).toBeNull();
+        expect(body.found).toBe(false);
+        expect(String(body.answer)).toContain("No route could be evaluated");
+        expect(body.confidence).toBe(0);
       } finally {
         await closeAll(ss);
       }
@@ -2585,16 +2592,18 @@ describe("round 6: quorum-block freshness bound (J2 B1)", () => {
   );
 
   it(
-    "timestamp disagreement (same number+hash, fresh vs 63-day-old timestamp) -> no quorum -> 502 QUORUM_UNREACHABLE (a liar's fresh timestamp for a stale pin is excluded, not trusted)",
+    "timestamp disagreement (same number+hash, fresh vs 63-day-old timestamp) -> a disclosed 200 pinned to the FRESH header (a liar's timestamp never decides the pin)",
     { timeout: 15000 },
     async () => {
+      // The stale leg answers FIRST (no delay) and quotes HIGH, so arrival order would hand it the pin: only the
+      // header-timestamp ordering keeps it out. The fresh leg is slow by 150 ms and quotes the honest amount.
       const a = await startStubRpc({
         blockNumber: FRESH_BLOCK,
         blockHash: HASH,
         failCalls: false,
-        v3AmountOut: 1740000000n,
-        v2AmountOut: 1740000000n,
-        blockTimestampSec: nowSec(),
+        v3AmountOut: 1900000000n,
+        v2AmountOut: 1900000000n,
+        blockTimestampSec: nowSec() - 63 * 86400,
       });
       const b = await startStubRpc({
         blockNumber: FRESH_BLOCK,
@@ -2602,12 +2611,17 @@ describe("round 6: quorum-block freshness bound (J2 B1)", () => {
         failCalls: false,
         v3AmountOut: 1740000000n,
         v2AmountOut: 1740000000n,
-        blockTimestampSec: nowSec() - 63 * 86400,
+        blockDelayMs: 150,
+        blockTimestampSec: nowSec(),
       });
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        // Both headers are well formed and disagree on age: the quorum does not form, the answer says so, and the
+        // pin is the fresh header - the stale leg never decides it, so no unprovable-age pin is served.
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
+        expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.answer)).toContain("Quorum not formed");
+        expect(body.confidence as number).toBeLessThanOrEqual(0.5);
+        expect(body.amount_out).toBe(1740000000);
       } finally {
         await a.close();
         await b.close();
@@ -2691,7 +2705,7 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
   };
 
   it(
-    "early-fail: 2 legs fail fast on blockNumber -> 502 QUORUM_UNREACHABLE without waiting for the 3rd leg",
+    "early-fail: 2 legs fail fast on blockNumber -> the surviving leg is served as a disclosed single-leg answer without waiting for a full timeout",
     { timeout: 15000 },
     async () => {
       const stubA = await startStubRpc({ ...base, failBlock: true });
@@ -2699,9 +2713,9 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
       const stubC = await startStubRpc(base);
       const startedAt = Date.now();
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]) as any;
+        expect(body.quorum_status).toBe("single_leg");
+        expect(String(body.answer)).toContain("only one of 3 configured Ethereum RPCs");
         expect(Date.now() - startedAt).toBeLessThan(3000);
       } finally {
         await stubA.close();
@@ -2739,7 +2753,7 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
   );
 
   it(
-    "all-hung blockNumber: 502 QUORUM_UNREACHABLE in ~one 4.0 s timeout (wall 3500–6000 ms), not ~10 s",
+    "all-hung blockNumber: a disclosed no_source 200 in ~one 4.0 s timeout (wall 3500-6000 ms), not ~10 s",
     { timeout: 30000 },
     async () => {
       const stubA = await startStubRpc({ ...base, hangBlockNumber: true });
@@ -2747,9 +2761,9 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
       const stubC = await startStubRpc({ ...base, hangBlockNumber: true });
       const startedAt = Date.now();
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]) as any;
+        expect(body.quorum_status).toBe("no_source");
+        expect(body.amount_out).toBeNull();
         const elapsedMs = Date.now() - startedAt;
         expect(elapsedMs).toBeGreaterThanOrEqual(3500);
         expect(elapsedMs).toBeLessThan(6000);
@@ -2763,7 +2777,7 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
   );
 
   it(
-    "all-slow 5.22 s blockNumber: TRUE behaviour — every 5.22 s leg times out at 4.0 s, run 502s in ~4.0 s (the old 'no-race preserves 5.22 s quotes' claim was false)",
+    "all-slow 5.22 s blockNumber: every 5.22 s leg times out at 4.0 s and the answer is a disclosed no_source in ~4.0 s (the old 'no-race preserves 5.22 s quotes' claim was false)",
     { timeout: 30000 },
     async () => {
       const stubA = await startStubRpc({ ...base, blockDelayMs: 5220 });
@@ -2771,9 +2785,8 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
       const stubC = await startStubRpc({ ...base, blockDelayMs: 5220 });
       const startedAt = Date.now();
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]) as any;
+        expect(body.quorum_status).toBe("no_source");
         const elapsedMs = Date.now() - startedAt;
         expect(elapsedMs).toBeGreaterThanOrEqual(3500);
         expect(elapsedMs).toBeLessThan(6000);
@@ -3332,7 +3345,7 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
   );
 
   it(
-    "J1 O1 (a): non-hex-string timestamp on every leg -> the legs cannot vote -> 502 QUORUM_UNREACHABLE, never a served pin of unprovable age",
+    "J1 O1 (a): non-hex-string timestamp on every leg -> no leg can vote -> a disclosed no_source 200 with amount_out null, never a served pin of unprovable age",
     { timeout: 15000 },
     async () => {
       const mk = () =>
@@ -3347,9 +3360,11 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
       const a = await mk();
       const b = await mk();
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        // No leg produced a usable header, so nothing was measured: amount_out is null and the answer says so.
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
+        expect(body.quorum_status).toBe("no_source");
+        expect(body.amount_out).toBeNull();
+        expect(String(body.answer)).toContain("No route could be evaluated");
       } finally {
         await a.close();
         await b.close();
@@ -3358,7 +3373,7 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
   );
 
   it(
-    "J1 O1 (b): timestamp 0x0 (zero) on every leg -> 502 QUORUM_UNREACHABLE",
+    "J1 O1 (b): timestamp 0x0 (zero) on every leg -> no leg can vote -> a disclosed no_source 200 with amount_out null, never a served pin of unprovable age",
     { timeout: 15000 },
     async () => {
       const mk = () =>
@@ -3373,9 +3388,11 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
       const a = await mk();
       const b = await mk();
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        // No leg produced a usable header, so nothing was measured: amount_out is null and the answer says so.
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
+        expect(body.quorum_status).toBe("no_source");
+        expect(body.amount_out).toBeNull();
+        expect(String(body.answer)).toContain("No route could be evaluated");
       } finally {
         await a.close();
         await b.close();
@@ -3384,7 +3401,7 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
   );
 
   it(
-    "J1 O1 (c): negative timestamp ('-1', fails the hex check) on every leg -> 502 QUORUM_UNREACHABLE",
+    "J1 O1 (c): negative timestamp ('-1', fails the hex check) on every leg -> no leg can vote -> a disclosed no_source 200 with amount_out null, never a served pin of unprovable age",
     { timeout: 15000 },
     async () => {
       const mk = () =>
@@ -3399,9 +3416,11 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
       const a = await mk();
       const b = await mk();
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        // No leg produced a usable header, so nothing was measured: amount_out is null and the answer says so.
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
+        expect(body.quorum_status).toBe("no_source");
+        expect(body.amount_out).toBeNull();
+        expect(String(body.answer)).toContain("No route could be evaluated");
       } finally {
         await a.close();
         await b.close();
@@ -4751,7 +4770,7 @@ describe("round 11 fix (A7-fix, J2 F1–F6): agreeing higher leg serves, determi
   );
 
   it(
-    "F6 integration (J2 P10 shape): Δ=1 with an implausible timestamp — higher block at N+1, parentHash-bound, but timestamp EARLIER than the lower block's -> the legs do NOT agree, no quorum forms, 502 QUORUM_UNREACHABLE (never a 200 at conf 0.9 off the absurd leg)",
+    "F6 integration (J2 P10 shape): Δ=1 with an implausible timestamp — higher block at N+1, parentHash-bound, but timestamp EARLIER than the lower block's -> the legs do NOT agree, so the answer is a disclosed 200 pinned to the newest header with the distance named, never a 200 at conf 0.9 off the absurd leg",
     { timeout: 15000 },
     async () => {
       const n = FRESH_BLOCK;
@@ -4774,9 +4793,11 @@ describe("round 11 fix (A7-fix, J2 F1–F6): agreeing higher leg serves, determi
         blockTimestampSec: ts - 12,
       });
       try {
-        await expect(
-          handleRouteWithRpcs({ pair: "ETH/USDC" }, [low.url, high.url]),
-        ).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+        const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [low.url, high.url]) as any;
+        expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.answer)).toContain("1 block(s) apart");
+        // The absurd-timestamp leg must never buy confidence: a non-forming quorum caps it.
+        expect(body.confidence as number).toBeLessThanOrEqual(0.5);
       } finally {
         await low.close();
         await high.close();
