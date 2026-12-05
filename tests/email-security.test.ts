@@ -65,9 +65,16 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     const result = await handleEmailSecurity({ domain: "dnssec-failed.org", record_type: "A" });
     expect(result.lookup_ok).toBe(false); expect(result.answer).toContain("DNS Status 2");
   });
-  it("refuses a positive/negative split instead of averaging it", async () => {
+  it("answers a positive/negative split with the limitation instead of averaging it", async () => {
     const negative = JSON.parse(cloudflare()); negative.Status = 3; twoBodies(google(), JSON.stringify(negative));
-    await expect(handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" })).rejects.toMatchObject({ code: "EMAIL_DNS_STATUS_DISAGREEMENT" });
+    const out: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
+    expect(out).toMatchObject({ reason_code: "EMAIL_DNS_STATUS_DISAGREEMENT", lookup_ok: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false });
+    expect(String(out.answer)).toContain("will not choose one of a positive and a negative result");
+    expect(String(out.answer)).toContain("lookup_ok is null (not false)");
+    // Neither status is claimed as the lookup result, and the count of agreeing sources is null, not the reason sentence.
+    expect(out.receipt.audit_url).toBeUndefined();
+    expect(out.receipt.quorum_votes).toBeNull();
+    expect(out.dns_statuses.map((row: any) => row.status)).toEqual([0, 3]);
   });
   it("does not coerce string, absent, fractional or negative DNS statuses", () => {
     for (const Status of ["0", undefined, 0.5, -1, null, 4096]) {
@@ -83,9 +90,23 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     const data = JSON.parse(google()); data.TC = true;
     expect(parseEmailDnsStatus(JSON.stringify(data), "www.iana.org", "MX")).toEqual({ status: 0, truncated: true });
   });
-  it("never converts a total HTTP failure into lookup_ok=false", async () => {
+  it("never converts a total HTTP failure into lookup_ok=false, and answers instead of a 502", async () => {
     vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
-    await expect(handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" })).rejects.toMatchObject({ code: "EMAIL_DNS_SOURCES_DOWN" });
+    const out: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
+    expect(out).toMatchObject({ reason_code: "EMAIL_DNS_SOURCES_DOWN", lookup_ok: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false });
+    expect(String(out.answer)).toContain("an HTTP error or a timeout is not a DNS false");
+    expect(String(out.answer)).toContain("lookup_ok is null (not false)");
+    expect(out.receipt.audit_url).toBeUndefined();
+    expect(out.receipt.quorum_votes).toBeNull();
+  });
+  it("answers a query both resolvers reject as unsupported, instead of a 400", async () => {
+    vi.stubGlobal("fetch", async () => new Response("bad name", { status: 400 }));
+    const out: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
+    expect(out).toMatchObject({ reason_code: "UNSUPPORTED_DNS_QUERY", lookup_ok: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false });
+    expect(String(out.answer)).toContain("both public resolvers rejected the MX query for www.iana.org");
+    expect(String(out.answer)).toContain("lookup_ok is null (not false)");
+    expect(out.receipt.audit_url).toBeUndefined();
+    expect(out.receipt.quorum_votes).toBeNull();
   });
   it("bounds a stalled leg below one second and labels one-source coverage", async () => {
     let release!: (value: Response) => void;
@@ -98,8 +119,14 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     expect(String(result.answer)).not.toContain("both resolvers agree");
     release(new Response(cloudflare())); await new Promise(setImmediate);
   });
-  it("a domain that is still not an owner name is refused before any source access", async () => {
-    const mock=twoBodies(); await expect(handleEmailSecurity({ domain: "a..com", record_type: "MX" })).rejects.toMatchObject({ status: 400, code: "INVALID_DOMAIN" }); expect(mock).not.toHaveBeenCalled();
+  it("a domain that is still not an owner name is answered before any source access", async () => {
+    const mock=twoBodies();
+    const out: any = await handleEmailSecurity({ domain: "a..com", record_type: "MX" });
+    expect(mock).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ reason_code: "INVALID_DOMAIN", lookup_ok: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false, domain_input: "a..com" });
+    expect(String(out.answer)).toContain("could not be read as a DNS owner name");
+    expect(String(out.answer)).toContain("lookup_ok is null (not false)");
+    expect(out.receipt.audit_url).toBeUndefined();
   });
 });
 describe("HTTP route and privacy-safe observability", () => {

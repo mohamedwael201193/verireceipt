@@ -90,10 +90,26 @@ describe("an unreadable field is answered and an unused parameter is disclosed",
 
   it("an email address is queried as its domain, and the answer says so", async () => {
     stub("DMARC");
-    const r = await handleEmailSecurity({ domain: "user@google.com", record_type: "DMARC" });
+    const r: any = await handleEmailSecurity({ domain: "user@google.com", record_type: "DMARC" });
     expect(r.domain).toBe("google.com");
     expect(r.lookup_ok).toBe(true);
-    expect(String(r.answer)).toContain("read from the email address");
+    // The extraction is a structured field, not only a clause in the sentence, so a reader can see what was sent and
+    // what was queried without parsing prose.
+    expect(r.domain_input).toBe("user@google.com");
+    expect(r.domain_note).toBe('the domain was read from the email address "user@google.com"');
+    expect(String(r.answer)).toContain('The domain was read from the email address "user@google.com".');
+  });
+
+  it("a URL domain carries its own input and note, and a bare owner name carries neither", async () => {
+    stub("DMARC");
+    const url: any = await handleEmailSecurity({ domain: "https://mail.google.com/path", record_type: "DMARC" });
+    expect(url.domain).toBe("mail.google.com");
+    expect(url.domain_input).toBe("https://mail.google.com/path");
+    expect(url.domain_note).toBe('the domain was read from the URL "https://mail.google.com/path"');
+    const bare: any = await handleEmailSecurity({ domain: "google.com", record_type: "DMARC" });
+    expect(bare.domain).toBe("google.com");
+    expect(Object.hasOwn(bare, "domain_input")).toBe(false);
+    expect(Object.hasOwn(bare, "domain_note")).toBe(false);
   });
 
   it("a parameter this intent does not use is named in the answer, not refused", async () => {

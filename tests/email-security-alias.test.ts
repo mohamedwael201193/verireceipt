@@ -17,7 +17,7 @@ describe('email DNS mechanism aliases backed by actual resolver bodies',()=>{
  });
  it('BIMI NXDOMAIN means false, not missing transport evidence',async()=>{stub('BIMI');const r=await handleEmailSecurity({domain:'verireceipt-probe.invalid',record_type:'bImI'});expect(r.lookup_ok).toBe(false);expect(String(r.answer)).toContain('default._bimi.verireceipt-probe.invalid');});
  it.each(['16','junk label','BOGUS_TYPE'])('%s resolves at bare domain with actual TXT fixture',async(label)=>{stub('SPF');const r=await handleEmailSecurity({domain:'google.com',record_type:label});expect(r.lookup_ok).toBe(true);if(label!=='16')expect(String(r.answer)).toContain('defaulted to TXT');});
- it('still refuses mismatched derived DNS question',async()=>{stub('SPF');await expect(handleEmailSecurity({domain:'google.com',record_type:'DMARC'})).rejects.toMatchObject({code:'EMAIL_DNS_SOURCES_DOWN'});});
+ it('answers a resolver body that does not answer the derived question, instead of a 502',async()=>{stub('SPF');const out:any=await handleEmailSecurity({domain:'google.com',record_type:'DMARC'});expect(out).toMatchObject({reason_code:'EMAIL_DNS_SOURCES_DOWN',lookup_ok:null,measured:false,verdict:'unverified',confidence:0,receipt_stored:false});expect(String(out.answer)).toContain('lookup_ok is null (not false)');expect(out.receipt.audit_url).toBeUndefined();});
  it('a URL domain is read for its host, and an unused parameter is disclosed by the handler',async()=>{
   stub('DMARC');
   const r=await handleEmailSecurity({domain:'https://google.com/path',record_type:'DMARC'});

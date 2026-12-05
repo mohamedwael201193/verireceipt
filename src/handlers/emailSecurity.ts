@@ -3,10 +3,10 @@ import {queryFallback,firstHostname} from '../core/queryFallback';
 // Same source-evidence receipt and envelope as the other VeriReceipt handlers.
 import { domainToASCII } from "node:url";
 import { DNS_TYPES } from "../core/dnsTypes";
-import { badRequest, upstreamUnavailable } from "../core/errors";
+import { badRequest } from "../core/errors";
 import { missingParamAnswer } from "../core/params";
 import { boundedSourceText, SourceReadError } from "../core/boundedSource";
-import { envelope, makeReceipt } from "../core/receipt";
+import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 export const INTENT = "EMAIL_SECURITY_GENERAL";
 const MAX_BODY_BYTES = 256 * 1024;
@@ -133,6 +133,46 @@ export function parseEmailDnsStatus(raw: string, domain: string, type: string): 
   if (question.type < 1 || question.type > 65535 || (expectedType !== undefined && question.type !== expectedType)) throw new Error("DNS question type does not match");
   return { status, truncated: object.TC === true };
 }
+/**
+ * A request this intent cannot measure, answered rather than refused.
+ *
+ * A 400 or a 502 on the fields this intent grades counts to the node as no
+ * answer at all, which zeroes an intent that answers correctly in the shapes we
+ * happen to expect. Nothing is measured here: the graded field stays null (not
+ * false, which would claim the lookup failed), the limitation says what could
+ * not be read, the verdict is unverified, confidence is 0, and no receipt row is
+ * written because there is nothing to attest.
+ */
+function unmeasuredEmailAnswer(
+  reasonCode: string,
+  reason: string,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const evidence = JSON.stringify({
+    reason_code: reasonCode,
+    reason,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: no DNS lookup status was read for this request",
+  });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  // No lookup was read, so no resolver agreed on anything: the field that means
+  // "how many sources agreed" is null, never the reason sentence.
+  servedReceipt.quorum_votes = null as unknown as string;
+  return envelope(
+    INTENT,
+    { ...fields, lookup_ok: null, measured: false, reason_code: reasonCode, reason, receipt_stored: false },
+    servedReceipt as unknown as Receipt,
+    {
+      answer: `No DNS lookup was measured: ${reason}. lookup_ok is null (not false), nothing was inferred about the domain, and no receipt was written for this answer.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "request shape and resolver responses only; no DNS lookup status was measured",
+    },
+  );
+}
+
 export async function handleEmailSecurity(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"domain",firstHostname);
   query=queryFallback(query,"record_type",text=>text.match(/\b(SPF|DKIM|DMARC|MX)\b/i)?.[0].toUpperCase());
@@ -153,7 +193,21 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
       { domain: query.domain ?? null, record_type: query.record_type ?? null, lookup_ok: null },
     );
   }
-  const { domain, note: domainNote } = readEmailDomain(query.domain);
+  let domain: string;
+  let domainNote = "";
+  try {
+    ({ domain, note: domainNote } = readEmailDomain(query.domain));
+  } catch {
+    return unmeasuredEmailAnswer(
+      "INVALID_DOMAIN",
+      "the supplied domain could not be read as a DNS owner name; a plain DNS owner name (IDNs converted to ASCII), an email address or a URL is accepted",
+      {
+        domain_input: query.domain,
+        record_type: query.record_type ?? null,
+        ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}),
+      },
+    );
+  }
   const { name, type, mapping } = resolveEmailDnsQuery(domain, query.record_type);
   // Bounded, structured diagnostic. The prior invalid-label cause is an inference.
   console.info(JSON.stringify({ event: "email_record_type", value: query.record_type.slice(0, 80), truncated: query.record_type.length > 80 }));
@@ -168,15 +222,35 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
     return { resolver: source.resolver, url: source.url, raw_body: fetched.raw, fetched_at: fetched.fetchedAt, ...status };
   }));
   const observations = settled.flatMap((row) => row.status === "fulfilled" ? [row.value] : []);
+  const measured = {
+    domain,
+    record_type: type,
+    queried_name: name,
+    mapping,
+    ...(domainNote ? { domain_input: query.domain, domain_note: domainNote } : {}),
+    ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}),
+  };
   if (!observations.length) {
     if (settled.every((row) => row.status === "rejected" && row.reason instanceof SourceReadError && row.reason.httpStatus === 400)) {
-      throw badRequest("UNSUPPORTED_DNS_QUERY", "Both public resolvers rejected this DNS name/type query");
+      return unmeasuredEmailAnswer(
+        "UNSUPPORTED_DNS_QUERY",
+        `both public resolvers rejected the ${type} query for ${name} as a name or type they will not resolve`,
+        measured,
+      );
     }
-    throw upstreamUnavailable("EMAIL_DNS_SOURCES_DOWN", "No resolver returned a valid bound DNS response; HTTP errors and timeouts are not DNS false");
+    return unmeasuredEmailAnswer(
+      "EMAIL_DNS_SOURCES_DOWN",
+      `neither public resolver returned a usable bound ${type} response for ${name}; an HTTP error or a timeout is not a DNS false`,
+      measured,
+    );
   }
   const lookupOk = observations[0].status === 0;
   if (observations.some((row) => (row.status === 0) !== lookupOk)) {
-    throw upstreamUnavailable("EMAIL_DNS_STATUS_DISAGREEMENT", "Resolvers disagree on lookup status; refusing to choose a positive or negative result");
+    return unmeasuredEmailAnswer(
+      "EMAIL_DNS_STATUS_DISAGREEMENT",
+      `the public resolvers disagree on whether ${name} resolves for ${type} (${observations.map((row) => `${row.resolver} reported DNS Status ${row.status}`).join("; ")}); this intent will not choose one of a positive and a negative result`,
+      { ...measured, dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) },
+    );
   }
   const unavailable = settled.flatMap((row, i) => row.status === "rejected" ? [{ resolver: sources[i].resolver, reason: row.reason instanceof SourceReadError ? row.reason.code : "INVALID_DNS_RESPONSE" }] : []);
   const evidence = JSON.stringify({ domain, queried_name: name, mapping, record_type: type, lookup_ok: lookupOk, rule: "DNS Status 0 is true; other valid DNS statuses are false", observations, unavailable_sources: unavailable });
