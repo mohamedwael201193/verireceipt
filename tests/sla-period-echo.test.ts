@@ -37,3 +37,16 @@ it("a period that fits the length but not the character set gets the fixed wordi
   expect(r.period).toBe("an unrecognised period");
   expect(JSON.stringify(r)).not.toContain("<script>");
 });
+
+it("the service length guard throws before any period parsing, so the wrapper must still gate the period", async () => {
+  const hostile = "<script>alert(1)</script>" + "p".repeat(10000);
+  const f = vi.fn(); vi.stubGlobal("fetch", f);
+  const r: any = await handleSlaCompliance({ service: "z".repeat(65), period: hostile });
+  expect(r.reason_code).toBe("INVALID_SERVICE");
+  expect(r.period).toBe("an unrecognised period");
+  expect(r.service).toBeNull();
+  const served = JSON.stringify(r);
+  expect(served).not.toContain("<script>");
+  expect(served).not.toContain("pppppppp");
+  expect(f).not.toHaveBeenCalled();
+});
