@@ -18,6 +18,7 @@ import {withAnswerClass,answerDiagnostics} from "../core/answerClass";
 // A found explicitly open binary market is disclosed as unresolved, never priced
 // into an outcome. Closed markets still require UMA resolved and a clean1/0 pair.
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -109,11 +110,24 @@ export function eventInputClass(input:string|undefined):'sport'|'election'|'pric
  const classes=[/\b(election|elected|presidential|president|senate|governor|ballot|vote|voting)\b/.test(text)?'election':null,/\b(price|market cap|trading|trade above|trade below|usd|dollars|bitcoin|ethereum|btc|eth)\b|\$\s*\d/.test(text)?'price':null,/\b(world cup|super bowl|nba|nfl|nhl|mlb|champions league|premier league|match|tournament|finals|touchdown|goals?|score)\b/.test(text)?'sport':null].filter(Boolean);
  return classes.length===1?classes[0] as 'sport'|'election'|'price':'other';
 }
+/** A question several markets answer is not a measurement: the markets are named, every
+ * value is null, no receipt is written, and the receipt's vote slot stays empty. */
+async function eventUnmeasured(reason: string): Promise<Record<string, unknown>> {
+  const answer = await unmeasuredAnswer(INTENT, "AMBIGUOUS_EVENT", reason, {
+    outcome: null, resolved_yes: null, event: null, winner: null, resolved_at: null, sources: [],
+  });
+  const receipt = answer.receipt as Record<string, unknown> | undefined;
+  if (receipt) receipt.quorum_votes = null;
+  return answer;
+}
 export async function handleEventOutcome(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const deadlineAt=Date.now()+2700;
   let timer:ReturnType<typeof setTimeout>|undefined;
   try{const result=await Promise.race([handleEvent(query,deadlineAt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(upstreamUnavailable('EVENT_SOURCE_TIMEOUT','event request budget exceeded')),2900);})]);return withAnswerClass(result,INTENT,{...answerDiagnostics(INTENT,result).answerClass,event_class:eventInputClass(query.event)});}
-  catch(error){throw withAnswerClass(error instanceof ApiError?error:upstreamUnavailable('EVENT_SOURCE_UNAVAILABLE','event source response could not be read'),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});}
+  catch(error){
+    if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')return withAnswerClass(await eventUnmeasured(error.message),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});
+    throw withAnswerClass(error instanceof ApiError?error:upstreamUnavailable('EVENT_SOURCE_UNAVAILABLE','event source response could not be read'),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});
+  }
   finally{clearTimeout(timer);}
 }
 async function handleEvent(query: Record<string, string | undefined>,deadlineAt:number): Promise<Record<string, unknown>> {

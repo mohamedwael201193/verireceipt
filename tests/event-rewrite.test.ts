@@ -142,7 +142,9 @@ describe("past-tense to Will rewrite", () => {
   it("an ambiguous rewritten match refuses", async () => {
     const dup = JSON.parse(willTrump); dup.events[0].markets.push({ ...dup.events[0].markets[0], slug: "dup" });
     stub({ [DID]: didTrump, [WILL]: JSON.stringify(dup) });
-    await expect(handleEventOutcome({ event: DID })).rejects.toMatchObject({ code: "AMBIGUOUS_EVENT" });
+    const amb: any = await handleEventOutcome({ event: DID });
+    expect(amb.reason_code).toBe("AMBIGUOUS_EVENT");
+    expect(amb).toMatchObject({ measured: false, outcome: null, resolved_yes: null, receipt_stored: false });
   });
   it("a failed rewrite search leaves the old answer unchanged", async () => {
     const calls = stub({ [DID]: didTrump });

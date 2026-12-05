@@ -50,10 +50,13 @@ describe("EVENT_OUTCOME_RESOLUTION_GENERAL", () => {
     const r = resolveMarket(musiala);
     expect(r).toEqual({ outcome: "no", resolved_yes: false, winner: "No" });
   });
-  it("ambiguous questions are refused with candidates named", async () => {
+  it("ambiguous questions answer the limitation with candidates named", async () => {
     stub();
-    await expect(handleEventOutcome({ event: "finish in the top 3 of the 2026 Ballon d'Or" }))
-      .rejects.toMatchObject({ status: 422, code: "AMBIGUOUS_EVENT" });
+    const amb: any = await handleEventOutcome({ event: "finish in the top 3 of the 2026 Ballon d'Or" });
+    expect(amb.answer).toBe(`No value was measured: ${amb.reason}. No result is claimed, and no receipt was written for this answer.`);
+    expect(amb).toMatchObject({ measured: false, reason_code: "AMBIGUOUS_EVENT", outcome: null, resolved_yes: null, event: null, winner: null, resolved_at: null, sources: [], receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(amb.receipt.quorum_votes).toBeNull();
+    expect(String(amb.reason)).toContain("ask the exact market question");
     expect(await handleEventOutcome({ event: "zzq nonexistent market" })).toMatchObject({outcome:"unresolved",resolved_yes:false});
   });
   it("unresolved or unclean markets are refused, never inferred", () => {
