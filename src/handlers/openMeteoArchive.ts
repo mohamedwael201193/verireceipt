@@ -5,7 +5,7 @@ import type {ObservationSource} from '../core/observedSources';
 import coordinates from '../data/weatherArchiveCoordinates.json';
 import {withAnswerClass} from '../core/answerClass';
 const GEOCODER='https://geocoding-api.open-meteo.com/v1/search';
-export interface GeocodePick{name:string,country_code:string,admin1:string|null,latitude:number,longitude:number,population:number|null,feature_code:string,country?:string,otherMatches?:PlaceCandidate[]}
+export interface GeocodePick{name:string,country_code:string,admin1:string|null,latitude:number,longitude:number,population:number|null,feature_code:string,country?:string,otherMatches?:PlaceCandidate[],otherMatchCount?:number}
 /** A place that also matched the same exact name, kept only for disclosure. */
 export interface PlaceCandidate{name:string,admin1:string|null,country:string|null,country_code:string,population:number|null}
 const fold=(v:string)=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
@@ -37,7 +37,7 @@ export function pickGeocode(query:string,raw:string,qualifier?:string,options:{r
  // unknown population stays ambiguous, because then the pick would be arbitrary.
  if(ambiguous&&!(options.readMostPopulous&&pop(top)>0&&pop(top)>pop(sorted[1])))throw Error('geocoder match is ambiguous');
  const others=ambiguous?sorted.slice(1,6).map(r=>({name:r.name,admin1:typeof r.admin1==='string'?r.admin1:null,country:typeof r.country==='string'?r.country:null,country_code:r.country_code,population:pop(r)>0?pop(r):null})):undefined;
- return{name:top.name,country_code:top.country_code,admin1:typeof top.admin1==='string'?top.admin1:null,latitude:top.latitude,longitude:top.longitude,population:pop(top)>0?pop(top):null,feature_code:top.feature_code,...(qualifier!==undefined?{country:typeof top.country==='string'?top.country:null}:{}),...(others?{otherMatches:others}:{})};
+ return{name:top.name,country_code:top.country_code,admin1:typeof top.admin1==='string'?top.admin1:null,latitude:top.latitude,longitude:top.longitude,population:pop(top)>0?pop(top):null,feature_code:top.feature_code,...(qualifier!==undefined?{country:typeof top.country==='string'?top.country:null}:{}),...(others?{otherMatches:others,otherMatchCount:sorted.length}:{})};
 }
 /** Logging only: closed outcome for a failed geocoder step. Reads the exact fixed messages pickGeocode throws and the
  * source helper's closed class; never returns, stores or logs message text, the location, URL or any result field. */
@@ -103,7 +103,7 @@ export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSign
     throw e;}
    const label=(x:{name:string,admin1:string|null,country:string|null,country_code:string})=>x.name+(x.admin1?', '+x.admin1:'')+', '+x.country_code;
    const topLabel=label({name:pick.name,admin1:pick.admin1,country:pick.country??null,country_code:pick.country_code});
-   geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{}),...(pick.otherMatches?{ambiguity:'the name matched '+(pick.otherMatches.length+1)+' places; read '+topLabel+' as the most populous exact match; also matched '+pick.otherMatches.map(label).join('; ')}:{})};
+   geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{}),...(pick.otherMatches?{ambiguity:'the name matched '+(pick.otherMatchCount??pick.otherMatches.length+1)+' places; read '+topLabel+' as the most populous exact match; also matched '+pick.otherMatches.map(label).join('; ')+((pick.otherMatchCount??0)-1>pick.otherMatches.length?' and '+((pick.otherMatchCount??0)-1-pick.otherMatches.length)+' more':'')}:{})};
    name=pick.name+', '+pick.country_code;c={latitude:pick.latitude,longitude:pick.longitude};
    bindingNote=qualifier!==undefined?'unbound location resolved by Open-Meteo geocoding; exact-name populated place for the city part, qualifier matched against country name/country_code/admin1':'unbound location resolved by Open-Meteo geocoding; unique exact-name populated place only';
   }

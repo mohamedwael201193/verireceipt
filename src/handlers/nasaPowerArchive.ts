@@ -59,10 +59,10 @@ export function parseNasaPower(raw:string,date:string,c:{latitude:number,longitu
 
 type Deps={fetchBody?:(url:string,signal:AbortSignal)=>Promise<string>};
 /** One request to NASA POWER for the point and date. The raw body is kept as evidence. */
-export async function readNasaPower(q:PastWeatherQuery,c:{latitude:number,longitude:number},name:string,signal:AbortSignal,deps:Deps={}):Promise<SourceObservation<DailyArchiveResult>>{
+export async function readNasaPower(q:PastWeatherQuery,c:{latitude:number,longitude:number},name:string,signal:AbortSignal,notes:{resolved_place?:string,place_ambiguity?:string}={},deps:Deps={}):Promise<SourceObservation<DailyArchiveResult>>{
  const url=nasaUrl(c,q.date),raw=await (deps.fetchBody??weatherSourceBody)(url,signal);
  const d=parseNasaPower(raw,q.date,c),fetchedAt=new Date().toISOString();
- const value:DailyArchiveResult={station:'MERRA2GRID0',name:name+' MERRA-2 grid cell (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:d.tempMaxC,tempMinC:d.tempMinC,precipitationMm:d.precipitationMm,tracePrecipitation:false,attributes:{model:'MERRA2'},reportingPeriod:NASA_REPORTING_PERIOD,method:'nasa_power_merra2'};
+ const value:DailyArchiveResult={station:'MERRA2GRID0',name:name+' MERRA-2 grid cell (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:d.tempMaxC,tempMinC:d.tempMinC,precipitationMm:d.precipitationMm,tracePrecipitation:false,attributes:{model:'MERRA2',...(notes.resolved_place?{resolved_place:notes.resolved_place}:{}),...(notes.place_ambiguity?{place_ambiguity:notes.place_ambiguity}:{})},reportingPeriod:NASA_REPORTING_PERIOD,method:'nasa_power_merra2'};
  return{identity:weatherIdentity(q),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:raw,requested_coordinates:c,method:'MERRA-2 reanalysis via NASA POWER, not ERA5 and not a measured station record',source_docs:'https://power.larc.nasa.gov/docs/services/api/',fallback_reason:'primary Open-Meteo ERA5 archive read failed'}),observedAt:fetchedAt,fetchedAt,value,provider:NASA_PROVIDER_NAME,approval:NASA_POWER_APPROVAL};
 }
 
@@ -93,7 +93,10 @@ export function createArchiveWithFallback(readPrimary:(q:PastWeatherQuery,signal
    catch(e){
     if(!fallbackEligible(e))throw e;
     const pc=failureClass(e);
-    try{const obs=await readNasaPower(q,loc.c,loc.name,signal,deps);logFallback(true,pc);return remember(obs);}
+    // The ambiguity the primary read would have disclosed rides into the fallback answer: the fallback reads the same
+    // most-populous pick, so it owes the caller the same note about which of the same-name places was read.
+    const notes={...(loc.geo?{resolved_place:loc.name}:{}),...(loc.geo?.ambiguity?{place_ambiguity:loc.geo.ambiguity}:{})};
+    try{const obs=await readNasaPower(q,loc.c,loc.name,signal,notes,deps);logFallback(true,pc);return remember(obs);}
     catch(f){logFallback(false,pc,failureClass(f));throw e;}
    }
   },

@@ -32,7 +32,7 @@ describe("weather_geocode_failed", () => {
     respond(fx("springfield-geocode"));
     const out = await resolveArchiveLocation(q("Springfield"), signal);
     expect(out.name).toBe("Springfield, US");
-    expect(String(out.geo?.ambiguity)).toContain("the name matched 6 places; read Springfield, Missouri, US as the most populous exact match; also matched Springfield, Massachusetts, US; Springfield, Illinois, US; Springfield, Oregon, US");
+    expect(String(out.geo?.ambiguity)).toContain("the name matched 10 places; read Springfield, Missouri, US as the most populous exact match; also matched Springfield, Massachusetts, US; Springfield, Illinois, US; Springfield, Oregon, US; Springfield, Ohio, US; Springfield, Virginia, US and 4 more");
     expect(lines()).toHaveLength(0);
   });
   it("two equal-population same-name hits (derived from the Springfield body): ambiguous, bucket 2_3", async () => {
@@ -134,7 +134,7 @@ describe("weather_geocode_failed", () => {
     const out: any = await createWiredWeatherHandlers().past({ location: "Springfield", date: "2026-11-15" });
     expect(out.verdict).toBe("verified");
     expect(typeof out.temp_max_c).toBe("number");
-    expect(String(out.answer)).toContain("Location note: the name matched 6 places; read Springfield, Missouri, US as the most populous exact match; also matched Springfield, Massachusetts, US");
+    expect(String(out.answer)).toContain("Location note: the name matched 10 places; read Springfield, Missouri, US as the most populous exact match; also matched Springfield, Massachusetts, US; Springfield, Illinois, US; Springfield, Oregon, US; Springfield, Ohio, US; Springfield, Virginia, US and 4 more");
     expect(out.place_ambiguity).toContain("read Springfield, Missouri, US");
     expect(lines()).toHaveLength(0);
   });

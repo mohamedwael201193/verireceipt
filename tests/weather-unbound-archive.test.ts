@@ -84,6 +84,25 @@ it("no geocoder result and a non-place result are answered as a location limitat
   await expect(createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
   expect(saveReceipt).not.toHaveBeenCalled();
 });
+// Derived fixture: the real NASA POWER London capture (tests/fixtures/nasa-power/nasa-london-20260915.json) with its
+// geometry moved to the Springfield, Missouri grid point the ambiguous geocode picks. The date and header are unchanged.
+it("an ambiguous place name keeps its Location note when the fallback source answers", async () => {
+  const nasa = JSON.parse(readFileSync("tests/fixtures/nasa-power/nasa-london-20260915.json", "utf8"));
+  nasa.geometry.coordinates = [-93.298, 37.215];
+  vi.stubGlobal("fetch", vi.fn(async (u: unknown) => {
+    const url = new URL(String(u));
+    if (url.hostname.startsWith("geocoding-api")) return new Response(fx("springfield-geocode"));
+    if (url.hostname.startsWith("archive-api")) return new Response("{}", { status: 500 });
+    if (String(u).startsWith("https://power.larc.nasa.gov")) return new Response(JSON.stringify(nasa));
+    throw new Error("unexpected host " + url.hostname);
+  }));
+  const out: any = await createWiredWeatherHandlers().past({ location: "Springfield", date: "2026-09-15" });
+  expect(out.source_method).toBe("nasa_power_merra2");
+  expect(out.resolved_place).toBe("Springfield, US");
+  expect(String(out.place_ambiguity)).toContain("the name matched 10 places; read Springfield, Missouri, US as the most populous exact match");
+  expect(String(out.answer)).toContain("Location note: the name matched 10 places; read Springfield, Missouri, US as the most populous exact match");
+  expect(String(out.answer)).toContain("MERRA-2 reanalysis grid estimate (fallback, not ERA5)");
+});
 it("archive that reports a different point than the geocoded one is rejected", async () => {
   const bad = JSON.parse(fx("tokyo-archive-2026-11-15")); bad.latitude = 40; 
   stub({ geo: () => new Response(fx("tokyo-geocode")), archive: () => new Response(JSON.stringify(bad)) });
