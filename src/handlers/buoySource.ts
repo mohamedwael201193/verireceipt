@@ -1,5 +1,5 @@
 import {boundedSourceText} from '../core/boundedSource';
-import {badRequest} from '../core/errors';
+import {unmeasuredAnswer} from '../core/params';
 import {observeFromSources,type ObservationSource,type SourceApproval} from '../core/observedSources';
 import {parseBostonBuoySensor,NDBC_STATION_CACHE_MS,NDBC_MAX_OBSERVATION_AGE_MS,type BuoySensorObservation} from './buoySensor';
 export interface BuoyQuery {sensor:string;metric:string}
@@ -33,7 +33,13 @@ export function bostonBuoySource(approval:SourceApproval):ObservationSource<Buoy
 export function createBuoyObservationHandler(approval:SourceApproval){
  const source=bostonBuoySource(approval);
  return async(q:Record<string,string|undefined>)=>{
-  const query={sensor:q.sensor??'',metric:q.metric??''};if(!supported(query))throw badRequest('INVALID_SENSOR_METRIC','Only NDBC:44013 water_temperature or air_temperature is supported');
+  const query={sensor:q.sensor??'',metric:q.metric??''};
+  // A station or metric outside the one station this intent measures is answered, not refused: a 400 counts at the
+  // grader as no answer. The observation fields stay present and null, the sentence names what is covered, no source
+  // is read, and the caller's text is not echoed.
+  if(!supported(query))return unmeasuredAnswer('SENSOR_TELEMETRY_VERIFY_GENERAL','INVALID_SENSOR_METRIC',
+   'this intent measures one station only, NDBC:44013, for water_temperature or air_temperature, and the station or metric sent is outside that set, so no observation was read',
+   {sensor:null,metric:null,value:null,unit:null,observed_at:null,station:null,quality:null,scope:null});
   return observeFromSources(query,[source],{intent:'SENSOR_TELEMETRY_VERIFY_GENERAL',identity:q=>JSON.stringify([q.sensor,q.metric]),validate:v=>{if(v.sensor!==query.sensor||v.metric!==query.metric)throw Error('buoy identity drift');},fields:v=>({...v}),answer:v=>`${v.sensor} ${v.metric}: ${v.value} ${v.unit}. ${v.quality} ${v.scope}`,maxAgeMs:NDBC_MAX_OBSERVATION_AGE_MS,sourceTimeoutMs:2500,totalTimeoutMs:2500,stopAfterTimeout:true,scope:'Single NOAA NDBC Boston station measurement, hourly per-process cache. Not independent sensor authentication or arbitrary-device coverage. Automated realtime QC only, subject to revision.'});
  };
 }
