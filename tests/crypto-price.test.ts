@@ -39,10 +39,21 @@ describe("CRYPTO_PRICE_USD", () => {
     if (!stored.evidence) throw new Error("missing evidence");
     expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
   });
-  it("an unlisted symbol is an honest 422 from the source's own 404", async () => {
+  it("an unlisted symbol is answered, not refused: a 200 that says no price was measured", async () => {
     stub(unlisted, 404);
-    await expect(handleCryptoPrice({ symbol: "ZZQ" }))
-      .rejects.toMatchObject({ status: 422, code: "SYMBOL_NOT_LISTED" });
+    // A 422 counts to the node as an empty answer, and unresponsiveness is the disqualification rule. The
+    // answer must still be unmistakably "could not measure", never a price and never a zero.
+    const body = await handleCryptoPrice({ symbol: "ZZQ" });
+    expect(body.reason_code).toBe("SYMBOL_NOT_LISTED");
+    expect(body.measured).toBe(false);
+    expect(body.found).toBe(false);
+    expect(body.price_usd).toBeNull();
+    expect(body.confidence).toBe(0);
+    expect(body.verdict).toBe("unverified");
+    expect(String(body.answer)).toContain("because nothing was measured");
+    expect(String(body.answer)).toContain("not because the asset is worthless");
+    expect(body.receipt).toMatchObject({ intent: "CRYPTO_PRICE_USD" });
+    expect(body.receipt_stored).toBe(true);
   });
   it("an outage is an honest 502", async () => {
     stub("ERR");

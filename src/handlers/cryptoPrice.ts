@@ -77,7 +77,21 @@ export async function handleCryptoPrice(query: Record<string, string | undefined
   const [spotResult,crossResult]=await Promise.allSettled([observe(url),observe(crossUrl)]);
   if(spotResult.status!=='fulfilled')throw upstreamUnavailable('COINBASE_UNREACHABLE','Coinbase spot headers/body unavailable within bounded read');
   const spot=spotResult.value;
-  if(spot.status===404)throw unprocessable('SYMBOL_NOT_LISTED',`Coinbase spot does not list ${symbol}-USD; no price guessed`);
+  if(spot.status===404){
+    // A coverage refusal is answered, not refused: a 422 counts to the node as an empty answer, and
+    // unresponsiveness across epochs is the disqualification rule. Nothing about the price is claimed.
+    const reason=`Coinbase spot does not list ${symbol}-USD; no price is guessed or estimated`;
+    const checkedAt=new Date().toISOString();
+    const evidence=JSON.stringify({symbol,reason_code:'SYMBOL_NOT_LISTED',reason,as_of:checkedAt,
+      scope:'no price was measured; price_usd is null because the certified source does not list this symbol, not because the asset is worthless'});
+    const receipt=makeReceipt(INTENT,url,evidence,reason);receipt.fetched_at=checkedAt;
+    let stored=false;
+    try{await saveReceipt(receipt,evidence);stored=true;}catch{stored=false;}
+    return envelope(INTENT,{symbol,price_usd:null,quote_currency:'USD',as_of:checkedAt,measured:false,found:false,
+      reason_code:'SYMBOL_NOT_LISTED',reason,receipt_stored:stored,crosscheck_status:'unavailable',deviation_bps:null,
+      price_method:'not_listed'},receipt,{answer:`No price is reported for ${symbol}/USD: ${reason}. price_usd is null because nothing was measured, not because the asset is worthless. This is a coverage limit of the sources this service certifies, disclosed rather than refused.`,
+      verdict:'unverified',confidence:0,source:url});
+  }
   if(spot.status!==200)throw upstreamUnavailable('COINBASE_UNREACHABLE',`Coinbase spot answered HTTP ${spot.status}`);
   const body=spot.body;
   const primaryPrice=parseCryptoSpot(body,symbol);
