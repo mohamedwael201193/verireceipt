@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => { }) }));
 import { ApiError } from "../src/core/errors";
-import { handleWashTrading, poolAddressFromSubject, chainWordNetwork, setWashFetchForTests } from "../src/handlers/washTrading";
+import { handleWashTrading, poolAddressFromSubject, chainWordNetwork, setWashFetchForTests, gatedSubjectEcho } from "../src/handlers/washTrading";
 const fx = (n: string) => readFileSync(join(__dirname, "fixtures", "wash", n), "utf8");
 const S_POOL = fx("s_pool.json"), T_ORGANIC = fx("base_0xdebaebe5b2729f7d62072b2ea40472d78d2c1626.json");
 const POOL = "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640";
@@ -60,13 +60,43 @@ it("a hostile subject is answered without echoing the caller's string", async ()
   expect(JSON.stringify(r)).not.toContain("script");
   expect(String(r.answer)).not.toContain("script");
 });
-it("a subject with no address in it is still refused, and the message says what a subject may be", async () => {
+it("a subject with no address in it is answered as a limitation: null share, no finding, no source read", async () => {
   const f = vi.fn();
   setWashFetchForTests(async (url) => { f(url); return "{}"; });
   for (const subject of ["WETH/USDC", "vitalik.eth", "0xnothex"]) {
-    await expect(handleWashTrading({ subject })).rejects.toMatchObject({ status: 422, code: "UNSUPPORTED_SUBJECT" });
+    const r: any = await handleWashTrading({ subject });
+    expect(r).toMatchObject({ subject, subject_address: null, wash_volume_pct: null, signals: [], measured: false, reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", receipt_stored: false, verdict: "inconclusive", confidence: 0 });
+    expect(String(r.answer)).toContain("is not a pool or token contract address");
+    expect(String(r.answer)).toContain("wash_volume_pct is null (not zero)");
+    expect(String(r.answer)).toContain("no receipt was written");
+    // the pool address is what the measurement needs, and the sentence says so
+    expect(String(r.answer)).toContain("pool or token contract address, optionally with the chain written beside it");
+    expect(r.audit_url).toBeUndefined();
+    expect((r.receipt as Record<string, unknown>).audit_url).toBeUndefined();
+    expect((r.receipt as Record<string, unknown>).quorum_votes).toBeNull();
+    expect(typeof (r.receipt as Record<string, unknown>).raw_response_sha256).toBe("string");
   }
   expect(f).not.toHaveBeenCalled();
+});
+it("the caller's pair name is echoed only through the fixed gate, and the fallback carries no length signal", async () => {
+  setWashFetchForTests(async () => { throw new Error("no source may be read for a subject with no address"); });
+  const pair: any = await handleWashTrading({ subject: "Uniswap USDC/ETH" });
+  expect(pair.subject).toBe("Uniswap USDC/ETH");
+  expect(String(pair.answer)).toContain('"Uniswap USDC/ETH" is not a pool or token contract address');
+  // markup and over-long text both fall back to fixed wording that says nothing about why
+  for (const subject of ["USDC/<script>alert(1)</script>", "USDC " + "A".repeat(120)]) {
+    const r: any = await handleWashTrading({ subject });
+    expect(r.subject).toBeNull();
+    expect(String(r.answer)).toContain("the subject you sent is not a pool or token contract address");
+    expect(JSON.stringify(r)).not.toContain("script");
+    expect(String(r.answer)).not.toContain("A".repeat(20));
+  }
+  // the gate itself: one character set, one length
+  expect(gatedSubjectEcho("Uniswap USDC/ETH")).toBe("Uniswap USDC/ETH");
+  expect(gatedSubjectEcho("A".repeat(80))).toBe("A".repeat(80));
+  expect(gatedSubjectEcho("A".repeat(81))).toBeNull();
+  expect(gatedSubjectEcho("USDC & ETH")).toBeNull();
+  expect(gatedSubjectEcho("")).toBeNull();
 });
 it("the address is found wherever it sits, and the chain word is read from either side", () => {
   expect(poolAddressFromSubject(JUDGE)).toEqual({ address: POOL, chainWord: "Ethereum" });

@@ -112,12 +112,16 @@ describe("handleWashTrading", () => {
     await Promise.all([handleWashTrading({ subject: POOL }), handleWashTrading({ subject: POOL }), handleWashTrading({ subject: POOL })]);
     expect(urls.length).toBe(2);
   });
-  it("refusals: missing, malformed, too long, wallet or unknown address", async () => {
+  it("refusals: missing and too long, while a pair name or a non-address is answered as a limitation", async () => {
     route({});
     await err(handleWashTrading({}), 400, "MISSING_PARAM");
     await err(handleWashTrading({ subject: "x".repeat(300) }), 400, "SUBJECT_TOO_LONG");
-    await err(handleWashTrading({ subject: "PEPE/WETH" }), 422, "UNSUPPORTED_SUBJECT");
-    await err(handleWashTrading({ subject: "0x1234" }), 422, "UNSUPPORTED_SUBJECT");
+    // A pair name and a truncated hash carry no address to measure, so they are answered, not refused: null share,
+    // the intent's "no finding" verdict, and no source read at all.
+    for (const subject of ["PEPE/WETH", "0x1234"]) {
+      const r: any = await handleWashTrading({ subject });
+      expect(r).toMatchObject({ wash_volume_pct: null, measured: false, reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", receipt_stored: false, verdict: "inconclusive", confidence: 0 });
+    }
     await err(handleWashTrading({ subject: "0x" + "ab".repeat(20) }), 422, "SUBJECT_NOT_A_POOL_OR_TOKEN");
   });
   it("refuses an address that is a pool on two networks, and a token with pools on two networks", async () => {
@@ -242,8 +246,13 @@ describe("route /v1/wash-trading", () => {
     expect(["wash_trading", "likely_wash_trading", "inconclusive", "organic"]).toContain(b.verdict);
     expect(typeof b.wash_volume_pct).toBe("number"); expect(Array.isArray(b.signals)).toBe(true); expect(b.subject).toBe(POOL);
     expect(getUpstreamsSnapshot().geckoterminal).toBeDefined();
-    const bad = await app.inject({ method: "GET", url: "/v1/wash-trading?subject=PEPE" });
-    expect(bad.statusCode).toBe(422);
+    // A bare name over the route is answered with the disclosed limitation, not refused: the route serves the same
+    // 200 the handler builds, with the share null and the address requirement named in the sentence.
+    const named = await app.inject({ method: "GET", url: "/v1/wash-trading?subject=PEPE" });
+    expect(named.statusCode).toBe(200);
+    const nb = named.json();
+    expect(nb).toMatchObject({ subject: "PEPE", wash_volume_pct: null, measured: false, reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", receipt_stored: false, verdict: "inconclusive" });
+    expect(String(nb.answer)).toContain("is not a pool or token contract address");
     await app.close();
   });
   it("consumer mapping and format match the official contract", () => {

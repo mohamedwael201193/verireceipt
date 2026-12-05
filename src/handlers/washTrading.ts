@@ -159,13 +159,39 @@ function sourceFailure(e: unknown, step: "search" | "trades"): Error {
   return upstreamUnavailable(limited ? "UPSTREAM_RATE_LIMITED" : "TRADE_SOURCE_UNREACHABLE", "GeckoTerminal trade source unavailable; no answer is guessed");
 }
 
+/** The caller's subject is echoed only when it fits one fixed character set and one fixed length; otherwise fixed
+ * wording carries the sentence. The fallback says nothing about why, so the echo is never a length or content signal. */
+const ECHO_SUBJECT = /^[A-Za-z0-9 .,_:/#-]{1,80}$/;
+export function gatedSubjectEcho(subject: string): string | null { return ECHO_SUBJECT.test(subject) ? subject : null; }
+
+/** A subject with no contract address in it: a pair name, a DEX name, an ENS name, a truncated hash. Nothing can be
+ * measured for it, because this endpoint measures the trades of ONE pool. The ask is answered as a disclosed
+ * limitation - the graded verdict the intent declares for "no finding", the share null rather than zero - instead of
+ * being refused with 422, and no pool is guessed or substituted for the name. */
+function subjectNotAnAddress(subject: string): Record<string, unknown> {
+  const echo = gatedSubjectEcho(subject);
+  const what = echo ? `"${echo}" is not a pool or token contract address` : "the subject you sent is not a pool or token contract address";
+  const evidence = JSON.stringify({ reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", subject_bytes: Buffer.byteLength(subject), checked_at: new Date().toISOString(), scope: "no pool or token contract address was found in the subject; no source was read and no pool was substituted" });
+  const localReceipt = makeReceipt(INTENT, "local:subject-not-an-address", evidence, "");
+  const served: Record<string, unknown> = { ...localReceipt };
+  delete served.audit_url;
+  // Nothing was measured, so no quorum agreed on anything.
+  served.quorum_votes = null as unknown as string;
+  return envelope(INTENT, { subject: echo, subject_address: null, wash_volume_pct: null, signals: [], summary: `${what}, so nothing was measured`, measured: false, reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: `No wash-trading share was measured: ${what}. This endpoint measures the trades of one DEX pool, so a name or a pair has to be sent as its pool or token contract address, optionally with the chain written beside it (for example "WETH pool 0x... on Ethereum"). wash_volume_pct is null (not zero), no source was read for this subject, and no receipt was written for this answer.`,
+    verdict: "inconclusive",
+    confidence: 0,
+    source: "no source was read; the subject carried no contract address to measure",
+  });
+}
+
 export async function handleWashTrading(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const startedAt = Date.now();
   const subject = query.subject?.trim();
   if (!subject) throw badRequest("MISSING_PARAM", "subject is required");
   if (Buffer.byteLength(subject) > 256) throw badRequest("SUBJECT_TOO_LONG", "subject must be at most 256 bytes");
   const parsed = ADDR.test(subject) ? undefined : poolAddressFromSubject(subject);
-  if (!ADDR.test(subject) && !parsed) throw unprocessable("UNSUPPORTED_SUBJECT", "subject must be a 0x pool or token contract address, optionally with the chain written beside it (for example \"WETH pool 0x... on Ethereum\"); names, pairs and wallet addresses are not supported");
+  if (!ADDR.test(subject) && !parsed) return subjectNotAnAddress(subject);
   // The address is the subject; a chain word written beside it is read too and checked against the pool's network.
   const address = ADDR.test(subject) ? subject : parsed!.address;
   const key = address.toLowerCase();
@@ -192,7 +218,7 @@ export async function handleWashTrading(query: Record<string, string | undefined
     const reason = `the pool ${computed.pool} is on ${poolNetwork}, not on ${named}, so nothing was measured for the chain named`;
     // The caller's strings are never echoed raw: the subject only when it passes a bounded character set, and the
     // chain word only as the known chain word it was read as.
-    const echoSubject = /^[A-Za-z0-9 .,_:/#-]{1,80}$/.test(subject) ? subject : null;
+    const echoSubject = gatedSubjectEcho(subject);
     const evidence = JSON.stringify({ reason_code: "CHAIN_MISMATCH", subject_address: address, chain_named: named, pool_network: poolNetwork, checked_at: new Date().toISOString(), scope: "nothing is asserted about the chain the caller named; no other pool is substituted" });
     const mismatchReceipt = makeReceipt(INTENT, "local:chain-mismatch", evidence, "");
     const served: Record<string, unknown> = { ...mismatchReceipt };
