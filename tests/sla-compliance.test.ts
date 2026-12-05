@@ -142,7 +142,15 @@ describe("SLA_COMPLIANCE_GENERAL", () => {
       });
       expect(res.statusCode, p).toBe(200);
     }
-    for (const bad of ["0d", "91 days", "last month", "30"]) {
+    // "30" is the same window as "30d": a bare number is how a caller sends a
+    // day count, and refusing it answered every scored field null.
+    for (const good of ["30", "P30D", "p30d", "30days"]) {
+      const res = await app.inject({ method: "GET", url: `/v1/sla-compliance?service=github&period=${encodeURIComponent(good)}` });
+      expect(res.statusCode, good).toBe(200);
+      expect(res.json().status, good).toBe("found");
+      expect(typeof res.json().uptime_pct, good).toBe("number");
+    }
+    for (const bad of ["0d", "91 days", "last month", "0"]) {
       const res = await app.inject({
         method: "GET",
         url: `/v1/sla-compliance?service=github&period=${encodeURIComponent(bad)}`,

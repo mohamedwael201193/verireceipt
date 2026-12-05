@@ -31,6 +31,7 @@ import {withAnswerClass,answerDiagnostics} from '../core/answerClass';
 // unsupported period returns disclosed unknown nulls, never guessed uptime.
 import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
+import { missingParamAnswer, param } from "../core/params";
 import { saveReceipt } from "../core/storage";
 
 import {readSlaBody} from './slaSourceCache';
@@ -106,6 +107,14 @@ export function parseSlaService(input:string):{host:string|null;component:string
  return {host:null,component:null};
 }
 export function resolveSlaHost(input:string):string|null{return parseSlaService(input).host;}
+/** The service string exactly as it is echoed into an answer or a receipt: a URL-form
+ * input keeps only its origin, so a credential in userinfo or a token in the query never
+ * reaches served prose or stored evidence. Matching always reads the raw value. */
+export function echoableService(raw:string):string{
+  if(!/^https?:\/\//i.test(raw))return raw;
+  try{const u=new URL(raw);return `${u.protocol}//${u.hostname}`.toLowerCase();}
+  catch{return raw.replace(/^https?:\/\/[^/?#]*@/i,'').replace(/[?#].*$/,'').toLowerCase();}
+}
 function namesComponent(name:unknown,component:string):boolean{
  if(typeof name!=='string')return false;
  // Whole token phrase only. No match inferred from provider-wide incident impact.
@@ -126,9 +135,12 @@ interface Incident {
 function parsePeriod(raw: string | undefined): { days: number } | null {
   if (!raw) throw badRequest("MISSING_PARAM", "period is required: a number of days as Nd, e.g. 30d");
   // AUDIT S2: the contract's own example is "last 30 days", so accept the
-  // natural phrasings too — "last N days", "past N days", "N days" — all
+  // natural phrasings too - "last N days", "past N days", "N days" - all
   // mapping to the same Nd window; bounds and refusals are unchanged.
-  const m = /^(?:(?:the\s+)?(?:last|past)\s+)?(\d{1,3})\s*(?:d|days?)$/.exec(raw.trim().toLowerCase());
+  // A bare number is the same window: "30" is how a caller sends thirty days,
+  // and refusing it answered "period not supported" with every scored field
+  // null. "30 day", "30days", "p30d" and "P30D" are the same request too.
+  const m = /^(?:p)?(?:(?:the\s+)?(?:last|past)\s+)?(\d{1,3})\s*(?:d|days?|day)?$/.exec(raw.trim().toLowerCase());
   if (!m) return null;
   const days = Number(m[1]);
   if (days < 1 || days > 90) return null;
@@ -232,32 +244,53 @@ async function monthlyUptime(service:string,host:string,component:string|null,ca
 }
 
 async function handleSlaComplianceInternal(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const service = query.service?.trim().toLowerCase();
-  if (!service) throw badRequest("MISSING_PARAM", `service is required: one of ${Object.keys(STATUSPAGES).join(", ")}`);
+  // The names the answer advertises are the names read here: an alias the prose
+  // offers and the handler ignores sends a caller round the same loop.
+  const serviceInput = param(query, "service", "name", "host", "url")?.trim().toLowerCase();
+  if (!serviceInput) {
+    // A request that names no service answers with the measured-nothing
+    // envelope, not a 400: a 4xx on a shape a caller plausibly sends counts as
+    // no answer at all.
+    return missingParamAnswer(INTENT, "service", ["service", "name", "host", "url"],
+      `send the service to check, one of ${Object.keys(STATUSPAGES).join(", ")}`,
+      { service: null, uptime_pct: null, sla_target_pct: null, compliant: null, period: null });
+  }
+  // The limit measures what is echoed, not the raw input: a pasted browser URL is
+  // long by nature and must not turn an accepted shape into a refusal.
+  const service = echoableService(serviceInput);
   if (service.length > 64) throw badRequest("INVALID_SERVICE", "service is over 64 characters");
-  const resolvedPeriod = parsePeriod(query.period);
+  const periodRaw = param(query, "period", "window", "days");
+  if (periodRaw === undefined || periodRaw.trim() === "") {
+    return missingParamAnswer(INTENT, "period", ["period", "window", "days"],
+      "send the period to measure: a number of days as 30, 30d, p30 or p30d, or \"last 30 days\" or \"last 30\"",
+      { service, uptime_pct: null, sla_target_pct: null, compliant: null, period: null });
+  }
+  const resolvedPeriod = parsePeriod(periodRaw);
   const days = resolvedPeriod?.days;
-  const {host,component}=parseSlaService(service);
+  const {host,component}=parseSlaService(serviceInput);
   const aliasName=Object.entries(STATUSPAGES).find(([,h])=>h===host)?.[0]??'none';
   let monthRefusal:string|null=null;
-  const calMonth=host&&days===undefined?parseCalendarMonth(query.period):null;
+  const calMonth=host&&days===undefined?parseCalendarMonth(periodRaw):null;
   if(host&&calMonth){
-    const monthly=await monthlyUptime(service,host,component,calMonth,aliasName,query.period!.trim());
+    const monthly=await monthlyUptime(service,host,component,calMonth,aliasName,periodRaw.trim());
     if('envelope' in monthly)return monthly.envelope;
     monthRefusal=monthly.reason;
   }
   if (!host || days === undefined) {
-    const calendarDays=slaCalendarDays(query.period);
+    const calendarDays=slaCalendarDays(periodRaw);
     const periodDays=days??calendarDays;
     const at=new Date().toISOString();
     const status=!host?'not_found':'unknown';
     const reason=!host?'No verified statuspage binding; no guessed hostname or external lookup'+(calendarDays!==null?'; calendar period length only, not measured uptime':''):
-      (monthRefusal?'Calendar month '+query.period!.trim()+' was not computed: '+monthRefusal+'. No uptime arithmetic performed':'Period is not a supported rolling 1-90 day observation window. No complete calendar-period source window was established; no uptime arithmetic performed')+(calendarDays!==null?'; calendar period length only':'');
-    const period=days===undefined?query.period!.trim():`${days}d`;
+      (monthRefusal?'Calendar month '+periodRaw.trim()+' was not computed: '+monthRefusal+'. No uptime arithmetic performed':'Period is not a supported rolling 1-90 day observation window. No complete calendar-period source window was established; no uptime arithmetic performed')+(calendarDays!==null?'; calendar period length only':'');
+    const period=days===undefined?periodRaw.trim():`${days}d`;
     const evidence=JSON.stringify({service,period,period_days:periodDays??null,status,source_resolution:reason,checked_at:at});
     const receipt=makeReceipt(INTENT,'local:verified-statuspage-bindings',evidence,'No supported observation window; no uptime observation');receipt.fetched_at=at;
     try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
-    const answer=`${service}: ${reason}. Uptime, SLA target and compliance are unknown, not zero or fully operational.`;
+    // The finding first, in one plain declarative sentence: uptime over the
+    // requested window is not measured here, and the reason follows. Unknown is
+    // stated as unknown, never as zero and never as fully operational.
+    const answer=`${service}: uptime over the requested period is not measured here, and no SLA target or compliance verdict is claimed for it. ${reason}. Unknown is not zero and not fully operational.`;
     return withAnswerClass(envelope(INTENT,{service,period,period_days:periodDays??null,status,uptime_pct:null,sla_target_pct:null,compliant:null,summary:answer},receipt,{answer,verdict:'unverified',confidence:0,source:'Verified statuspage binding list only; no provider observation'}),INTENT,{service_bound:!!host,alias_name:aliasName});
   }
   const summaryUrl=`https://${host}/api/v2/summary.json`;

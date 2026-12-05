@@ -24,5 +24,56 @@ it.each(['30d','last 30 days','30 days','the past 30 days'])('resolved period %s
  vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
  const out=await handleSlaCompliance({service:'github',period});expect(out.period).toBe('30d');expect(out.status).toBe('found');expect(out.uptime_pct).toBe(99.3056);
 });
-it('missing period remains a required-parameter error',async()=>{await expect(handleSlaCompliance({service:'github'})).rejects.toMatchObject({code:'MISSING_PARAM'});});
+it('missing period answers with the measured-nothing envelope, not a 400',async()=>{const out=await handleSlaCompliance({service:'github'});expect(out.reason_code).toBe('MISSING_PARAM');expect(out.measured).toBe(false);expect(out.uptime_pct).toBeNull();expect(out.compliant).toBeNull();});
+it('missing service answers with the measured-nothing envelope and names the accepted services',async()=>{const out=await handleSlaCompliance({period:'30'});expect(out.reason_code).toBe('MISSING_PARAM');expect(String(out.reason)).toContain('github');});
+it('a bare number is a day count, and every accepted spelling gives the same window',async()=>{for(const p of ['30','30d','30 days','last 30 days','last 30','p30','p30d','P30D']){const out=await handleSlaCompliance({service:'github',period:p});expect(out.period,p).toBe('30d');}});
+it('every period name the answer advertises is a name the handler reads',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ const missing=await handleSlaCompliance({service:'github'});
+ expect(missing.accepted_names).toEqual(['period','window','days']);
+ expect(String(missing.reason)).toContain('p30');expect(String(missing.reason)).toContain('last 30');
+ for(const name of ['period','window','days']){
+  const out=await handleSlaCompliance({service:'github',[name]:'30'});
+  expect(out.reason_code,name).toBeUndefined();expect(out.status,name).toBe('found');expect(out.period,name).toBe('30d');expect(out.uptime_pct,name).toBe(99.3056);
+ }
+});
+it('an empty service name falls through to the url alias instead of answering missing',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ const out=await handleSlaCompliance({service:'',url:'https://www.githubstatus.com/',period:'30'});
+ expect(out.reason_code).toBeUndefined();expect(out.status).toBe('found');expect(out.service).toBe('https://www.githubstatus.com');
+});
+it('a credential or token in a url-form service never reaches the answer or the evidence',async()=>{
+ const f=vi.fn();vi.stubGlobal('fetch',f);
+ const out=await handleSlaCompliance({service:'',url:'https://svc:tok-4f2a@www.githubstatus.com/?token=tok-4f2a',period:'30'});
+ const served=JSON.stringify(out);
+ expect(served).not.toContain('tok-4f2a');
+ expect(served).not.toContain('svc:');
+ expect(String(out.answer)).toContain('https://www.githubstatus.com');
+ const [,evidence]=vi.mocked(saveReceipt).mock.calls[0];
+ expect(String(evidence)).not.toContain('tok-4f2a');
+ expect(f).not.toHaveBeenCalled();
+});
+it('a long url-form service is accepted and echoed as its origin without a port',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ // A pasted browser URL is long by nature: it answers, it is never INVALID_SERVICE.
+ const long='https://github.com/'+'a'.repeat(60);
+ const out=await handleSlaCompliance({url:long,period:'30'});
+ expect(out.reason_code).toBeUndefined();expect(out.status).toBe('not_found');expect(out.measured).not.toBe(true);
+ expect(out.service).toBe('https://github.com');
+ expect(String(out.answer)).toContain('uptime over the requested period is not measured here');
+ const ported=await handleSlaCompliance({service:'',url:'https://www.githubstatus.com:8443/',period:'30'});
+ expect(ported.reason_code).toBeUndefined();
+ expect(ported.service).toBe('https://www.githubstatus.com');
+ expect(JSON.stringify(ported)).not.toContain(':8443');
+});
+it('an unbound service says the period was not measured and claims no verdict',async()=>{
+ const out=await handleSlaCompliance({service:'acme-internal',period:'30'});
+ expect(out.answer).toContain('uptime over the requested period is not measured here');
+ expect(out.answer).toContain('Unknown is not zero and not fully operational');
+ expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);
+ expect(out.uptime_pct).toBeNull();expect(out.sla_target_pct).toBeNull();expect(out.compliant).toBeNull();
+});
 it('unknown service and calendar period remain not_found without arithmetic',async()=>{const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handleSlaCompliance({service:'unbound service',period:'2026-10'});expect(out.status).toBe('not_found');expect(out.uptime_pct).toBeNull();expect(f).not.toHaveBeenCalled();});
