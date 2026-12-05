@@ -59,3 +59,54 @@ it("every limitation carries the same claim, and none of them writes a receipt",
   expect(down.receipt.audit_url).toBeUndefined();
   expect(saveReceipt).not.toHaveBeenCalled();
 });
+
+it("an undeclared parameter name is gated, counted and never echoed raw", async () => {
+  vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
+  const hostileKey = `zz<script>alert(1)</script>\n${"k".repeat(200000)}`;
+  const r: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", [hostileKey]: "1" });
+  expect(r.reason_code).toBe("EMAIL_DNS_SOURCES_DOWN");
+  expect(r.ignored_parameters).toEqual(["an unrecognised parameter"]);
+  // One name reported, nothing left over, so no count field is served.
+  expect(Object.hasOwn(r, "ignored_parameter_count")).toBe(false);
+  const answer = String(r.answer);
+  expect(answer).not.toContain("<script>");
+  expect(answer).not.toContain("alert(1)");
+  expect(answer).not.toContain("\n");
+  expect(answer).not.toContain("kkkkkkkkkk");
+  expect(answer).toContain("Parameters not used by this intent: an unrecognised parameter");
+  expect(answer.length).toBeLessThan(1200);
+});
+
+it("the ignored list is bounded in count, and the rest are only counted", async () => {
+  vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
+  const extra: Record<string, string> = {};
+  for (let i = 0; i < 9; i++) extra[`extra_${i}`] = "1";
+  const r: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", ...extra });
+  expect(r.ignored_parameters).toEqual(["extra_0", "extra_1", "extra_2", "extra_3", "extra_4"]);
+  expect(r.ignored_parameter_count).toBe(9);
+  expect(String(r.answer)).toContain("and 4 more");
+});
+
+it("the caller echo is capped at 128 characters, not merely at a character set", async () => {
+  const allowed128 = "a".repeat(123) + "..com";
+  const allowed129 = "a".repeat(124) + "..com";
+  const ok: any = await handleEmailSecurity({ domain: allowed128, record_type: "MX" });
+  expect(ok.reason_code).toBe("INVALID_DOMAIN");
+  expect(ok.domain_input).toBe(allowed128);
+  const over: any = await handleEmailSecurity({ domain: allowed129, record_type: "MX" });
+  expect(over.reason_code).toBe("INVALID_DOMAIN");
+  expect(over.domain_input).toBeNull();
+});
+
+it("a hostile email address with a readable domain is not echoed in the note", async () => {
+  // The domain is readable here (google.com), so the measured path runs and the note is served: the local part is
+  // caller text and must not be repeated back with it.
+  const body = JSON.stringify({ Status: 0, TC: false, Question: [{ name: "google.com", type: 15 }], Answer: [] });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+  const r: any = await handleEmailSecurity({ domain: '<script>alert(1)</script>user@google.com', record_type: "MX" });
+  expect(r.domain).toBe("google.com");
+  expect(r.domain_input).toBeNull();
+  expect(String(r.domain_note)).toContain("the domain was read from the email address");
+  expect(String(r.answer)).not.toContain("<script>");
+  expect(String(r.answer)).not.toContain("alert(1)");
+});

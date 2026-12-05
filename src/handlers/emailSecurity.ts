@@ -134,6 +134,9 @@ export function parseEmailDnsStatus(raw: string, domain: string, type: string): 
   if (question.type < 1 || question.type > 65535 || (expectedType !== undefined && question.type !== expectedType)) throw new Error("DNS question type does not match");
   return { status, truncated: object.TC === true };
 }
+/** How many undeclared parameter names are listed before the rest are only counted. */
+const MAX_IGNORED_REPORTED = 5;
+
 /**
  * A request this intent cannot measure, answered rather than refused.
  *
@@ -148,6 +151,7 @@ function unmeasuredEmailAnswer(
   reasonCode: string,
   reason: string,
   fields: Record<string, unknown>,
+  ignoredClause = "",
 ): Record<string, unknown> {
   const evidence = JSON.stringify({
     reason_code: reasonCode,
@@ -166,7 +170,7 @@ function unmeasuredEmailAnswer(
     { ...fields, lookup_ok: null, measured: false, reason_code: reasonCode, reason, receipt_stored: false },
     servedReceipt as unknown as Receipt,
     {
-      answer: `No DNS lookup was measured: ${reason}. lookup_ok is null (not false), nothing was inferred about the domain, and no receipt was written for this answer.`,
+      answer: `No DNS lookup was measured: ${reason}. lookup_ok is null (not false), nothing was inferred about the domain, and no receipt was written for this answer.${ignoredClause}`,
       verdict: "unverified",
       confidence: 0,
       source: "request shape and resolver responses only; no DNS lookup status was measured",
@@ -192,7 +196,15 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   // answer and the graded query still runs. A 400 here would count to the node
   // as no answer at all.
   const accepted = ["domain", "record_type", "query"];
-  const ignoredParameters = Object.keys(query).filter((key) => !accepted.includes(key));
+  // An undeclared key is disclosed, not refused, but the key name is caller text: it is repeated back only when it is
+  // short and written in the fixed set a parameter name uses, at most five names are listed, and the rest are counted.
+  const ignoredKeys = Object.keys(query).filter((key) => !accepted.includes(key));
+  const ignoredShown = ignoredKeys.map((key) => (/^[a-z0-9_.-]{1,32}$/i.test(key) ? key : "an unrecognised parameter"));
+  const ignoredParameters = ignoredShown.slice(0, MAX_IGNORED_REPORTED);
+  const ignoredRemaining = ignoredShown.length - ignoredParameters.length;
+  const ignoredClause = ignoredParameters.length
+    ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.`
+    : "";
   if (!query.domain?.trim() || !query.record_type?.trim()) {
     const missing = !query.domain?.trim() ? "domain" : "record_type";
     return missingParamAnswer(
@@ -218,8 +230,9 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
         // anything else (script text, newlines, a 300-character string) is dropped rather than repeated back.
         domain_input: boundedDomainInput(query.domain),
         record_type: query.record_type ?? null,
-        ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}),
+        ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}),
       },
+      ignoredClause,
     );
   }
   const { name, type, mapping } = resolveEmailDnsQuery(domain, query.record_type);
@@ -242,7 +255,7 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
     queried_name: name,
     mapping,
     ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}),
-    ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}),
+    ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}),
   };
   if (!observations.length) {
     if (settled.every((row) => row.status === "rejected" && row.reason instanceof SourceReadError && row.reason.httpStatus === 400)) {
@@ -250,12 +263,14 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
         "UNSUPPORTED_DNS_QUERY",
         `both public resolvers rejected the ${type} query for ${name} as a name or type they will not resolve`,
         measured,
+        ignoredClause,
       );
     }
     return unmeasuredEmailAnswer(
       "EMAIL_DNS_SOURCES_DOWN",
       `neither public resolver returned a usable bound ${type} response for ${name}; an HTTP error or a timeout is not a DNS false`,
       measured,
+      ignoredClause,
     );
   }
   const lookupOk = observations[0].status === 0;
@@ -264,6 +279,7 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
       "EMAIL_DNS_STATUS_DISAGREEMENT",
       `the public resolvers disagree on whether ${name} resolves for ${type} (${observations.map((row) => `${row.resolver} reported DNS Status ${row.status}`).join("; ")}); this intent will not choose one of a positive and a negative result`,
       { ...measured, dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) },
+      ignoredClause,
     );
   }
   const unavailable = settled.flatMap((row, i) => row.status === "rejected" ? [{ resolver: sources[i].resolver, reason: row.reason instanceof SourceReadError ? row.reason.code : "INVALID_DNS_RESPONSE" }] : []);
@@ -272,8 +288,8 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   receipt.fetched_at = observations[0].fetched_at;
   await saveReceipt(receipt, evidence);
   const details = observations.map((row) => `${row.resolver}: DNS Status ${row.status}${row.truncated ? " (truncated response)" : ""}`).join("; ");
-  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
-    answer: `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}.` : ""} Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
+  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
+    answer: `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""} Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
     confidence: unavailable.length ? 0.9 : 1,
     source: `Public DNS-over-HTTPS; exact source responses and query binding are in the receipt. No model or threat-safety inference.`,
