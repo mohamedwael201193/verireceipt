@@ -331,18 +331,43 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
  return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
 }
 
+const MAX_TRANSACTION_CHARS = 2000;
+
+/**
+ * A transaction text past the length this intent reads, or carrying control characters,
+ * is answered rather than refused: a 400 on a shape a caller plausibly sends counts as no
+ * answer at all. The text is not shortened - a shortened description is a different
+ * transaction - so nothing is looked up, nothing is inferred, and no risk level is claimed.
+ */
+function unmeasuredTransactionAnswer(raw: string): Record<string, unknown> {
+  const tooLong = raw.length > MAX_TRANSACTION_CHARS;
+  const reason = tooLong
+    ? `the transaction text is ${raw.length} characters and this intent reads at most ${MAX_TRANSACTION_CHARS} printable characters`
+    : "the transaction text carries control characters and this intent reads printable text only";
+  const evidence = JSON.stringify({ reason_code: "INVALID_TRANSACTION", reason, transaction_length: raw.length, transaction_limit: MAX_TRANSACTION_CHARS, control_characters: !tooLong, checked_at: new Date().toISOString(), scope: "nothing was assessed: no source was read, no rubric was applied, and the text was neither shortened nor echoed" });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  // No source was read, so the field that means "how many sources agreed" is null.
+  served.quorum_votes = null as unknown as string;
+  const answer = `No transaction was assessed: ${reason}. The text was not shortened to fit - a shortened description is a different transaction - so risk_level and risk_score are null (not low), no source was read, and no receipt was written for this answer. This is not an assessment of this transaction.`;
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer, assessment_mode: "not_assessed", sanctions_screened: false,
+    transaction_length: raw.length, transaction_limit: MAX_TRANSACTION_CHARS, measured: false, reason_code: "INVALID_TRANSACTION", reason, receipt_stored: false,
+  }, served as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0, source: "request shape only; no source was read" }), INTENT, { mode: "not_assessed", risk_level_out: null, signal_count: signalBucket(0) });
+}
+
 export async function handleTransactionRisk(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   // The live feed sends this field as tx_hash; transaction stays canonical, and
   // an alias reaches the identical code path so the answer is the same answer.
   const rawInput=param(query,"transaction","tx_hash","tx");
-  if(rawInput!==undefined&&(rawInput.length>2000||/[\x00-\x1f\x7f]/.test(rawInput)))throw badRequest("INVALID_TRANSACTION", "transaction must be at most 2000 printable characters");
+  if(rawInput!==undefined&&(rawInput.length>2000||/[\x00-\x1f\x7f]/.test(rawInput)))return unmeasuredTransactionAnswer(rawInput);
   const input = rawInput?.trim();
   if (!input) {
     return missingParamAnswer(INTENT, "transaction", ["transaction", "tx_hash", "tx"],
       "send the transaction hash (0x + 64 hex) or a plain description of the transaction to assess",
       { risk_level: null, risk_score: null, signals: [], assessment_mode: "not_assessed", sanctions_screened: false });
   }
-  if (input.length > 2000 || /[\x00-\x1f]/.test(input)) throw badRequest("INVALID_TRANSACTION", "transaction must be at most 2000 printable characters");
   const normalized = input.toLowerCase();
   const txHash = /^(?:0x)?[0-9a-f]{64}$/.test(normalized) ? '0x' + normalized.replace(/^0x/, '') : null;
   if (!txHash) {
