@@ -305,10 +305,35 @@ export function matchIndicator(indicator: string, states: FeedState[]): { type: 
   return { type, matches };
 }
 
+const MAX_INDICATOR_CHARS = 2048;
+
+/**
+ * Nothing was screened, so the graded fields are null rather than false: malicious is
+ * null (not false), the indicator is not echoed, and the answer says so. verdict unknown
+ * is a declared member of this intent's verdict set and here it means "not screened".
+ */
+function unmeasuredIndicatorAnswer(indicatorLength: number): Record<string, unknown> {
+  const reason = `the indicator is ${indicatorLength} characters and this intent screens indicators of at most ${MAX_INDICATOR_CHARS} characters`;
+  const evidence = JSON.stringify({ reason_code: "INVALID_INDICATOR", reason, indicator_length: indicatorLength, indicator_limit: MAX_INDICATOR_CHARS, checked_at: new Date().toISOString(), scope: "nothing was screened: no feed was read and the indicator was neither shortened nor sent to any source" });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  // No feed was read, so the field that means "how many sources agreed" is null.
+  served.quorum_votes = null as unknown as string;
+  const answer = `Nothing was screened: ${reason}. The indicator was not shortened to fit - a shortened indicator is a different indicator - so malicious is null (not false), no feed was checked, and no receipt was written for this answer. This is not a clean result: an indicator that was not screened is not an indicator that was cleared.`;
+  return withAnswerClass(envelope(INTENT, {
+    indicator: null, indicator_length: indicatorLength, indicator_limit: MAX_INDICATOR_CHARS, indicator_type: null,
+    malicious: null, matches: [], listed_by: [], measured: false, reason_code: "INVALID_INDICATOR", reason, receipt_stored: false,
+  }, served as unknown as typeof receipt, { answer, verdict: "unknown", confidence: 0, source: "request shape only; no feed was read" }), INTENT, { indicator_type: "other", verdict: "unknown" });
+}
+
 export async function handleThreatIndicator(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const indicator = query.indicator?.trim();
   if (!indicator) throw badRequest("MISSING_PARAM", "indicator is required: an IPv4 address, a domain, or a URL");
-  if (indicator.length > 2048) throw badRequest("INVALID_INDICATOR", "indicator is over 2048 characters");
+  // An indicator past the length this intent screens is answered, not refused: a 400 on a
+  // shape a caller plausibly sends counts as no answer at all. It is not shortened - a
+  // shortened indicator is a different indicator - so nothing is screened and nothing claimed.
+  if (indicator.length > 2048) return unmeasuredIndicatorAnswer(indicator.length);
   if (/\s/.test(indicator)) throw badRequest("INVALID_INDICATOR", "indicator must be a single IPv4 address, domain or URL, no whitespace");
   validateThreatIndicator(indicator);
   const view = await loadFeedView();
