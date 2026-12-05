@@ -70,8 +70,8 @@ it('failure mapping covers halted, budget, parse, unknown',()=>{
 });
 it('end to end: the destination is named and no log line carries the query text; status and code unchanged',async()=>{
  stub(()=>new Response(raw('street-city-negative')));
- const p=handleRouteEta({origin:'38.8893,-77.0502',destination:Q}).then(()=>null,e=>e);await vi.advanceTimersByTimeAsync(6000);const e:any=await p;
- expect(e).toMatchObject({status:422,code:'PLACE_NOT_FOUND'});
+ const p=handleRouteEta({origin:'38.8893,-77.0502',destination:Q}).then(v=>v,e=>e);await vi.advanceTimersByTimeAsync(6000);const e:any=await p;
+ expect(e).toMatchObject({reason_code:'PLACE_NOT_FOUND',measured:false,verdict:'unverified'});
  expect(lines()).toEqual([{event:'route_geocode_outcome',open_meteo:'no_result',photon:'no_result',origin_or_dest:'destination'}]);
  recordRequestCompletion('/v1/route-eta',422,2670,{query:{origin:'38.8893,-77.0502',destination:Q},errorCode:'PLACE_NOT_FOUND',rawErrorCode:'PLACE_NOT_FOUND'});
  const all=info.join('\n');for(const bad of ['Zzz','Secret','9931'])expect(all).not.toContain(bad);

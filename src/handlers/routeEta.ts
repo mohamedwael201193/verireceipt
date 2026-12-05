@@ -21,7 +21,8 @@
 // answer names the road-snapped waypoints OSRM actually routed between
 // and their snapping distance, which can be large near water or in
 // sparse map coverage.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import {resolveRoutePlace,ROUTE_GEOCODER_ATTRIBUTION,type RouteCandidate} from "./routeGeocoder";
@@ -114,8 +115,9 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
  const trimmed=raw.trim();
  // Coordinate-like tokens must not become remote geocoding queries on parse failure.
  if(/^[+\-\d.\s,eE]+$/.test(trimmed)) {
-  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*,\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed))throw badRequest('BAD_LOCATION','invalid coordinates; expected latitude,longitude');
-  const [lat,lon]=trimmed.split(',').map(Number);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)throw badRequest('BAD_LOCATION','coordinates outside latitude/longitude bounds');
+  // A comma, or plain whitespace, separates the pair: the same two numbers, re-spelled. Order is never swapped.
+  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed))throw badRequest('BAD_LOCATION','invalid coordinates; expected latitude,longitude');
+  const [lat,lon]=trimmed.split(/\s*,\s*|\s+/).map(Number);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)throw badRequest('BAD_LOCATION','coordinates outside latitude/longitude bounds');
   return {lat,lon,label:lat+','+lon,selection:'coordinates given directly',geocoders:[],candidates:[],count:0,provider:''};
  }
  if(trimmed.length>250)throw badRequest('BAD_LOCATION','location name too long');
@@ -155,9 +157,36 @@ async function readRouteBody(url: string, timeoutMs: number = SOURCE_TIMEOUT_MS)
   } finally {clearTimeout(timer);}
 }
 
+const ROUTE_EMPTY = { duration: null, duration_seconds: null, duration_minutes: null, distance_km: null, distance_m: null, origin: null, destination: null,
+  origin_snapped_lonlat: null, destination_snapped_lonlat: null, origin_snap_m: null, destination_snap_m: null };
+function routeReason(code: string, which: "origin" | "destination" | null): [string, string] {
+  const side = which ?? "origin or destination";
+  switch (code) {
+    case "MISSING_PARAM": return ["MISSING_PLACE", `the ${side} was not supplied, so no route was measured; send a place name or lat,lon for both`];
+    case "BAD_LOCATION": return ["UNREADABLE_PLACE", `the ${side} could not be read as a place name or as latitude,longitude, so no route was measured`];
+    case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", `neither geocoder returned a location for the ${side}, so no route was measured; a place name with its city, or lat,lon, may resolve`];
+    case "GEOCODER_UNREACHABLE": case "GEOCODER_BUSY": return ["GEOCODER_UNAVAILABLE", `the geocoders could not be read for the ${side} within the time budget, so no route was measured`];
+    case "NO_ROUTE": return ["NO_ROUTE", "the routing source found no driving route between the two places, so no duration was measured"];
+    case "NO_USABLE_ROUTE": return ["NO_USABLE_ROUTE", "the routing source answered without a usable duration or waypoint, so no duration was measured"];
+    case "ROUTE_ENDPOINT_MISMATCH": return ["ROUTE_ENDPOINT_MISMATCH", "the routing source snapped the places to waypoints that do not match them, so no duration was measured"];
+    case "OSRM_UNREACHABLE": return ["OSRM_UNREACHABLE", "the routing source could not be reached, so no duration was measured"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the route could not be evidenced because the receipt could not be stored, so no duration is claimed"];
+    default: return ["ROUTE_UNAVAILABLE", "the route read could not be completed, so no duration was measured"];
+  }
+}
 export async function handleRouteEta(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  let side: "origin" | "destination" | null = null;
+  try {
+    return await routeEta(query ?? {}, (w) => { side = w; });
+  } catch (error) {
+    const [code, reason] = routeReason(error instanceof ApiError ? error.code : "", side);
+    return unmeasuredAnswer(INTENT, code, reason, ROUTE_EMPTY);
+  }
+}
+async function routeEta(query: Record<string, string | undefined>, failedSide: (which: "origin" | "destination") => void): Promise<Record<string, unknown>> {
   const startedAt = Date.now();
-  const [o0,d0] = await Promise.all([resolveEndpoint(query.origin, "origin"),resolveEndpoint(query.destination, "destination")]);
+  const tag = (which: "origin" | "destination") => resolveEndpoint(query[which], which).catch((e: unknown) => { failedSide(which); throw e; });
+  const [o0,d0] = await Promise.all([tag("origin"),tag("destination")]);
   const {o,d:dst}=chooseClosestPair(o0,d0);
   // OSRM takes lon,lat order.
   const url = `https://router.project-osrm.org/route/v1/driving/${o.lon},${o.lat};${dst.lon},${dst.lat}?overview=false&steps=false`;
@@ -188,15 +217,17 @@ export async function handleRouteEta(query: Record<string, string | undefined>):
   }
   const km = (route.distance_m / 1000).toFixed(1);
   const mins = Math.round(durationS / 60);
+  const withCoords = (p: {label: string; lat: number; lon: number}) => p.label.includes(`${p.lat}`) ? p.label : `${p.label} (${p.lat}, ${p.lon})`;
+  const routed = ` Routed origin "${String(query.origin).trim()}" as ${withCoords(o)} and destination "${String(query.destination).trim()}" as ${withCoords(dst)}.`;
   const answerDetail =
     `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}. ` +
     `This is the OSRM routing model's static car-profile estimate — no live traffic or closures — from the public demo server. ` +
     `Origin: ${o.selection}. Destination: ${dst.selection}. ${ROUTE_GEOCODER_ATTRIBUTION} ` +
     `OSRM snapped the origin to ${route.origin_snapped[1]}, ${route.origin_snapped[0]} (${Math.round(route.origin_snap_m)} m away) ` +
-    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).`;
+    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}`;
   const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}.`;
   return envelope(INTENT, {
-    answer_detail: answerDetail, attribution: ROUTE_GEOCODER_ATTRIBUTION,
+    answer_detail: answerDetail, routed_as: routed.trim(), attribution: ROUTE_GEOCODER_ATTRIBUTION,
     duration: durationS, duration_seconds:durationS,duration_minutes:durationS/60,distance_km:route.distance_m/1000,
     distance_m: route.distance_m,
     origin: `${o.lat},${o.lon}`,

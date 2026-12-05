@@ -24,7 +24,7 @@ function stub(mode:{photon:Mode;om:Mode}){const calls:string[]=[];
 const run=async<T>(p:Promise<T>,ms=5500)=>{const s=p.then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(ms);return s;};
 it('a Photon timeout on a landmark does not stop Open-Meteo city pairs (the production Seattle-Portland failure)',async()=>{
  const calls=stub({photon:'hang',om:'ok'});
- const bad:any=await run(handleRouteEta({origin:'Space Needle',destination:'Seattle'}),8000);expect(bad.ok).toBe(false);expect(bad.e.code).toBe('GEOCODER_UNREACHABLE');expect(bad.e.status).toBe(502);
+ const bad:any=await run(handleRouteEta({origin:'Space Needle',destination:'Seattle'}),8000);expect(bad.ok).toBe(true);expect(bad.v.reason_code).toBe('GEOCODER_UNAVAILABLE');expect(bad.v.measured).toBe(false);
  const good:any=await run(handleRouteEta({origin:'Seattle',destination:'Portland'}),4000);expect(good.ok).toBe(true);expect(good.v.duration_seconds).toBe(1000);
  expect(calls.filter(c=>c.startsWith('PH')).length).toBe(1);
 });

@@ -44,8 +44,8 @@ it('reads that would finish after the budget are refused as GEOCODER_BUSY and ne
  const names=['Aville','Bville','Cville','Dville','Eville','Fville','Gville','Hville'];
  const ps=[0,2,4,6].map(i=>settle(handleRouteEta({origin:names[i],destination:names[i+1]})));
  await vi.advanceTimersByTimeAsync(9000);const rs=await Promise.all(ps);
- expect(rs.slice(0,3).every(r=>r.ok)).toBe(true);
- const bad=rs[3] as any;expect(bad.ok).toBe(false);expect(bad.code).toBe('GEOCODER_BUSY');expect(bad.status).toBeGreaterThanOrEqual(500);
+ expect(rs.slice(0,3).every(r=>r.ok&&!(r as any).v.reason_code)).toBe(true);
+ const bad=rs[3] as any;expect(bad.ok).toBe(true);expect(bad.v.reason_code).toBe('GEOCODER_UNAVAILABLE');expect(bad.v.measured).toBe(false);
  expect(log.map(l=>l.t)).toEqual([0,1100,2200,3300,4400,5500,6600].slice(0,log.length));expect(log.every(l=>l.t+1200<=ROUTE_GEOCODE_BUDGET_MS+1200)).toBe(true);
  expect(Math.max(...log.map(l=>l.t))).toBeLessThanOrEqual(ROUTE_GEOCODE_BUDGET_MS-1200);
  const after=settle(handleRouteEta({origin:'Zulu',destination:'Yankee'}));await vi.advanceTimersByTimeAsync(3000);expect((await after).ok).toBe(true);
@@ -115,6 +115,6 @@ it('the route read gets only what is left of the assumed 9 s, so the worst case 
  vi.stubGlobal('fetch',(u:unknown,init?:any)=>String(u).includes('osrm')?new Promise((_,rej)=>{init?.signal?.addEventListener('abort',()=>rej(new Error('aborted')));}):(g as any)(u,init));
  const ps=[['Pa','Pb'],['Pc','Pd'],['Pe','Pf']].map(([o,d])=>settle(handleRouteEta({origin:o,destination:d})).then(r=>{done.push(Date.now()-zero);return r;}));
  await vi.advanceTimersByTimeAsync(20000);const rs=await Promise.all(ps);
- expect(rs.every(r=>!r.ok&&(r as any).code==='OSRM_UNREACHABLE')).toBe(true);
+ expect(rs.every(r=>r.ok&&(r as any).v.reason_code==='OSRM_UNREACHABLE')).toBe(true);
  expect(Math.max(...done)).toBeLessThanOrEqual(9000);expect(Math.min(...done)).toBeLessThan(9000);
 });

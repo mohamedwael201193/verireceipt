@@ -23,16 +23,16 @@ function stub(body: string | "ERR" = corpus, status = 200): void {
 }
 describe("ROUTE_ETA_GENERAL", () => {
   it("validates both endpoints; place names go through the geocoder, unknown names refuse honestly", async () => {
-    await expect(handleRouteEta({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleRouteEta({ origin: "27.3,-97.2" })).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    expect((await handleRouteEta({})).reason_code).toBe('MISSING_PLACE');
+    expect((await handleRouteEta({ origin: "27.3,-97.2" })).reason_code).toBe('MISSING_PLACE');
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response('{"results":[]}', { status: 200 });
       if(u.startsWith("https://photon.komoot.io/"))return new Response('{"features":[]}');
       throw new Error(`unexpected fetch ${u}`);
     });
-    await expect(handleRouteEta({ origin: "27.3,-97.2", destination: "Zzznotaplace" })).rejects.toMatchObject({ status: 422, code: "PLACE_NOT_FOUND" });
-    await expect(handleRouteEta({ origin: "91,0", destination: "27.3,-97.2" })).rejects.toMatchObject({ status: 400, code: "BAD_LOCATION" });
+    expect((await handleRouteEta({ origin: "27.3,-97.2", destination: "Zzznotaplace" })).reason_code).toBe('PLACE_NOT_FOUND');
+    expect((await handleRouteEta({ origin: "91,0", destination: "27.3,-97.2" })).reason_code).toBe('UNREADABLE_PLACE');
   });
 
   it("R1: place-name endpoints resolve with named disclosure in the answer", async () => {
@@ -84,12 +84,10 @@ describe("ROUTE_ETA_GENERAL", () => {
   });
   it("a no-route answer is an honest 422, an outage an honest 502", async () => {
     stub(JSON.stringify({ code: "NoRoute", routes: [], waypoints: [] }));
-    await expect(handleRouteEta({ origin: "27.3,-97.2", destination: "27.8,-97.4" }))
-      .rejects.toMatchObject({ status: 422, code: "NO_ROUTE" });
+    expect((await handleRouteEta({ origin: "27.3,-97.2", destination: "27.8,-97.4" })).reason_code).toBe('NO_ROUTE');
     vi.unstubAllGlobals();
     stub("ERR");
-    await expect(handleRouteEta({ origin: "27.3,-97.2", destination: "27.8,-97.4" }))
-      .rejects.toMatchObject({ status: 502, code: "OSRM_UNREACHABLE" });
+    expect((await handleRouteEta({ origin: "27.3,-97.2", destination: "27.8,-97.4" })).reason_code).toBe('OSRM_UNREACHABLE');
   });
   it("GET /v1/route-eta is wired", async () => {
     const app = buildServer();
@@ -106,7 +104,7 @@ describe("ROUTE_ETA_GENERAL", () => {
 describe('route-eta source validation',()=>{
  it.each([0,-1,20000000,null,'',false,'100'])('invalid duration %j refuses instead of clamping/coercing',async(duration)=>{
   const j=JSON.parse(corpus);j.routes[0].duration=duration;stub(JSON.stringify(j));
-  await expect(handleRouteEta({origin:'27.345,-97.225',destination:'27.8006,-97.3961'})).rejects.toMatchObject({code:'NO_USABLE_ROUTE'});
+  expect((await handleRouteEta({origin:'27.345,-97.225',destination:'27.8006,-97.3961'})).reason_code).toBe('NO_USABLE_ROUTE');
  });
  it.each([null,'',false,-1])('invalid route distance %j refuses',distance=>{
   const j=JSON.parse(corpus);j.routes[0].distance=distance;expect(()=>parseOsrm(JSON.stringify(j))).toThrow();
@@ -127,8 +125,8 @@ describe('route-eta source validation',()=>{
 });
 
 describe('OSRM transport real deadline',()=>{
- it.each(['fetch','body'])('%s ignores abort: caller refuses at6s, repeated request cannot add work, one settled operation frees ownership',async mode=>{const {resetRouteSourceForTests}=await import('../src/handlers/routeEta');resetRouteSourceForTests();vi.useFakeTimers();const releases:(()=>void)[]=[];let calls=0;vi.stubGlobal('fetch',async()=>{calls++;if(mode==='fetch')return new Promise<Response>(r=>releases.push(()=>r(new Response(corpus))));return new Response(new ReadableStream({start(c){releases.push(()=>{c.enqueue(new TextEncoder().encode(corpus));c.close();});}}));});const q={origin:'27.345,-97.225',destination:'27.8006,-97.3961'};try{let settled=false;const pending=Promise.all(Array.from({length:4},()=>handleRouteEta(q).catch(e=>e))).then(x=>{settled=true;return x;});await vi.advanceTimersByTimeAsync(5999);expect(settled).toBe(false);await vi.advanceTimersByTimeAsync(1);for(const e of await pending)expect(e).toMatchObject({status:502,code:'OSRM_UNREACHABLE'});await expect(handleRouteEta(q)).rejects.toMatchObject({status:502});expect(calls).toBe(4);releases.shift()!();await vi.advanceTimersByTimeAsync(1);vi.stubGlobal('fetch',async()=>{calls++;return new Response(corpus);});const out=await handleRouteEta(q);expect(calls).toBe(5);expect(out.duration).toBe(5282);for(const r of releases)r();await vi.advanceTimersByTimeAsync(1);}finally{resetRouteSourceForTests();vi.useRealTimers();}});
- it('refuses parseable oversized body and redirects without guessing a duration',async()=>{const q={origin:'27.345,-97.225',destination:'27.8006,-97.3961'};let policy:unknown;vi.stubGlobal('fetch',async(_u:any,o:any)=>{policy=o.redirect;return new Response(' '.repeat(262145)+corpus);});await expect(handleRouteEta(q)).rejects.toMatchObject({status:502,code:'OSRM_UNREACHABLE'});expect(policy).toBe('error');});
+ it.each(['fetch','body'])('%s ignores abort: caller refuses at6s, repeated request cannot add work, one settled operation frees ownership',async mode=>{const {resetRouteSourceForTests}=await import('../src/handlers/routeEta');resetRouteSourceForTests();vi.useFakeTimers();const releases:(()=>void)[]=[];let calls=0;vi.stubGlobal('fetch',async()=>{calls++;if(mode==='fetch')return new Promise<Response>(r=>releases.push(()=>r(new Response(corpus))));return new Response(new ReadableStream({start(c){releases.push(()=>{c.enqueue(new TextEncoder().encode(corpus));c.close();});}}));});const q={origin:'27.345,-97.225',destination:'27.8006,-97.3961'};try{let settled=false;const pending=Promise.all(Array.from({length:4},()=>handleRouteEta(q).catch(e=>e))).then(x=>{settled=true;return x;});await vi.advanceTimersByTimeAsync(5999);expect(settled).toBe(false);await vi.advanceTimersByTimeAsync(1);for(const e of await pending)expect(e).toMatchObject({reason_code:'OSRM_UNREACHABLE',measured:false,verdict:'unverified',duration:null});expect((await handleRouteEta(q)).reason_code).toBe('OSRM_UNREACHABLE');expect(calls).toBe(4);releases.shift()!();await vi.advanceTimersByTimeAsync(1);vi.stubGlobal('fetch',async()=>{calls++;return new Response(corpus);});const out=await handleRouteEta(q);expect(calls).toBe(5);expect(out.duration).toBe(5282);for(const r of releases)r();await vi.advanceTimersByTimeAsync(1);}finally{resetRouteSourceForTests();vi.useRealTimers();}});
+ it('refuses parseable oversized body and redirects without guessing a duration',async()=>{const q={origin:'27.345,-97.225',destination:'27.8006,-97.3961'};let policy:unknown;vi.stubGlobal('fetch',async(_u:any,o:any)=>{policy=o.redirect;return new Response(' '.repeat(262145)+corpus);});expect((await handleRouteEta(q)).reason_code).toBe('OSRM_UNREACHABLE');expect(policy).toBe('error');});
 });
 
 it('healthy overlapping route reads both complete with the real numeric fixture',async()=>{const {resetRouteSourceForTests}=await import('../src/handlers/routeEta');resetRouteSourceForTests();const releases:((r:Response)=>void)[]=[];vi.stubGlobal('fetch',()=>new Promise<Response>(r=>releases.push(r)));const q={origin:'27.345,-97.225',destination:'27.8006,-97.3961'};const a=handleRouteEta(q),b=handleRouteEta(q);await new Promise(r=>setTimeout(r,0));expect(releases.length).toBe(2);for(const r of releases)r(new Response(corpus));expect((await a).duration).toBe(5282);expect((await b).duration).toBe(5282);});

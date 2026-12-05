@@ -13,16 +13,16 @@ it('real coastal route retains its large disclosed snap and stored body',async()
  expect(String(out.answer_detail)).toContain('9701');const ev=await getReceiptEvidence((out.receipt as any).receipt_id);expect(String(ev.evidence)).toContain('9701.308333');
 });
 it.each(['origin','destination'])('unrelated requested %s rejected at handler before evidence',async endpoint=>{
- vi.stubGlobal('fetch',async()=>new Response(body));await expect(handleRouteEta({...q,[endpoint]:'40,-75'})).rejects.toMatchObject({code:'ROUTE_ENDPOINT_MISMATCH'});
+ vi.stubGlobal('fetch',async()=>new Response(body));expect((await handleRouteEta({...q,[endpoint]:'40,-75'})).reason_code).toBe('ROUTE_ENDPOINT_MISMATCH');
 });
 it.each([0,1])('incorrect waypoint %s rejected at handler',async index=>{
- const d=JSON.parse(body);d.waypoints[index].location=[-75,40];vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));await expect(handleRouteEta(q)).rejects.toMatchObject({code:'ROUTE_ENDPOINT_MISMATCH'});
+ const d=JSON.parse(body);d.waypoints[index].location=[-75,40];vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));expect((await handleRouteEta(q)).reason_code).toBe('ROUTE_ENDPOINT_MISMATCH');
 });
 it('reversed response waypoints cannot silently reverse the request',async()=>{
- const d=JSON.parse(body);d.waypoints.reverse();vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));await expect(handleRouteEta(q)).rejects.toMatchObject({code:'ROUTE_ENDPOINT_MISMATCH'});
+ const d=JSON.parse(body);d.waypoints.reverse();vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));expect((await handleRouteEta(q)).reason_code).toBe('ROUTE_ENDPOINT_MISMATCH');
 });
 it.each([0,1])('invented snap distance %s cannot explain a different endpoint',async index=>{
- const d=JSON.parse(body);d.waypoints[index].distance=100000;vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));await expect(handleRouteEta(q)).rejects.toMatchObject({code:'ROUTE_ENDPOINT_MISMATCH'});
+ const d=JSON.parse(body);d.waypoints[index].distance=100000;vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));expect((await handleRouteEta(q)).reason_code).toBe('ROUTE_ENDPOINT_MISMATCH');
 });
 it('tolerates small geodesic approximation differences but refuses beyond fixed floor',()=>{
  const d=parseOsrm(body);d.destination_snap_m=15;expect(()=>verifyRouteEndpoints(d,origin,destination)).not.toThrow();d.destination_snap_m=30;expect(()=>verifyRouteEndpoints(d,origin,destination)).toThrow();
