@@ -72,14 +72,18 @@ it('keyed failover legs appear only with a non-blank key, order stays Chainlink,
     expect(keyed.liquiditySourceNames).toEqual(['DEX Screener named pool reserve liquidity','GeckoTerminal exact pool reserve liquidity']);
 });
 
-it('yield is wired to the Aave on-chain rate; unbound queries fail closed without network', async () => {
+it('yield is wired to the Aave on-chain rate; an unbound query is answered without network', async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
     try {
         const h = createWiredFinanceHandlers({} as NodeJS.ProcessEnv);
         expect(h.yieldSourceNames).toEqual(['Aave v3 on-chain reserve liquidity rate (safe-head, not finalized)']);
-        await expect(h.yield({ project: 'compound', symbol: 'USDC', chain: 'ethereum' })).rejects.toMatchObject({ status: 502, code: 'APPROVED_SOURCES_UNAVAILABLE' });
-        await expect(h.yield({ project: 'aave-v3', symbol: 'WBTC', chain: 'ethereum' })).rejects.toMatchObject({ status: 502, code: 'APPROVED_SOURCES_UNAVAILABLE' });
+        const compound: any = await h.yield({ project: 'compound', symbol: 'USDC', chain: 'ethereum' });
+        expect(compound).toMatchObject({ project: 'compound', symbol: 'USDC', chain: 'ethereum', supply_apy: null, yield_components: null, measured: false, reason_code: 'UNREVIEWED_POOL', receipt_stored: false, verdict: 'unverified', confidence: 0 });
+        expect(String(compound.answer)).toBe('No yield was measured: no reviewed reading covers compound USDC on ethereum. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer. Reviewed readings: aave-v3 USDC on ethereum, aave-v3 WETH on ethereum, aave-v3 USDT on ethereum, aave-v3 DAI on ethereum.');
+        const wbtc: any = await h.yield({ project: 'aave-v3', symbol: 'WBTC', chain: 'ethereum' });
+        expect(wbtc).toMatchObject({ project: 'aave-v3', symbol: 'WBTC', chain: 'ethereum', supply_apy: null, reason_code: 'UNREVIEWED_POOL', receipt_stored: false });
+        expect(String(wbtc.answer)).toBe('No yield was measured: no reviewed reading covers aave-v3 WBTC on ethereum. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer. Reviewed readings: aave-v3 USDC on ethereum, aave-v3 WETH on ethereum, aave-v3 USDT on ethereum, aave-v3 DAI on ethereum.');
         expect(fetchSpy).not.toHaveBeenCalled();
         expect(saveReceipt).not.toHaveBeenCalled();
     }
@@ -88,16 +92,19 @@ it('yield is wired to the Aave on-chain rate; unbound queries fail closed withou
     }
 });
 
-it('route /v1/yield is wired and fails closed for unbound queries', async () => {
+it('route /v1/yield is wired and answers an unbound or incomplete query', async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
     const app = buildServer();
     try {
         const r = await app.inject({ method: 'GET', url: '/v1/yield?project=compound&symbol=USDC&chain=ethereum' });
-        expect(r.statusCode).toBe(502);
-        expect(r.json().code).toBe('APPROVED_SOURCES_UNAVAILABLE');
-        const missing = await app.inject({ method: 'GET', url: '/v1/yield?project=aave-v3&symbol=USDC' });
-        expect(missing.statusCode).toBe(400);
+        expect(r.statusCode).toBe(200);
+        expect(r.json()).toMatchObject({ project: 'compound', supply_apy: null, measured: false, reason_code: 'UNREVIEWED_POOL', receipt_stored: false, verdict: 'unverified', confidence: 0 });
+        expect(String(r.json().answer)).toBe('No yield was measured: no reviewed reading covers compound USDC on ethereum. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer. Reviewed readings: aave-v3 USDC on ethereum, aave-v3 WETH on ethereum, aave-v3 USDT on ethereum, aave-v3 DAI on ethereum.');
+        const missing = await app.inject({ method: 'GET', url: '/v1/yield?project=aave-v3' });
+        expect(missing.statusCode).toBe(200);
+        expect(missing.json()).toMatchObject({ reason_code: 'MISSING_PARAM', supply_apy: null, receipt_stored: false, verdict: 'unverified' });
+        expect(String(missing.json().answer)).toContain('the required field "symbol" was not supplied');
         expect(fetchSpy).not.toHaveBeenCalled();
     }
     finally {
