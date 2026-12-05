@@ -23,9 +23,17 @@ it('real captured safe rate replays native HTTP route and canonical numeric mirr
   const shaped=reconcileShaped({intent,result:{},field_status:{supply_apy:'unavailable'}},out,{rawVerified:true});expect(shaped.supply_apy.value).toBeNull();
  }finally{await app.close();}
 });
-it('missing project or unsupported protocol is refused instead of substituting Aave',async()=>{
+it('a missing project or an unreviewed protocol is answered as a limitation instead of substituting Aave',async()=>{
  const app=buildServer();try{
-  expect((await app.inject({method:'GET',url:'/v1/yield?symbol=USDC&chain=ethereum'})).statusCode).toBe(400);
-  expect((await app.inject({method:'GET',url:'/v1/yield?project=compound&symbol=USDC&chain=ethereum'})).statusCode).toBe(502);
+  const missing=await app.inject({method:'GET',url:'/v1/yield?symbol=USDC&chain=ethereum'});
+  expect(missing.statusCode).toBe(200);
+  expect(missing.json()).toMatchObject({verdict:'unverified',confidence:0,reason_code:'MISSING_PARAM',receipt_stored:false});
+  expect(missing.json().supply_apy).toBeNull();
+  expect(String(missing.json().answer)).toContain('the required field "project" was not supplied');
+  const unreviewed=await app.inject({method:'GET',url:'/v1/yield?project=compound&symbol=USDC&chain=ethereum'});
+  expect(unreviewed.statusCode).toBe(200);
+  expect(unreviewed.json()).toMatchObject({verdict:'unverified',reason_code:'UNREVIEWED_POOL',receipt_stored:false});
+  expect(unreviewed.json().supply_apy).toBeNull();
+  expect(String(unreviewed.json().answer)).toContain('nothing was inferred from another protocol');
  }finally{await app.close();}
 });

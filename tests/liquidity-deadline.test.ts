@@ -53,11 +53,13 @@ it('price keeps its 900 ms per-source deadline and yield keeps its reviewed 5000
     const price = expect(h.price({symbol:'ETH'})).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});
     let yieldSettled=false;
     const yieldPending=h.yield({project:'aave-v3',symbol:'USDC',chain:'ethereum'}).finally(()=>{yieldSettled=true;});
-    const yieldResult=expect(yieldPending).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});
+    // The yield ask is answered with the limitation once its deadline passes, not refused.
+    const yieldResult=yieldPending.then(r=>r as Record<string,unknown>);
     await vi.advanceTimersByTimeAsync(1800); await price;
     expect(saveReceipt).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(3199); expect(yieldSettled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1); await yieldResult;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await yieldResult).toMatchObject({reason_code:'NO_APPROVED_SOURCE_OBSERVATION',supply_apy:null,receipt_stored:false});
     await vi.advanceTimersByTimeAsync(5000);
     expect(saveReceipt).not.toHaveBeenCalled();
 });

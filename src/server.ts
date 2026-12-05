@@ -132,10 +132,15 @@ async function trackIntent<T>(
   try {
     const result = await fn();
     try {
-      recordUpstreamOkFromReceipt(
-        (result as Record<string, unknown> | null | undefined)?.receipt,
-        intent === "yield" ? INTENT_PRIMARY_UPSTREAM.yield : undefined,
-      );
+      const payload = result as Record<string, unknown> | null | undefined;
+      // An answer that measured nothing (a limitation answer) must not mark the upstream healthy. A limitation that
+      // stands for a real source failure still records that failure, so health keeps tracking real outages.
+      if (payload?.receipt_stored !== false) {
+        recordUpstreamOkFromReceipt(payload?.receipt, intent === "yield" ? INTENT_PRIMARY_UPSTREAM.yield : undefined);
+      } else if (payload?.reason_code === "NO_APPROVED_SOURCE_OBSERVATION") {
+        const primary = primaryOverride ?? INTENT_PRIMARY_UPSTREAM[intent];
+        if (primary) recordUpstreamError(primary, "APPROVED_SOURCES_UNAVAILABLE");
+      }
     } catch {
       // Registry is fail-open; ignore tracking failures.
     }

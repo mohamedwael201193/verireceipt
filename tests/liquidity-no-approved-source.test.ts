@@ -62,7 +62,10 @@ it('the disclosed null keeps the caller pool and chain verbatim, never a substit
     expect(r.chain).toBe('arbitrum');
     expect(r.liquidity_usd).toBeNull();
 });
-it('price and yield still refuse when no approved source answers', async () => {
+it('price still refuses when no approved source answers, and yield answers the limitation', async () => {
     await expect(unconfiguredFinanceHandlers.price({ symbol: 'BTC' })).rejects.toMatchObject({ status: 502, code: 'APPROVED_SOURCES_UNAVAILABLE' });
-    await expect(unconfiguredFinanceHandlers.yield({ project: 'aave-v3', symbol: 'USDC', chain: 'ethereum' })).rejects.toMatchObject({ status: 502, code: 'APPROVED_SOURCES_UNAVAILABLE' });
+    // A yield ask with no reviewed source is a legitimate ask: it is answered with the limitation, never a value.
+    const out: any = await unconfiguredFinanceHandlers.yield({ project: 'aave-v3', symbol: 'USDC', chain: 'ethereum' });
+    expect(out).toMatchObject({ project: 'aave-v3', symbol: 'USDC', chain: 'ethereum', supply_apy: null, measured: false, reason_code: 'NO_APPROVED_SOURCE_OBSERVATION', receipt_stored: false, verdict: 'unverified', confidence: 0 });
+    expect(String(out.answer)).toContain('No value was measured');
 });
