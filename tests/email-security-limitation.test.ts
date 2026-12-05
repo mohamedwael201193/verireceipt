@@ -155,3 +155,17 @@ it("the count is right on the unreadable-domain path too, not only on the resolv
   expect(String(r.answer)).toContain("k0, k1, k2, k3, k4 and 1 more");
   expect(f).not.toHaveBeenCalled();
 });
+
+it("the count is right in the measured envelope too: a real lookup answered beside six unknown keys", async () => {
+  const body = JSON.stringify({ Status: 0, TC: false, Question: [{ name: "google.com", type: 15 }], Answer: [{ name: "google.com", type: 15, data: "10 smtp.google.com." }] });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+  const six: Record<string, string> = {};
+  for (let i = 0; i < 6; i++) six[`k${i}`] = "1";
+  const r: any = await handleEmailSecurity({ domain: "google.com", record_type: "MX", ...six });
+  // The lookup was really measured: a graded value is served beside the stray keys.
+  expect(r.lookup_ok).toBe(true);
+  expect(r.measured).toBeUndefined();
+  expect(r.ignored_parameters).toEqual(["k0", "k1", "k2", "k3", "k4"]);
+  expect(r.ignored_parameter_count).toBe(6);
+  expect(String(r.answer)).toContain("Parameters not used by this intent: k0, k1, k2, k3, k4 and 1 more");
+});
