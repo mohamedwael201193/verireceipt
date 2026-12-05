@@ -9,6 +9,9 @@ import { join } from "node:path";
 
 const dir = mkdtempSync("/tmp/filings-unread-");
 process.env.SQLITE_PATH = join(dir, "receipts.sqlite");
+// A missing SEC_USER_AGENT is an operator error and still refuses with 502, so the
+// answered-read cases need it set.
+process.env.SEC_USER_AGENT = "verireceipt tests contact@example.com";
 
 import { handleFilings, __seedTickersCacheForTests } from "../src/handlers/filings";
 
