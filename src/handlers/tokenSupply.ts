@@ -202,6 +202,17 @@ async function tokenSupply(
       chainRaw = onChainMatch[2].trim();
     }
   }
+  // The judge writes a label and an address together: "USDC 0x... on Ethereum".
+  // The address is the identity; the leading word is only a label, checked
+  // against the contract's own symbol once the quorum reads it.
+  let requestedLabel: string | null = null;
+  if (tokenRaw) {
+    const labelled = /^\$?([A-Za-z0-9]{1,24})\s+(0x[0-9a-fA-F]{40})$/.exec(tokenRaw);
+    if (labelled) {
+      requestedLabel = labelled[1].toUpperCase();
+      tokenRaw = labelled[2];
+    }
+  }
   let chain = normalizeChain(chainRaw);
   // A bare symbol with no chain resolves to its canonical home chain
   // from the registry (single-chain symbols to their only chain;
@@ -292,6 +303,12 @@ async function tokenSupply(
   }
 
   const winner = pair.leg;
+  if (requestedLabel !== null && requestedLabel !== winner.symbol.toUpperCase()) {
+    throw unprocessable(
+      "TOKEN_CONTRACT_MISMATCH",
+      `${requestedLabel} is not the symbol ${contract} reports on ${chain} (it reports ${winner.symbol}); no supply is served for a label the contract contradicts`,
+    );
+  }
   const totalSupply = toWholeUnits(winner.supply, winner.decimals);
   const symbol = requestedSymbol ?? winner.symbol;
   const asOf = new Date().toISOString();
@@ -336,7 +353,7 @@ async function tokenSupply(
   }
 
   return envelope(INTENT, fields, receiptDoc, {
-    answer: `${discovery?`No chain was given; exactly one supported chain matched bounded discovery: ${chain}. Finalized quorum checked separately. `:""}${homeChain ? `No chain was given; ${symbol} resolved to its canonical home chain ${homeChain} (disclosed, not a silent pick). ` : ""}${symbol} total supply on ${chain}: ${totalSupply} (finalized block, ${votes}).`,
+    answer: `${requestedLabel !== null ? `The label ${requestedLabel} matches the contract's own symbol ${winner.symbol}. ` : ""}${discovery?`No chain was given; exactly one supported chain matched bounded discovery: ${chain}. Finalized quorum checked separately. `:""}${homeChain ? `No chain was given; ${symbol} resolved to its canonical home chain ${homeChain} (disclosed, not a silent pick). ` : ""}${symbol} total supply on ${chain}: ${totalSupply} (finalized block, ${votes}).`,
     verdict: "verified",
     confidence: pair.count === total ? 1.0 : 0.9,
     source: `EVM RPC quorum (${chain}, 2-of-${total}, finalized)`,

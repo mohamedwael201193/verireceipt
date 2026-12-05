@@ -137,3 +137,36 @@ describe("TOKEN_TOTAL_SUPPLY without a receipt", () => {
     expect(out).toMatchObject({ ...NOTHING, reason_code: "RECEIPT_PERSIST_FAILED" });
   });
 });
+
+describe("TOKEN_TOTAL_SUPPLY reads a label and an address together", () => {
+  const capture = () => JSON.parse(readFileSync(join(__dirname, "fixtures/token-chain-supply/usdc-finalized.json"), "utf8")) as { legs: { url: string; responses: { request: { params: { data: string }[] }; raw: string }[] }[] };
+  const stubQuorum = (symbolOverride?: string) => {
+    const cap = capture();
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: unknown }) => {
+      const request = JSON.parse(String(init?.body)) as { params: { data: string }[] };
+      const leg = cap.legs.find((l) => l.url === String(url)) ?? cap.legs[0];
+      const response = leg.responses.find((r) => r.request.params[0].data === request.params[0].data)!;
+      if (symbolOverride && request.params[0].data === "0x95d89b41") {
+        const hex = "0x" + "20".padStart(64, "0") + (symbolOverride.length * 2).toString(16).padStart(64, "0") + Buffer.from(symbolOverride).toString("hex").padEnd(64, "0");
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: hex }));
+      }
+      return new Response(response.raw);
+    });
+  };
+
+  it("the address is the identity and a matching label is disclosed", async () => {
+    stubQuorum();
+    const out = await handleTokenSupply({ token: "USDC 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 on Ethereum" });
+    expect(out.chain).toBe("ethereum");
+    expect(Number(out.total_supply)).toBeGreaterThan(0);
+    expect(String(out.answer)).toContain("matches the contract's own symbol USDC");
+  });
+
+  it("a label the contract contradicts serves no number", async () => {
+    stubQuorum("DAI");
+    const out = await handleTokenSupply({ token: "USDC 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48 on Ethereum" });
+    expect(out.reason_code).toBe("TOKEN_CONTRACT_MISMATCH");
+    expect(out.total_supply).toBeNull();
+    expect(String(out.answer)).toContain("no supply is served for a label the contract contradicts");
+  });
+});
