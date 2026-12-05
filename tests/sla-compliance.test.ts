@@ -9,7 +9,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-import { handleSlaCompliance } from "../src/handlers/slaCompliance";
+import { compareTarget, handleSlaCompliance } from "../src/handlers/slaCompliance";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
@@ -52,10 +52,15 @@ describe("SLA_COMPLIANCE_GENERAL", () => {
     expect(result.uptime_pct).toBe(EXPECTED_UPTIME);
     expect(result.counted_incidents).toBe(3);
     expect(result.excluded_degradations).toBe(2);
+    // github's clause is a calendar-quarter commitment defined per Service, so a rolling
+    // 30d window is the wrong instrument for it: both fields stay null and the reason names
+    // the window, rather than comparing 99.3056% against 99.9% across two different windows.
     expect(result.sla_target_pct).toBeNull();
     expect(result.compliant).toBeNull();
-    expect(String(result.answer)).toContain("NOT provided");
-    expect(String(result.answer)).toContain("machine-readable SLA target");
+    expect(String(result.answer).startsWith("github has 99.3056% incident-log estimated uptime")).toBe(true);
+    expect(String(result.answer)).toContain("is defined over a calendar quarter, while this window is a rolling 30 days");
+    expect(String(result.answer)).toContain("sla_target_pct and compliant are null");
+    expect(String(result.answer)).toContain("Service-wide incident log; no component filter");
     const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string; intent: string };
     expect(receipt.intent).toBe("SLA_COMPLIANCE_GENERAL");
     const stored = await getReceiptEvidence(receipt.receipt_id);
@@ -77,6 +82,48 @@ describe("SLA_COMPLIANCE_GENERAL", () => {
     expect(result.uptime_pct).toBe(100);
     expect(result.counted_incidents).toBe(0);
     expect(result.excluded_degradations).toBe(2);
+  });
+  it("a rolling window never matches a calendar-month or calendar-quarter clause, and a vendor outside the table keeps nulls", async () => {
+    stub();
+    // The 7d window on the pinned fixture has no counted incidents, so 100% would clear any
+    // 99.9% target - and that is exactly the comparison the clause does not support: right
+    // number, wrong window. Both fields stay null and the reason says which one it is.
+    const atTarget = await handleSlaCompliance({ service: "github", period: "7d" });
+    expect(atTarget.uptime_pct).toBe(100);
+    expect(atTarget.sla_target_pct).toBeNull();
+    expect(atTarget.compliant).toBeNull();
+    expect(String(atTarget.answer)).toContain("right number, wrong window");
+    // stripe has no published target in the table, so the two fields stay null by
+    // design rather than being filled with an invented threshold.
+    const outside = await handleSlaCompliance({ service: "stripe", period: "30d" });
+    expect(outside.sla_target_pct).toBeNull();
+    expect(outside.compliant).toBeNull();
+  });
+  it("compares only where the measurement window and the measurement scope both match the clause", () => {
+    // The per-vendor decisions are written into the table rather than inferred at runtime, so
+    // they are asserted one vendor at a time. A component-scoped clause is not compared to a
+    // platform-wide figure, and a platform-wide figure is not compared to a component-scoped
+    // clause either: the guard runs in both directions.
+    const reason = (r: { pct: number } | { reason: string }) => ("reason" in r ? r.reason : "");
+    // github: quarterly on both paths, so no verdict until there is a quarterly path.
+    expect(reason(compareTarget("github", "rolling_days", null, 30))).toContain("calendar quarter");
+    expect(reason(compareTarget("github", "calendar_month", null, 30))).toContain("calendar quarter");
+    // atlassian: the percentage depends on the plan and the plan is not determinable here.
+    expect(reason(compareTarget("atlassian", "calendar_month", null, 30))).toContain("depends on the plan");
+    // bitbucket: Premium is determinable from Appendix A, but the clause is per Covered Experience.
+    expect(reason(compareTarget("bitbucket", "calendar_month", null, 30))).toContain("Covered Experience");
+    // vercel: a whole-product calendar-month commitment, the one case that does compare, and it
+    // does not compare on the rolling path.
+    const vercel = compareTarget("vercel", "calendar_month", null, 30);
+    expect("pct" in vercel ? vercel.pct : null).toBe(99.99);
+    expect(reason(compareTarget("vercel", "rolling_days", null, 30))).toContain("calendar month");
+    // mapbox: request-weighted per customer, so a platform-wide figure is a different quantity.
+    expect(reason(compareTarget("mapbox", "calendar_month", null, 30))).toContain("request-weighted");
+    // trello: no commitment at all, so no verdict in either direction.
+    expect(reason(compareTarget("trello", "calendar_month", null, 30))).toContain("no published uptime commitment");
+    expect(reason(compareTarget("trello", "rolling_days", null, 30))).toContain("no published uptime commitment");
+    // A component-filtered measurement does not compare to any of these clauses either.
+    expect(reason(compareTarget("vercel", "calendar_month", "api", 30))).toContain("component-filtered");
   });
   it("an unsupported service returns disclosed not_found with nulls", async () => {
     stub();
