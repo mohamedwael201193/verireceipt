@@ -85,7 +85,7 @@ describe("VULNERABILITY_TRIAGE answers the shapes callers send", () => {
     const edited = JSON.parse(mitre); edited.containers.adp[1].metrics[0].cvssV3_1.baseScore = 9.0;
     vi.stubGlobal("fetch", async (url: string) => new Response(String(url).includes("nist.gov") ? nvd : JSON.stringify(edited)));
     const out = await handleVulnTriage({ cve_id: "CVE-2021-44228" });
-    expect(String(out.answer)).toMatch(/^No value was measured: published CVSS v3\.1 assessments disagree for CVE-2021-44228: .*; they are not averaged\. No result is claimed, and no receipt was written for this answer\.$/);
+    expect(out.answer).toBe(sentence("published CVSS v3.1 assessments disagree for CVE-2021-44228, so no score is claimed and they are not averaged"));
     expect(out).toMatchObject({ ...NOTHING, reason_code: "CVE_ASSESSMENTS_DISAGREE" });
   });
   it("a receipt that cannot be stored answers 200 unmeasured", async () => {
@@ -95,9 +95,32 @@ describe("VULNERABILITY_TRIAGE answers the shapes callers send", () => {
     expect(out).toMatchObject({ ...NOTHING, reason_code: "RECEIPT_PERSIST_FAILED" });
   });
   it("an unexpected internal failure answers 200 unmeasured, never a 5xx", async () => {
-    sources(); mode.signalsThrow = true;
+    sources(); mode.signalsThrow = true; const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const out = await handleVulnTriage({ cve_id: "CVE-2021-44228" });
     expect(out.answer).toBe(sentence("the triage read could not be completed, so no score was measured"));
-    expect(out).toMatchObject({ ...NOTHING, cve_id: null, reason_code: "TRIAGE_UNAVAILABLE" });
+    expect(out).toMatchObject({ ...NOTHING, cve_id: "CVE-2021-44228", reason_code: "TRIAGE_UNAVAILABLE" });
+    expect(warn.mock.calls.map((c) => JSON.parse(String(c[0])))).toContainEqual({ event: "vuln_triage_unavailable", code: "unexpected" });
+  });
+  it.each([
+    ["CVE-2021-44228 and 2021-1234", "MULTIPLE"],
+    ["CVE-2021-44228 and CVE-2021-1234", "MULTIPLE"],
+    ["CVE-2021-44228-5", "UNREADABLE"],
+    ["CVE202144228", "UNREADABLE"],
+    ["CVE2021-44228", "UNREADABLE"],
+    ["CVE-2021-44228abc", "UNREADABLE"],
+    ["2021-44228-5", "UNREADABLE"],
+  ])("%s is never read as a different or shorter CVE", async (text, kind) => {
+    const f = vi.fn(); vi.stubGlobal("fetch", f);
+    const out = await handleVulnTriage({ cve_id: text });
+    expect(out.reason_code).toBe(kind === "MULTIPLE" ? "MULTIPLE_CVE" : "UNREADABLE_CVE");
+    expect(out.measured).toBe(false);
+    expect(f).not.toHaveBeenCalled();
+  });
+  it("separators between CVE, year and number are still read, and a bare year-number counts once", () => {
+    expect(extractCveIds("cve 2021 44228")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("CVE\u20112021\u201144228.")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("2021-44228")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("CVE-2021-44228 (2021-44228)")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("CVE-2021-44228 and 2021-1234")).toEqual(["CVE-2021-44228", "CVE-2021-1234"]);
   });
 });

@@ -13,7 +13,7 @@ import {unmeasuredAnswer} from '../core/params';
 // enforced per process below. This is NOT an aggregate egress budget across
 // overlapping deployments. NVD activation requires a single-egress-owner check.
 // https://devnode.telegraphprotocol.com/engine/v1/intents/CVE_LOOKUP_CVSS
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { PublicBodyCache, StartBudget, readPublicBody, publicSourceFailure, publicSourceStatus, retryAfterBucket } from "../core/publicSource";
@@ -236,12 +236,19 @@ const TRIAGE_EMPTY: Record<string, unknown> = { cvss_base_score: null, severity:
 function triageUnmeasured(code: string, reason: string, id: string | null): Promise<Record<string, unknown>> {
   return unmeasuredAnswer(TRIAGE_INTENT, code, reason, { ...TRIAGE_EMPTY, cve_id: id });
 }
-/** Every CVE identifier a caller wrote, folded to CVE-YYYY-NNNN: any case, spaces, underscores or unicode dashes between the parts, or a bare YYYY-NNNN. */
+/** Every CVE identifier a caller wrote, folded to CVE-YYYY-NNNN: any case, spaces, underscores or unicode dashes between CVE, the year and the number
+ * (a separator is required, never guessed), or a bare YYYY-NNNN. A bare YYYY-NNNN counts anywhere in the text so a second identifier is never dropped.
+ * An identifier with letters or a "-digits" tail glued on is not read as the shorter one: it yields nothing. */
+const SEP = '[\\s_\\u2010-\\u2015-]';
+const CVE_RE = new RegExp(`CVE${SEP}+(\\d{4})${SEP}+(\\d{4,19})(?![A-Za-z0-9]|[_\\u2010-\\u2015-]\\d)`, 'gi');
+const BARE_ANY = /(?<![\w-])(\d{4})[-_\u2010-\u2015](\d{4,19})(?![A-Za-z0-9]|[_\u2010-\u2015-]\d)/g;
 export function extractCveIds(text: string | undefined): string[] {
   if (typeof text !== 'string') return [];
   const found = new Set<string>();
-  for (const m of text.matchAll(/CVE[\s_\u2010-\u2015-]*(\d{4})[\s_\u2010-\u2015-]*(\d{4,19})(?!\d)/gi)) found.add(`CVE-${m[1]}-${m[2]}`);
-  if (found.size === 0) { const bare = /^\s*(\d{4})[\s_\u2010-\u2015-](\d{4,19})\s*$/.exec(text); if (bare) found.add(`CVE-${bare[1]}-${bare[2]}`); }
+  for (const m of text.matchAll(CVE_RE)) found.add(`CVE-${m[1]}-${m[2]}`);
+  const rest = text.replace(CVE_RE, ' ');
+  for (const m of rest.matchAll(BARE_ANY)) found.add(`CVE-${m[1]}-${m[2]}`);
+  if (found.size === 0) { const bare = new RegExp(`^\\s*(\\d{4})${SEP}(\\d{4,19})\\s*$`).exec(text); if (bare) found.add(`CVE-${bare[1]}-${bare[2]}`); }
   return [...found];
 }
 function triageIds(query: Record<string, string | undefined>): { ids: string[]; supplied: boolean } {
@@ -274,8 +281,7 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
   if (!candidates.length) return triageUnmeasured('NO_CVSS_V3_1', `no published CVSS v3.1 base score was found for ${id}; v3.0, v2 and v4 scores are not substituted`, id);
   const scores = candidates.map((c) => c.assessment.score);
   if (Math.max(...scores) - Math.min(...scores) > 0.30000001) {
-    return triageUnmeasured('CVE_ASSESSMENTS_DISAGREE', `published CVSS v3.1 assessments disagree for ${id}: ` +
-      candidates.map((c) => `${c.assessment.assessor}=${c.assessment.score}`).join("; ") + "; they are not averaged", id);
+    return triageUnmeasured('CVE_ASSESSMENTS_DISAGREE', `published CVSS v3.1 assessments disagree for ${id}, so no score is claimed and they are not averaged`, id);
   }
   // Source order keeps the NVD primary assessment first when NVD served one.
   const winner = candidates[0];
@@ -319,6 +325,8 @@ export async function handleVulnTriage(query:Record<string,string|undefined>):Pr
   const id=ids[0],filled={...query,cve_id:id};
  return await triageCache.get(id+':nvd:'+(process.env.CVE_NVD_ENABLED==='true'),()=>loadVulnTriage(filled),result=>{const sources=result.triage_sources as any;return Math.min(sources?.kev?.kev_status==='available'?Date.parse(sources.kev.kev_catalog_released)+7*86400000:Infinity,sources?.epss?.epss_status==='available'?Date.parse(sources.epss.epss_date)+3*86400000:Infinity);});
  }catch(error){
-  return triageUnmeasured('TRIAGE_UNAVAILABLE','the triage read could not be completed, so no score was measured',null);
+  let sent:string|null=null;try{const f=extractCveIds(typeof query?.cve_id==='string'&&query.cve_id.trim()!==''?query.cve_id:query?.query);sent=f.length===1?f[0]:null;}catch{/* id stays null */}
+  try{console.warn(JSON.stringify({event:'vuln_triage_unavailable',code:error instanceof ApiError?error.code:'unexpected'}));}catch{/* observability never changes a response */}
+  return triageUnmeasured('TRIAGE_UNAVAILABLE','the triage read could not be completed, so no score was measured',sent);
  }
 }
