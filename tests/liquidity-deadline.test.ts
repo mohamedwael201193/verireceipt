@@ -34,7 +34,7 @@ it('receipts a 2400 ms captured-body response through the wired handler, keeping
 it('aborts a slow upstream at 2500 ms and never saves a receipt', async () => {
     vi.useFakeTimers();
     const fetch = delayedFetch(2700); vi.stubGlobal('fetch', fetch);
-    const pending = expect(createWiredFinanceHandlers({}).liquidity(query)).rejects.toMatchObject({code: 'APPROVED_SOURCES_UNAVAILABLE'});
+    const pending = expect(createWiredFinanceHandlers({}).liquidity(query)).resolves.toMatchObject({liquidity_usd: null, reason_code: 'NO_APPROVED_SOURCE_OBSERVATION'});
     await vi.advanceTimersByTimeAsync(2500); await pending;
     expect((fetch.mock.calls[0][1].signal as AbortSignal).aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
@@ -42,7 +42,7 @@ it('aborts a slow upstream at 2500 ms and never saves a receipt', async () => {
 });
 it('runner rejects at 3000 ms even when fetch ignores abort, without a late receipt', async () => {
     vi.useFakeTimers(); vi.stubGlobal('fetch', delayedFetch(4000, false));
-    const pending = expect(createWiredFinanceHandlers({}).liquidity(query)).rejects.toMatchObject({code: 'APPROVED_SOURCES_UNAVAILABLE'});
+    const pending = expect(createWiredFinanceHandlers({}).liquidity(query)).resolves.toMatchObject({liquidity_usd: null, reason_code: 'NO_APPROVED_SOURCE_OBSERVATION'});
     await vi.advanceTimersByTimeAsync(3000); await pending;
     await vi.advanceTimersByTimeAsync(1500);
     expect(saveReceipt).not.toHaveBeenCalled();
@@ -68,7 +68,7 @@ it('fast primary failure leaves only the remainder of the shared 3000 ms budget 
   setTimeout(()=>resolve(String(url).includes('api.dexscreener.com')?new Response('unavailable',{status:503}):new Response(gecko)),String(url).includes('api.dexscreener.com')?1000:2400);
  }));vi.stubGlobal('fetch',fetch);
  let settled=false;const p=createWiredFinanceHandlers({}).liquidity(query).finally(()=>{settled=true;});
- const checked=expect(p).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});
+ const checked=expect(p).resolves.toMatchObject({liquidity_usd:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});
  await vi.advanceTimersByTimeAsync(2999);expect(settled).toBe(false);
  await vi.advanceTimersByTimeAsync(1);await checked;expect(fetch).toHaveBeenCalledTimes(2);
  await vi.advanceTimersByTimeAsync(5000);expect(saveReceipt).not.toHaveBeenCalled();
@@ -81,6 +81,6 @@ it('fast primary failure still allows fallback success inside the shared budget'
 });
 it('a stalled primary body read consumes its 2500 ms deadline without starting fallback',async()=>{
  vi.useFakeTimers();const fetch=vi.fn(async()=>new Response(new ReadableStream({start(){}})));vi.stubGlobal('fetch',fetch);
- const p=expect(createWiredFinanceHandlers({}).liquidity(query)).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});
+ const p=expect(createWiredFinanceHandlers({}).liquidity(query)).resolves.toMatchObject({liquidity_usd:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});
  await vi.advanceTimersByTimeAsync(3000);await p;expect(fetch).toHaveBeenCalledTimes(1);expect(saveReceipt).not.toHaveBeenCalled();
 });

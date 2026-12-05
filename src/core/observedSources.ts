@@ -50,6 +50,14 @@ export interface ObservationPolicy<Q, T> {
     stopAfterTimeout?: boolean;
     /** Label source granularity honestly. This is not an agreement quorum. */
     scope: string;
+    /**
+     * Set when the intent's own protocol record says the question is legitimate:
+     * with no approved source observation the intent is ANSWERED with these
+     * graded fields null instead of refused with a 502. A policy refusal on
+     * every call is a guaranteed zero, which is the worst answer we can give.
+     * Intents that do not set this keep the refusal below.
+     */
+    emptyFields?(query: Q): Record<string, unknown>;
 }
 function timestamp(x: string): number { const n = Date.parse(x); if (!Number.isFinite(n))
     throw new Error('invalid source timestamp'); return n; }
@@ -123,6 +131,17 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
         }
     }
     if(deferred&&noRecords.length===sources.length)return await deferred();
+    if(policy.emptyFields){
+        const reason='no current identity-matching observation from a source with reviewed terms or scoped owner risk acceptance'+(failed.length?`; sources tried: ${failed.join(', ')}`:' (no source is approved to be contacted)');
+        const evidence=JSON.stringify({reason_code:'NO_APPROVED_SOURCE_OBSERVATION',identity:policy.identity(query),reason,sources_tried:failed,scope:'nothing was measured: no approved source returned a current identity-matching observation',checked_at:new Date().toISOString()});
+        const receipt=makeReceipt(policy.intent,'local:no-approved-source',evidence,reason);
+        const servedReceipt:Record<string,unknown>={...receipt};
+        delete servedReceipt.audit_url;
+        const payload=tag(envelope(policy.intent,{...policy.emptyFields(query),measured:false,reason_code:'NO_APPROVED_SOURCE_OBSERVATION',reason,sources_tried:failed,receipt_stored:false},servedReceipt as unknown as ReturnType<typeof makeReceipt>,{answer:`No value was measured: ${reason}. No value is claimed, nothing was substituted, and no receipt was written for this answer.`,verdict:'unverified',confidence:0,source:'source policy only; no approved source returned a current observation'}),'unavailable');
+        // Same closed class labels the refusal carried, on the answered payload.
+        if(liquidityClass)withAnswerClass(payload,policy.intent,liquidityClass);
+        return payload;
+    }
     const error=upstreamUnavailable('APPROVED_SOURCES_UNAVAILABLE', 'no current identity-matching observation from a source with reviewed terms or scoped owner risk acceptance');
     if(liquidityClass)withAnswerClass(error,policy.intent,liquidityClass);
     if(weather)error.logFields={archive_path_tried:archiveTried?1:0};

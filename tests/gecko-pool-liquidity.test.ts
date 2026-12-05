@@ -30,7 +30,7 @@ it('primary success stops fallback and never averages conflicting source values'
 });
 it('fallback403 stops with no alternate route or receipt',async()=>{
  const f=vi.fn(async()=>new Response('blocked',{status:403}));vi.stubGlobal('fetch',f);
- await expect(createWiredFinanceHandlers({}).liquidity(query)).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});expect(f).toHaveBeenCalledTimes(2);expect(saveReceipt).not.toHaveBeenCalled();
+ await expect(createWiredFinanceHandlers({}).liquidity(query)).resolves.toMatchObject({liquidity_usd:null,reason_code:'NO_APPROVED_SOURCE_OBSERVATION'});expect(f).toHaveBeenCalledTimes(2);expect(saveReceipt).not.toHaveBeenCalled();
 });
 it('ambiguous name never selects a pool in either provider',async()=>{
  const f=vi.fn();vi.stubGlobal('fetch',f);await expect(geckoPoolLiquiditySource(DEXSCREENER_POOLS,GECKOTERMINAL_APPROVAL).read({pool:'UNKNOWN/USDC',chain:'ethereum'},new AbortController().signal)).rejects.toThrow();expect(f).not.toHaveBeenCalled();
