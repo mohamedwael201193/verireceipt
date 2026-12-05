@@ -151,6 +151,7 @@ export function normalizeBin(raw: string | undefined): string | undefined {
 export async function handlePaymentMethod(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await paymentMethod(query ?? {}); }
   catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "payment_method_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = binReason(error instanceof ApiError ? error.code : "");
     return unmeasuredAnswer(INTENT, code, reason, BIN_EMPTY);
   }
