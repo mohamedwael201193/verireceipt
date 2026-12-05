@@ -299,6 +299,11 @@ async function expectQuorumLimitation(promise: Promise<Record<string, unknown>>,
     reason_code: reasonCode, status: null, from: null, to: null, block_number: null, value_eth: null,
     measured: false, receipt_stored: false, verdict: "unverified", confidence: 0,
   });
+  // Every limitation answer carries a receipt object, and it is never a stored one.
+  expect(out.receipt).toMatchObject({ intent: expect.any(String), upstream_url: expect.any(String) });
+  expect(String(out.receipt.receipt_id)).toMatch(/^rcpt_[A-Z0-9]{26}$/);
+  expect(String(out.receipt.raw_response_sha256)).toMatch(/^[0-9a-f]{64}$/);
+  expect(out.receipt.audit_url).toBeUndefined();
   return out;
 }
 

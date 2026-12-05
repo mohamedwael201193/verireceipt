@@ -1,10 +1,13 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { answerDiagnostics } from "../src/core/answerClass";
 import { CHAIN_RPCS } from "../src/config/chains";
-import { handleTx } from "../src/handlers/txLookup";
+import { buildTxEvidence, handleTx } from "../src/handlers/txLookup";
 // A quorum this server could not settle is a limitation of the sources, so the intent answers it
-// with every graded field null, the reason named and no receipt. These tests drive the handler with
-// stubbed fetch only - the handler code itself is never mocked - and every leg answers with a
-// real-shaped JSON-RPC body (a transaction object, a null result, or a transport error).
+// with every graded field null, the reason named and a receipt taken over the bytes the answer
+// rests on. These tests drive the handler with stubbed fetch only - the handler code itself is
+// never mocked - and every leg answers with a real-shaped JSON-RPC body (a transaction object, a
+// null result, or a transport error).
 const TX = "0x1b9e2b48eb3510ee1a8aae2fc402139784f32d43b76d5853387cacb484a9a9d3";
 const FROM = "0x5875db54cd9ae2b2a875e09bb731772297ae9d92";
 const TO = "0x0000000aa232009084bd71a5797d089aa4edfad4";
@@ -43,10 +46,21 @@ function installStub(behavior: (url: string, round: number) => Leg) {
 
 const urls = CHAIN_RPCS.ethereum;
 const byUrl = (url: string) => urls.indexOf(url);
-afterEach(() => vi.unstubAllGlobals());
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+/** A served receipt must look like a receipt: an id, the intent, the upstream it attests, a hash
+ * of the exact evidence, and a fetch time. Nothing was stored, so there is no audit page to point
+ * at and receipt_stored stays false. */
+function expectReceiptShape(receipt: any, upstreamUrl: string) {
+  expect(receipt).toMatchObject({ intent: "ONCHAIN_TX_LOOKUP_GENERAL", upstream_url: upstreamUrl });
+  expect(receipt.receipt_id).toMatch(/^rcpt_[A-Z0-9]{26}$/);
+  expect(receipt.raw_response_sha256).toMatch(/^[0-9a-f]{64}$/);
+  expect(typeof receipt.fetched_at).toBe("string");
+  expect(receipt.audit_url).toBeUndefined();
+}
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("a quorum that cannot be settled is answered, not refused", () => {
-  it("every leg errored: 200 QUORUM_UNREACHABLE with nothing claimed and no receipt", async () => {
+  it("every leg errored: 200 QUORUM_UNREACHABLE, nothing claimed, receipt over the reason alone", async () => {
     const { requests } = installStub(() => ({ tx: null, receipt: null, throwError: "connection reset" }));
     const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
     expect(out).toMatchObject({
@@ -55,7 +69,10 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     });
     expect(String(out.answer)).toContain("neither a confirmation nor a not_found could be established");
     expect(String(out.answer)).toContain("are null, not zero");
-    expect(out.receipt).toBeNull();
+    // No leg answered, so there is no upstream body to attest: the receipt names the reason as
+    // local evidence and still carries a hash of the bytes the answer rests on.
+    expectReceiptShape(out.receipt, "local:quorum_unreachable");
+    expect(String(out.answer)).toContain("nothing was stored");
     // Round 0 (3 legs) plus one re-poll of the 3 errored legs: the answer costs the same fetches
     // it did before and still never claims a value.
     expect(requests.length).toBe(6);
@@ -66,6 +83,9 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
     expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", status: null, block_number: null, measured: false, receipt_stored: false, quorum_votes: "1/3 sources answered" });
     expect(String(out.answer)).toContain("only 1 of 3 sources succeeded after one re-poll of the errored legs");
+    // The receipt attests the one leg that answered: its two raw results, exactly as served.
+    expectReceiptShape(out.receipt, urls[0]);
+    expect(out.receipt.raw_response_sha256).toBe(sha256(buildTxEvidence(txBody("0x193a989"), null)));
   });
 
   it("answering sources that return nothing beside errored ones: 200 QUORUM_UNREACHABLE naming both", async () => {
@@ -74,7 +94,10 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     installStub((url) => (byUrl(url) === 2 ? { tx: null, receipt: null, throwError: "boom" } : { tx: null, receipt: null }));
     const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
     expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", status: null, measured: false, quorum_votes: "2/3 sources returned nothing" });
-    expect(String(out.answer)).toContain("all 2 answering sources returned nothing while 1 source(s) errored or timed out");
+    expect(String(out.answer)).toContain("2 of 3 sources answered with nothing and 1 errored or timed out");
+    // Every leg that answered returned null, so the receipt attests the null result it rests on.
+    expectReceiptShape(out.receipt, urls[0]);
+    expect(out.receipt.raw_response_sha256).toBe(sha256(buildTxEvidence(null, null)));
   });
 
   it("three sources that disagree: 200 QUORUM_DISAGREEMENT, no value and no receipt", async () => {
@@ -85,6 +108,10 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
     expect(out).toMatchObject({ reason_code: "QUORUM_DISAGREEMENT", status: null, block_number: null, measured: false, receipt_stored: false, quorum_votes: null });
     expect(String(out.answer)).toContain("quorum disagreement");
+    // Disagreement has no winning leg; the receipt attests the first leg that returned a
+    // transaction, so the answer can be re-derived against the bytes it was taken from.
+    expectReceiptShape(out.receipt, urls[0]);
+    expect(out.receipt.raw_response_sha256).toBe(sha256(buildTxEvidence(txBody("0x193a981", { from: `0x${"1".repeat(40)}` }), null)));
   });
 });
 
@@ -102,4 +129,33 @@ describe("a split-vote re-poll never discards a seen inclusion", () => {
     expect(String(out.quorum_votes ?? "")).not.toBe("3/3 sources agreed");
     expect(out).toMatchObject({ status: null, measured: false, receipt_stored: false, verdict: "unverified", confidence: 0 });
   });
+});
+
+describe("the limitation is labelled, not silent", () => {
+  const disagreeing = (url: string) => {
+    const i = byUrl(url);
+    return { tx: txBody(`0x193a98${i + 1}`, { from: `0x${String(i + 1).repeat(40)}` }), receipt: null };
+  };
+
+  it("a disagreement logs exactly one tx_quorum_failed line, reason disagreement", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    installStub(disagreeing);
+    await handleTx({ tx_hash: TX, chain: "ethereum" });
+    const logged = warn.mock.calls
+      .map((c) => { try { return JSON.parse(String(c[0])); } catch { return undefined; } })
+      .filter((l: any) => l?.event === "tx_quorum_failed");
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({ reason: "disagreement", chain_class: "ethereum", leg_count: 3, answered_count: 3, errored_count: 0 });
+    // Same privacy rule as the other two branches: no host, no hash, no free text.
+    expect(JSON.stringify(logged)).not.toMatch(/https?:|0x[0-9a-f]{8}|blastapi|drpc|mevblocker/i);
+  }, 30000);
+
+  it("the answer class survives on the returned body, with its receipt id", async () => {
+    installStub(disagreeing);
+    const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
+    expect(answerDiagnostics("ONCHAIN_TX_LOOKUP_GENERAL", out)).toMatchObject({
+      receiptId: out.receipt.receipt_id,
+      answerClass: { status: "quorum_limitation" },
+    });
+  }, 30000);
 });

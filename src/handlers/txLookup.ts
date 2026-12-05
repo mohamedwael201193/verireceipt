@@ -786,7 +786,7 @@ function noteLegFailure(diag: TxQuorumDiag | undefined, rpcUrl: string, err: unk
 }
 function logTxQuorumFailed(
   diag: TxQuorumDiag | undefined,
-  reason: "no_answer" | "below_quorum" | "all_empty_with_errors",
+  reason: "no_answer" | "below_quorum" | "all_empty_with_errors" | "disagreement",
   legCount: number,
   answeredCount: number,
   errored: string[],
@@ -873,7 +873,14 @@ class TxQuorumLimitation extends Error {
     readonly reasonCode: "QUORUM_UNREACHABLE" | "QUORUM_DISAGREEMENT",
     readonly reason: string,
     readonly votes: string | null,
+    /** The leg whose bytes this answer's receipt is taken over, or null when no leg answered at
+     * all (then the receipt is taken over the reason alone and named as local evidence). */
+    readonly evidence: { rpcUrl: string; txResult: unknown; receiptResult: unknown } | null,
   ) { super(reason); this.name = "TxQuorumLimitation"; }
+}
+
+function quorumEvidence(outcome: RpcOutcome | undefined): { rpcUrl: string; txResult: unknown; receiptResult: unknown } | null {
+  return outcome === undefined ? null : { rpcUrl: outcome.rpcUrl, txResult: outcome.txResult, receiptResult: outcome.receiptResult };
 }
 
 function pickQuorum(
@@ -896,16 +903,29 @@ function pickQuorum(
   }
   if (successes.every(isEmptyOutcome)) {
     if (errored.length > 0) {
-      logTxQuorumFailed(diag, "all_empty_with_errors", total, successes.length, errored, successes);
+      // Zero answered is not "everyone answered empty": the label and the sentence say which
+      // happened, so a log reader is never told that sources answered when none did.
+      logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "all_empty_with_errors", total, successes.length, errored, successes);
       throw new TxQuorumLimitation(
         "QUORUM_UNREACHABLE",
-        `all ${successes.length} answering sources returned nothing while ${errored.length} source(s) errored or timed out, so neither a confirmation nor a not_found could be established`,
-        `${successes.length}/${total} sources returned nothing`,
+        successes.length === 0
+          ? `all ${total} sources errored or timed out, so neither a confirmation nor a not_found could be established`
+          : `${successes.length} of ${total} sources answered with nothing and ${errored.length} errored or timed out, so neither a confirmation nor a not_found could be established`,
+        successes.length === 0 ? "no source answered" : `${successes.length}/${total} sources returned nothing`,
+        quorumEvidence(successes[0]),
       );
     }
     return { value: successes[0], votes: `${successes.length}/${total} sources agreed` };
   }
-  throw new TxQuorumLimitation("QUORUM_DISAGREEMENT", disagreementMessage, null);
+  // The disagreement branch is logged like the other two: without this line a disagreement leaves
+  // no tx_quorum_failed record and the answer's label would be the only trace.
+  logTxQuorumFailed(diag, "disagreement", total, successes.length, errored, successes);
+  throw new TxQuorumLimitation(
+    "QUORUM_DISAGREEMENT",
+    disagreementMessage,
+    null,
+    quorumEvidence(successes.find((o) => !isEmptyOutcome(o)) ?? successes[0]),
+  );
 }
 
 export function rejectedTxInputClass(hash:string|undefined,chain:string|undefined){
@@ -913,19 +933,38 @@ export function rejectedTxInputClass(hash:string|undefined,chain:string|undefine
  return{tx_hash_length:value.length===0?'missing':bare.length<64?'short':bare.length===64?'exact':'long',tx_hash_has_0x:/^0x/i.test(value),tx_hash_is_hex:bare.length>0&&/^[0-9a-f]+$/i.test(bare),tx_input_chain:normalized&&SUPPORTED_CHAINS.includes(normalized)?normalized:normalized?'unsupported':'missing'};
 }
 /** The quorum answers are the request's outcome, not a fault of this server: they carry what the
- * vote actually reached, claim nothing about the transaction, and write no receipt. tx_hash and
- * chain stay null rather than echoing the caller's text, as every other unreadable-input answer in
- * this handler does; the sentence and the reason code carry the substance. */
+ * vote actually reached and claim nothing about the transaction. tx_hash and chain stay null rather
+ * than echoing the caller's text, as every other unreadable-input answer in this handler does; the
+ * sentence and the reason code carry the substance.
+ *
+ * The receipt is built the way every other limitation answer in this handler builds one, but over
+ * the bytes this answer actually rests on: the two raw results of the leg named in `evidence`, or -
+ * when no leg answered at all - over the reason alone, named as local evidence. Nothing was stored,
+ * so the served receipt drops the audit_url (it would point at a page that does not exist) and
+ * receipt_stored stays false. */
 function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unknown> {
-  return withAnswerClass({
+  const evidence = err.evidence === null
+    ? JSON.stringify({
+        reason_code: err.reasonCode,
+        reason: err.reason,
+        checked_at: new Date().toISOString(),
+        scope: "nothing was measured: no source answered this request, so there is no upstream body to attest",
+      })
+    : buildTxEvidence(err.evidence.txResult, err.evidence.receiptResult);
+  const upstreamUrl = err.evidence === null ? `local:${err.reasonCode.toLowerCase()}` : err.evidence.rpcUrl;
+  const rawReceipt = makeReceipt(INTENT, upstreamUrl, evidence, err.votes ?? "no settled quorum");
+  const servedReceipt: Record<string, unknown> = { ...rawReceipt };
+  delete servedReceipt.audit_url;
+  return withAnswerClass(envelope(INTENT, {
     intent: INTENT, tx_hash: null, chain: null, status: null, from: null, to: null,
     block_number: null, value_eth: null, measured: false, reason_code: err.reasonCode,
-    reason: err.reason, quorum_votes: err.votes, receipt: null, receipt_stored: false,
-    checked_at: new Date().toISOString(),
-    answer: `No value was measured: ${err.reason}. status, from, to, block_number and value_eth are null, not zero, and no receipt was written for this answer.`,
-    verdict: "unverified", confidence: 0,
+    reason: err.reason, quorum_votes: err.votes, receipt_stored: false,
+  }, servedReceipt as unknown as Receipt, {
+    answer: `No value was measured: ${err.reason}. status, from, to, block_number and value_eth are null, not zero. The receipt carries only the evidence behind this answer, nothing was stored, and no value is claimed.`,
+    verdict: "unverified",
+    confidence: 0,
     source: `no settled quorum (${err.votes ?? "no source answered"}); nothing was served from a single source and no value is claimed`,
-  }, INTENT, { status: "quorum_limitation", reason_code: err.reasonCode });
+  }), INTENT, { status: "quorum_limitation", reason_code: err.reasonCode });
 }
 
 export async function handleTx(
@@ -1067,6 +1106,7 @@ async function loadTx(
         "QUORUM_UNREACHABLE",
         `only ${successes.length} of ${total} sources succeeded after one re-poll of the errored legs, so neither a confirmation nor a not_found could be established`,
         successes.length ? `${successes.length}/${total} sources answered` : "no source answered",
+        quorumEvidence(successes[0]),
       );
     }
     ({ value, votes } = pickQuorum(
