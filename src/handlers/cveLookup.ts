@@ -328,11 +328,18 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
   return envelope(TRIAGE_INTENT, { cve_id: id, cvss_base_score: chosen.score, severity: cvssSeverity(chosen.score),
     kev_listed:signals.kev.kev_listed,kev_date_added:signals.kev.kev_date_added,kev_required_action:signals.kev.kev_required_action,epss_probability:signals.epss.epss_probability,epss_percentile:signals.epss.epss_percentile,epss_date:signals.epss.epss_date,triage_sources:{kev:kevPublic,epss:epssPublic},priority,priority_rule:PRIORITY_RULE,cvss_version: chosen.version, vector: chosen.vector, description: winner.description, published: winner.published,
     references: winner.references, as_of: asOf }, receipt, {
-    answer: `${id}: CVSS v3.1 base score ${chosen.score}/10 (${cvssSeverity(chosen.score)}), ${chosen.assessor}. ` +
-      `CISA KEV status: ${signals.kev.kev_listed===null?'unavailable':signals.kev.kev_listed?'listed':'not listed in checked catalog'}. EPSS probability ${signals.epss.epss_probability??'unavailable'}, percentile ${signals.epss.epss_percentile??'unavailable'}, score date ${signals.epss.epss_date??'unavailable'}. Derived priority ${priority}. ${PRIORITY_RULE} Vector: ${chosen.vector}. Published v3.1 assessments: ${assessmentText}. ` +
+    // Answer first, in the intent's own terms: the score, then the two signals the
+    // priority is derived from, then the priority. The rule text and the vector are
+    // served as fields (priority_rule, vector) and in the evidence, so the answer
+    // does not restate them.
+    answer: `${id}: CVSS v3.1 base score ${chosen.score}/10 (${cvssSeverity(chosen.score)}), ${chosen.assessor}; ` +
+      `CISA KEV ${signals.kev.kev_listed===null?'status unavailable':signals.kev.kev_listed?'listed':'not listed in the checked catalog'}; ` +
+      (signals.epss.epss_probability == null ? 'EPSS unavailable; ' :
+        `EPSS ${signals.epss.epss_probability} (percentile ${signals.epss.epss_percentile??'unavailable'}, ${signals.epss.epss_date??'unavailable'}); `) +
+      `derived priority ${priority}, rule in priority_rule. Assessments: ${assessmentText}. ` +
       (candidates.length === 1 ? "Only one usable CVSS v3.1 assessment was available; coverage is degraded. " : "") +
       (!nvdEnabled ? "NVD access is disabled by source policy. " : "") +
-      "This is a published base severity score: not an EPSS probability, not a prediction of exploitation, not your environment's risk. " +
+      "A published base severity score, not an EPSS probability, not a prediction of exploitation and not your environment's risk. " +
       (records.some(r => r.url === nvd) ? "This product uses data from the NVD API but is not endorsed or certified by the NVD." : "Published CVE record data; no NVD API data used in this response."),
     verdict: "verified", confidence: candidates.length === 2 && scores[0] === scores[1] ? 1 : 0.9,
     source: `${candidates.map((r) => r.url).join(" + ")}; ${nvdEnabled ? "NVD primary when available, published CVE record fallback" : "NVD disabled; published CVE record only, degraded single-source coverage"}; selected assessment is not an average; source fetched ${winner.fetchedAt ?? asOf}; checked ${asOf}`,
