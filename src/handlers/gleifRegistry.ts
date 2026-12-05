@@ -126,9 +126,12 @@ async function readGleifSearch(base:URL):Promise<{raw:string;fetchedAt:string;pa
 }
 /** No single entity was chosen: the names were read, nothing was measured, no receipt was written. */
 async function gleifUnmeasured(company:string|null,jurisdiction:string|null,reason:string,code='AMBIGUOUS_COMPANY'):Promise<Record<string,unknown>> {
+ // Every field the US success path serves stays present and null here too, so a limitation is the
+ // same shape as the answer it stands in for rather than a narrower one.
  const answer=await unmeasuredAnswer(INTENT,code,reason,{
   legal_name:null,registration_id:null,active:null,jurisdiction,registered_address:null,
   incorporated:null,lei:null,lookup_status:null,name_read:company,
+  cik:null,ein:null,tickers:null,exchanges:null,last_filing_date:null,entity_type:null,state_of_incorporation:null,
  });
  const receipt=answer.receipt as Record<string,unknown>|undefined;
  if(receipt)receipt.quorum_votes=null;

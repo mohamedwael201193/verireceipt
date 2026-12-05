@@ -71,9 +71,12 @@ describe("CORPORATE_REGISTRY_LOOKUP_GENERAL", () => {
 
     // A jurisdiction the reader cannot map answers too, and no registry is read.
     const badJurisdiction = await handleCorporateRegistry({ company: "Apple", jurisdiction: "Atlantis" });
+    // The non-US path is where a real limitation answer lands, so it carries the same field set as
+    // the US success shape: seven fields present and null, never missing.
     expect(badJurisdiction).toMatchObject({
       measured: false, reason_code: "INVALID_JURISDICTION", receipt_stored: false,
       legal_name: null, jurisdiction: null, lei: null, lookup_status: null, name_read: "Apple",
+      cik: null, ein: null, tickers: null, exchanges: null, last_filing_date: null, entity_type: null, state_of_incorporation: null,
     });
     expect(String(badJurisdiction.reason)).toBe("the jurisdiction sent is not an ISO 3166-1 country code or an English country name this intent recognises, so no registry record was read");
   });
