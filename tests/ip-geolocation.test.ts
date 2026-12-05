@@ -124,6 +124,30 @@ describe("IP_GEOLOCATION_GENERAL", () => {
     expect(result.city).toBe("South Brisbane");
     expect(String(result.answer)).toContain("single source");
   });
+  it("a rate-limit body from both sources is answered as a source limit, not as a missing record", async () => {
+    const limited = JSON.stringify({ status: "fail", message: "rate limit exceeded" });
+    stub({ who: limited, api: limited });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", confidence: 0, receipt: null, reason_code: "GEO_SOURCE_REFUSED", ip: "1.1.1.1", country: null, city: null, isp: null, latitude: null, longitude: null, region: null, timezone: null, asn: null, operator: null });
+    expect(String(r.answer)).toContain("neither geolocation source would serve this server a result");
+    expect(String(r.answer)).toContain("limit on the sources rather than a finding about the address");
+    expect(String(r.answer)).toContain("null, not zero");
+    expect(String(r.answer)).not.toContain("holds a record");
+  });
+  it("both sources holding no record is a different answer from a source refusal", async () => {
+    const none = JSON.stringify({ status: "fail", message: "invalid query" });
+    stub({ who: none, api: none });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", confidence: 0, reason_code: "GEO_NO_RESULT", country: null, latitude: null });
+    expect(String(r.answer)).toContain("neither geolocation database holds a record for this address");
+    expect(String(r.answer)).not.toContain("would serve this server a result");
+  });
+  it("one source refusing and one holding no record reports the refusal, which is the only claim we can make", async () => {
+    stub({ who: JSON.stringify({ success: false, message: "quota exceeded" }), api: JSON.stringify({ status: "fail", message: "invalid query" }) });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", reason_code: "GEO_SOURCE_REFUSED", country: null });
+    expect(String(r.answer)).not.toContain("holds a record");
+  });
   it("both sources down is an honest 502", async () => {
     stub({});
     await expect(handleIpGeolocation({ ip: "1.1.1.1" }))

@@ -118,9 +118,21 @@ export function validatePublicIp(ip: string): void {
 
 export interface GeoResult { country: string; countryCode: string|null; city: string; lat: number; lon: number; isp: string; region:string|null;timezone:string|null;asn:number|null;operator:string|null;source: string; raw: string }
 
+/** A source body that is not a result states one of two different facts, and only one of them is
+ * about the address: "this address is not in our database" is a finding about the caller's input,
+ * while a rate limit, quota or block is a fact about this server's access. ip-api.com answers HTTP
+ * 200 with {"status":"fail"} for both, and its free tier reports "rate limit exceeded" that way, so
+ * the body itself has to decide which claim we make. */
+export function sourceRefusal(message: string): boolean {
+  return /rate.?limit|quota|too many|throttl|blocked|banned|forbidden|unauthori[sz]ed|suspend|api.?key|payment|credit/i.test(message);
+}
+
 export function parseIpwhois(raw: string,expectedIp?:string): GeoResult {
   const d = JSON.parse(raw) as Record<string, unknown>;
-  if (d.success !== true) throw unprocessable("GEO_NO_RESULT", typeof d.message === "string" ? String(d.message) : "ipwho.is has no result for this address");
+  if (d.success !== true) {
+    const message = typeof d.message === "string" ? String(d.message) : "ipwho.is has no result for this address";
+    throw unprocessable(sourceRefusal(message) ? "GEO_SOURCE_REFUSED" : "GEO_NO_RESULT", message);
+  }
   if (typeof d.country !== "string" || typeof d.latitude !== "number" || typeof d.longitude !== "number" ||
       !Number.isFinite(d.latitude) || !Number.isFinite(d.longitude) ||
       Math.abs(d.latitude) > 90 || Math.abs(d.longitude) > 180) {
@@ -136,7 +148,10 @@ export function parseIpwhois(raw: string,expectedIp?:string): GeoResult {
 
 export function parseIpApi(raw: string,expectedIp?:string): GeoResult {
   const d = JSON.parse(raw) as Record<string, unknown>;
-  if (d.status !== "success") throw unprocessable("GEO_NO_RESULT", typeof d.message === "string" ? String(d.message) : "ip-api.com has no result for this address");
+  if (d.status !== "success") {
+    const message = typeof d.message === "string" ? String(d.message) : "ip-api.com has no result for this address";
+    throw unprocessable(sourceRefusal(message) ? "GEO_SOURCE_REFUSED" : "GEO_NO_RESULT", message);
+  }
   if (typeof d.country !== "string" || typeof d.lat !== "number" || typeof d.lon !== "number" ||
       !Number.isFinite(d.lat) || !Number.isFinite(d.lon) || Math.abs(d.lat) > 90 || Math.abs(d.lon) > 180) {
     throw upstreamUnavailable("GEO_BAD_BODY", "ip-api.com body lacks a usable country or coordinates");
@@ -162,6 +177,23 @@ function unreadableIpAnswer(reason: string, ipClassLabel: string): Record<string
     verdict: "no_data", confidence: 0, source: "local IP address classification",
     country: null, city: null, isp: null, latitude: null, longitude: null,
   }, INTENT, { ip_class: ipClassLabel });
+}
+
+/**
+ * Neither source returned a result. That is not a refusal of the caller's input, so it is answered:
+ * the graded fields are present and null, the verdict is no_data, and the sentence makes the claim
+ * that is true — the databases hold no record, or the sources would not serve this server, which
+ * are different facts and are never reported as each other.
+ */
+function bothSourcesNoAnswer(ip: string, detail: string, reasonCode: string): Record<string, unknown> {
+  return withAnswerClass({
+    intent: INTENT, ip, receipt: null, checked_at: new Date().toISOString(),
+    answer: `${ip}: no geolocation was measured: ${detail} country, city, isp, latitude and longitude are null, not zero.`,
+    verdict: "no_data", confidence: 0, source: "geolocation source response",
+    country: null, city: null, isp: null, latitude: null, longitude: null,
+    region: null, timezone: null, asn: null, operator: null, metadata_source: null,
+    country_cross_check: null, reason_code: reasonCode,
+  }, INTENT, { ip_class: ipClass(ip) });
 }
 
 export async function handleIpGeolocation(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -191,7 +223,18 @@ export async function handleIpGeolocation(query: Record<string, string | undefin
   const api = apiR.status === "fulfilled" ? apiR.value : null;
   if (!who && !api) {
     const codes = [whoR, apiR].map((r) => r.status === "rejected" && r.reason instanceof Error && "code" in r.reason ? String((r.reason as { code: unknown }).code) : "unreachable");
-    if (codes.includes("GEO_NO_RESULT")) throw unprocessable("GEO_NO_RESULT", `no geolocation result for ${ip} from either source`);
+    // A source that would not serve us decides the answer before a source that holds no record: if
+    // one database was never asked, nothing here says the address is absent from it.
+    if (codes.includes("GEO_SOURCE_REFUSED")) {
+      return bothSourcesNoAnswer(ip,
+        "neither geolocation source would serve this server a result, so this is a limit on the sources rather than a finding about the address.",
+        "GEO_SOURCE_REFUSED");
+    }
+    if (codes.includes("GEO_NO_RESULT")) {
+      return bothSourcesNoAnswer(ip,
+        "neither geolocation database holds a record for this address, and neither answered with a result.",
+        "GEO_NO_RESULT");
+    }
     throw upstreamUnavailable("GEO_SOURCES_DOWN", `both geolocation sources failed for ${ip}`);
   }
   const asOf = new Date().toISOString();
