@@ -113,6 +113,8 @@ function checked(owner: string, repo: string, kind: "commit" | "pr" | "run" | "h
   return { owner, repo: repo.replace(/\.git$/i, "") || repo, kind, ref };
 }
 
+/** GitHub text that is not JSON is GitHub's fault: a closed bad-body error, not an internal fault. */
+function githubJson(raw: string): any { try { return JSON.parse(raw); } catch { throw upstreamUnavailable("GITHUB_BAD_BODY", "GitHub body is not JSON"); } }
 const NAME = "[A-Za-z0-9._-]{1,100}";
 /** A strict spelling, or null. Never throws. */
 function strictRef(s: string): PatchRef | null { try { return parsePatchRef(s); } catch { return null; } }
@@ -153,6 +155,12 @@ export function extractPatchRef(raw: string): { ref: PatchRef | null; many: bool
     [new RegExp(`(?:commit|sha)\\s+([0-9a-fA-F]{7,40})\\s+(?:in|of|on|for|from)\\s+(${NAME})/(${NAME})(?![0-9A-Za-z])`, "i"), (m: RegExpExecArray) => ck(m[2], m[3], "commit", m[1])],
   ] as const;
   for (const [re, make] of prose) { const m = re.exec(raw); if (m) add(make(m as RegExpExecArray)); }
+  // A second repository named in plain "owner/repo" form next to a reference ("octo/hello#12 in other/repo") is a second subject, never dropped.
+  if (found.size === 1) {
+    const only = [...found.values()][0], own = `${only.owner}/${only.repo}`.toLowerCase();
+    const bare = raw.matchAll(new RegExp(`(?:^|\\s)(?:in|on|of|from|and|vs|versus|against|with)\\s+(${NAME})/(${NAME})(?![A-Za-z0-9._/@#-])`, "gi"));
+    for (const b of bare) if (`${b[1]}/${b[2]}`.toLowerCase() !== own && ck(b[1], b[2], "head", "HEAD")) return { ref: null, many: true };
+  }
   const all = [...found.values()];
   return { ref: all.length === 1 ? all[0] : null, many: all.length > 1 };
 }
@@ -167,7 +175,7 @@ export function aggregateConclusions(parts: Conclusion[]): Conclusion {
 }
 
 export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: { name: string; status: string; conclusion: string | null; url: string | null }[] } {
-  const parsed = JSON.parse(raw) as { check_runs?: unknown };
+  const parsed = githubJson(raw) as { check_runs?: unknown };
   if (!Array.isArray(parsed.check_runs)) throw upstreamUnavailable("GITHUB_BAD_BODY", "check-runs body has no check_runs array");
   const runs = (parsed.check_runs as Record<string, unknown>[]).map((r) => ({
     name: typeof r.name === "string" ? r.name : "(unnamed check)",
@@ -188,7 +196,7 @@ export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: 
 }
 
 export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; state: string; contexts: { context: string; state: string }[] } {
-  const parsed = JSON.parse(raw) as { state?: unknown; statuses?: unknown };
+  const parsed = githubJson(raw) as { state?: unknown; statuses?: unknown };
   const statuses = Array.isArray(parsed.statuses) ? parsed.statuses as Record<string, unknown>[] : [];
   const conclusions: Conclusion[] = statuses.map((s) => {
     const st = typeof s.state === "string" ? s.state : "";
@@ -210,14 +218,17 @@ const FAILURE_REASONS: Record<string, string> = {
   GITHUB_RATE_LIMITED: "GitHub's unauthenticated API refused the request (rate limit), so no CI result was read",
   GITHUB_UNREACHABLE: "GitHub could not be reached, so no CI result was read",
   GITHUB_BAD_BODY: "GitHub returned a response that could not be matched to the requested commit, so no CI result was read",
+  INTERNAL_FAULT: "an internal fault stopped the read before any CI result was obtained, so nothing was measured",
   RECEIPT_PERSIST_FAILED: "the CI result could not be evidenced because the receipt could not be stored, so no result is claimed",
 };
 export async function handleCodePatchVerify(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try {
     return await verifyCodePatch(query ?? {});
   } catch (error) {
-    const code = error instanceof ApiError ? error.code : "GITHUB_BAD_BODY";
-    return patchUnmeasured(code, FAILURE_REASONS[code] ?? FAILURE_REASONS.GITHUB_BAD_BODY);
+    const known = error instanceof ApiError && Object.prototype.hasOwnProperty.call(FAILURE_REASONS, error.code) ? error.code : null;
+    if (known === null) { try { console.warn(JSON.stringify({ event: "code_patch_internal_fault", code: error instanceof ApiError ? error.code : "unexpected" })); } catch { /* observability never changes a response */ } }
+    const code = known ?? "INTERNAL_FAULT";
+    return patchUnmeasured(code, FAILURE_REASONS[code]);
   }
 }
 async function verifyCodePatch(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -237,7 +248,7 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
       if (err instanceof Error && "status" in err) throw err;
       throw upstreamUnavailable("GITHUB_UNREACHABLE", `GitHub pull lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
     });
-    const pr = JSON.parse(prRaw) as { head?: { sha?: unknown }; head_sha?: unknown; sha?: unknown; html_url?: unknown };
+    const pr = githubJson(prRaw) as { head?: { sha?: unknown }; head_sha?: unknown; sha?: unknown; html_url?: unknown };
     const resolvedSha = ref.kind === "pr" ? pr.head?.sha : ref.kind === "run" ? pr.head_sha : pr.sha;
     if (typeof resolvedSha !== "string" || !/^[0-9a-f]{40}$/i.test(resolvedSha)) {
       throw upstreamUnavailable("GITHUB_BAD_BODY", "pull response has no head SHA");
@@ -257,11 +268,11 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
       throw upstreamUnavailable("GITHUB_UNREACHABLE", `GitHub commit-status lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
     }),
   ]);
-  const statusSha = JSON.parse(statusRaw)?.sha;
+  const statusSha = githubJson(statusRaw)?.sha;
   if (typeof statusSha === "string" && statusSha.toLowerCase() !== sha.toLowerCase()) throw upstreamUnavailable("GITHUB_BAD_BODY", "commit status SHA does not match resolved commit");
   const checks = parseCheckRuns(checksRaw);
   const status = parseCommitStatus(statusRaw);
-  const incomplete = Number(JSON.parse(checksRaw)?.total_count ?? checks.runs.length) > checks.runs.length || Number(JSON.parse(statusRaw)?.total_count ?? status.contexts.length) > status.contexts.length;
+  const incomplete = Number(githubJson(checksRaw)?.total_count ?? checks.runs.length) > checks.runs.length || Number(githubJson(statusRaw)?.total_count ?? status.contexts.length) > status.contexts.length;
   const conclusion = aggregateConclusions([...checks.conclusions, ...status.conclusions, ...(incomplete ? ["pending" as Conclusion] : [])]);
   const passed = conclusion === "success";
   const fetchedAt = new Date(Math.min(...[checksUrl, statusUrl].map(u => responseCache.get(u)?.at ?? Date.now()))).toISOString();

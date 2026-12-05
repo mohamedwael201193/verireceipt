@@ -111,4 +111,24 @@ describe("CODE_PATCH_VERIFY answers 200 with nothing measured", () => {
     expect(out.answer).toBe(sentence("the CI result could not be evidenced because the receipt could not be stored, so no result is claimed"));
     expect(out).toMatchObject({ ...NOTHING, reason_code: "RECEIPT_PERSIST_FAILED" });
   });
+  it("a PR in one repo and a second repo named is two subjects, not the first", async () => {
+    const f = vi.fn(); vi.stubGlobal("fetch", f);
+    expect(extractPatchRef("octo/hello#12 in other/repo")).toEqual({ ref: null, many: true });
+    expect((await handleCodePatchVerify({ patch: "octo/hello#12 in other/repo" })).reason_code).toBe("MULTIPLE_PATCH");
+    expect(f).not.toHaveBeenCalled();
+    expect(extractPatchRef("octo/hello#12 in octo/hello").many).toBe(false);
+  });
+  it("a bare owner/repo/tree/main is not read as a commit ref, a github.com URL is", () => {
+    expect(extractPatchRef("octo/hello/tree/main please").ref).toBeNull();
+    expect(extractPatchRef("https://github.com/octo/hello/tree/main").ref).toMatchObject({ owner: "octo", repo: "hello", kind: "commit", ref: "main" });
+  });
+  it("an internal fault is not blamed on GitHub: its own code and sentence, and a closed log line", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubGlobal("fetch", async (url: string) => String(url).includes("check-runs") ? new Response(JSON.stringify({ check_runs: [null] })) : new Response(JSON.stringify({ sha: SHA })));
+    const out = await handleCodePatchVerify({ patch: "octo/hello@" + SHA });
+    expect(out.answer).toBe(sentence("an internal fault stopped the read before any CI result was obtained, so nothing was measured"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "INTERNAL_FAULT" });
+    expect(warn.mock.calls.map((c) => JSON.parse(String(c[0])))).toContainEqual({ event: "code_patch_internal_fault", code: "unexpected" });
+    warn.mockRestore();
+  });
 });
