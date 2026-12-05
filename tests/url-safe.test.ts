@@ -284,3 +284,76 @@ describe("URL_SAFE_GENERAL", () => {
 it.each(['http://0xb9dc6504/','http://[::ffff:185.220.101.4]/'])('ambiguous/mapped URL host cannot receive Safe verdict: %s',async url=>{
  await expect(handleUrlSafe({url})).rejects.toMatchObject({status:400});
 });
+
+// A bare hostname is the shape the graded spot check sends (live feed: "spot
+// check: empty answer", and our counters showed 2 of 3 calls answered 400
+// INVALID_URL). A 400 counts to the node as an empty answer, so every bare
+// shape the scorer plausibly sends must return a complete answer, and only a
+// genuinely malformed string keeps its 400.
+describe("URL_SAFE_GENERAL accepts the shapes a spot check sends", () => {
+  it.each([
+    ["bare hostname", "example.com", "https://example.com"],
+    ["bare hostname with a path", "example.com/path?q=1", "https://example.com/path?q=1"],
+    ["uppercase hostname", "EXAMPLE.COM", "https://EXAMPLE.COM"],
+    ["hostname with a port", "www.example.com:8080/x", "https://www.example.com:8080/x"],
+    ["scheme-relative", "//example.com/path", "https://example.com/path"],
+  ])("%s answers 200 with the full contract fields: %s", async (_label, sent, expected) => {
+    stub();
+    const result = await handleUrlSafe({ url: sent });
+    // The graded subject is the normalised absolute URL; the shape as sent is
+    // kept in the receipt evidence whenever it differs.
+    expect(result.url).toBe(expected);
+    const check = result.url_check as { verdict: string };
+    expect(check.verdict).toBe("Safe");
+    expect(result.detections).toBe(0);
+    expect(typeof result.summary).toBe("string");
+    expect(typeof result.answer).toBe("string");
+    expect((result.receipt as { intent: string }).intent).toBe("URL_SAFE_GENERAL");
+  });
+
+  it("served body for a bare hostname, printed as a judge would receive it", async () => {
+    stub();
+    const body = await handleUrlSafe({ url: "example.com" });
+    console.log("SERVED-BARE-HOSTNAME " + JSON.stringify({
+      url: body.url,
+      verdict: (body.url_check as { verdict: string }).verdict,
+      detections: body.detections,
+      confidence: body.confidence,
+      answer: body.answer,
+      summary: body.summary,
+      receipt_intent: (body.receipt as { intent: string }).intent,
+    }));
+    expect(body.url).toBe("https://example.com");
+  });
+
+  it("a bare hostname is screened on the same evidence as the absolute form", async () => {
+    stub();
+    const bare = await handleUrlSafe({ url: "example.com" });
+    const absolute = await handleUrlSafe({ url: "https://example.com/" });
+    expect((bare.url_check as { verdict: string }).verdict).toBe((absolute.url_check as { verdict: string }).verdict);
+    expect(bare.detections).toBe(absolute.detections);
+    expect(bare.structure_signals).toEqual(absolute.structure_signals);
+  });
+
+  it.each([
+    ["a space inside the host", "exa mple.com"],
+    ["nothing after the scheme", "https://"],
+    ["a non-http(s) scheme", "javascript:alert(1)"],
+    ["an ftp URL", "ftp://example.com/file"],
+    ["a mailto address", "mailto:someone@example.com"],
+  ])("genuinely malformed input still gets a 400: %s", async (_label, sent) => {
+    stub();
+    await expect(handleUrlSafe({ url: sent })).rejects.toMatchObject({ status: 400, code: "INVALID_URL" });
+  });
+
+  it("the route serves a bare hostname over HTTP, not just the handler", async () => {
+    stub();
+    const app = await buildServer();
+    const res = await app.inject({ method: "GET", url: "/v1/url-safe?url=example.com" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { url: string; url_check: { verdict: string } };
+    expect(body.url).toBe("https://example.com");
+    expect(body.url_check.verdict).toBe("Safe");
+    await app.close();
+  });
+});

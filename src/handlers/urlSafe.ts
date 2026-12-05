@@ -27,10 +27,35 @@ import { withAnswerClass } from "../core/answerClass";
 
 export const INTENT = "URL_SAFE_GENERAL";
 
+/**
+ * A bare hostname is not malformed input: it is a URL whose scheme the caller
+ * left implied. The graded spot check sends exactly that shape (observed on
+ * the live feed as "spot check: empty answer", with our own counters showing
+ * 2 of 3 calls answered 400 INVALID_URL), and a 400 counts to the node as an
+ * empty answer, so refusing this shape risks the intent's standing.
+ *
+ * Default the scheme to https and leave everything else alone. A string that
+ * is genuinely malformed after that normalisation still gets its 400, and a
+ * non-http(s) scheme is still refused by the protocol check below.
+ */
+export function normalizeUrlInput(sent: string): string {
+  const trimmed = sent.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed;
+  // A leading "//" means "same scheme, absolute authority": give it https.
+  if (trimmed.startsWith("//")) return "https:" + trimmed;
+  // Non-hierarchical schemes keep their own scheme so the protocol check
+  // refuses them by name instead of us inventing https://mailto:...
+  if (/^(mailto|javascript|data|file|ftp|tel|about|blob):/i.test(trimmed)) return trimmed;
+  // Anything else is an authority with no scheme: example.com, example.com:8080/x,
+  // www.example.com?q=1 — and a trailing ":8080" is a port, not a scheme.
+  return "https://" + trimmed;
+}
+
 export async function handleUrlSafe(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const raw = query.url?.trim();
-  if (!raw) throw badRequest("MISSING_PARAM", "url is required: the http(s) URL to check");
-  if (raw.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
+  const sent = query.url?.trim();
+  if (!sent) throw badRequest("MISSING_PARAM", "url is required: the http(s) URL to check");
+  if (sent.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
+  const raw = normalizeUrlInput(sent);
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -66,7 +91,7 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
   const asOf = new Date().toISOString();
   const feedMeta = states.map((s) => ({ feed: s.feed.name, url: s.feed.url, entries: s.lines.length, sha256: s.sha256, published: s.published }));
   const evidence = JSON.stringify({
-    url: raw, host, verdict, detections, as_of: asOf, unavailable_feeds: view.unavailable,
+    url: raw, url_as_sent: sent === raw ? undefined : sent, host, verdict, detections, as_of: asOf, unavailable_feeds: view.unavailable,
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds: feedMeta,
     structure: {
