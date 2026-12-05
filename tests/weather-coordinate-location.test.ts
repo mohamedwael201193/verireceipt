@@ -48,7 +48,11 @@ it('the evidence says the point was read directly, with no geocoder and no place
 });
 it.each(['91,0', '36.7,200', '-90.5,-120', '36.7', 'abc,def', '36.7,-120.06,4'])('"%s" is not a point and is never silently clamped to one', async (location) => {
     const f = archiveAt(36.72, -120.06);
-    await expect(createWiredWeatherHandlers().past({ location, date: '2026-12-04' })).rejects.toMatchObject({ status: 502 });
+    // Not a point, so it is treated as a place name: no place matches it, and the answer says so rather than
+    // clamping the numbers to a nearby point or measuring a grid cell nobody asked for.
+    const out: any = await createWiredWeatherHandlers().past({ location, date: '2026-12-04' });
+    expect(out).toMatchObject({ data_status: 'location_unresolved', reason_code: 'LOCATION_UNRESOLVED', temp_max_c: null, temp_min_c: null });
+    expect(String(out.answer)).toContain('could not be bound to one place');
     expect(String(f.mock.calls[0][0])).toContain('geocoding-api');
     expect(f.mock.calls.map(c => String(c[0])).some(u => u.includes('archive-api'))).toBe(false);
     expect(saveReceipt).not.toHaveBeenCalled();

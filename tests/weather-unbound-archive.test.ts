@@ -71,12 +71,17 @@ it.each(AMBIGUOUS)("%s resolves to the most populous exact match and names the p
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);
   expect(saveReceipt).toHaveBeenCalledTimes(1);
 });
-it("no geocoder result, geocoder HTTP error and a non-place result all refuse before the archive", async () => {
-  for (const geo of [() => new Response(fx("none-geocode")), () => new Response("", { status: 500 }), () => new Response(fx("tokyo-geocode").replace(/"feature_code":"PPL[A-Z0-9]*"/g, '"feature_code":"MT"'))]) {
+it("no geocoder result and a non-place result are answered as a location limitation before the archive; a geocoder HTTP error is still a source failure", async () => {
+  for (const geo of [() => new Response(fx("none-geocode")), () => new Response(fx("tokyo-geocode").replace(/"feature_code":"PPL[A-Z0-9]*"/g, '"feature_code":"MT"'))]) {
     const f = stub({ geo, archive: () => new Response(fx("tokyo-archive-2026-11-15")) });
-    await expect(createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
+    const out: any = await createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE });
+    expect(out).toMatchObject({ data_status: "location_unresolved", reason_code: "LOCATION_UNRESOLVED", temp_max_c: null, temp_min_c: null, precipitation_mm: null, receipt_stored: false });
+    expect(out.verdict).toBe("unverified");
+    expect(String(out.answer)).toContain("could not be bound to one place");
     expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com"]);
   }
+  stub({ geo: () => new Response("", { status: 500 }), archive: () => new Response(fx("tokyo-archive-2026-11-15")) });
+  await expect(createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
   expect(saveReceipt).not.toHaveBeenCalled();
 });
 it("archive that reports a different point than the geocoded one is rejected", async () => {
@@ -175,18 +180,23 @@ it('"Springfield, USA" reads the most populous US match and names the state', as
   expect(String(out.answer)).not.toContain("England");
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);
 });
-it("a tie between same-name places still refuses: no arbitrary pick, archive never read", async () => {
+it("a tie between same-name places is answered as an ambiguity, never an arbitrary pick, and the archive is never read", async () => {
   const d = JSON.parse(fx("springfield-geocode"));
   const hits = d.results.filter((r: any) => r.name === "Springfield" && /^PPL/.test(r.feature_code)).slice(0, 2).map((r: any) => ({ ...r, population: 1000 }));
   expect(hits).toHaveLength(2);
   const f = stub({ geo: () => new Response(JSON.stringify({ results: hits })), archive: () => new Response(archiveAt(37.215, -93.298)) });
-  await expect(createWiredWeatherHandlers().past({ location: "Springfield", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
+  const out: any = await createWiredWeatherHandlers().past({ location: "Springfield", date: DATE });
+  expect(out).toMatchObject({ data_status: "location_unresolved", reason_code: "LOCATION_UNRESOLVED", reason: "several places match that name and none is the most populous", temp_max_c: null, temp_min_c: null });
+  expect(String(out.answer)).toContain('"Springfield" could not be bound to one place');
+  expect(out.resolved_place).toBeUndefined();
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com"]);
   expect(saveReceipt).not.toHaveBeenCalled();
 });
-it('"London, Narnia" matches no qualifier and refuses before the archive', async () => {
+it('"London, Narnia" matches no qualifier and is answered as a location limitation before the archive', async () => {
   const f = stub({ geo: () => new Response(londonGeo()), archive: () => new Response(archiveBody(51.5, -0.12, DATE)) });
-  await expect(createWiredWeatherHandlers().past({ location: "London, Narnia", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
+  const out: any = await createWiredWeatherHandlers().past({ location: "London, Narnia", date: DATE });
+  expect(out).toMatchObject({ data_status: "location_unresolved", reason: "no populated place matches that name in the region named", temp_max_c: null, temp_min_c: null });
+  expect(String(out.answer)).toContain("Send a state or country with the name, or the coordinates");
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com"]); expect(saveReceipt).not.toHaveBeenCalled();
 });
 it("qualifierMatches: country name, ISO code, UK/USA aliases and admin1, accent and case folded", () => {

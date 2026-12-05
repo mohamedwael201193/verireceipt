@@ -1,4 +1,6 @@
 import { badRequest } from '../core/errors';
+import { envelope, makeReceipt, type Receipt } from '../core/receipt';
+import { answerDiagnostics } from '../core/answerClass';
 import { observeFromSources, type ObservationSource } from '../core/observedSources';
 import type { StationObservation, DailyArchiveResult } from './weatherObservations';
 export interface CurrentWeatherQuery {
@@ -18,6 +20,43 @@ function location(s: string | undefined): string { const v = s?.trim(); if (!v |
 export function weatherIdentity(q: CurrentWeatherQuery | PastWeatherQuery): string { return JSON.stringify('date' in q ? [q.location.trim().toLowerCase(), q.date] : [q.location.trim().toLowerCase()]); }
 function number(n: number, min: number, max: number): void { if (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max)
     throw new Error('invalid weather observation'); }
+/** The three geocoder outcomes that mean "this location cannot be bound to one place". Transport failures and
+ * timeouts are not among them: an unreachable geocoder stays a visible upstream failure. */
+const PLACE_UNRESOLVED: Record<string, string> = {
+  'geocoder found no exact populated place': 'no populated place matches that name',
+  'geocoder qualifier matched no place': 'no populated place matches that name in the region named',
+  'geocoder match is ambiguous': 'several places match that name and none is the most populous',
+};
+const PLACE_OUTCOMES: Record<string, string> = {
+  no_exact_place: 'no populated place matches that name',
+  qualifier_no_match: 'no populated place matches that name in the region named',
+  ambiguous: 'several places match that name and none is the most populous',
+};
+export function placeUnresolvedReason(e: unknown): string | undefined {
+  return e instanceof Error ? PLACE_UNRESOLVED[e.message] : undefined;
+}
+/** A location we cannot bind to one place is answered, not refused: the ask is legitimate, and a refusal
+ * scores nothing while telling the caller nothing. No value, no receipt, nothing measured. */
+export function placeUnresolvedAnswer(location: string, date: string, reason: string): Record<string, unknown> {
+  const evidence = JSON.stringify({
+    reason_code: 'LOCATION_UNRESOLVED', reason, checked_at: new Date().toISOString(),
+    scope: 'nothing was measured: the location could not be bound to one place, so no source was read',
+  });
+  const receipt = makeReceipt('WEATHER_FORECAST_VERIFY_GENERAL', 'local:location-unresolved', evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  return envelope(
+    'WEATHER_FORECAST_VERIFY_GENERAL',
+    { location, date, temp_max_c: null, temp_min_c: null, precipitation_mm: null, condition: null, data_status: 'location_unresolved', measured: false, reason_code: 'LOCATION_UNRESOLVED', reason, receipt_stored: false },
+    servedReceipt as unknown as Receipt,
+    {
+      answer: `No weather was measured: the location "${location}" could not be bound to one place (${reason}). No temperature, precipitation or condition is asserted, nothing was estimated for a nearby place, and no receipt was written for this answer. Send a state or country with the name, or the coordinates.`,
+      verdict: 'unverified',
+      confidence: 0,
+      source: 'location resolution only; no weather source was contacted',
+    },
+  );
+}
 export function createWeatherObservationHandlers(lists: WeatherSourceLists) {
     return {
         current: async (q: Record<string, string | undefined>) => {
@@ -30,9 +69,16 @@ export function createWeatherObservationHandlers(lists: WeatherSourceLists) {
             const t = Date.parse(query.date + 'T00:00:00Z');
             if (!/^\d{4}-\d{2}-\d{2}$/.test(query.date) || !Number.isFinite(t) || new Date(t).toISOString().slice(0, 10) !== query.date || query.date >= new Date().toISOString().slice(0, 10))
                 throw badRequest('INVALID_DATE', 'date must be a real past YYYY-MM-DD date');
-            return observeFromSources(query, lists.past, { intent: 'WEATHER_FORECAST_VERIFY_GENERAL', identity: weatherIdentity,deferNoData:true, noData: v => 'noRecord' in v, validate: v => { if ('noRecord' in v) { if(v.noRecord!==true||v.date!==query.date||!/^[A-Z0-9]{11}$/.test(v.station))throw new Error('invalid no-record binding'); return; } if (v.date !== query.date || !v.station || !v.name)
+            try { return await observeFromSources(query, lists.past, { intent: 'WEATHER_FORECAST_VERIFY_GENERAL', identity: weatherIdentity,deferNoData:true, noData: v => 'noRecord' in v, validate: v => { if ('noRecord' in v) { if(v.noRecord!==true||v.date!==query.date||!/^[A-Z0-9]{11}$/.test(v.station))throw new Error('invalid no-record binding'); return; } if (v.date !== query.date || !v.station || !v.name)
                     throw new Error('station/day mismatch'); number(v.tempMaxC, -90, 60); number(v.tempMinC, -90, 60); number(v.precipitationMm, 0, 2000); number(v.latitude, -90, 90); number(v.longitude, -180, 180); if (typeof v.tracePrecipitation !== 'boolean' || !(v.method==='era5_reanalysis'?v.reportingPeriod==='UTC calendar day':v.method==='nasa_power_merra2'?v.reportingPeriod==='MERRA-2 local solar time day, not the UTC calendar day':v.reportingPeriod==='station-labelled climate day, not necessarily local midnight')) throw new Error('daily coverage disclosure missing'); if (v.tempMinC > v.tempMaxC)
                     throw new Error('min exceeds max'); }, fields: v => 'noRecord' in v ? {location:query.location,date:v.date,station:v.station,temp_max_c:null,temp_min_c:null,precipitation_mm:null,condition:null,data_status:'no_record',coverage_scope:'All configured daily sources returned explicit no-record results; not evidence that weather was absent or that no other source has data.'} : ({ location: query.location, date: v.date, temp_max_c: v.tempMaxC, temp_min_c: v.tempMinC, precipitation_mm: v.precipitationMm, trace_precipitation: v.tracePrecipitation, station:v.method?null:v.station,station_name:v.method?null:v.name,source_method:v.method??'measured_station',...(v.method==='nasa_power_merra2'?{model:'MERRA2'}:{}),...(v.attributes?.resolved_place?{resolved_place:v.attributes.resolved_place}:{}),...(v.attributes?.place_ambiguity?{place_ambiguity:v.attributes.place_ambiguity}:{}),grid_latitude:v.method?v.latitude:undefined,grid_longitude:v.method?v.longitude:undefined,reporting_period: v.reportingPeriod, condition: 'not reported by this daily extrema/precipitation source' }), answer: v => 'noRecord' in v ? `${query.location}, ${v.date}: ${lists.past.length>1?'both NOAA station archive and Open-Meteo ERA5 archive returned no record':v.station==='ERA5GRID000'?(v.coordinatePoint?'the Open-Meteo ERA5 archive returned no record for the grid cell at the coordinates you sent':'the Open-Meteo ERA5 archive returned no record for the geocoded grid cell (no NOAA station is bound to this location)'):'the NOAA archive returned no record for bound station '+v.station}. No temperature, precipitation or condition is asserted; no model estimate or archive value is asserted.` : `${query.location}, ${v.date}: ${v.method==='era5_reanalysis'?'Open-Meteo ERA5 reanalysis grid estimate, not a measured station record':v.method==='nasa_power_merra2'?'NASA POWER MERRA-2 reanalysis grid estimate (fallback, not ERA5), not a measured station record':v.name+' ('+v.station+') recorded'} maximum ${v.tempMaxC} C, minimum ${v.tempMinC} C and ${v.precipitationMm} mm precipitation${v.tracePrecipitation ? ' (trace, below measurable amount)' : ''}.${v.attributes?.place_ambiguity ? ` Location note: ${v.attributes.place_ambiguity}.` : ''}`, maxAgeMs: 24 * 60 * 60000, sourceTimeoutMs: 3000, scope: 'Single named source only, never blended. NOAA uses station-labelled climate day; ERA5 reanalysis uses UTC calendar day, not a station measurement. NASA POWER MERRA-2 fallback (only after an Open-Meteo archive failure) uses local solar time day, not a station measurement. No weather condition is inferred from extrema or precipitation alone. Source timestamp means archive publication/retrieval freshness, not that the past-day weather happened now.' });
+            } catch (e) {
+                const cls = answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL', e).answerClass as Record<string, unknown> | undefined;
+                const outcome = typeof cls?.weather_place_unresolved === 'string' ? cls.weather_place_unresolved : undefined;
+                const reason = outcome ? PLACE_OUTCOMES[outcome] : placeUnresolvedReason(e);
+                if (reason) return placeUnresolvedAnswer(query.location, query.date, reason);
+                throw e;
+            }
         }
     };
 }

@@ -3,6 +3,7 @@ import {weatherIdentity,type PastWeatherQuery} from './weatherSources';
 import type {DailyArchiveResult} from './weatherObservations';
 import type {ObservationSource} from '../core/observedSources';
 import coordinates from '../data/weatherArchiveCoordinates.json';
+import {withAnswerClass} from '../core/answerClass';
 const GEOCODER='https://geocoding-api.open-meteo.com/v1/search';
 export interface GeocodePick{name:string,country_code:string,admin1:string|null,latitude:number,longitude:number,population:number|null,feature_code:string,country?:string,otherMatches?:PlaceCandidate[]}
 /** A place that also matched the same exact name, kept only for disclosure. */
@@ -95,7 +96,11 @@ export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSign
    const url=GEOCODER+'?'+new URLSearchParams({name:city,count:'10',language:'en',format:'json'});
    let raw:string|undefined,pick:GeocodePick;
    try{raw=await weatherSourceBody(url,signal);pick=pickGeocode(city,raw,qualifier,{readMostPopulous:true});}
-   catch(e){logGeocodeFailed(e,raw,city,qualifier!==undefined);throw e;}
+   catch(e){logGeocodeFailed(e,raw,city,qualifier!==undefined);
+    // Carry the closed geocode outcome on the error so the handler can tell a location it cannot bind from a
+    // source that is down, and answer the first instead of refusing it.
+    withAnswerClass(e as object,'WEATHER_FORECAST_VERIFY_GENERAL',{weather_place_unresolved:geocodeFailureOutcome(e,raw!==undefined)});
+    throw e;}
    const label=(x:{name:string,admin1:string|null,country:string|null,country_code:string})=>x.name+(x.admin1?', '+x.admin1:'')+', '+x.country_code;
    const topLabel=label({name:pick.name,admin1:pick.admin1,country:pick.country??null,country_code:pick.country_code});
    geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{}),...(pick.otherMatches?{ambiguity:'the name matched '+(pick.otherMatches.length+1)+' places; read '+topLabel+' as the most populous exact match; also matched '+pick.otherMatches.map(label).join('; ')}:{})};

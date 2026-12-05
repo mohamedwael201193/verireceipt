@@ -78,7 +78,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
     const noRecords:unknown[]=[];let deferred:(()=>Promise<Record<string,unknown>>)|undefined;let attempts=0,gated=0,archiveTried=false;
     const weather=policy.intent==='WEATHER_FORECAST_VERIFY_GENERAL';
     const tag=(o:Record<string,unknown>,result:string)=>weather?withAnswerClass(o,policy.intent,{weather_sources_tried:attempts,weather_gate:gated?'some_ineligible':'eligible',weather_result:result,...(result==='no_record'?{date_age_bucket:dateAgeBucket((query as {date?:string}).date)}:{})}):o;
-    let liquidityClass:Record<string,unknown>|undefined;
+    let liquidityClass:Record<string,unknown>|undefined;let weatherClass:Record<string,unknown>|undefined;
     for (const source of sources) {
         if (!approved(source.approval)) {
             gated++;failed.push(source.name + ':unapproved');
@@ -121,6 +121,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
             if (timer === undefined)
                 throw error;
             if(policy.intent==='LIQUIDITY_DEPTH_VERIFY_GENERAL')liquidityClass=answerDiagnostics(policy.intent,error).answerClass??liquidityClass;
+            if(weather)weatherClass=answerDiagnostics(policy.intent,error).answerClass??weatherClass;
             failed.push(source.name + ':unavailable');
             if (policy.stopAfterTimeout && (controller.signal.aborted || publicSourceFailure(error) === 'timeout')) break;
         }
@@ -145,5 +146,9 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
     const error=upstreamUnavailable('APPROVED_SOURCES_UNAVAILABLE', 'no current identity-matching observation from a source with reviewed terms or scoped owner risk acceptance');
     if(liquidityClass)withAnswerClass(error,policy.intent,liquidityClass);
     if(weather)error.logFields={archive_path_tried:archiveTried?1:0};
-    tag(error as unknown as Record<string,unknown>,attempts===0?'gate':'unavailable');throw error;
+    const served=tag(error as unknown as Record<string,unknown>,attempts===0?'gate':'unavailable');
+    // The closed geocode outcome rides along with the runner's own labels, so a caller can tell a location it
+    // cannot bind from a source that is down without reading prose.
+    if(weatherClass)withAnswerClass(served,policy.intent,{...weatherClass,weather_sources_tried:attempts,weather_gate:gated?'some_ineligible':'eligible',weather_result:attempts===0?'gate':'unavailable'});
+    throw error;
 }

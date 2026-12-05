@@ -78,7 +78,7 @@ it('unbound locations fail closed for current and past without touching the netw
     }
 });
 
-it('routes /v1/weather and /v1/weather-history are wired and fail closed for unbound locations', async () => {
+it('routes /v1/weather and /v1/weather-history are wired: current fails closed, history answers an unbound place', async () => {
     const fetchSpy = vi.fn(async () => new Response('{"results":[]}'));
     vi.stubGlobal('fetch', fetchSpy);
     const app = buildServer();
@@ -88,8 +88,9 @@ it('routes /v1/weather and /v1/weather-history are wired and fail closed for unb
         expect(current.json().code).toBe('APPROVED_SOURCES_UNAVAILABLE');
         expect(fetchSpy).not.toHaveBeenCalled();
         const past = await app.inject({ method: 'GET', url: '/v1/weather-history?location=Atlantis&date=2026-11-20' });
-        expect(past.statusCode).toBe(502);
-        expect(past.json().code).toBe('APPROVED_SOURCES_UNAVAILABLE');
+        expect(past.statusCode).toBe(200);
+        expect(past.json()).toMatchObject({ location: 'Atlantis', data_status: 'location_unresolved', reason_code: 'LOCATION_UNRESOLVED', temp_max_c: null, temp_min_c: null, precipitation_mm: null, measured: false, receipt_stored: false, verdict: 'unverified', confidence: 0 });
+        expect(past.json().receipt.audit_url).toBeUndefined();
         // past history may ask the geocoder only; an unresolvable place never reaches the archive.
         expect(fetchSpy.mock.calls.map((c) => String(c[0]).split('?')[0])).toEqual(['https://geocoding-api.open-meteo.com/v1/search']);
     }

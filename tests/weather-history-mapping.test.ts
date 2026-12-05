@@ -44,9 +44,11 @@ it.each(['2026-11-01','2024-02-29'])('date field accepts canonical real date %s'
 it.each(['2026-02-29','2026-11-31','2026-11-01T00:00:00Z','2026-1-1','',null,1])('date field refuses invalid date %s',date=>{
  expect(valueMatchesFormat(date,FIELD_FORMAT[intent].date)).toBe(false);
 });
-it('unsupported locations and missing dates remain refusals before any external request',async()=>{
+it('a place no geocoder match exists for is answered as a location limitation; a missing date stays a refusal',async()=>{
  const fetch=vi.fn(async()=>new Response('{"results":[]}'));vi.stubGlobal('fetch',fetch);const h=createWiredWeatherHandlers();
- await expect(h.past({location:'Unbound place',date:'2026-11-01'})).rejects.toMatchObject({code:'APPROVED_SOURCES_UNAVAILABLE'});
+ const out:any=await h.past({location:'Unbound place',date:'2026-11-01'});
+ expect(out).toMatchObject({location:'Unbound place',data_status:'location_unresolved',reason_code:'LOCATION_UNRESOLVED',measured:false,receipt_stored:false});
+ expect(out.temp_max_c).toBeNull();expect(out.verdict).toBe('unverified');
  expect(fetch.mock.calls.map(c=>String(c[0]).split('?')[0])).toEqual(['https://geocoding-api.open-meteo.com/v1/search']);
  fetch.mockClear();
  await expect(h.past({location:'New York JFK'})).rejects.toMatchObject({status:400});
