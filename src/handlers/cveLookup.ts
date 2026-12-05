@@ -179,7 +179,21 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
     throw unprocessable('CVE_REJECTED', `a matching source marks ${id} rejected; refusing another source's published score`);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
+  if (!records.length) {
+    logCveSourceFailure(outcomes, nvdEnabled, id);
+    // The CVE record source answered 404: it holds no record for this id. That is an answer, not an outage, so it
+    // is served as a 200 with the score unmeasured. A timeout, a 5xx, a 429 or a capacity stop is still a failed source.
+    // Severity is left out: NONE is a score of 0.0, which would claim the vulnerability exists with zero severity.
+    // outcomes is [NVD, MITRE] in the order passed to collectRecords above, so index 1 is the CVE record source (MITRE).
+    // With NVD disabled index 0 is a policy rejection that never made a request, so only index 1 can carry a 404.
+    const record = outcomes[1];
+    if (!nvdEnabled && record?.status === "rejected" && publicSourceStatus(record.reason) === 404) {
+      return unmeasuredAnswer(INTENT, "CVE_RECORD_NOT_FOUND",
+        `the CVE record source holds no record for ${id}, so no score was claimed; this says nothing about whether the vulnerability exists`,
+        { cve_id: id, cvss_score: null });
+    }
+    throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`);
+  }
   const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null);
   if (!candidates.length) throw unprocessable("NO_CVSS_V3", `no published CVSS v3 assessment found for ${id}; v2/v4 scores are not substituted`);
   if (new Set(candidates.map(c => c.assessment.version)).size > 1) {
