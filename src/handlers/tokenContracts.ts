@@ -172,6 +172,7 @@ for(const token of issuerTokens){TOKEN_CONTRACTS[token.chain]??={};if(!TOKEN_CON
 export function isNativeSymbol(chain: string, symbol: string): boolean {
   const s = symbol.trim().toUpperCase();
   if (chain === "polygon") return s === "POL" || s === "MATIC";
+  if (chain === "bsc") return s === "BNB";
   if (chain === "gnosis") return s === "XDAI";
   return s === "ETH";
 }

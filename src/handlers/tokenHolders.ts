@@ -29,6 +29,13 @@ import { ADDRESS_RE, TOKEN_CONTRACTS, isNativeSymbol, labeledTokenContract, toke
 
 export const INTENT = "TOKEN_HOLDER_COUNT_GENERAL";
 
+/** The ERC-20 a native coin is wrapped into on each chain we serve, named in the
+ * limitation answer so the caller knows what to ask for instead. */
+export function wrappedTokenFor(chain: string): string {
+  return ({ ethereum: "WETH", base: "WETH", arbitrum: "WETH", optimism: "WETH", polygon: "WPOL", bsc: "WBNB", avalanche: "WAVAX" } as Record<string, string>)[chain] ?? "the wrapped token";
+}
+
+
 /** A shape we can read but cannot measure: the request is echoed, every value is null,
  * no receipt is written, and the receipt's vote slot stays empty. */
 async function holdersUnmeasured(code: string, reason: string, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -272,7 +279,7 @@ async function holderLookup(
   } else if (isNativeSymbol(chain, tokenRaw)) {
     // A native coin has no ERC-20 holder set at all: the shape is read, and the answer says
     // so with the wrapped token to ask for instead, rather than refusing the request.
-    const wrapped = ({ ethereum: "WETH", base: "WETH", arbitrum: "WETH", optimism: "WETH", polygon: "WPOL", bsc: "WBNB", avalanche: "WAVAX" } as Record<string, string>)[chain] ?? "the wrapped token";
+    const wrapped = wrappedTokenFor(chain);
     return holdersUnmeasured(
       "NATIVE_COIN",
       `${tokenRaw.toUpperCase()} is the native coin on ${chain} and has no ERC-20 holder set, so no holder count was measured; ask for ${wrapped} on ${chain} instead`,

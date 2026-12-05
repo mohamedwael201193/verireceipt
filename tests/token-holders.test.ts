@@ -23,6 +23,7 @@ import {
   INTENT,
   setTokenHoldersFetchForTests,
   holderUpstreamForQuery,
+  wrappedTokenFor,
 } from "../src/handlers/tokenHolders";
 import { TOKEN_CONTRACTS } from "../src/handlers/tokenContracts";
 
@@ -272,4 +273,25 @@ it("attributes named and packed Gecko chains separately from Blockscout",()=>{
  expect(holderUpstreamForQuery({chain:"polygon"})).toBe("geckoterminal");
  expect(holderUpstreamForQuery({token:"USDC on bsc"})).toBe("geckoterminal");
  expect(holderUpstreamForQuery({chain:"ethereum"})).toBe("blockscout");
+});
+
+describe("native coin wrapped-token pointer", () => {
+  it.each([
+    ["ethereum", "ETH", "WETH"],
+    ["base", "ETH", "WETH"],
+    ["arbitrum", "ETH", "WETH"],
+    ["optimism", "ETH", "WETH"],
+    ["polygon", "POL", "WPOL"],
+    ["bsc", "BNB", "WBNB"],
+  ])("%s native %s points at %s and claims no count", async (chain, token, wrapped) => {
+    const out: any = await handleTokenHolders({ token, chain });
+    expect(out.answer).toBe(`No value was measured: ${token} is the native coin on ${chain} and has no ERC-20 holder set, so no holder count was measured; ask for ${wrapped} on ${chain} instead. No result is claimed, and no receipt was written for this answer.`);
+    expect(out).toMatchObject({ measured: false, reason_code: "NATIVE_COIN", wrapped_token: wrapped, chain, token_read: token, stale: false, receipt_stored: false });
+    expect(out.receipt.quorum_votes).toBeNull();
+  }, 20000);
+  it("a chain with no wrapped-token entry falls back to plain wording", () => {
+    expect(wrappedTokenFor("avalanche")).toBe("WAVAX");
+    expect(wrappedTokenFor("fantom")).toBe("the wrapped token");
+    expect(wrappedTokenFor("")).toBe("the wrapped token");
+  });
 });
