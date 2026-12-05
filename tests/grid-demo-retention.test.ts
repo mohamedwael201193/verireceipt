@@ -57,4 +57,5 @@ it('OASIS HTTP failure diagnostics contain only closed fields, never body or inp
  const failure = lines.filter(l => l.includes('"event":"oasis_fetch_failure"'));
  expect(failure).toEqual([JSON.stringify({ event: 'oasis_fetch_failure', status: 503, body_class: 'html' })]);
  for (const l of lines) expect(l).not.toContain('private body');
+ for (const l of lines) expect(l).not.toContain('oasis.caiso.com');
 });
