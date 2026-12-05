@@ -181,29 +181,31 @@ it("a reply that names a different mint is rejected (SYNTHETIC edit of the real 
   expect(labels()[0]).toMatchObject({ failure_class: "other", agree: false });
 });
 
-it("unsupported tokens are refused 422 before any request", async () => {
+it("unsupported tokens are answered, not refused, before any request", async () => {
   for (const token of ["BONK", "WIF", EVM, "usdc.e"]) {
     const t = transport({ m: [native.m], p: [native.p] });
-    const err = await fails(run({ address: OWNER, chain: "solana", token }, t));
-    expect(err).toMatchObject({ status: 422, code: "UNSUPPORTED_TOKEN" });
+    const out = await run({ address: OWNER, chain: "solana", token }, t);
+    expect(out).toMatchObject({ reason_code: "UNSUPPORTED_TOKEN", balance: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false });
+    expect(String(out.answer)).toContain(token);
     expect(t.seen).toHaveLength(0);
   }
   expect(labels()).toEqual([]);
 });
 const EVM = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
 
-it("bad addresses are refused 400 before any request", async () => {
+it("bad addresses are answered, not refused, before any request", async () => {
   const bad = ["", " ", "0x" + "ab".repeat(20), "vitalik.eth", "1".repeat(31), "1".repeat(45), OWNER.slice(0, 31), OWNER + "1", "0OIl" + OWNER.slice(4), "2".repeat(32)];
   for (const address of bad) {
     const t = transport({ m: [native.m], p: [native.p] });
-    const err = await fails(run({ address, chain: "solana" }, t));
-    expect(err).toMatchObject({ status: 400 });
-    expect(["INVALID_ADDRESS", "MISSING_PARAM"]).toContain(err.code);
+    const out = await run({ address, chain: "solana" }, t);
+    expect(out.balance).toBeNull();
+    expect(["INVALID_ADDRESS", "MISSING_PARAM"]).toContain(out.reason_code);
+    expect(out.receipt_stored).toBe(false);
     expect(t.seen).toHaveLength(0);
   }
 });
 
-it("chain names: solana, sol, solana-mainnet in any case, and the ' on <chain>' suffix; a conflicting suffix is a 400", async () => {
+it("chain names: solana, sol, solana-mainnet in any case, and the ' on <chain>' suffix; a conflicting suffix is answered", async () => {
   const c = clock();
   for (const chain of ["solana", "SOL", "Solana-Mainnet", "SOLANA"]) {
     const t = transport({ m: [native.m], p: [native.p] });
@@ -212,8 +214,9 @@ it("chain names: solana, sol, solana-mainnet in any case, and the ' on <chain>' 
   }
   const t = transport({ m: [native.m], p: [native.p] });
   expect(await run({ address: `${OWNER} on Solana` }, t, c)).toMatchObject({ chain: "solana", address: OWNER });
-  const err = await fails(run({ address: `${OWNER} on Solana`, chain: "ethereum" }, transport({ m: [native.m], p: [native.p] })));
-  expect(err).toMatchObject({ status: 400, code: "CHAIN_MISMATCH" });
+  const out = await run({ address: `${OWNER} on Solana`, chain: "ethereum" }, transport({ m: [native.m], p: [native.p] }));
+  expect(out).toMatchObject({ reason_code: "CHAIN_MISMATCH", balance: null, measured: false });
+  expect(String(out.answer)).toContain("will not pick one of two named chains");
 });
 
 it("labels carry only closed vocabulary: no address, mint, URL, amount or slot", async () => {
@@ -254,12 +257,13 @@ it("EVM paths are unchanged: an EVM address on an EVM chain still goes to the EV
   const real = globalThis.fetch;
   globalThis.fetch = f;
   try {
-    const err = await fails(handleBalance({ address: "0x1234", chain: "ethereum" }));
-    expect(err).toMatchObject({ status: 400, code: "INVALID_ADDRESS" });
-    const err2 = await fails(handleBalance({ address: OWNER, chain: "ethereum" }));
-    expect(err2).toMatchObject({ status: 400, code: "INVALID_ADDRESS" });
-    const err3 = await fails(handleBalance({ address: EVM, chain: "dogecoin" }));
-    expect(err3).toMatchObject({ status: 400, code: "UNSUPPORTED_CHAIN" });
+    const out = await handleBalance({ address: "0x1234", chain: "ethereum" });
+    expect(out).toMatchObject({ reason_code: "INVALID_ADDRESS", balance: null });
+    const out2 = await handleBalance({ address: OWNER, chain: "ethereum" });
+    expect(out2).toMatchObject({ reason_code: "INVALID_ADDRESS", balance: null });
+    const out3 = await handleBalance({ address: EVM, chain: "dogecoin" });
+    expect(out3).toMatchObject({ reason_code: "UNSUPPORTED_CHAIN", balance: null });
+    expect(String(out3.answer)).toContain("dogecoin");
     expect(f).not.toHaveBeenCalled();
   } finally { globalThis.fetch = real; }
 });
@@ -286,8 +290,8 @@ it("refusal address class: a base58 Solana address is solana_address, not other;
   expect(balanceAddressClass(`${OWNER} on Solana`)).toBe("solana_address");
   expect(balanceAddressClass("hello world")).toBe("other");
   expect(balanceAddressClass(EVM)).toBe("evm_address");
-  const err = await fails(run({ address: "0xabc", chain: "solana" }, transport({ m: [native.m], p: [native.p] })));
-  expect(err.code).not.toBe("UNSUPPORTED_CHAIN");
+  const out = await run({ address: "0xabc", chain: "solana" }, transport({ m: [native.m], p: [native.p] }));
+  expect(out.reason_code).not.toBe("UNSUPPORTED_CHAIN");
 });
 
 // ---- 15 s success cache and single flight (real recorded bodies through the stub transport) ----

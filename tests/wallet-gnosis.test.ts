@@ -116,9 +116,12 @@ describe("gnosis wallet balance (captured fixtures)", () => {
     expect(CHAIN_RPCS.gnosis).toBeUndefined();
     expect(HOSTS).toHaveLength(3);
   });
-  it("unsupported chains are still refused", async () => {
-    await expect(handleBalance({ chain: "bsc", address: ZERO })).rejects.toMatchObject({ status: 400, code: "UNSUPPORTED_CHAIN" });
-    await expect(handleBalance({ chain: "fantom", address: ZERO })).rejects.toMatchObject({ code: "UNSUPPORTED_CHAIN" });
+  it("unsupported chains are answered, not refused, with the chain named and no value claimed", async () => {
+    const out = await handleBalance({ chain: "bsc", address: ZERO });
+    expect(out).toMatchObject({ reason_code: "UNSUPPORTED_CHAIN", balance: null, measured: false, receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(String(out.answer)).toContain("bsc");
+    const out2 = await handleBalance({ chain: "fantom", address: ZERO });
+    expect(out2).toMatchObject({ reason_code: "UNSUPPORTED_CHAIN", balance: null });
   });
   it("tx lookup, token supply and token holders still refuse gnosis", async () => {
     const { handleTx } = await import("../src/handlers/txLookup");

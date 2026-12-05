@@ -18,8 +18,9 @@ import {walletRpc as rpcCall,pinWalletBlock} from './walletPinnedRpc';
 // least two RPCs. Every balance and token metadata call uses that exact tag.
 // Retry one time at block-2 if the first exact-value quorum fails.
 import { walletContext } from "./walletContext";
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
+import { missingParamAnswer } from "../core/params";
 import { CHAIN_RPCS, WALLET_ONLY_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
 import { HEX_QTY_RE } from "../core/evmRpc";
@@ -54,11 +55,19 @@ function normalizeBalanceChain(raw: string | undefined): string | undefined {
 /** Solana: native SOL, USDC or USDT of a base58 address, from two sources that must agree at finalized commitment. */
 async function handleSolanaBalance(addressRaw: string, tokenRaw: string, deps: SolanaDeps): Promise<Record<string, unknown>> {
   if (parseSolanaAddress(addressRaw) === undefined) {
-    throw badRequest("INVALID_ADDRESS", "address must be a base58 Solana address of 32 to 44 characters");
+    return unmeasuredWalletAnswer(
+      "INVALID_ADDRESS",
+      `address "${addressRaw}" could not be read as a Solana address; a base58 address of 32 to 44 characters is required`,
+      { address: addressRaw, chain: "solana" },
+    );
   }
   const symbol = tokenRaw === "" ? "SOL" : tokenRaw.toUpperCase();
   if (!Object.prototype.hasOwnProperty.call(SOLANA_TOKENS, symbol)) {
-    throw unprocessable("UNSUPPORTED_TOKEN", `unsupported token: ${tokenRaw} on solana; pass one of: ${Object.keys(SOLANA_TOKENS).join(", ")}`);
+    return unmeasuredWalletAnswer(
+      "UNSUPPORTED_TOKEN",
+      `token "${tokenRaw}" is not one this intent reads on solana (${Object.keys(SOLANA_TOKENS).join(", ")})`,
+      { address: addressRaw, chain: "solana", token_symbol: null },
+    );
   }
   const sym = symbol as "SOL" | "USDC" | "USDT";
   const read = await readSolanaBalance(addressRaw, sym, deps);
@@ -115,10 +124,18 @@ async function handleSolanaBalance(addressRaw: string, tokenRaw: string, deps: S
 async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: BitcoinDeps): Promise<Record<string, unknown>> {
   const address = parseBitcoinAddress(addressRaw);
   if (address === undefined) {
-    throw badRequest("INVALID_ADDRESS", "address must be a valid Bitcoin mainnet address (base58check starting with 1 or 3, or bech32/bech32m starting with bc1)");
+    return unmeasuredWalletAnswer(
+      "INVALID_ADDRESS",
+      `address "${addressRaw}" could not be read as a Bitcoin mainnet address; base58check starting with 1 or 3, or bech32/bech32m starting with bc1, is required`,
+      { address: addressRaw, chain: "bitcoin" },
+    );
   }
   if (tokenRaw !== "" && tokenRaw.toUpperCase() !== "BTC") {
-    throw unprocessable("UNSUPPORTED_TOKEN", `unsupported token: ${tokenRaw} on bitcoin; leave token empty or pass BTC`);
+    return unmeasuredWalletAnswer(
+      "UNSUPPORTED_TOKEN",
+      `token "${tokenRaw}" is not one this intent reads on bitcoin (BTC, or leave the token empty for the native coin)`,
+      { address: addressRaw, chain: "bitcoin", token_symbol: null },
+    );
   }
   const read = await readBitcoinBalance(address, deps);
   const balance = toWholeUnits(read.sats, 8);
@@ -173,6 +190,70 @@ const SUPPORTED_CHAINS = [
   "base-sepolia",
   "gnosis",
 ];
+
+/**
+ * Names that say a test cluster, which is a different ledger from the mainnet
+ * this intent reads. A balance from mainnet for a devnet address would be a
+ * wrong measurement, so these are answered with the limitation named.
+ */
+const TEST_CLUSTER_CHAINS: Record<string, string> = {
+  "solana-devnet": "solana devnet",
+  "solana-testnet": "solana testnet",
+  "sol-devnet": "solana devnet",
+  "solana-localnet": "solana localnet",
+  "bitcoin-testnet": "bitcoin testnet",
+  "bitcoin-testnet3": "bitcoin testnet3",
+  "btc-testnet": "bitcoin testnet",
+  "bitcoin-signet": "bitcoin signet",
+  "bitcoin-regtest": "bitcoin regtest",
+};
+
+/** The chains this intent reads, for the answer that names them. */
+const SERVED_CHAINS_NOTE = [...SUPPORTED_CHAINS, "solana", "bitcoin"].join(", ");
+
+/**
+ * A request this intent cannot measure, answered rather than refused.
+ *
+ * A 400 or a 422 on the fields this intent grades counts to the node as no
+ * answer at all, which zeroes an intent that answers correctly in the shapes we
+ * happen to expect. Nothing is measured here: the graded field stays null (not
+ * zero), the limitation names the chain, address or token that could not be
+ * read, the verdict is unverified, confidence is 0, and no receipt row is
+ * written because there is nothing to attest.
+ */
+function unmeasuredWalletAnswer(
+  reasonCode: string,
+  reason: string,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  const evidence = JSON.stringify({
+    reason_code: reasonCode,
+    reason,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: the request named a chain, address or token this intent cannot read",
+  });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  return envelope(
+    INTENT,
+    {
+      ...fields,
+      balance: null,
+      measured: false,
+      reason_code: reasonCode,
+      reason,
+      receipt_stored: false,
+    },
+    servedReceipt as unknown as Receipt,
+    {
+      answer: `No balance was measured: ${reason}. balance is null (not zero), nothing was substituted, and no receipt was written for this answer.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "request shape only; no balance source was contacted",
+    },
+  );
+}
 
 const REPOLL_DELAY_MS = 800;
 const HTTP_TIMEOUT_MS = 12000;
@@ -434,9 +515,10 @@ export async function handleBalance(
     addressRaw = onChainMatch[1];
     if (chainRaw) {
       if (normalizeBalanceChain(onChainMatch[2].trim()) !== normalizeBalanceChain(chainRaw)) {
-        throw badRequest(
+        return unmeasuredWalletAnswer(
           "CHAIN_MISMATCH",
-          `conflicting chain: address names '${onChainMatch[2].trim()}' but chain parameter is '${chainRaw}'`,
+          `the address names '${onChainMatch[2].trim()}' but the chain parameter says '${chainRaw}'; this intent will not pick one of two named chains`,
+          { address: onChainMatch[1], chain: normalizeBalanceChain(chainRaw) ?? null },
         );
       }
     } else {
@@ -445,15 +527,26 @@ export async function handleBalance(
   }
   const chain = normalizeBalanceChain(chainRaw);
   if (!addressRaw || !chain) {
-    throw badRequest("MISSING_PARAM", "address and chain are required query parameters");
+    const missing = !addressRaw ? "address" : "chain";
+    return missingParamAnswer(
+      INTENT,
+      missing,
+      [missing],
+      `send the ${missing} (an address: 0x hex, an ENS name, or a base58 Solana or Bitcoin address; a chain: one of ${SERVED_CHAINS_NOTE})`,
+      { balance: null, address: addressRaw ?? null, chain: chain ?? null },
+    );
   }
   if (chain === "solana") return handleSolanaBalance(addressRaw, query.token?.trim() ?? "", solanaDeps);
   if (chain === "bitcoin") return handleBitcoinBalance(addressRaw, query.token?.trim() ?? "", bitcoinDeps);
   const rpcs = CHAIN_RPCS[chain] ?? WALLET_ONLY_RPCS[chain];
   if (!rpcs || !SUPPORTED_CHAINS.includes(chain)) {
-    throw badRequest(
+    const cluster = TEST_CLUSTER_CHAINS[chain];
+    return unmeasuredWalletAnswer(
       "UNSUPPORTED_CHAIN",
-      `unsupported chain: ${chain}; expected one of ${SUPPORTED_CHAINS.join(", ")}`,
+      cluster
+        ? `chain "${chainRaw}" names the ${cluster} cluster, and this intent reads mainnet only (${SERVED_CHAINS_NOTE})`
+        : `chain "${chainRaw}" is not one this intent reads (${SERVED_CHAINS_NOTE})`,
+      { address: addressRaw, chain },
     );
   }
 
@@ -466,9 +559,10 @@ export async function handleBalance(
     ens = await resolveEns(addressRaw);
     address = ens.address;
   } else {
-    throw badRequest(
+    return unmeasuredWalletAnswer(
       "INVALID_ADDRESS",
-      "address must be a 0x-prefixed 40-hex-character address or an ENS name",
+      `address "${addressRaw}" could not be read as a 0x-prefixed 40-hex-character address or an ENS name`,
+      { address: addressRaw, chain },
     );
   }
 
@@ -484,11 +578,12 @@ export async function handleBalance(
     } else {
       const lookedUp = tokenContractFor(chain, tokenRaw);
       if (!lookedUp) {
-        throw unprocessable(
+        return unmeasuredWalletAnswer(
           "UNSUPPORTED_TOKEN",
-          `unsupported token: ${tokenRaw} on ${chain}; pass a 0x contract address or one of: ${Object.keys(
+          `token "${tokenRaw}" is not one this intent reads on ${chain}; pass a 0x contract address or one of: ${Object.keys(
             TOKEN_CONTRACTS[chain] ?? {},
           ).join(", ")}`,
+          { address: addressRaw, chain, token_symbol: null },
         );
       }
       contract = lookedUp;
