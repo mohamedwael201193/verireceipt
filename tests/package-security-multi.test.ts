@@ -26,6 +26,8 @@ describe('target classification',()=>{
   expect(['target must be npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z, or a CVE-/GHSA- id', 'target must be an exact npm package@major.minor.patch; no URL, tag, version range or prerelease']).toContain(out.reason);
   expect(out.answer).toBe(`No value was measured: ${out.reason}. No result is claimed, and no receipt was written for this answer.`);
   expect(out.receipt.quorum_votes).toBeNull();
+  expect(out).not.toHaveProperty('target_read');
+  if (typeof t === 'string' && t.trim()) expect(JSON.stringify(out).toLowerCase()).not.toContain(t.toLowerCase().slice(0, 12));
   expect(f).not.toHaveBeenCalled();
  });
  it('shape labels never contain the value',()=>{for(const t of ['npm:semver@7.5.1','pip:a@1.0','CVE-2022-25883','GHSA-c2qf-rxjj-qqgw','https://secret.example/x','cargo:secretname@1.0.0','zzz',undefined])expect(['npm','pypi','cve','ghsa','url','other']).toContain(targetShapeOf(t));});
@@ -87,7 +89,9 @@ describe('unknown ecosystems',()=>{
   expect(out).toMatchObject({measured:false,reason_code:'ECOSYSTEM_NOT_COVERED',target:null,target_shape:null,vulnerability_count:null,issues:[],summary:null,observed_at:null,receipt_stored:false,verdict:'unverified',confidence:0});
   expect(out.answer).toBe(`No value was measured: ${out.reason}. No result is claimed, and no receipt was written for this answer.`);
   expect(out.receipt.quorum_votes).toBeNull();
-  expect(out.target_read).toBe(t);
+  expect(out).not.toHaveProperty('target_read');
+  const body = JSON.stringify(out).toLowerCase();
+  for (const bit of ['serde', 'github', 'secret', 'zzsecretlabel', 'cargo', 'maven']) expect(body).not.toContain(bit);
  });
 });
 describe('server logging',()=>{

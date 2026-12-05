@@ -213,12 +213,13 @@ export function targetOtherClass(target: unknown): Record<string, unknown> {
   const prefix_class = /^cve-/i.test(v) ? 'cve' : /^ghsa-/i.test(v) ? 'ghsa' : /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? 'scheme' : /^npm:/i.test(v) ? 'npm' : /^pip:/i.test(v) ? 'pip' : /^pypi:/i.test(v) ? 'pypi' : 'other';
   return { len_bucket, has_at: ats > 0, at_count: ats === 0 ? '0' : ats === 1 ? '1' : '2+', has_colon: v.includes(':'), prefix_class, version_shape, has_slash: v.includes('/'), has_whitespace: /\s/.test(v) };
 }
-/** A target we can read but do not cover: the target is echoed as read, every value is
- * null, no lookup ran, no receipt is written, and the receipt's vote slot stays empty. */
-async function securityUnmeasured(code: string, reason: string, target: string | undefined): Promise<Record<string, unknown>> {
-  const read = typeof target === 'string' ? target.slice(0, 256) : null;
+/** A target we do not cover: every value is null, no lookup ran, no receipt is written,
+ * the receipt's vote slot stays empty, and the caller's string is not echoed. */
+async function securityUnmeasured(code: string, reason: string): Promise<Record<string, unknown>> {
+  // Nothing the caller typed is echoed back: the limitation names the accepted formats and
+  // the ecosystem class only, so a target never leaves the service inside an answer.
   const answer = await unmeasuredAnswer('SECURITY_REVIEW_GENERAL', code, reason, {
-    target: null, target_shape: null, vulnerability_count: null, issues: [], summary: null, observed_at: null, target_read: read,
+    target: null, target_shape: null, vulnerability_count: null, issues: [], summary: null, observed_at: null,
   });
   const receipt = answer.receipt as Record<string, unknown> | undefined;
   if (receipt) receipt.quorum_votes = null;
@@ -228,7 +229,7 @@ export async function handlePackageSecurity(q: Record<string, string | undefined
   try { return await securityReview(q); }
   catch (error) {
     if (error instanceof ApiError && (error.code === 'INVALID_TARGET' || error.code === 'ECOSYSTEM_NOT_COVERED')) {
-      return securityUnmeasured(error.code, error.message, q.target);
+      return securityUnmeasured(error.code, error.message);
     }
     throw error;
   }
