@@ -17,9 +17,10 @@ it.each(ALIASES)('name %s resolves to the same contract and symbol as %s, case-i
  expect(urls[0]).toBe(urls[urls.length-1]);expect(urls[0]).toContain(eth[sym]);
  expect(byName.holders_count).toBe(1234);expect(byName.token_symbol).toBe(sym);expect(bySymbol.token_symbol).toBe(sym);
 });
-it('aliases are exact names only: partial, extra-word, native and unknown names stay refused (422 UNSUPPORTED_TOKEN)',async()=>{
- setTokenHoldersFetchForTests(async()=>{throw new Error('no fetch for a refused token');});
- for(const t of ['USD','Tether USD Coin','Wrapped','Ether','Ethereum','Bitcoin','toString','constructor','__proto__','Maker'])await expect(handleTokenHolders({token:t,chain:'ethereum'})).rejects.toMatchObject({status:422,code:'UNSUPPORTED_TOKEN'});
+it('aliases are exact names only: partial, extra-word, native and unknown names stay unmeasured (UNSUPPORTED_TOKEN) and are never fetched',async()=>{
+ const calls:string[]=[];setTokenHoldersFetchForTests(async url=>{calls.push(url);throw new Error('no fetch for an unmeasured token');});
+ for(const t of ['USD','Tether USD Coin','Wrapped','Ether','Ethereum','Bitcoin','toString','constructor','__proto__','Maker']){const out:any=await handleTokenHolders({token:t,chain:'ethereum'});expect(out.reason_code).toBe('UNSUPPORTED_TOKEN');expect(out.holders_count).toBeNull();expect(out.receipt_stored).toBe(false);expect(out.receipt.quorum_votes).toBeNull();expect(String(out.answer)).toContain('No value was measured');}
+ expect(calls).toHaveLength(0);
  expect(tokenNameAlias('constructor')).toBeUndefined();expect(tokenNameAlias('__proto__')).toBeUndefined();
  {const out:any=await handleTokenHolders({token:'ETH',chain:'ethereum'});expect(out.answer).toBe('No value was measured: ETH is the native coin on ethereum and has no ERC-20 holder set, so no holder count was measured; ask for WETH on ethereum instead. No result is claimed, and no receipt was written for this answer.');expect(out.reason_code).toBe('NATIVE_COIN');expect(out.holders_count).toBeNull();}
 });
@@ -41,5 +42,5 @@ it('MKR resolves on ethereum to the confirmed contract (holder index only), and 
  const urls:string[]=[];setTokenHoldersFetchForTests(async url=>{urls.push(url);return JSON.stringify({holders_count:'78125',symbol:'MKR',decimals:'18',address_hash:'0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2',type:'ERC-20'});});
  const r=await handleTokenHolders({token:'mkr',chain:'ethereum'});expect(r.holders_count).toBe(78125);expect(urls[0].toLowerCase()).toContain('0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2');
  expect(TOKEN_CONTRACTS.ethereum.MKR).toBeUndefined();
- await expect(handleTokenHolders({token:'MKR',chain:'optimism'})).rejects.toMatchObject({code:'UNSUPPORTED_TOKEN'});
+ const mkrElsewhere:any=await handleTokenHolders({token:'MKR',chain:'optimism'});expect(mkrElsewhere.reason_code).toBe('UNSUPPORTED_TOKEN');expect(mkrElsewhere.holders_count).toBeNull();expect(String(mkrElsewhere.answer)).toContain('No value was measured');
 });

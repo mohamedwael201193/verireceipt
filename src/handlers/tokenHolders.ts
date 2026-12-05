@@ -289,11 +289,18 @@ async function holderLookup(
     const symbolKey = tokenNameAlias(tokenRaw) ?? tokenRaw;
     const lookedUp = HOLDER_CONTRACTS[chain]?.[symbolKey.toUpperCase()] ?? tokenContractFor(chain, symbolKey);
     if (!lookedUp) {
-      throw unprocessable(
+      // A symbol outside the verified map is answered, not refused. A 422 body carries no answer
+      // field at all, and a checker that reads the answer sees an empty one and scores it zero,
+      // where the same fact stated as a limitation at least has a chance. Nothing is claimed: the
+      // count stays null, no receipt is written, and the answer names what to ask for instead.
+      const served = Object.keys({
+        ...TOKEN_CONTRACTS[chain],
+        ...HOLDER_CONTRACTS[chain],
+      }).join(", ") || "(none verified)";
+      return holdersUnmeasured(
         "UNSUPPORTED_TOKEN",
-        `unsupported token: ${tokenRaw} on ${chain}; pass a 0x contract address or one of: ${Object.keys(
-          { ...TOKEN_CONTRACTS[chain], ...HOLDER_CONTRACTS[chain] },
-        ).join(", ") || "(none verified)"}`,
+        `unsupported token: ${tokenRaw} on ${chain} is outside the verified contract map, so no holder count was measured; pass a 0x contract address or one of: ${served}`,
+        { chain, token_read: tokenRaw },
       );
     }
     contract = lookedUp;

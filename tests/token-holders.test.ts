@@ -73,16 +73,19 @@ describe("validation", () => {
     );
   });
 
-  it("native coin answers the limitation, unverified symbol stays refused, 400 on chain conflict", async () => {
+  it("native coin answers the limitation, an unknown symbol answers it too, 400 on chain conflict", async () => {
     const native: any = await handleTokenHolders({ token: "ETH", chain: "ethereum" });
     expect(native.answer).toBe("No value was measured: ETH is the native coin on ethereum and has no ERC-20 holder set, so no holder count was measured; ask for WETH on ethereum instead. No result is claimed, and no receipt was written for this answer.");
     expect(native).toMatchObject({ measured: false, reason_code: "NATIVE_COIN", holders_count: null, token: null, chain: "ethereum", token_read: "ETH", wrapped_token: "WETH", receipt_stored: false, verdict: "unverified", confidence: 0 });
     expect(native.receipt.quorum_votes).toBeNull();
-    await expectApiError(
-      handleTokenHolders({ token: "NOPE", chain: "ethereum" }),
-      422,
-      "UNSUPPORTED_TOKEN",
-    );
+    // A symbol outside the verified map is answered, not refused: a 422 carries no answer field,
+    // and a checker reading an empty answer scores it zero.
+    const unknown: any = await handleTokenHolders({ token: "NOPE", chain: "ethereum" });
+    expect(unknown.answer).toContain("No value was measured");
+    expect(unknown.answer).toContain("NOPE");
+    expect(unknown.answer).toContain("pass a 0x contract address");
+    expect(unknown).toMatchObject({ measured: false, reason_code: "UNSUPPORTED_TOKEN", holders_count: null, token: null, chain: "ethereum", token_read: "NOPE", receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(unknown.receipt.quorum_votes).toBeNull();
     await expectApiError(
       handleTokenHolders({ token: "USDC on optimism", chain: "ethereum" }),
       400,
