@@ -60,4 +60,7 @@ it('a clause that excludes components and excused downtime states the met direct
   expect(a).toContain('compliant is NOT stated');
   expect(a).toContain('the API and the CLI, and Excused Downtime');
   expect(a).not.toContain('NOT compliant');
+  // The miss is withheld as a contractual statement, so the prose must not state one either: the sentence
+  // that carries the target must not fall through to "missed by N points" when met is null.
+  expect(a).not.toContain('the SLA was missed');
 });
