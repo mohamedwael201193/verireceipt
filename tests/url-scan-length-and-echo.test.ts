@@ -21,11 +21,15 @@ const BODIES: Record<string, string> = {
   "openphish": readFileSync(join(FX, "openphish.txt"), "utf8"),
 };
 function stub(): void {
-  resetThreatIntelCacheForTests(); resetUrlStructureForTests();
+  resetThreatIntelCacheForTests({}); resetUrlStructureForTests(); // zero floors: tiny real excerpts
   vi.stubGlobal("fetch", async (url: unknown) => {
     const u = String(url);
+    if (u.startsWith("https://rdap.org/domain/")) {
+      return new Response(JSON.stringify({ objectClassName: "domain", events: [{ eventAction: "registration", eventDate: new Date(Date.now() - 4000 * 86400000).toISOString() }] }), { status: 200 });
+    }
     const key = Object.keys(BODIES).find((k) => u.includes(k));
-    return new Response(key ? BODIES[key] : "", { status: 200 });
+    if (key) return new Response(BODIES[key], { status: 200 });
+    throw new Error(`unexpected fetch ${u}`);
   });
 }
 
@@ -52,6 +56,14 @@ describe("URL_SCAN_VERDICT length and echo", () => {
     expect(String(r.answer)).toContain("not a safety result about the target");
     expect(JSON.stringify(r)).not.toContain("aaaaaaaaaa");
     expect(f).not.toHaveBeenCalled();
+  });
+  it("fires on a target one character past the limit: the boundary is exact", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    const at = "https://example.com/" + "a".repeat(2029); // 2049 characters
+    expect(at.length).toBe(2049);
+    const r: any = await handleUrlScan({ url: at });
+    expect(r.reason_code).toBe("INVALID_URL");
+    expect(r.url_length).toBe(2049);
   });
   it("does not take this branch at the limit", async () => {
     stub();
