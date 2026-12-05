@@ -12,7 +12,8 @@ import { __getGridDemoWarmTimerForTests } from '../src/jobs/gridDemoWarm';
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { mkdirSync } from "fs";
-import { join, resolve } from "path";
+import { join } from "path";
+import { tmpdir } from "os";
 import type { FastifyInstance } from "fastify";
 import { buildServer, main } from "../src/server";
 import {
@@ -37,9 +38,12 @@ import {
 // override it with TVL_R3_SCRATCH_DIR. Never the production DB, never the
 // repo's ./data DB. The TVL disk cache also derives from SQLITE_PATH's
 // directory (tvl.ts listsCacheDir), so the boot warm writes there too.
+// The scratch dir must exist somewhere writable from any checkout depth: resolving
+// ".." twice from the repo root lands on "/" in a shallow worktree and the mkdirSync
+// below then fails at import time, which reads as "no tests" rather than a failure.
 const R3_SCRATCH_DIR =
   process.env.TVL_R3_SCRATCH_DIR ??
-  resolve(process.cwd(), "..", "..", "tvl-latency-r3-scratch");
+  join(tmpdir(), "tvl-latency-r3-scratch");
 const SERVER_TEST_DB_DIR = join(R3_SCRATCH_DIR, "server-test-db");
 mkdirSync(SERVER_TEST_DB_DIR, { recursive: true });
 process.env.SQLITE_PATH = join(SERVER_TEST_DB_DIR, "verireceipt.sqlite");
