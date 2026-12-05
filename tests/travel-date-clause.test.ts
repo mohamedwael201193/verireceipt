@@ -32,6 +32,7 @@ describe('travel disruption with a date clause',()=>{
   it('flight-only with matching date returns the flight-level result',async()=>{
     run(aa100);const r:any=await handleTravelDisruption({route_or_flight:'AA100 on 2026-11-25'});
     expect(r).toMatchObject({verdict:'verified',disruption_scope:'flight-level provider status',flight_date:'2026-11-25'});
+    expect(r.resolved_route).toBeUndefined();expect(r.sector).toBeUndefined();
   });
   it('different date + route: airport-level FAA answer with the scope stated, never a refusal',async()=>{
     const urls=run(aa100);const r:any=await handleTravelDisruption({route_or_flight:'AA100 JFK-LHR on 2026-12-02'});

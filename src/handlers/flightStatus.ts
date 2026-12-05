@@ -103,3 +103,20 @@ export async function observeFlight(input:string,airportStatus:(airport:string)=
  const fields={disrupted:null,status:'unverified',delay_minutes:null,reason:null,reason_code:'flight_status_unavailable',disruption_scope:'flight-level unknown; airport evidence separate',airport_disrupted:airportEvidence?.disrupted??null,airport_delay_minutes:airportEvidence?.delay_minutes??null,airport_reason:airportEvidence?.reason??null,airport_statuses:airportEvidence?.airport_statuses??null,...(reqDate?{requested_date:reqDate,date_scope:'airport-level current status; no flight-level record for the requested date'}:{}),route:route?{origin:route.origin.iata_code,destination:route.destination.iata_code,binding:'undated callsign route database claim, not a verified dated itinerary'}:null};
  return persist(input,fields,{requested_flight:input,attempted_sources:attempted,flight_source_status:sourceFailure,raw_route_body:routeBody,route_source:routeBody?routeUrl:null,airport_result:airportEvidence,...fields},routeBody?routeUrl!:'urn:verireceipt:flight-status-unavailable',now,`${normalized}: flight disruption is unknown, not false. No verified flight-level status was obtained. ${route?'A public callsign database reports '+route.origin.iata_code+'-'+route.destination.iata_code+', an undated route claim, not a dated itinerary. ':''}${airportEvidence?'FAA airport conditions are reported separately in airport_disrupted and airport_statuses, not the flight status.':'No airport status is asserted.'}${sourceFailure==='flight_source_blocked_no_bypass'?' Flight status source blocked the direct request; no bypass attempted.':''}${reqDate?` Requested date ${reqDate} is not matched by a verified flight record; airport conditions are current, not for that date.`:''}`);
 }
+
+/** The public callsign database's route for a flight number, as a separate read from flight status.
+ * It is an undated route claim, disclosed as such, and only used to name the sector a flight flies. */
+export interface CallsignRoute{origin:{iata:string;icao:string;country:string};destination:{iata:string;icao:string;country:string};airline:string|null;url:string;raw:string}
+export async function resolveCallsignRoute(flight:string):Promise<CallsignRoute|null>{
+ const normalized=flight.replace(/\s/g,'').toUpperCase();
+ if(!/^[A-Z0-9]{3,8}$/.test(normalized))return null;
+ const url='https://api.adsbdb.com/v0/callsign/'+normalized;
+ try{
+  const got=await cache.get(url,()=>read(url)),data=JSON.parse(got.raw),r=data?.response?.flightroute;
+  if(!r||![r.callsign,r.callsign_iata,r.callsign_icao].includes(normalized))return null;
+  if(!/^[A-Z]{3}$/.test(r.origin?.iata_code)||!/^[A-Z]{3}$/.test(r.destination?.iata_code))return null;
+  return {origin:{iata:r.origin.iata_code,icao:String(r.origin.icao_code??''),country:String(r.origin.country_iso_name??'')},
+    destination:{iata:r.destination.iata_code,icao:String(r.destination.icao_code??''),country:String(r.destination.country_iso_name??'')},
+    airline:typeof r.airline?.name==='string'?r.airline.name:null,url,raw:got.raw};
+ }catch{return null;}
+}

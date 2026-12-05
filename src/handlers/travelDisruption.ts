@@ -1,4 +1,4 @@
-import {observeFlight} from './flightStatus';
+import {observeFlight,resolveCallsignRoute,type CallsignRoute} from './flightStatus';
 import {travelEndpoint,travelMetro} from '../data/travelMetros';
 // TRAVEL_DISRUPTION_GENERAL — GET /v1/travel-disruption?route_or_flight=<IATA>
 //
@@ -23,7 +23,7 @@ import {travelEndpoint,travelMetro} from '../data/travelMetros';
 // two-endpoint route. A flight number alone does not establish its origin.
 import {withAnswerClass} from '../core/answerClass';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
-import { envelope, makeReceipt } from "../core/receipt";
+import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { resolveAirportName } from "../data/airportNames";
 
@@ -122,13 +122,157 @@ async function travelUnknown(input:string,reason:'flight_status_unavailable'|'co
  return envelope(INTENT,{route_or_flight:input,disrupted:null,status:'unverified',delay_minutes:null,reason_code:reason},receipt,{answer:notice+' Disruption is unknown, not false; no FAA status was fetched for this input.',verdict:'unverified',confidence:0,source:'Input coverage only; no external status evidence'});
 }
 
+const METAR_URL = "https://aviationweather.gov/api/data/metar";
+export interface SectorMetar { stations: { icao: string; observation: string; sha256: string }[]; significant: string[]; requested: string[]; missing: string[]; checked: boolean; url: string | null; body: string | null; bodySha256: string | null }
+/** The latest METAR at the flight's airports, read once, bounded, and failing open to "not read".
+ * The significance test is mechanical and disclosed: thunderstorms, freezing precipitation, snow,
+ * squall, funnel cloud, or visibility under 1 km / 1 statute mile, judged on the stated tokens. */
+async function readMetar(icaos: string[]): Promise<SectorMetar> {
+  const ids = [...new Set(icaos.filter((c) => /^[A-Z]{4}$/.test(c)))];
+  if (!ids.length) return { stations: [], significant: [], requested: [], missing: [], checked: false, url: null, body: null, bodySha256: null };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const url = `${METAR_URL}?ids=${ids.join(",")}&format=raw&hours=2`;
+      const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": UA } });
+      if (!res.ok) throw Error("metar unavailable");
+      const body = await res.text();
+      const stations: { icao: string; observation: string; sha256: string }[] = [];
+      for (const id of ids) {
+        const line = body.split("\n").map((l) => l.trim()).find((l) => new RegExp(`^METAR\\s+${id}\\s`).test(l));
+        if (line) stations.push({ icao: id, observation: line, sha256: sha256Hex(line) });
+      }
+      const significant: string[] = [];
+      for (const s of stations) {
+        const obs = s.observation;
+        if (/\bTS(?:RA|GR|SN)?\b|\bFZRA\b|\bFZDZ\b|\bFZFG\b|\bSN\b|\bBLSN\b|\bSQ\b|\bFC\b|\+RA|\+SN/.test(obs)) significant.push(`${s.icao}: ${obs}`);
+        const sm = /\b(\d+(?:\/\d+)?)SM\b/.exec(obs);
+        if (sm) { const v = sm[1].includes("/") ? Number(sm[1].split("/")[0]) / Number(sm[1].split("/")[1]) : Number(sm[1]); if (Number.isFinite(v) && v < 1) significant.push(`${s.icao}: visibility ${sm[1]} statute mile(s)`); }
+        const metric = /\s(\d{4})\s/.exec(obs);
+        if (metric && Number(metric[1]) > 0 && Number(metric[1]) < 1000) significant.push(`${s.icao}: visibility ${metric[1]} metres`);
+      }
+      // checked means a station was actually read, never that the request returned 200.
+      const missing = ids.filter((id) => !stations.some((st) => st.icao === id));
+      return { stations, significant, requested: ids, missing, checked: stations.length > 0, url, body, bodySha256: sha256Hex(body) };
+    } finally { clearTimeout(timer); }
+  } catch { return { stations: [], significant: [], requested: ids, missing: ids, checked: false, url: null, body: null, bodySha256: null }; }
+}
+
+/** The weather half of the opening sentence, so a stated weather fact is never left to the reason
+ * while the opening says the sources reported nothing. */
+function weatherClause(metar: SectorMetar): string {
+  if (!metar.stations.length || !metar.significant.length) return "";
+  return `; the latest METAR at ${metar.stations.map((s) => s.icao).join(" and ")} reports ${metar.significant.join("; ")}`;
+}
+
+/** The receipt that covers the weather the sentence quotes: the raw METAR body, each station
+ * observation, and their sha256, beside the route body it was resolved from. */
+async function weatherEvidenceReceipt(flightId: string, date: string | null, routeText: string, callsign: CallsignRoute | null, metar: SectorMetar, reason: string, airportUsed: boolean, airportReceiptId: string | null) {
+  const fetchedAt = new Date().toISOString();
+  const evidence = JSON.stringify({
+    requested_flight: flightId, requested_date: date, resolved_route: routeText,
+    route_source: callsign ? callsign.url : null, route_body_sha256: callsign ? sha256Hex(callsign.raw) : null,
+    metar_url: metar.url, metar_body_sha256: metar.bodySha256,
+    metar_stations: metar.stations.map((m) => ({ icao: m.icao, observation: m.observation, sha256: m.sha256 })),
+    station_hash_rule: 'sha256 of the station line with leading and trailing whitespace trimmed',
+    airport_receipt_id: airportReceiptId,
+    metar_stations_missing: metar.missing, airport_result_used: airportUsed, sector_reason: reason, fetched_at: fetchedAt,
+  });
+  const receipt = makeReceipt(INTENT, metar.url ?? (callsign ? callsign.url : 'urn:verireceipt:travel-sector'), evidence,
+    'callsign route + FAA NAS airport status + METAR station observations at stated sha256; sector-level evidence for this sentence, not flight-level status');
+  receipt.fetched_at = fetchedAt;
+  return { receipt, evidence };
+}
+
+/** What was actually read about the sector, in the order it was read, stated as the state of the
+ * sector rather than as a limit of ours. */
+export function sectorReason(flightId: string, callsign: CallsignRoute | null, out: Record<string, unknown>, metar: SectorMetar, covered: string[], nasState: "read" | "unread" | "not_in_list" = "read"): string {
+  const parts: string[] = [];
+  if (callsign) parts.push(`the public callsign database resolves ${flightId} as ${callsign.airline ?? "an airline"} ${callsign.origin.iata}-${callsign.destination.iata}`);
+  else parts.push(`the public callsign database does not resolve ${flightId} to a route`);
+  const statuses = (out.airport_statuses as { airport: string; entries: { kind: string }[]; update_time: string }[] | undefined) ?? [];
+  const quiet = statuses.filter((s) => !s.entries.length).map((s) => s.airport);
+  const busy = statuses.filter((s) => s.entries.length);
+  const updateTime = statuses[0]?.update_time ?? "";
+  if (quiet.length) parts.push(`the FAA NAS snapshot${updateTime ? ` at ${updateTime}` : ""} lists no ground delay program, ground stop, arrival/departure delay or airport closure at ${quiet.join(" and ")}`);
+  if (busy.length) parts.push(`the FAA NAS snapshot lists ${busy.map((s) => s.airport + ": " + s.entries.map((e) => e.kind).join("; ")).join("; ")}`);
+  // Absence is only attributed to the snapshot when the snapshot was actually queried.
+  // Three distinct states, never merged: not in the bundled list, snapshot read with no
+  // status, snapshot could not be read.
+  const usNames = callsign ? [callsign.origin, callsign.destination].filter((a) => a.country === "US").map((a) => a.iata) : [];
+  const names = usNames.length ? usNames.join(" and ") : callsign ? callsign.origin.iata + " and " + callsign.destination.iata : "these airports";
+  if (!statuses.length) parts.push(nasState === "not_in_list"
+    ? `the bundled airport list does not resolve ${names}, so no FAA status was read for it`
+    : nasState === "unread"
+      ? `the FAA NAS snapshot could not be read for ${names}`
+      : `the FAA NAS snapshot carries no status for ${names}`);
+  if (metar.stations.length) {
+    const ids = metar.stations.map((s) => s.icao).join(" and ");
+    const missing = metar.missing.length ? `; no observation was returned for ${metar.missing.join(" or ")}` : "";
+    parts.push(metar.significant.length
+      ? `the latest METAR observation at ${ids} reports ${metar.significant.join("; ")}${missing}`
+      : `the latest METAR observation at ${ids} reports no thunderstorm, freezing precipitation, snow, squall or funnel cloud, and visibility at or above 1 km and 1 statute mile${missing}`);
+  } else if (metar.requested.length) parts.push(`no METAR observation was returned for ${metar.requested.join(" or ")}`);
+  else parts.push("no METAR observation was read for the flight's airports");
+  const scope = covered.length === 1
+    ? ` The US endpoint ${covered[0]} only is inside the FAA feed's coverage; the other endpoint is assessed from weather only.` : "";
+  return `Sector check: ${parts.join("; ")}.${scope}`;
+}
+
 async function handleTravelDisruptionInternal(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawInput = query.route_or_flight?.trim();
   if (!rawInput) throw badRequest("MISSING_PARAM", "route_or_flight is required as a 3-letter airport code, e.g. LGA, or a US airport name");
   if (rawInput.length > 200 || /[\x00-\x1f]/.test(rawInput)) throw badRequest('INVALID_ROUTE','route_or_flight must be at most 200 printable characters');
   if(/^[A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?$/.test(rawInput))return observeFlight(rawInput,airport=>handleTravelDisruptionInternal({route_or_flight:airport}));
   const flightDate=/^([A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?)\s+on\s+(\d{4}-\d{2}-\d{2})$/i.exec(rawInput);
-  if(flightDate)return observeFlight(flightDate[1],airport=>handleTravelDisruptionInternal({route_or_flight:airport}),undefined,flightDate[2]);
+  if(flightDate){
+    const flightId=flightDate[1].replace(/\s/g,'').toUpperCase();
+    const out=await observeFlight(flightDate[1],airport=>handleTravelDisruptionInternal({route_or_flight:airport}),undefined,flightDate[2]);
+    // A matched provider record is flight-level status and wins outright.
+    if(typeof out.disrupted==='boolean')return out;
+    // No provider record for that date. The callsign database still gives the sector this
+    // flight flies, so the sector is checked and the answer says where the route came from.
+    const callsign=await resolveCallsignRoute(flightId);
+    if(!callsign)return {...out,route_or_flight:rawInput};
+    const metar=await readMetar([callsign.origin.icao,callsign.destination.icao]);
+    // Every US endpoint is queried, not just the first, and the coverage claim is made only
+    // about endpoints the FAA feed can actually resolve.
+    const usEndpoints=[callsign.origin,callsign.destination].filter(a=>a.country==='US');
+    const inList=usEndpoints.filter(a=>travelEndpoint(a.iata).length>0);
+    let airportOut:Record<string,unknown>|null=null;
+    let nasState:'read'|'unread'|'not_in_list'=inList.length?'unread':'not_in_list';
+    if(inList.length){
+      try{airportOut=await handleTravelDisruptionInternal({route_or_flight:inList.map(a=>a.iata).join(' to ')});if(airportOut&&Array.isArray(airportOut.airport_statuses))nasState='read';}catch{airportOut=null;nasState='unread';}
+    }
+    // The verdict comes from the airport answer whenever it holds one; the weather-only
+    // reading is the fallback, never the override.
+    const airportBool=airportOut&&typeof airportOut.disrupted==='boolean'?airportOut.disrupted as boolean:null;
+    const covered=airportBool!==null?inList.map(a=>a.iata):[];
+    const reason=sectorReason(flightId,callsign,airportOut??{},metar,covered,nasState);
+    // A failed snapshot read is not evidence of no disruption: null there, and false only
+    // where the snapshot was read and quiet.
+    const disrupted=airportBool!==null?airportBool:(nasState==='unread'?null:(metar.checked?false:null));
+    const assessed=disrupted!==null;
+    const routeText=callsign.origin.iata+'-'+callsign.destination.iata;
+    const status=!assessed?'unverified':disrupted?String(airportOut?.status??'disrupted'):"no disruption reported";
+    const disruptionScope=!assessed?'sector-level: no disruption verdict; not flight-level status'
+      :disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status'
+      :'sector-level: no airport-level disruption reported by the sources read; not flight-level status';
+    const disclosure=`The route ${routeText} was resolved from the public callsign database for ${flightId}, not supplied by the caller, and may not be the route flown that day.`;
+    const head=!assessed?'no sector check could run at either endpoint, so no disruption verdict is stated'
+      :disrupted?`a disruption is reported at the airport level${airportOut?.status?`: ${String(airportOut.status)}`:''}`
+      :`no airport-level disruption is reported by the sources checked${weatherClause(metar)}`;
+    const answer=`${flightId} ${routeText} on ${flightDate[2]}: ${head}. ${disclosure} ${reason} No delay figure is published for this flight on that date: the FAA numbers are airport averages, not a flight delay, so delay_minutes is null rather than estimated. Requested date ${flightDate[2]} is not matched by a verified flight record for ${flightId}.`;
+    // The receipt must cover the weather the sentence quotes, not only the route read.
+    const fetchedAt=new Date().toISOString();
+    const weatherEvidence=JSON.stringify({requested_flight:flightId,requested_date:flightDate[2],resolved_route:routeText,route_source:callsign.url,route_body_sha256:sha256Hex(callsign.raw),metar_url:metar.url,metar_body_sha256:metar.bodySha256,metar_stations:metar.stations.map(m=>({icao:m.icao,observation:m.observation,sha256:m.sha256})),station_hash_rule:'sha256 of the station line with leading and trailing whitespace trimmed',metar_stations_missing:metar.missing,airport_receipt_id:(out.receipt as {receipt_id?:string}|undefined)?.receipt_id??null,faa_state:nasState,airport_result_used:airportBool!==null,sector_reason:reason,fetched_at:fetchedAt});
+    const weatherReceipt=makeReceipt(INTENT,metar.url??callsign.url,weatherEvidence,'callsign route + FAA NAS airport status + METAR station observations at stated sha256; sector-level evidence for this sentence, not flight-level status');
+    weatherReceipt.fetched_at=fetchedAt;
+    try{await saveReceipt(weatherReceipt,weatherEvidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','the weather evidence behind this answer could not be stored');}
+    const receipt=weatherReceipt;
+    return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,requested_flight:flightId,requested_date:flightDate[2],date_scope:'sector-level current status; no flight-level record for the requested date',resolved_route:routeText,flight_route_source:callsign.url,flight_route_disclosure:'resolved from the public callsign database; may not be the route flown that day',flight_airline:callsign.airline,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url},airports_checked:covered,airports_in_faa_list:inList.map(a=>a.iata),faa_state:nasState,sector_check_ran:assessed},disruption_scope:disruptionScope,status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',verdict:assessed?'verified':'unverified',confidence:assessed?0.55:0,answer};
+  }
   // A supplied airport route is context, never a dated flight-to-airport lookup.
   const suppliedFlight = /^([A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?)\s+(.+)$/i.exec(rawInput);
   const routeInput = suppliedFlight ? suppliedFlight[2].trim() : rawInput;
@@ -143,11 +287,29 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
     const checked=await observeFlight(suppliedFlight[1],airport=>handleTravelDisruptionInternal({route_or_flight:airport}),{text:names[0]+' to '+names[1],originSet:o,destinationSet:d,airportRoute:o&&d?names[0]+' to '+names[1]:null,...(split?.date?{date:split.date}:{})});
     if(checked)return checked;
     if(split?.date){
-      // No provider record for the requested date: keep the airport-level FAA answer for the route and state the scope.
-      const covered=names.filter(n=>travelEndpoint(n).length>0);
-      const out=await handleTravelDisruptionInternal({route_or_flight:covered.length===2||covered.length===0?names[0]+' to '+names[1]:covered[0]});
-      const note=`Requested date ${split.date} is not matched by a verified flight record for ${suppliedFlight[1].replace(/\s/g,'').toUpperCase()}; this is the current airport-level FAA status${covered.length===1?' for the US endpoint '+covered[0]+' only (the other endpoint is outside FAA coverage)':' for the route'}, not that flight on that date.`;
-      return {...out,requested_flight:suppliedFlight[1].replace(/\s/g,'').toUpperCase(),requested_date:split.date,date_scope:'airport-level current status; no flight-level record for the requested date',answer:String(out.answer)+' '+note};
+      // No provider record for the requested date. Answer for the sector the flight flies, from the
+      // sources actually read, and keep the airport-level FAA status as evidence rather than as the
+      // headline. The caller's own string is echoed unchanged so the answer names its subject.
+      const requested=names.filter(n=>travelEndpoint(n).length>0);
+      let out:Record<string,unknown>;
+      let nasState:'read'|'unread'|'not_in_list'=requested.length?'unread':'not_in_list';
+      try{out=await handleTravelDisruptionInternal({route_or_flight:requested.length===2||requested.length===0?names[0]+' to '+names[1]:requested[0]});if(Array.isArray(out.airport_statuses))nasState='read';}
+      catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;out={disrupted:null,status:'unverified',reason_code:'faa_unread',airport_statuses:null};nasState='unread';}
+      const flightId=suppliedFlight[1].replace(/\s/g,'').toUpperCase();
+      const callsign=await resolveCallsignRoute(flightId);
+      const metar=await readMetar(callsign?[callsign.origin.icao,callsign.destination.icao]:[]);
+      const airportBool=typeof out.disrupted==='boolean'?out.disrupted as boolean:null;
+      const covered=airportBool!==null?requested:[];
+      const reason=sectorReason(flightId,callsign,out,metar,covered,nasState);
+      const assessed=airportBool!==null||metar.checked;
+      const disrupted=airportBool!==null?airportBool:(metar.checked?false:null);
+      const status=!assessed?'unverified':disrupted?String(out.status??'disrupted'):"no disruption reported";
+      const routeText=callsign?callsign.origin.iata+'-'+callsign.destination.iata:(names.length===2?names[0]+'-'+names[1]:String(names[0]));
+      const answer=`${flightId} ${routeText} on ${split.date}: ${!assessed?'no airport-level status was read for this route, so no disruption verdict is stated':disrupted?'a disruption is reported at the airport level':`no airport-level disruption is reported by the sources checked${weatherClause(metar)}`}. ${reason} No delay figure is published for this flight on that date: the FAA numbers are airport averages, not a flight delay, so delay_minutes is null rather than estimated. Requested date ${split.date} is not matched by a verified flight record for ${flightId}; this is the state of the sector on current evidence, not that flight's own status.`;
+      const evidenceDoc=await weatherEvidenceReceipt(flightId,split.date,routeText,callsign,metar,reason,airportBool!==null,(out.receipt as {receipt_id?:string}|undefined)?.receipt_id??null);
+      try{await saveReceipt(evidenceDoc.receipt,evidenceDoc.evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','the weather evidence behind this answer could not be stored');}
+      const receipt=evidenceDoc.receipt;
+      return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,requested_flight:flightId,requested_date:split.date,date_scope:'airport-level current status; no flight-level record for the requested date',resolved_route:callsign?routeText:null,flight_route_source:callsign?callsign.url:null,flight_airline:callsign?callsign.airline:null,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:callsign?{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url}:null,airports_checked:covered,airports_in_faa_list:requested,faa_state:nasState,sector_check_ran:assessed},disruption_scope:!assessed?'sector-level: no disruption verdict; not flight-level status':disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status':'sector-level: no airport-level disruption reported by the sources read; not flight-level status',status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',answer};
     }
   }
   const endpointGroups=names.map(travelEndpoint);
