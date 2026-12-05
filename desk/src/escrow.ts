@@ -224,7 +224,7 @@ export function decodeReceipt(
   expect: { payer: string; miners?: readonly string[]; amountUusdc: string },
 ): TelegraphReceipt {
   const r = parseReceipt(header, { payer: expect.payer, amountUusdc: expect.amountUusdc });
-  // The live node names the miner by its on-chain registration id (6152)
+  // The live node names the miner by its on-chain registration id
   // in the receipt, while the engine route takes the catalogue id (774921);
   // the caller passes every id that denotes the miner it paid. An auto-routed
   // ask passes no list: the network chose the provider, so the receipt must

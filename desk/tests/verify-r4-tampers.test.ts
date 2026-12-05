@@ -293,10 +293,10 @@ describe("J2 r3 / J1 r3 tampers (desk-d r4)", () => {
   });
 });
 
-describe("pin-6205: current registration and historical receipt ids", () => {
+describe("current registration and historical receipt ids", () => {
   it("accepts the current id and keeps historical committed purchase ids, nothing else", () => {
-    expect(VERIRECEIPT_ONCHAIN_MINER_ID).toBe("6205");
-    expect([...VERIRECEIPT_ONCHAIN_MINER_IDS].sort()).toEqual(["6152", "6160", "6188", "6196", "6205"]);
+    expect(VERIRECEIPT_ONCHAIN_MINER_ID).toBe("6220");
+    expect([...VERIRECEIPT_ONCHAIN_MINER_IDS].sort()).toEqual(["6152", "6160", "6174", "6176", "6177", "6181", "6188", "6196", "6205", "6220"]);
     expect(honest.telegraph_receipt.miner).toBe("6152");
   });
   it("a delivery row naming a different registration than the receipt fails", () => {
