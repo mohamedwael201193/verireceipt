@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { MINER_BASE_URL } from "./constants.js";
 import { historyPolicy, historyPagesMatch, historyRowsMatch } from "./secHistory.js";
 import type { Fetch } from "./client.js";
+import { deliveryIsOk, merkleProofShapeOk, type DeliveryProof } from "./verify.js";
 import type { VerifyOutput } from "./verify.js";
 
 export const RESEARCH_INTENT = "REGULATORY_FILING_MONITOR_GENERAL";
@@ -161,4 +162,70 @@ export function researchMarkdown(p: ResearchPlan, hash: string, r: ResearchResul
     `- ${r.checks.filter(x => x.ok).length}/${r.checks.length} checks passed.`, ``,
     `## Limits`, ...r.limits.map(x => `- ${x}`), ``,
     `No-Telegraph baseline: obtain the same SEC main/history files and count the exact form and calendar dates manually. No unmeasured time or money savings are claimed.`, ``].join("\n");
+}
+
+/** The receipt fields the receipt-level checks need. Shared by the buy path and the replay. */
+export interface ReceiptLevelEvidence {
+  intent: string;
+  timestamp: number;
+  epoch_id: number;
+  receipt_hash: string;
+  amount_uusdc: string;
+  payer: string;
+}
+
+/**
+ * Freshness at call time, used by the buy path. anchorMs is the frozen plan's created_at
+ * and clockMs is the clock at the moment of the call. The anchor is floored to whole
+ * seconds (a plan is written at second precision) and the clock allows 5 s of skew for a
+ * receipt dated slightly ahead of this machine's clock.
+ */
+export function receiptFreshAtCallTime(p: ResearchPlan, receiptTimeMs: number, anchorMs: number, clockMs: number): boolean {
+  return Number.isFinite(receiptTimeMs) &&
+    receiptTimeMs >= Math.floor(anchorMs / 1000) * 1000 &&
+    receiptTimeMs <= clockMs + 5000 &&
+    clockMs - receiptTimeMs <= p.max_age_seconds * 1000;
+}
+
+/**
+ * Freshness for a saved folder, used by the replay. The anchor and the clock are both the
+ * plan's created_at: a folder is replayed days later, so the wall clock must never enter,
+ * and a receipt is fresh when it falls inside [plan, plan + max_age]. The anchor is not
+ * floored here, unlike the call-time rule, so a receipt inside the plan's floor second is
+ * fresh for the buy path and out of bounds here.
+ */
+export function receiptFreshAgainstPlan(p: ResearchPlan, receiptTimeMs: number, anchorMs: number, clockMs: number): boolean {
+  return Number.isFinite(receiptTimeMs) &&
+    receiptTimeMs >= anchorMs &&
+    receiptTimeMs <= clockMs + p.max_age_seconds * 1000;
+}
+
+/**
+ * Compose the three receipt-level checks and hold the result if any fails. The freshness
+ * verdict comes from the caller, because the buy path and the replay measure freshness
+ * with the different rules above; everything downstream of that verdict is shared, so a
+ * replay cannot pass on a composition the buy path would have held.
+ */
+export function applyReceiptLevelChecks(
+  r: ResearchResult,
+  receipt: ReceiptLevelEvidence,
+  receiptOk: boolean,
+  delivery: DeliveryProof,
+  epoch: { ok: boolean; failures: string[]; liveEpoch?: number },
+): { receiptOk: boolean; deliveryOk: boolean; epochOk: boolean } {
+  const deliveryOk = deliveryIsOk(delivery, receipt, receipt.payer, RESEARCH_INTENT) &&
+    (delivery.status !== "included" || (delivery.epochId === receipt.epoch_id && merkleProofShapeOk(delivery)));
+  const epochOk = epoch.ok;
+  r.checks.push(
+    { name: "receipt intent and timestamp match frozen research", ok: receiptOk },
+    { name: "delivery identity/proof shape or official pending state", ok: deliveryOk },
+    { name: "epoch is consistent with receipt time", ok: epochOk },
+  );
+  if (!receiptOk || !deliveryOk || !epochOk) {
+    r.status = "HOLD";
+    r.reason = "Receipt, delivery or epoch verification incomplete or inconsistent";
+    r.observed_count = null;
+    r.rows = [];
+  }
+  return { receiptOk, deliveryOk, epochOk };
 }

@@ -12,4 +12,9 @@ dist-check/
 coverage/
 
 # Local research plans, reservations and paid evidence, never auto-published.
-desk/research-runs/
+# Two audited run folders are a named, reviewed exception for the Telegraph submission.
+# Their files are checked byte for byte for secrets and personal identifiers before they
+# are committed, and the exception names them; everything else stays unpublished.
+desk/research-runs/*
+!desk/research-runs/msft-2025-10q/
+!desk/research-runs/nvidia-2025-10q/

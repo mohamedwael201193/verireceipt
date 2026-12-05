@@ -44,6 +44,9 @@ export const VERIRECEIPT_ONCHAIN_MINER_ID = "6220";
  * Every on-chain registration id that has served paid calls for slug
  * "verireceipt". A receipt names the registration that served it, so rows
  * keep their id after an updateMiner; append new ids, never rewrite.
+ * Source: the devnode miner records at https://devnode.telegraphprotocol.com/api/miners/<id>,
+ * each resolving to slug "verireceipt", read 5 Dec 2026. The /api/miners list itself shows
+ * only the current registration, so it is not where the historical ids come from.
  */
 export const VERIRECEIPT_ONCHAIN_MINER_IDS: readonly string[] = Array.from(new Set(["6152", "6160", "6174", "6176", "6177", "6181", "6188", "6196", "6205", VERIRECEIPT_ONCHAIN_MINER_ID]));
 /** The miner's public base URL (stored evidence at /receipts/{id}/raw). */

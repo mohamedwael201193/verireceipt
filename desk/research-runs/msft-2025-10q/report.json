@@ -1,0 +1,208 @@
+{
+  "version": "research-run-v1",
+  "plan": {
+    "version": "research-packet-v1",
+    "created_at": "2026-12-05T03:41:17.642Z",
+    "cik": "789019",
+    "year": 2025,
+    "form": "10-Q",
+    "minimum_count": 3,
+    "max_age_seconds": 300,
+    "maximum_call_uusdc": "10000",
+    "network": "eip155:11155111",
+    "params": {
+      "entity": "Form 10-Q filings by CIK 789019",
+      "period": "calendar 2025"
+    }
+  },
+  "plan_hash": "4da8d4a6b2514c4be4ab5829a88e927a57790340d4bd8fd836008074d681ad51",
+  "completed_at": "2026-12-05T03:41:39.719Z",
+  "result": {
+    "status": "SUPPORTED",
+    "reason": "SEC records show 3 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 3.",
+    "source_name": "MICROSOFT CORP",
+    "observed_count": 3,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0001193125-25-256321",
+        "filing_date": "2025-10-29",
+        "primary_document": "msft-20250930.htm",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312525256321/msft-20250930.htm"
+      },
+      {
+        "form": "10-Q",
+        "accession": "0000950170-25-061046",
+        "filing_date": "2025-04-30",
+        "primary_document": "msft-20250331.htm",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/789019/000095017025061046/msft-20250331.htm"
+      },
+      {
+        "form": "10-Q",
+        "accession": "0000950170-25-010491",
+        "filing_date": "2025-01-29",
+        "primary_document": "msft-20241231.htm",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/789019/000095017025010491/msft-20241231.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "paid document links are an array",
+        "ok": true
+      },
+      {
+        "name": "paid filing links agree with independently parsed SEC rows",
+        "ok": true
+      },
+      {
+        "name": "paid filing links agree with independently parsed SEC rows",
+        "ok": true
+      },
+      {
+        "name": "paid filing links agree with independently parsed SEC rows",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ],
+    "limits": [
+      "Historical SEC filing-coverage research only. Not an investment recommendation or a legal reporting-compliance determination.",
+      "Exact form only: amendments are excluded. Calendar filing dates, not the company's fiscal year or reporting period.",
+      "Independent parsing of hash-checked stored SEC bytes checks extraction, not the truth of SEC submissions or the contents of the filings.",
+      "Direct related-party Sepolia testnet purchase. Not independent adoption, ranked routing, real customer revenue or a whole mission completion claim."
+    ]
+  },
+  "testnet_amount_uusdc": "10000",
+  "nonce": "vr-research-4da8d4a6b2514c4be4ab5829a88e927a57790340d4bd8fd836008074d681ad51-f26f2d90-4ecf-4b30-af1c-03a75a77891a",
+  "receipt": {
+    "receipt_hash": "0x9f16489e12d9f797ffca6a2109a25814442c7b0435d5409b76c700d5511f5ba2",
+    "rail": "escrow",
+    "payer": "0xf76e6b0920e9332ff4410f6dd53f01722abc71a3",
+    "miner": "6220",
+    "intent": "REGULATORY_FILING_MONITOR_GENERAL",
+    "amount_uusdc": "10000",
+    "epoch_id": 120,
+    "settlement": "epoch",
+    "chain": "telegraph",
+    "timestamp": 1796442096
+  },
+  "signal_hash": "0xc31cfc7b11c09ebbd82185499da431434157f02de4589ad8e3bc05237d58bdca",
+  "verification_checks": [
+    {
+      "name": "signal hash re-derived",
+      "ok": true,
+      "detail": "keccak256(payload)=0xc31cfc7b11c09ebbd82185499da431434157f02de4589ad8e3bc05237d58bdca"
+    },
+    {
+      "name": "signal wallet is the payer",
+      "ok": true,
+      "detail": "0xf76e6b0920e9332ff4410f6dd53f01722abc71a3"
+    },
+    {
+      "name": "signal miner",
+      "ok": true,
+      "detail": "verireceipt"
+    },
+    {
+      "name": "signal intent",
+      "ok": true,
+      "detail": "REGULATORY_FILING_MONITOR_GENERAL"
+    },
+    {
+      "name": "engine value equals miner answer",
+      "ok": true,
+      "detail": "filing_count: engine=3 miner=3"
+    },
+    {
+      "name": "miner receipt present",
+      "ok": true,
+      "detail": "rcpt_FI7NTLT8F0JU1OTL7P2W8T404S"
+    },
+    {
+      "name": "stored receipt metadata agrees",
+      "ok": true,
+      "detail": "4bd7af25808420b2ab1235d6ebc1686b49dac0803f890c3eccb0e734e2c45f9d"
+    },
+    {
+      "name": "sha256(stored raw bytes) = raw_response_sha256",
+      "ok": true,
+      "detail": "4bd7af25808420b2ab1235d6ebc1686b49dac0803f890c3eccb0e734e2c45f9d over 185698 bytes"
+    }
+  ],
+  "delivery": {
+    "status": "pending",
+    "detail": "{\"error\":\"no block recorded for this epoch\"}\n"
+  },
+  "epoch": {
+    "ok": true,
+    "failures": []
+  },
+  "accounting_limit": "Official pending is not inclusion or finalized settlement. Proof shape is checked, not a local Merkle walk.",
+  "source_limit": "Own team's direct purchase. No independent-use or ranked-routing claim."
+}

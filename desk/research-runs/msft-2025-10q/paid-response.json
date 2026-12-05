@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "receipt_header": "eyJyZWNlaXB0X2hhc2giOiIweDlmMTY0ODllMTJkOWY3OTdmZmNhNmEyMTA5YTI1ODE0NDQyYzdiMDQzNWQ1NDA5Yjc2YzcwMGQ1NTExZjViYTIiLCJyYWlsIjoiZXNjcm93IiwicGF5ZXIiOiIweGY3NmU2YjA5MjBlOTMzMmZmNDQxMGY2ZGQ1M2YwMTcyMmFiYzcxYTMiLCJtaW5lciI6IjYyMjAiLCJpbnRlbnQiOiJSRUdVTEFUT1JZX0ZJTElOR19NT05JVE9SX0dFTkVSQUwiLCJhbW91bnRfdXVzZGMiOiIxMDAwMCIsImVwb2NoX2lkIjoxMjAsInNldHRsZW1lbnQiOiJlcG9jaCIsImNoYWluIjoidGVsZWdyYXBoIiwidGltZXN0YW1wIjoxNzk2NDQyMDk2fQ==",
+  "body": "{\"miner_id\":\"6220\",\"miner_name\":\"VeriReceipt Deterministic Oracle\",\"endpoint\":\"/v1/filings\",\"result\":{\"entity\":\"789019\",\"filing_count\":3,\"filings\":[\"Form 10-Q filed 2025-10-29\",\"Form 10-Q filed 2025-04-30\",\"Form 10-Q filed 2025-01-29\"],\"urls\":[\"https://www.sec.gov/Archives/edgar/data/789019/000119312525256321/msft-20250930.htm\",\"https://www.sec.gov/Archives/edgar/data/789019/000095017025061046/msft-20250331.htm\",\"https://www.sec.gov/Archives/edgar/data/789019/000095017025010491/msft-20241231.htm\"]},\"result_shape\":\"intent\",\"format_version\":3,\"field_status\":{\"entity\":\"ok\",\"filing_count\":\"ok\",\"filings\":\"ok\",\"urls\":\"ok\"},\"input\":{\"entity\":\"Form 10-Q filings by CIK 789019\",\"period\":\"calendar 2025\"},\"input_schema_version\":3,\"cost_usd\":0.01,\"duration_ms\":300,\"timestamp\":\"2026-12-05T03:41:27.840418711Z\",\"reasoning\":\"Intent: miner verireceipt given by the caller\\nMiner: The user is asking for regulatory filings (Form 10-Q) for a specific entity (CIK 789019) within a defined period (calendar 2025). The VeriReceipt Deterministic Oracle's /v1/filings endpoint is designed for this purpose, serving the REGULATORY_FILING_MONITOR_GENERAL intent. The provided parameters 'entity' and 'period' directly map to the required fields of this endpoint.\",\"intent\":\"REGULATORY_FILING_MONITOR_GENERAL\",\"intent_version\":2,\"signal_hash\":\"0xc31cfc7b11c09ebbd82185499da431434157f02de4589ad8e3bc05237d58bdca\"}",
+  "authorization": {
+    "from": "0xf76e6b0920e9332ff4410f6dd53f01722abc71a3",
+    "to": "0x72a70e949362670bf8bcead24efc5b8f950aa08b",
+    "value": "10000",
+    "validAfter": "1796442082",
+    "validBefore": "1796442187",
+    "nonce": "vr-research-4da8d4a6b2514c4be4ab5829a88e927a57790340d4bd8fd836008074d681ad51-f26f2d90-4ecf-4b30-af1c-03a75a77891a"
+  },
+  "signed_message": "Telegraph Escrow Payment\n\nWallet: 0xf76e6b0920e9332ff4410f6dd53f01722abc71a3\nPay To: 0x72a70e949362670bf8bcead24efc5b8f950aa08b\nNetwork: eip155:11155111\nAmount: 10000 uUSDC\nResource: /v1/ask/774921\nNonce: vr-research-4da8d4a6b2514c4be4ab5829a88e927a57790340d4bd8fd836008074d681ad51-f26f2d90-4ecf-4b30-af1c-03a75a77891a\nValid After: 1796442082\nValid Before: 1796442187"
+}

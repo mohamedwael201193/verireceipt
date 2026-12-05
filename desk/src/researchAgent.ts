@@ -2,9 +2,9 @@
 import { randomUUID } from "node:crypto";
 import { escrowAskMiner, type Fetch, type Payer, type RawResponse } from "./client.js";
 import { DESK_DAILY_CAP_UUSDC, VERIRECEIPT_MINER_ID, VERIRECEIPT_ONCHAIN_MINER_IDS } from "./constants.js";
-import { checkDelivery, checkEpochConsistency, deliveryIsOk, merkleProofShapeOk, verifyPurchase } from "./verify.js";
+import { checkDelivery, checkEpochConsistency, verifyPurchase } from "./verify.js";
 import type { FieldStatus } from "../../src/core/shapedFields.js";
-import { evaluateResearch, RESEARCH_INTENT, validateResearchPlan, type ResearchPlan } from "./research.js";
+import { applyReceiptLevelChecks, evaluateResearch, receiptFreshAtCallTime, RESEARCH_INTENT, validateResearchPlan, type ResearchPlan } from "./research.js";
 
 export async function runResearch(p: ResearchPlan, hash: string, payer: Payer, opts: {
   spentTodayUusdc: bigint;
@@ -34,18 +34,17 @@ export async function runResearch(p: ResearchPlan, hash: string, payer: Payer, o
   const verified = await verifyPurchase({ payer: payer.address, minerSlug: "verireceipt", signalHash: String(body.signal_hash ?? ""),
     valueField: "filing_count", engineResult: body.result ?? {}, intent: RESEARCH_INTENT, fieldStatus: body.field_status }, f);
   const result = await evaluateResearch(p, verified, f, now());
+  // Freshness here is measured against the clock at call time; the replay measures it
+  // against the plan. The rest of the receipt-level checks are shared (src/research.ts).
   const receiptTime = paid.receipt.timestamp * 1000;
-  const timingOk = Number.isFinite(receiptTime) && receiptTime >= Math.floor(Date.parse(p.created_at) / 1000) * 1000 && receiptTime <= now().getTime() + 5000 && now().getTime() - receiptTime <= p.max_age_seconds * 1000;
+  const receiptOk = paid.receipt.intent === RESEARCH_INTENT &&
+    receiptFreshAtCallTime(p, receiptTime, Date.parse(p.created_at), now().getTime());
   const delivery = await checkDelivery(paid.receipt.epoch_id, paid.receipt.receipt_hash, f);
   const epoch = await checkEpochConsistency({ claimedEpoch: paid.receipt.epoch_id, receiptTimeMs: receiptTime }, f);
-  const receiptOk = paid.receipt.intent === RESEARCH_INTENT && timingOk;
-  const deliveryOk = deliveryIsOk(delivery, paid.receipt, payer.address, RESEARCH_INTENT) &&
-    (delivery.status !== "included" || delivery.epochId === paid.receipt.epoch_id && merkleProofShapeOk(delivery));
-  result.checks.push({ name: "receipt intent and timestamp match frozen research", ok: receiptOk },
-    { name: "delivery identity/proof shape or official pending state", ok: deliveryOk }, { name: "epoch is consistent with receipt time", ok: epoch.ok });
-  if (!receiptOk || !deliveryOk || !epoch.ok) {
-    result.status = "HOLD"; result.reason = "Receipt, delivery or epoch verification incomplete or inconsistent"; result.observed_count = null; result.rows = [];
-  }
+  applyReceiptLevelChecks(result, {
+    intent: paid.receipt.intent, timestamp: paid.receipt.timestamp, epoch_id: paid.receipt.epoch_id,
+    receipt_hash: paid.receipt.receipt_hash, amount_uusdc: paid.receipt.amount_uusdc, payer: payer.address,
+  }, receiptOk, delivery, epoch);
   return { version: "research-run-v1", plan: p, plan_hash: hash, completed_at: now().toISOString(),
     result, testnet_amount_uusdc: paid.receipt.amount_uusdc, nonce, receipt: paid.receipt,
     signal_hash: body.signal_hash, verification_checks: verified.checks, delivery, epoch,

@@ -1,0 +1,1129 @@
+[
+  {
+    "name": "receipt at the plan's floor second",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt at plan.created_at exactly",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt at plan.created_at plus 999 ms",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt at now plus 5000 ms",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt at now plus 5001 ms",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": false
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt at now minus max_age exactly",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt one ms past now minus max_age",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": false
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "receipt predates the plan",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": false
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "delivery pending",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "delivery included with matching epoch and proof shape",
+    "status": "SUPPORTED",
+    "reason": "SEC records show 1 exact 10-Q filings with calendar filing dates in 2025; analyst criterion was at least 1.",
+    "observed_count": 1,
+    "rows": [
+      {
+        "form": "10-Q",
+        "accession": "0000320193-25-000001",
+        "filing_date": "2025-02-01",
+        "primary_document": "a.htm"
+      }
+    ],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "delivery included with mismatched epoch",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": false
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "delivery included with bad proof shape",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": false
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  },
+  {
+    "name": "epoch window excludes the receipt time",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": true
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": false
+      }
+    ]
+  },
+  {
+    "name": "delivery lookup error",
+    "status": "HOLD",
+    "reason": "Receipt, delivery or epoch verification incomplete or inconsistent",
+    "observed_count": null,
+    "rows": [],
+    "checks": [
+      {
+        "name": "existing signal, payer, miner, intent and raw-byte checks passed",
+        "ok": true
+      },
+      {
+        "name": "paid request parameters equal frozen policy",
+        "ok": true
+      },
+      {
+        "name": "receipt identifier and exact SEC CIK source",
+        "ok": true
+      },
+      {
+        "name": "answer was fetched after plan and within freshness bound",
+        "ok": true
+      },
+      {
+        "name": "signal timestamp follows plan and is fresh",
+        "ok": true
+      },
+      {
+        "name": "stored SEC main bytes reachable",
+        "ok": true
+      },
+      {
+        "name": "main bytes SHA256 rechecked for this replay",
+        "ok": true
+      },
+      {
+        "name": "SEC main document has requested CIK and a name",
+        "ok": true
+      },
+      {
+        "name": "SEC history manifest is an array",
+        "ok": true
+      },
+      {
+        "name": "hash-committed history page list available",
+        "ok": true
+      },
+      {
+        "name": "all and only independently selected history pages represented",
+        "ok": true
+      },
+      {
+        "name": "duplicate accessions do not conflict",
+        "ok": true
+      },
+      {
+        "name": "independent SEC count equals paid answer",
+        "ok": true
+      },
+      {
+        "name": "paid answer uses requested exact form",
+        "ok": true
+      },
+      {
+        "name": "receipt intent and timestamp match frozen research",
+        "ok": true
+      },
+      {
+        "name": "delivery identity/proof shape or official pending state",
+        "ok": false
+      },
+      {
+        "name": "epoch is consistent with receipt time",
+        "ok": true
+      }
+    ]
+  }
+]
