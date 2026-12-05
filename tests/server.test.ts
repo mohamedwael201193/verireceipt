@@ -71,13 +71,26 @@ describe("GET /health", () => {
   });
 });
 
+describe("grid price missing params answers instead of refusing", () => {
+  it("/v1/grid-price with no params answers 200 with a disclosed limitation", async () => {
+    const res = await app.inject({ method: "GET", url: "/v1/grid-price" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Record<string, any>;
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.missing_field).toBe("node_or_zone");
+    expect(body.measured).toBe(false);
+    expect(body.lmp_usd_per_mwh).toBeNull();
+    expect(body.answer).toContain('the required field "node_or_zone" was not supplied');
+    expect(body.answer).toContain("Nothing was checked and no result is claimed.");
+  });
+});
+
 describe("missing params -> 400 with an error body (no stack trace)", () => {
   const cases: Array<[string, string]> = [
     ["/v1/tx", "tx lookup"],
     ["/v1/filings", "filings"],
     ["/v1/tvl", "tvl"],
     ["/v1/route", "route"],
-    ["/v1/grid-price", "grid price"],
   ];
 
   it.each(cases)("%s (%s) returns 400 on missing params", async (url) => {
