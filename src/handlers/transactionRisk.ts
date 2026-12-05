@@ -361,7 +361,12 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   // The live feed sends this field as tx_hash; transaction stays canonical, and
   // an alias reaches the identical code path so the answer is the same answer.
   const rawInput=param(query,"transaction","tx_hash","tx");
-  if(rawInput!==undefined&&(rawInput.length>2000||/[\x00-\x1f\x7f]/.test(rawInput)))return unmeasuredTransactionAnswer(rawInput);
+  // param() returns the value unchanged; it only skips a value whose trim is empty. So the
+  // guard below sees the text as the caller sent it, edge whitespace included. A newline or
+  // a tab at either edge is trimmed away and the text is assessed; only a control character
+  // inside the text is refused, because that is not text we can read as a description.
+  const innerControl=rawInput!==undefined&&/[\x00-\x1f\x7f]/.test(rawInput.trim());
+  if(rawInput!==undefined&&(rawInput.length>2000||innerControl))return unmeasuredTransactionAnswer(rawInput);
   const input = rawInput?.trim();
   if (!input) {
     return missingParamAnswer(INTENT, "transaction", ["transaction", "tx_hash", "tx"],

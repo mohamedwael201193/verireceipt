@@ -30,6 +30,33 @@ import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, match
 
 export const INTENT = "URL_SCAN_VERDICT";
 
+const MAX_SCREENED_URL_CHARS = 2048;
+
+/** The target as it may be repeated: within the length bound and inside the character set a URL uses. */
+export function urlEcho(normalized: string): string {
+  if (normalized.length > MAX_SCREENED_URL_CHARS) return "an unrecognised url";
+  return /^[a-z0-9._~:\/?#\[\]@!$&'()*+,;=%-]{1,2048}$/i.test(normalized) ? normalized : "an unrecognised url";
+}
+
+/**
+ * Nothing was screened, so no verdict on the target is claimed and no receipt row is
+ * written. The target is not echoed; only its measured length is disclosed.
+ */
+function urlLengthLimitation(urlLength: number): Record<string, unknown> {
+  const reason = `the target is ${urlLength} characters and this intent screens targets of at most ${MAX_SCREENED_URL_CHARS} characters`;
+  const evidence = JSON.stringify({ reason_code: "INVALID_URL", reason, url_length: urlLength, url_limit: MAX_SCREENED_URL_CHARS, checked_at: new Date().toISOString(), scope: "nothing was screened: no blocklist was read and the target was neither shortened nor sent to any source" });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  // No source was read, so the field that means "how many sources agreed" is null.
+  served.quorum_votes = null as unknown as string;
+  const answer = `Nothing was screened: ${reason}. The target was not shortened, because a shortened target is a different host, so no blocklist was read, no verdict is claimed, and no receipt was written for this answer. This is not a safety result about the target.`;
+  return withAnswerClass(envelope(INTENT, {
+    url: null, url_length: urlLength, url_limit: MAX_SCREENED_URL_CHARS, safe: null, url_check: { verdict: "Unknown" }, structure_signals: [],
+    matches: [], feeds_checked: 0, measured: false, reason_code: "INVALID_URL", reason, receipt_stored: false,
+  }, served as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0, source: "request shape only; no blocklist was read" }), INTENT, { url_structure_signals: [] });
+}
+
 export async function handleUrlScan(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const sent = param(query, "url", "link", "domain", "hostname")?.trim();
   if (!sent) {
@@ -37,10 +64,19 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
       "send the URL to screen, absolute (https://example.com/path) or as a bare hostname (example.com)",
       { url: null, url_check: { verdict: "Unknown" }, detections: null });
   }
-  if (sent.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
+  // A target past the length this intent screens is answered, not refused: a 400 on a
+  // shape a caller plausibly sends counts as no answer at all. It is not shortened - a
+  // shortened target is a different host - so nothing is screened and nothing claimed.
+  if (sent.length > MAX_SCREENED_URL_CHARS) return urlLengthLimitation(sent.length);
   // One validator, one fix: a bare hostname is a URL with an implied scheme, and
   // the spot check sends exactly that shape. See threatIntel.normalizeUrlInput.
   const raw = normalizeUrlInput(sent);
+  // Screening always reads the real value; the echo does not. The target is repeated back
+  // in the served url field, the receipt evidence and the answer sentence, so it is gated
+  // on both bounds: length, and the fixed character set a URL is written in. Anything else
+  // gets fixed wording that carries no length signal. Percent-encoding is preserved as
+  // written, never decoded for display.
+  const urlShown = urlEcho(raw);
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -86,7 +122,7 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
   const asOf = new Date().toISOString();
   const feedMeta = states.map((s) => ({ feed: s.feed.name, url: s.feed.url, entries: s.lines.length, sha256: s.sha256, published: s.published }));
   const evidence = JSON.stringify({
-    url: raw, host, safe, verdict, as_of: asOf, unavailable_feeds: view.unavailable, live_probe: liveProbe,
+    url: urlShown, host, safe, verdict, as_of: asOf, unavailable_feeds: view.unavailable, live_probe: liveProbe,
     structure: {
       reasons: structureList, registrable_domain: structure.registrable,
       rdap_status: structure.age.status, domain_age_days: structure.age.ageDays,
@@ -106,19 +142,19 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
   }
   const checkedDesc = `${states.length} feeds (${feedMeta.map((f) => `${f.feed}: ${f.entries} entries`).join(", ")})`;
   const answer = safe
-    ? `Yes, ${raw} appears safe to visit: no phishing or malware report for this URL or its host ${host} in any of the ${states.length} blocklists checked (${checkedDesc}) as of ${asOf}, and its structure carries no risk signal. ` +
+    ? `Yes, ${urlShown} appears safe to visit: no phishing or malware report for this URL or its host ${host} in any of the ${states.length} blocklists checked (${checkedDesc}) as of ${asOf}, and its structure carries no risk signal. ` +
       `This is a blocklist screening, not a guarantee: blocklists are not safelists, page body was not fetched or analysed, and a site with no listing can still be hostile. Header-only observation: ${(liveProbe as {stop_note?:string|null}).stop_note ?? liveProbe.stop}; it does not change the safe field, which is blocklist-based plus the structural check above.`
     : matches.length
-      ? `No, ${raw} is NOT safe to visit: reported by ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. ` +
+      ? `No, ${urlShown} is NOT safe to visit: reported by ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. ` +
         `Checked against ${checkedDesc}. The URL itself was not fetched or analysed.`
-      : `No, ${raw} is NOT safe to visit: no blocklist lists this URL or its host ${host} in any of the ${states.length} checked (${checkedDesc}) as of ${asOf}, but its structure carries risk signals: ${structureList.join(", ")}. ` +
+      : `No, ${urlShown} is NOT safe to visit: no blocklist lists this URL or its host ${host} in any of the ${states.length} checked (${checkedDesc}) as of ${asOf}, but its structure carries risk signals: ${structureList.join(", ")}. ` +
         `Structural inference is not blocklist evidence and is not clearance; the host was not contacted, and the page body was not fetched or analysed.`;
   return withAnswerClass(envelope(INTENT, {
     safe,
     url_check: { verdict },
     structure_signals: structureList,
     live_probe: liveProbe,
-    url: raw,
+    url: urlShown,
     host,
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds_checked: states.length,

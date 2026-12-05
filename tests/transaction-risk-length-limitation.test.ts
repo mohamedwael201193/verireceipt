@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleTransactionRisk } from "../src/handlers/transactionRisk";
 import { answerDiagnostics } from "../src/core/answerClass";
+import { sha256Hex } from "../src/core/receipt";
+
+const FROZEN = "2026-12-05T12:00:00.000Z";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -35,6 +38,7 @@ describe("TRANSACTION_RISK_GENERAL input length", () => {
     expect(String(r.answer)).toContain("at most 2000 printable characters");
     expect(String(r.answer)).toContain("risk_level and risk_score are null (not low)");
     expect(String(r.answer)).toContain("not an assessment of this transaction");
+    expect(String(r.answer)).toContain("a shortened description is a different transaction");
     expect(JSON.stringify(r)).not.toContain("pay pay pay");
   });
   it("a control character is answered with its own reason, not the length reason", async () => {
@@ -52,5 +56,43 @@ describe("TRANSACTION_RISK_GENERAL input length", () => {
     try { out = await handleTransactionRisk({ transaction: at }); } catch (error) { err = error; }
     expect(out?.reason_code).not.toBe("INVALID_TRANSACTION");
     expect(String(err?.code ?? "")).not.toBe("INVALID_TRANSACTION");
+  });
+});
+
+describe("TRANSACTION_RISK_GENERAL limitation evidence is pinned through the served hash", () => {
+  const scope = "nothing was assessed: no source was read, no rubric was applied, and the text was neither shortened nor echoed";
+  it("the long-text branch covers the measured length and the limit", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(FROZEN));
+    vi.stubGlobal("fetch", vi.fn());
+    const raw = "a".repeat(2001);
+    const r: any = await handleTransactionRisk({ transaction: raw });
+    const expected = JSON.stringify({
+      reason_code: "INVALID_TRANSACTION",
+      reason: `the transaction text is ${raw.length} characters and this intent reads at most 2000 printable characters`,
+      transaction_length: raw.length,
+      transaction_limit: 2000,
+      control_characters: false,
+      checked_at: FROZEN,
+      scope,
+    });
+    expect(r.receipt.raw_response_sha256).toBe(sha256Hex(expected));
+    vi.useRealTimers();
+  });
+  it("the control-character branch is marked as such in the evidence", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(FROZEN));
+    vi.stubGlobal("fetch", vi.fn());
+    const raw = "a\u0000b";
+    const r: any = await handleTransactionRisk({ transaction: raw });
+    const expected = JSON.stringify({
+      reason_code: "INVALID_TRANSACTION",
+      reason: "the transaction text carries control characters and this intent reads printable text only",
+      transaction_length: raw.length,
+      transaction_limit: 2000,
+      control_characters: true,
+      checked_at: FROZEN,
+      scope,
+    });
+    expect(r.receipt.raw_response_sha256).toBe(sha256Hex(expected));
+    vi.useRealTimers();
   });
 });

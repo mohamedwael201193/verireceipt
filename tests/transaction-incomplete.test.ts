@@ -21,8 +21,15 @@ it.each([true,false])('address-shaped input exact SDN match=%s without RPC or in
 it.each(['0x1','0x','abcd','a'.repeat(63),'0xnothex'])('incomplete %s does not run chain/sanctions or fabricate a level',async transaction=>{
  const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handleTransactionRisk({transaction});expect(f).not.toHaveBeenCalled();expect(out.risk_level).toBeNull();expect(out.risk_score).toBeNull();expect(out.sanctions_match).toBeNull();expect(out.sanctions_screened).toBe(false);expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);expect(out.answer).toContain('No transaction lookup');
 });
-it.each(['\n0x1234','0x1234\t','a\u007f','a'.repeat(2001)])('control characters and oversized raw input refuse before trim',async transaction=>{
- vi.stubGlobal('fetch',vi.fn());await expect(handleTransactionRisk({transaction})).rejects.toMatchObject({status:400,code:'INVALID_TRANSACTION'});expect(saveReceipt).not.toHaveBeenCalled();
+it.each(['\n0x1234','0x1234\t','  swap 1 ETH\n'])('edge whitespace is trimmed away and the text is assessed, not refused',async transaction=>{
+ vi.stubGlobal('fetch',vi.fn());const out:any=await handleTransactionRisk({transaction});expect(out.reason_code).not.toBe('INVALID_TRANSACTION');
+});
+it.each(['a\u007f','a\u0000b'])('a control character inside the text is answered with the limitation, not a refusal',async transaction=>{
+ vi.stubGlobal('fetch',vi.fn());const out:any=await handleTransactionRisk({transaction});expect(out.reason_code).toBe('INVALID_TRANSACTION');expect(String(out.answer)).toContain('control characters');expect(saveReceipt).not.toHaveBeenCalled();
+});
+it('an oversized description is answered with the limit disclosed, and the near side is assessed',async()=>{
+ vi.stubGlobal('fetch',vi.fn());const over:any=await handleTransactionRisk({transaction:'a'.repeat(2001)});expect(over.reason_code).toBe('INVALID_TRANSACTION');expect(over.transaction_length).toBe(2001);expect(over.receipt_stored).toBe(false);
+ const at:any=await handleTransactionRisk({transaction:'a'.repeat(2000)});expect(at.reason_code).not.toBe('INVALID_TRANSACTION');
 });
 it.each(['outage','empty','malformed'])('address screening fails closed on SDN %s',async mode=>{
  vi.stubGlobal('fetch',async()=>{if(mode==='outage')throw Error('outage');return new Response(mode==='empty'?'':'<html>unavailable</html>');});await expect(handleTransactionRisk({transaction:listed})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();

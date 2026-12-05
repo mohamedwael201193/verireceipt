@@ -41,7 +41,8 @@ it.each(['0x1234','1234','0x'+'z'.repeat(64),'a'.repeat(63)])('malformed hash re
  const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handleTransactionRisk({transaction});expect(out.risk_level).toBeNull();expect(out.risk_score).toBeNull();expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);expect(out.answer).toContain('not a full 64-hex');expect(f).not.toHaveBeenCalled();expect(saveReceipt).toHaveBeenCalledOnce();
 });
 it('bounds descriptions and fails closed on receipt storage failure',async()=>{
- await expect(handleTransactionRisk({transaction:'x'.repeat(2001)})).rejects.toMatchObject({code:'INVALID_TRANSACTION'});
+ const bounded:any=await handleTransactionRisk({transaction:'x'.repeat(2001)});expect(bounded.reason_code).toBe('INVALID_TRANSACTION');expect(bounded.measured).toBe(false);
+ const near:any=await handleTransactionRisk({transaction:'x'.repeat(2000)});expect(near.reason_code).not.toBe('INVALID_TRANSACTION');
  vi.mocked(saveReceipt).mockRejectedValueOnce(new Error('storage'));
  await expect(handleTransactionRisk({transaction:'Transaction reverted'})).rejects.toMatchObject({code:'RECEIPT_PERSIST_FAILED'});
 });
