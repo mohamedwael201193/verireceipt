@@ -450,23 +450,39 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
             : new Set(legs.map(l => l.balance)).size > 1 ? 'balance_mismatch' : 'nonce_mismatch')
         : providerFailures.length > 0 && providerFailures.every(f => f === 'not_finalized') ? 'block_not_finalized'
         : 'insufficient_providers';
+    // A requested block past the highest finalized head any primary reported cannot
+    // exist in finalized state at any source. That is decided on the heads alone,
+    // before any value leg is judged, so a mix of other failures (an unreachable
+    // primary, a timeout) cannot hide it behind a generic quorum refusal. The head
+    // is named so the caller can retry at a block that exists.
+    const heads = finalizedHeads.filter((h): h is bigint => typeof h === 'bigint');
+    const head = heads.length ? heads.reduce((a, b) => (b > a ? b : a)) : null;
+    if (head !== null && block > head) {
+        return limitation('BLOCK_NOT_FINALIZED', 'no_data',
+            `Block ${block} is ahead of the finalized head the sources reported (${head}), so no source holds finalized state at that block and no balance or transaction count was measured there. Unavailable is not zero.`,
+            {finalized_head: head.toString()},
+            {finalized_heads: heads.map(h => h.toString()), provider_failures: providerFailures});
+    }
     if (limitationReason === 'block_not_finalized') {
-        const heads = finalizedHeads.filter((h): h is bigint => typeof h === 'bigint');
-        const head = heads.length ? heads.reduce((a, b) => (b > a ? b : a)) : null;
+        // Two different situations reach this point, and only one of them is a
+        // head nobody could read. Providers lag at different heights, so a block
+        // one source already holds can still be missing from the others; saying
+        // "no source returned a readable finalized head" there would deny heads
+        // this same response reports, so the sentence and the field split on it.
         return limitation('BLOCK_NOT_FINALIZED', 'no_data',
             head === null
                 ? `Block ${block} could not be confirmed finalized: no source returned a readable finalized head, so no balance or transaction count is measured there. Unavailable is not zero.`
-                : `Block ${block} is ahead of the finalized head the sources reported (${head}), so no source holds finalized state at that block and no balance or transaction count was measured there. Unavailable is not zero.`,
+                : `Block ${block} was not confirmed: the sources reported finalized heads up to ${head}, and fewer than two of them returned a block at ${block}, so no balance or transaction count is claimed. Unavailable is not zero.`,
             {finalized_head: head === null ? null : head.toString()},
             {finalized_heads: heads.map(h => h.toString()), provider_failures: providerFailures});
     }
     const answered = legs.length;
     const notices: Record<string, string> = {
-        deadline: `No verified value was measured for this address at finalized block ${block} on ${chain}: the read did not finish inside its time budget, and ${answered} of ${pendingUrls.length} sources produced a leg. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
-        insufficient_providers: `No verified value was measured for this address at finalized block ${block} on ${chain}: ${answered} of ${pendingUrls.length} sources answered, so no two-source agreement was reached. Unavailable is not zero.`,
-        hash_mismatch: `No verified value was measured for this address at finalized block ${block} on ${chain}: the sources that answered returned different block identities for that block, so no two-source agreement was reached. Unavailable is not zero.`,
-        balance_mismatch: `No verified value was measured for this address at finalized block ${block} on ${chain}: the sources that answered agreed on the block but reported different balances, so no value is claimed. Unavailable is not zero.`,
-        nonce_mismatch: `No verified value was measured for this address at finalized block ${block} on ${chain}: the sources that answered agreed on the block and the balance but reported different transaction counts, so no value is claimed. Unavailable is not zero.`,
+        deadline: `No verified value was measured for this address at block ${block} on ${chain}: the read did not finish inside its time budget, and ${answered} of ${pendingUrls.length} sources produced a leg. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
+        insufficient_providers: `No verified value was measured for this address at block ${block} on ${chain}: ${answered} of ${pendingUrls.length} sources answered, so no two-source agreement was reached. Unavailable is not zero.`,
+        hash_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered returned different block identities for that block, so no two-source agreement was reached. Unavailable is not zero.`,
+        balance_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered agreed on the block but reported different balances, so no value is claimed. Unavailable is not zero.`,
+        nonce_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered agreed on the block and the balance but reported different transaction counts, so no value is claimed. Unavailable is not zero.`,
     };
     return limitation('METRIC_QUORUM_UNAVAILABLE', 'unavailable', notices[limitationReason] ?? notices.insufficient_providers,
         {sources_answered: answered, sources_attempted: pendingUrls.length,

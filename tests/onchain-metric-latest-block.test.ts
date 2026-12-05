@@ -39,6 +39,65 @@ it('an explicit block number still works and is not called derived',async()=>{
  expect(r.block).toBe('100');expect(r.block_source).toBe('explicit');expect(r.verdict).toBe('verified');
  expect(String(r.answer)).not.toContain('derived');
 });
+it('a block ahead of the head names the head even when other sources fail differently',async()=>{
+ // Live shape: one primary unreachable, two at head 0x100. A generic quorum
+ // refusal would hide the real cause, which is that the block cannot exist yet.
+ const seen=new Map<string,string>();let i=0;
+ vi.stubGlobal('fetch',vi.fn(async(u:unknown,o:any)=>{const q=JSON.parse(o.body);
+  if(!seen.has(String(u)))seen.set(String(u),['0x100','0x100','fail'][i++%3]);
+  const kind=seen.get(String(u))!;
+  if(kind==='fail')throw new TypeError('fetch failed');
+  const tag=q.params[0];
+  const result=q.method==='eth_chainId'?'0x1'
+   :q.method==='eth_getBlockByNumber'?{number:tag==='finalized'?kind:tag,hash}
+   :q.method==='eth_getBalance'?'0xde0b6b3a7640000':'0x3';
+  return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result}));}));
+ const r=await handleOnchainMetric({address,block:'5000'});
+ expect(r.status).toBe('no_data');expect(r.reason_code).toBe('BLOCK_NOT_FINALIZED');expect(r.measured).toBe(false);
+ expect(r.finalized_head).toBe('256');expect(r.balance_gwei).toBeNull();expect(r.tx_count).toBeNull();
+ expect(String(r.answer)).toContain('ahead of the finalized head the sources reported (256)');
+ expect(String(r.answer)).not.toContain('finalized block 5000');
+ expect(String(r.answer)).not.toContain('0 of 5 sources answered');
+});
+it('a straddling head set names the highest head and does not deny the heads it reports',async()=>{
+ // Two sources at 0x100, one at 0x200; the request is 384 (0x180), which only the
+ // 0x200 source can serve. Providers lag at different heights, so this is an
+ // ordinary shape, and the answer must not say no head was readable.
+ stub(['0x100','0x200','0x100']);
+ const r=await handleOnchainMetric({address,block:'384'});
+ expect(r.reason_code).toBe('BLOCK_NOT_FINALIZED');expect(r.measured).toBe(false);
+ expect(r.finalized_head).toBe('512');
+ expect(String(r.answer)).toContain('the sources reported finalized heads up to 512, and fewer than two of them returned a block at 384');
+ expect(String(r.answer)).not.toContain('no source returned a readable finalized head');
+ expect(String(r.answer)).not.toContain('ahead of the finalized head');
+});
+it('one leg at exactly the head pins the no-agreement sentence, never the ahead-of one',async()=>{
+ const seen=new Map<string,string>();let i=0;
+ vi.stubGlobal('fetch',vi.fn(async(u:unknown,o:any)=>{const q=JSON.parse(o.body);
+  if(!seen.has(String(u)))seen.set(String(u),i++===0?'0x100':'fail');
+  const kind=seen.get(String(u))!;
+  if(kind==='fail')throw new TypeError('fetch failed');
+  const tag=q.params[0];
+  const result=q.method==='eth_chainId'?'0x1'
+   :q.method==='eth_getBlockByNumber'?{number:tag==='finalized'?kind:tag,hash}
+   :q.method==='eth_getBalance'?'0xde0b6b3a7640000':'0x3';
+  return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result}));}));
+ const r=await handleOnchainMetric({address,block:'256'});
+ expect(r.reason_code).toBe('METRIC_QUORUM_UNAVAILABLE');expect(r.measured).toBe(false);
+ expect(String(r.answer)).toContain('No verified value was measured for this address at block 256 on ethereum:');
+ expect(String(r.answer)).toContain('sources answered, so no two-source agreement was reached');
+ expect(String(r.answer)).not.toContain('finalized block 256');
+ expect(String(r.answer)).not.toContain('ahead of the finalized head');
+});
+it('a block exactly at the head is served, not called ahead of it',async()=>{
+ // The refusal is for a block past the head, never at it: 0x100 = 256 is the head.
+ stub(['0x100','0x100','0x100']);
+ const r=await handleOnchainMetric({address,block:'256'});
+ expect(r.reason_code).toBeUndefined();expect(r.verdict).toBe('verified');
+ expect(r.block).toBe('256');expect(r.block_source).toBe('explicit');
+ expect(String(r.answer)).not.toContain('ahead of the finalized head');
+});
+
 it('a block ahead of the finalized head answers 200 with no value claimed, never a 5xx',async()=>{
  stub(['0x100','0x100','0x100']);
  const r=await handleOnchainMetric({address,block:'5000'});
