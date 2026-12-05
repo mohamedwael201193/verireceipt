@@ -27,7 +27,10 @@ export async function handleServerUptime(query: Record<string, string | undefine
   let target;
   try { target = await guardPublicHttpUrl(query.host, "host",true); }
   catch(error) {
-    const allowed = ['PRIVATE_HOST','PORT_NOT_CHECKED','DNS_UNRESOLVABLE'] as const;
+    // URL_TOO_LONG is answered here too: a target longer than the length this check
+    // reads is a limitation of the answer, not a reason to refuse the request. The
+    // value is not shortened and never echoed; the answer says what the limit is.
+    const allowed = ['PRIVATE_HOST','PORT_NOT_CHECKED','DNS_UNRESOLVABLE','URL_TOO_LONG'] as const;
     if (!(error instanceof ApiError) || !(allowed as readonly string[]).includes(error.code)) throw error;
     const code=error.code;
     const targetHash=sha256Hex(query.host??'');reserveRefusal(targetHash);
@@ -42,8 +45,8 @@ export async function handleServerUptime(query: Record<string, string | undefine
      try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','DNS evidence could not be stored');}
      return envelope(INTENT,{host:dnsFailure!.hostname,reachable_now:false,status:'unreachable',dns_result:'NXDOMAIN',http_status:null,latency_ms:null,http_attempted:false},receipt,{answer,verdict:'verified',confidence:0.9,source:'Two public DNS resolver responses; no target HTTP connection'});
     }
-    const reasons:Record<string,string>={PRIVATE_HOST:'The host is local, private, reserved or resolves to a blocked address.',PORT_NOT_CHECKED:'Only HTTP ports 80 and 443 are checked.',DNS_UNRESOLVABLE:'The host did not resolve to usable addresses.'};
-    const evidence=JSON.stringify({requested_target_sha256:targetHash,checked_at:checkedAt,http_attempted:false,guard_code:code,reachable_now:null,http_status:null,latency_ms:null,scope:'guard decision only; no uptime or reachability measurement'});
+    const reasons:Record<string,string>={PRIVATE_HOST:'The host is local, private, reserved or resolves to a blocked address.',PORT_NOT_CHECKED:'Only HTTP ports 80 and 443 are checked.',DNS_UNRESOLVABLE:'The host did not resolve to usable addresses.',URL_TOO_LONG:'The target is longer than the 300 characters this check reads. It was not shortened, because a shortened target is a different host, so nothing was probed.'};
+    const evidence=JSON.stringify({requested_target_sha256:targetHash,...(code==='URL_TOO_LONG'?{target_length:(query.host??'').length}:{}),checked_at:checkedAt,http_attempted:false,guard_code:code,reachable_now:null,http_status:null,latency_ms:null,scope:'guard decision only; no uptime or reachability measurement'});
     const receipt=makeReceipt(INTENT,'https://verireceipt.onrender.com/v1/server-uptime',evidence,'local safety guard decision; target not probed');
     try { await saveReceipt(receipt,evidence); } catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','guard decision evidence could not be stored'); }
     return envelope(INTENT,{host:null,status:'not_measured',reachable_now:null,http_status:null,latency_ms:null,http_attempted:false,guard_code:code},receipt,{
