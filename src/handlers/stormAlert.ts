@@ -2,7 +2,8 @@ import {queryFallback} from '../core/queryFallback';
 // STORM_ALERT_GENERAL: aligned hourly model forecast plus available NWS alert evidence.
 // Forecast heuristic is disclosed, not an official warning or a contract risk formula.
 // NWS expiry-inside-window scoring policy is retained from the prior implementation.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { parseRankedLocation } from "./routeGeocoder";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -58,7 +59,14 @@ export function assessAlerts(alerts: IssuedAlert[], nowIso: string, windowHours:
   return { score, level: riskLevel(score), counted, excluded };
 }
 
+/** "27.345,-97.225", "27.345 -97.225", "27.345; -97.225" and "(27.345, -97.225)" are one coordinate pair; anything else is left as typed. */
+export function normalizeCoords(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return raw;
+  const m = /^\s*[([]?\s*(-?\d{1,2}(?:\.\d+)?)\s*(?:,|;|\s)\s*(-?\d{1,3}(?:\.\d+)?)\s*[)\]]?\s*$/.exec(raw);
+  return m ? `${m[1]},${m[2]}` : raw;
+}
 export function parseLocation(raw: string | undefined): { lat: number; lon: number } {
+  raw = normalizeCoords(raw);
   if (!raw) throw badRequest("MISSING_PARAM", "location is required as \"lat,lon\" decimal degrees, e.g. \"27.345,-97.225\"");
   const m = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(raw);
   if (!m) throw badRequest("BAD_LOCATION", "location must be \"lat,lon\" decimal degrees; place names are not geocoded in this slice");
@@ -133,13 +141,34 @@ export function logStormStageFailure(stage: StormStage, httpClass: StormHttpClas
   console.info(JSON.stringify(line));
 }
 
+const STORM_EMPTY = { location: null, risk_score: null, risk_level: null, window_hours: null, window: null, peak_gust_kmh: null, precipitation_mm: null, max_rolling_24h_precipitation_mm: null, forecast_status: null, nws_status: null, alerts: null, alerts_beyond_window: null };
+function stormReason(code: string): [string, string] {
+  switch (code) {
+    case "MISSING_PARAM": return ["MISSING_LOCATION", "no location was supplied, so no storm risk was measured; send a place name or lat,lon"];
+    case "BAD_LOCATION": return ["UNREADABLE_LOCATION", "the location could not be read as a place name or as latitude,longitude, so no storm risk was measured"];
+    case "BAD_WINDOW": return ["UNREADABLE_WINDOW", "window_hours is not a whole number from 1 to 240, so no storm risk was measured"];
+    case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", "the geocoder returned no place for that location, so no storm risk was measured; a place name with its country, or lat,lon, may resolve"];
+    case "GEOCODER_UNREACHABLE": return ["GEOCODER_UNAVAILABLE", "the geocoder could not be read for that location, so no storm risk was measured"];
+    case "STORM_FORECAST_UNAVAILABLE": return ["STORM_SOURCES_UNAVAILABLE", "neither the forecast nor the NWS alert source could be read, so no storm risk was measured"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the assessment could not be evidenced because the receipt could not be stored, so no result is claimed"];
+    default: return ["STORM_UNAVAILABLE", "the storm read could not be completed, so no storm risk was measured"];
+  }
+}
 export async function handleStormAlert(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  try { return await stormAlert(query ?? {}); }
+  catch (error) {
+    const [code, reason] = stormReason(error instanceof ApiError ? error.code : "");
+    return unmeasuredAnswer(INTENT, code, reason, STORM_EMPTY);
+  }
+}
+async function stormAlert(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const fromQuery=query.location===undefined&&query.query!==undefined;
   const candidates=fromQuery?stormQueryLocations(query.query!.trim()):[];
   query=queryFallback(query,"location",text=>candidates[0]??text);
   // S1: "lat,lon" as before, or a place name through the geocoder (the
   // contract's "The place"). The resolved label is used in the answer.
-  const rawLocation = query.location?.trim();
+  const rawLocation = normalizeCoords(query.location?.trim());
+  if (rawLocation !== undefined) query = { ...query, location: rawLocation };
   let lat!: number, lon!: number, placeLabel!: string;
   let geocoder: { url: string; body: string; selection: string } | null = null;
   if (rawLocation && !/^\s*-?\d{1,2}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?\s*$/.test(rawLocation)) {

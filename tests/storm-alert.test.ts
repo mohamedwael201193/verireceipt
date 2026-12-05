@@ -38,7 +38,7 @@ function stub(opts: { alerts?: string; points?: string | "404" } = {}): void {
 }
 describe("STORM_ALERT_GENERAL", () => {
   it("location may be lat,lon or a place name; window_hours is bounded", async () => {
-    await expect(handleStormAlert({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    expect(await handleStormAlert({})).toMatchObject({reason_code:'MISSING_LOCATION',measured:false,verdict:'unverified',confidence:0,risk_level:null});
     // A place name the geocoder cannot resolve is an honest 422, not a guess.
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
@@ -46,11 +46,11 @@ describe("STORM_ALERT_GENERAL", () => {
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response('{"results":[]}', { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    await expect(handleStormAlert({ location: "Zzznotaplace" })).rejects.toMatchObject({ status: 422, code: "PLACE_NOT_FOUND" });
+    expect(await handleStormAlert({ location: "Zzznotaplace" })).toMatchObject({reason_code:'PLACE_NOT_FOUND',measured:false,verdict:'unverified',confidence:0,risk_level:null});
     vi.unstubAllGlobals();
-    await expect(handleStormAlert({ location: "91,0" })).rejects.toMatchObject({ status: 400, code: "BAD_LOCATION" });
-    await expect(handleStormAlert({ location: "27.3,-97.2", window_hours: "0" })).rejects.toMatchObject({ status: 400, code: "BAD_WINDOW" });
-    await expect(handleStormAlert({ location: "27.3,-97.2", window_hours: "241" })).rejects.toMatchObject({ status: 400, code: "BAD_WINDOW" });
+    expect(await handleStormAlert({ location: "91,0" })).toMatchObject({reason_code:'UNREADABLE_LOCATION',measured:false,verdict:'unverified',confidence:0,risk_level:null});
+    expect(await handleStormAlert({ location: "27.3,-97.2", window_hours: "0" })).toMatchObject({reason_code:'UNREADABLE_WINDOW',measured:false,verdict:'unverified',confidence:0,risk_level:null});
+    expect(await handleStormAlert({ location: "27.3,-97.2", window_hours: "241" })).toMatchObject({reason_code:'UNREADABLE_WINDOW',measured:false,verdict:'unverified',confidence:0,risk_level:null});
     expect(parseLocation(" 27.345 , -97.225 ")).toEqual({ lat: 27.345, lon: -97.225 });
   });
   it("parses the real issued products with their issue/expiry times", () => {
@@ -181,6 +181,6 @@ describe('storm ranked-name policy, accepted actual geocoder capture',()=>{
  });
  it('invalid first result refuses instead of selecting valid later result',async()=>{
   const j=JSON.parse(geo);j.results[0].latitude=91;const f=vi.fn(async()=>new Response(JSON.stringify(j)));vi.stubGlobal('fetch',f);
-  await expect(handleStormAlert({location:'Springfield'})).rejects.toMatchObject({status:502,code:'GEOCODER_UNREACHABLE'});expect(f).toHaveBeenCalledTimes(1);
+  expect(await handleStormAlert({location:'Springfield'})).toMatchObject({reason_code:'GEOCODER_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,risk_level:null});expect(f).toHaveBeenCalledTimes(1);
  });
 });

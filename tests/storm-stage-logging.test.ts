@@ -30,7 +30,7 @@ describe("STORM_ALERT_GENERAL stage failure logging", () => {
         if (mode === "parse") return new Response('{"results":[{"latitude":91}]}', { status: 200 });
         return new Response("secret upstream body", { status: Number(mode) });
       });
-      await expect(handleStormAlert({ location: "Springfield" })).rejects.toMatchObject({ status: 502, code: "GEOCODER_UNREACHABLE" });
+      expect(await handleStormAlert({ location: "Springfield" })).toMatchObject({reason_code:'GEOCODER_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,risk_level:null});
       const lines = stageLines(spy); expectClosed(lines);
       expect(lines).toEqual([{ event: "storm_stage_failure", stage: "geocoder", http_class: cls }]);
       expect(JSON.stringify(spy.mock.calls)).not.toContain("secret upstream");
@@ -44,7 +44,7 @@ describe("STORM_ALERT_GENERAL stage failure logging", () => {
       if (String(url).startsWith("https://api.open-meteo.com/")) return new Response("secret", { status: 429 });
       return new Response("secret", { status: 503 });
     });
-    await expect(handleStormAlert({ location: "27.345,-97.225" })).rejects.toMatchObject({ status: 502, code: "STORM_FORECAST_UNAVAILABLE" });
+    expect(await handleStormAlert({ location: "27.345,-97.225" })).toMatchObject({reason_code:'STORM_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,risk_level:null});
     const lines = stageLines(spy); expectClosed(lines);
     expect(lines).toEqual([
       { event: "storm_stage_failure", stage: "forecast", http_class: "429", retry_after: "absent", limit_scope: "other" },
@@ -161,8 +161,8 @@ describe("storm_stage_failure forecast labels", () => {
     vi.stubGlobal("fetch", async (url: unknown) => String(url).startsWith("https://api.open-meteo.com/")
       ? new Response("Daily API request limit exceeded SECRETBODY", { status: 429, headers: { "retry-after": "4242" } })
       : new Response("secret", { status: 503 }));
-    await expect(handleStormAlert({ location: "27.345,-97.225" })).rejects.toMatchObject({ status: 502, code: "STORM_FORECAST_UNAVAILABLE" });
-    await expect(handleStormAlert({ location: "28.5,-97.2" })).rejects.toMatchObject({ status: 502, code: "STORM_FORECAST_UNAVAILABLE" });
+    expect(await handleStormAlert({ location: "27.345,-97.225" })).toMatchObject({reason_code:'STORM_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,risk_level:null});
+    expect(await handleStormAlert({ location: "28.5,-97.2" })).toMatchObject({reason_code:'STORM_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,risk_level:null});
     const all = spy.mock.calls.map(c => JSON.parse(String(c[0])) as Record<string, string>);
     expect(all).toEqual([
       { event: "storm_backoff_set", cause: "http_429", retry_after: "gt_900s", limit_scope: "daily" },
@@ -180,7 +180,7 @@ describe("storm_stage_failure forecast labels", () => {
     for (const [hdr, bucket] of [[{ "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" }, "unparseable"], [undefined, "absent"]] as const) {
       const spy = vi.spyOn(console, "info").mockImplementation(() => {});
       vi.stubGlobal("fetch", async (url: unknown) => String(url).startsWith("https://api.open-meteo.com/") ? new Response("", { status: 429, headers: hdr }) : new Response("", { status: 503 }));
-      await expect(handleStormAlert({ location: "27.345,-97.225" })).rejects.toMatchObject({ status: 502 });
+      expect(await handleStormAlert({ location: "27.345,-97.225" })).toMatchObject({measured:false,verdict:'unverified',confidence:0,risk_level:null});
       const f = stageLines(spy).find(l => l.stage === "forecast")!;
       expect(f).toEqual({ event: "storm_stage_failure", stage: "forecast", http_class: "429", retry_after: bucket, limit_scope: "other" });
       expect(JSON.stringify(spy.mock.calls)).not.toContain("Oct");

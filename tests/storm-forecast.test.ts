@@ -35,7 +35,7 @@ describe('storm complete aligned forecast window',()=>{
  it('same-URL cache preserves original acquisition time and raw bytes',async()=>{
   vi.useFakeTimers();vi.setSystemTime(start);const f=vi.fn(async()=>new Response(raw));vi.stubGlobal('fetch',f);const a=await readStormForecast(meta.url);await vi.advanceTimersByTimeAsync(1000);const b=await readStormForecast(meta.url);expect(b).toEqual(a);expect(f).toHaveBeenCalledTimes(1);
  });
- it('forecast failure with unavailable NWS refuses',async()=>{vi.stubGlobal('fetch',async(u:unknown)=>String(u).includes('api.open-meteo.com')?new Response('',{status:503}):new Response('{}',{status:404}));await expect(handleStormAlert({location:'30,31'})).rejects.toMatchObject({status:502,code:'STORM_FORECAST_UNAVAILABLE'});});
+ it('forecast failure with unavailable NWS refuses',async()=>{vi.stubGlobal('fetch',async(u:unknown)=>String(u).includes('api.open-meteo.com')?new Response('',{status:503}):new Response('{}',{status:404}));expect(await handleStormAlert({location:'30,31'})).toMatchObject({reason_code:'STORM_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,risk_level:null});});
  it('backs off after throttling and resumes after one hour',async()=>{vi.useFakeTimers();const f=vi.fn(async()=>new Response('',{status:429}));vi.stubGlobal('fetch',f);await expect(readStormForecast(meta.url)).rejects.toThrow();await expect(readStormForecast(meta.url)).rejects.toThrow();expect(f).toHaveBeenCalledTimes(1);await vi.advanceTimersByTimeAsync(3600000);f.mockImplementation(async()=>new Response(raw));expect((await readStormForecast(meta.url)).raw).toBe(raw);expect(f).toHaveBeenCalledTimes(2);});
 });
 

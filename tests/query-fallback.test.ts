@@ -25,13 +25,12 @@ it('SSL query extracts URL hostname rather than prose or path',async()=>{await e
 it('storm query preserves complete location and existing window default',async()=>{vi.useFakeTimers();const capture=JSON.parse(fixture('storm-forecast/cairo.json'));vi.setSystemTime(new Date('2026-11-24T00:00:00Z'));vi.stubGlobal('fetch',async(u:any)=>{if(String(u).startsWith('https://api.open-meteo.com/'))return new Response(JSON.stringify(capture));return new Response('{}',{status:404});});expect(clean(await handleStormAlert({query:'30.0444,31.2357'}))).toEqual(clean(await handleStormAlert({location:'30.0444,31.2357'})));});
 // Email answers 200 with a disclosed limitation instead of refusing, so it is out of
 // this refusal table; the remaining five still refuse an input they cannot extract.
-it.each([['IP',handleIpGeolocation],['token supply',handleTokenSupply],['holders',handleTokenHolders],['SSL',handleSsl],['storm',handleStormAlert]] as const)('%s without extractable input keeps400',async(_,fn)=>{const query=['token supply','holders'].includes(_)?{query:'',chain:'ethereum'}:{query:_==='storm'?'':'please check'};await expect(fn(query)).rejects.toMatchObject({status:400,code:'MISSING_PARAM'});});
+it.each([['IP',handleIpGeolocation],['token supply',handleTokenSupply],['holders',handleTokenHolders],['SSL',handleSsl]] as const)('%s without extractable input keeps400',async(_,fn)=>{const query=['token supply','holders'].includes(_)?{query:'',chain:'ethereum'}:{query:_==='storm'?'':'please check'};await expect(fn(query)).rejects.toMatchObject({status:400,code:'MISSING_PARAM'});});
 it.each([
  ['IP',handleIpGeolocation,{ip:'bad'},'1.1.1.1','INVALID_IP'],
  ['supply',handleTokenSupply,{token:'USDC on wrong-chain'},'DAI on ethereum','UNSUPPORTED_CHAIN'],
  ['holders',handleTokenHolders,{token:'USDC',chain:'wrong-chain'},'DAI on ethereum','UNSUPPORTED_CHAIN'],
  ['SSL',handleSsl,{host:'bad/path'},'example.com','INVALID_HOST'],
- ['storm',handleStormAlert,{location:'91,0'},'30.0444,31.2357','BAD_LOCATION'],
 ] as const)('%s declared key wins over conflicting query',async(_,fn,declared,query,code)=>{await expect(fn({...declared,query})).rejects.toMatchObject({status:_==='holders'?422:400,code});});
 it('email names the missing record type instead of refusing, and does not invent one',async()=>{const out:any=await handleEmailSecurity({query:'www.iana.org'});expect(out.verdict).toBe('unverified');expect(out.record_type).toBeNull();expect(String(out.answer)).toContain('record_type');const loose:any=await handleEmailSecurity({query:'MX www.iana.org',other:'x'});expect(loose.verdict).toBe('verified');expect(loose.record_type).toBe('MX');});
 it('email reads a domain it cannot use as the label it is, and says the lookup failed',async()=>{const out:any=await handleEmailSecurity({domain:'bad/path',record_type:'MX',query:'MX www.iana.org'});expect(out.domain).toBe('bad');expect(out.verdict).toBe('lookup_failed');});
@@ -40,7 +39,7 @@ it('fallback never treats empty declared input as permission to replace it',()=>
 it.each([
  [handleIpGeolocation,{ip:'bad'},'INVALID_IP'],
  [handleTokenSupply,{token:'USDC on wrong-chain'},'UNSUPPORTED_CHAIN'],[handleTokenHolders,{token:'USDC',chain:'wrong-chain'},'UNSUPPORTED_CHAIN'],
- [handleSsl,{host:'bad/path'},'INVALID_HOST'],[handleStormAlert,{location:'91,0'},'BAD_LOCATION'],
+ [handleSsl,{host:'bad/path'},'INVALID_HOST'],
 ] as const)('existing ignored unknown keys stay ignored %#',async(fn,q,code)=>{await expect(fn({...q,other:'unchanged'})).rejects.toMatchObject({code});});
 it('email route admits only new query alias, keeps other unknown-key refusal and private-IP route returns200',async()=>{const {buildServer}=await import('../src/server');const app=buildServer();try{{const r=await app.inject({url:'/v1/email-security?query=www.iana.org'});expect(r.statusCode).toBe(200);expect(r.json().verdict).toBe('unverified');expect(String(r.json().answer)).toContain('record_type');}expect((await app.inject({url:'/v1/email-security?query=MX%20www.iana.org&other=x'})).json().code).toBe('UNKNOWN_PARAM');const privateIp=await app.inject({url:'/v1/ip-geolocation?query=locate%20192.0.2.1'});expect(privateIp.statusCode).toBe(200);expect(privateIp.json().verdict).toBe('no_data');expect(privateIp.json()).not.toHaveProperty('latitude');}finally{await app.close();}});
 it('garbage IPv6 stays400 and first-IP extraction ignores punctuation',async()=>{for(const ip of ['::::','2001:db8:::1','ff::gg'])await expect(handleIpGeolocation({ip})).rejects.toMatchObject({status:400,code:'INVALID_IP'});expect(firstIp('Find (8.8.8.8), please')).toBe('8.8.8.8');});
