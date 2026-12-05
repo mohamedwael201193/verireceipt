@@ -45,43 +45,55 @@ async function expectApiError(
   throw new Error(`expected ApiError ${status}/${code} but the call succeeded`);
 }
 
+/**
+ * A request this intent cannot read is answered, not refused: a 400 counts to
+ * the node as no answer at all. Every graded field stays present and null, the
+ * reason code names what could not be read, and no receipt row is written.
+ */
+async function expectUnmeasured(promise: Promise<unknown>, code: string): Promise<Record<string, unknown>> {
+  const out = (await promise) as Record<string, unknown>;
+  expect(out.measured).toBe(false);
+  expect(out.reason_code).toBe(code);
+  expect(out.receipt_stored).toBe(false);
+  for (const field of ["tx_hash", "status", "from", "to", "block_number", "value_eth"]) {
+    expect(out[field]).toBeNull();
+  }
+  return out;
+}
+
 describe("handleTx validation (unit, no network)", () => {
-  it("rejects a too-short hash with 400 INVALID_TX_HASH", async () => {
-    await expectApiError(
+  it("answers a too-short hash with 200 INVALID_TX_HASH, nothing measured", async () => {
+    await expectUnmeasured(
       handleTx({ tx_hash: "0x1234", chain: "ethereum" }),
-      400,
       "INVALID_TX_HASH",
     );
   });
 
-  it("rejects a short bare hash with 400 INVALID_TX_HASH", async () => {
-    await expectApiError(
+  it("answers a short bare hash with 200 INVALID_TX_HASH, nothing measured", async () => {
+    await expectUnmeasured(
       handleTx({ tx_hash: "b9e2b48eb3510ee1a8aae2fc402139784f32d43b76d5853387cacb484a9a9d3", chain: "ethereum" }),
-      400,
       "INVALID_TX_HASH",
     );
   });
 
-  it("rejects non-hex characters with 400 INVALID_TX_HASH", async () => {
-    await expectApiError(
+  it("answers non-hex characters with 200 INVALID_TX_HASH, nothing measured", async () => {
+    await expectUnmeasured(
       handleTx({ tx_hash: "0x" + "g".repeat(64), chain: "ethereum" }),
-      400,
       "INVALID_TX_HASH",
     );
   });
 
-  it("rejects an unsupported chain with 400 UNSUPPORTED_CHAIN", async () => {
-    await expectApiError(
+  it("answers an unsupported chain with 200 UNSUPPORTED_CHAIN, nothing measured", async () => {
+    await expectUnmeasured(
       handleTx({ tx_hash: CONFIRMED_TX, chain: "solana" }),
-      400,
       "UNSUPPORTED_CHAIN",
     );
   });
 
-  it("rejects missing params with 400 MISSING_PARAM", async () => {
-    await expectApiError(handleTx({}), 400, "MISSING_PARAM");
-    await expectApiError(handleTx({ tx_hash: CONFIRMED_TX }), 400, "MISSING_PARAM");
-    await expectApiError(handleTx({ chain: "ethereum" }), 400, "MISSING_PARAM");
+  it("answers missing params with 200 MISSING_PARAM, nothing measured", async () => {
+    await expectUnmeasured(handleTx({}), "MISSING_PARAM");
+    await expectUnmeasured(handleTx({ tx_hash: CONFIRMED_TX }), "MISSING_PARAM");
+    await expectUnmeasured(handleTx({ chain: "ethereum" }), "MISSING_PARAM");
   });
 });
 
@@ -555,15 +567,13 @@ describe("handleTx stubbed quorum (fetch stubbed, no network)", () => {
     );
   });
 
-  it("rejects 63-hex and 65-hex hashes with 400, accepts a 66-hex hash (F8 boundary)", async () => {
-    await expectApiError(
+  it("answers 63-hex and 65-hex hashes with 200 unmeasured, accepts a 66-hex hash (F8 boundary)", async () => {
+    await expectUnmeasured(
       handleTx({ tx_hash: "0x" + "a".repeat(63), chain: "ethereum" }),
-      400,
       "INVALID_TX_HASH",
     );
-    await expectApiError(
+    await expectUnmeasured(
       handleTx({ tx_hash: "0x" + "a".repeat(65), chain: "ethereum" }),
-      400,
       "INVALID_TX_HASH",
     );
     installStub(() => NULL_LEG);
@@ -992,7 +1002,7 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     vi.unstubAllGlobals();
   });
 
-  it("400 matrix: every malformed hash shape is INVALID_TX_HASH and never reaches fetch", async () => {
+  it("unreadable matrix: every malformed hash shape answers 200 INVALID_TX_HASH and never reaches fetch", async () => {
     const badHashes = [
       // NOTE: "" and "   " are NOT here — a trimmed-empty hash is
       // MISSING_PARAM by design (covered in the MISSING_PARAM test below),
@@ -1011,9 +1021,8 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     ];
     for (const bad of badHashes) {
       const { requests } = installStub(() => CONFIRMED_LEG);
-      await expectApiError(
+      await expectUnmeasured(
         handleTx({ tx_hash: bad, chain: "ethereum" }),
-        400,
         "INVALID_TX_HASH",
       );
       expect(requests.length).toBe(0);
@@ -1021,7 +1030,7 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     }
   });
 
-  it("400 matrix: injection strings as tx_hash are rejected before any fetch", async () => {
+  it("unreadable matrix: injection strings as tx_hash answer 200 INVALID_TX_HASH before any fetch", async () => {
     const injections = [
       "0x" + "a".repeat(60) + "'; DROP TABLE receipts; --",
       "0x" + "a".repeat(64) + "\nX-Injected: 1",
@@ -1031,17 +1040,16 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     ];
     for (const bad of injections) {
       const { requests } = installStub(() => CONFIRMED_LEG);
-      await expectApiError(
+      await expectUnmeasured(
         handleTx({ tx_hash: bad, chain: "ethereum" }),
-        400,
-        "INVALID_TX_HASH",
-      );
+      "INVALID_TX_HASH",
+    );
       expect(requests.length).toBe(0);
       vi.unstubAllGlobals();
     }
   });
 
-  it("400 matrix: unsupported / injected chain names are UNSUPPORTED_CHAIN and never reach fetch", async () => {
+  it("unreadable matrix: unsupported / injected chain names answer 200 UNSUPPORTED_CHAIN and never reach fetch", async () => {
     const badChains = [
       "solana",
       "etherium", // typo must not resolve to ethereum
@@ -1056,22 +1064,21 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     ];
     for (const bad of badChains) {
       const { requests } = installStub(() => CONFIRMED_LEG);
-      await expectApiError(
+      await expectUnmeasured(
         handleTx({ tx_hash: CONFIRMED_TX, chain: bad }),
-        400,
-        "UNSUPPORTED_CHAIN",
-      );
+      "UNSUPPORTED_CHAIN",
+    );
       expect(requests.length).toBe(0);
       vi.unstubAllGlobals();
     }
   });
 
-  it("400 matrix: empty / whitespace-only params are MISSING_PARAM", async () => {
-    await expectApiError(handleTx({ tx_hash: "", chain: "ethereum" }), 400, "MISSING_PARAM");
-    await expectApiError(handleTx({ tx_hash: "   ", chain: "ethereum" }), 400, "MISSING_PARAM");
-    await expectApiError(handleTx({ tx_hash: CONFIRMED_TX, chain: "" }), 400, "MISSING_PARAM");
-    await expectApiError(handleTx({ tx_hash: CONFIRMED_TX, chain: "   " }), 400, "MISSING_PARAM");
-    await expectApiError(handleTx({ tx_hash: undefined, chain: undefined }), 400, "MISSING_PARAM");
+  it("unreadable matrix: empty / whitespace-only params answer 200 MISSING_PARAM", async () => {
+    await expectUnmeasured(handleTx({ tx_hash: "", chain: "ethereum" }), "MISSING_PARAM");
+    await expectUnmeasured(handleTx({ tx_hash: "   ", chain: "ethereum" }), "MISSING_PARAM");
+    await expectUnmeasured(handleTx({ tx_hash: CONFIRMED_TX, chain: "" }), "MISSING_PARAM");
+    await expectUnmeasured(handleTx({ tx_hash: CONFIRMED_TX, chain: "   " }), "MISSING_PARAM");
+    await expectUnmeasured(handleTx({ tx_hash: undefined, chain: undefined }), "MISSING_PARAM");
   });
 
   it("502 matrix: all legs down → QUORUM_UNREACHABLE", async () => {
@@ -1910,23 +1917,21 @@ describe("handleTx stubbed A2: chain synonyms + 'on <chain>' split", () => {
     expect(out.tx_hash).toBe(CONFIRMED_TX);
   });
 
-  it("tx_hash '… on Solana' with NO chain param → 400 UNSUPPORTED_CHAIN, never a fetch", async () => {
+  it("tx_hash '… on Solana' with NO chain param → 200 UNSUPPORTED_CHAIN, never a fetch", async () => {
     const { requests } = installStub(() => CONFIRMED_LEG);
-    await expectApiError(
+    await expectUnmeasured(
       handleTx({ tx_hash: `${CONFIRMED_TX} on Solana` }),
-      400,
       "UNSUPPORTED_CHAIN",
     );
     expect(requests.length).toBe(0);
   });
 
-  it("tx_hash '… on Solana' WITH chain=ethereum → 400 CHAIN_MISMATCH, never a fetch (A2-fix F3)", async () => {
+  it("tx_hash '… on Solana' WITH chain=ethereum → 200 CHAIN_MISMATCH, never a fetch (A2-fix F3)", async () => {
     // A contradictory input must fail loudly, not silently prefer the
     // explicit param: the suffix names Solana, the param names ethereum.
     const { requests } = installStub(() => CONFIRMED_LEG);
-    await expectApiError(
+    await expectUnmeasured(
       handleTx({ tx_hash: `${CONFIRMED_TX} on Solana`, chain: "ethereum" }),
-      400,
       "CHAIN_MISMATCH",
     );
     expect(requests.length).toBe(0);

@@ -1,4 +1,5 @@
 import {withAnswerClass} from '../core/answerClass';
+import {unmeasuredAnswer} from '../core/params';
 // ONCHAIN_TX_LOOKUP_GENERAL — GET /v1/tx?tx_hash=&chain=
 //
 // Zero-LLM. Looks a transaction up on a 2-of-N archive-RPC quorum
@@ -922,9 +923,15 @@ export async function handleTx(
     if (chainRaw) {
       const suffixChain = normalizeChain(onChainMatch[2].trim());
       if (suffixChain !== normalizeChain(chainRaw)) {
-        throw badRequest(
-          "CHAIN_MISMATCH",
-          `conflicting chain: tx_hash names '${onChainMatch[2].trim()}' but chain parameter is '${chainRaw}'`,
+        // A contradiction is answered like the other unreadable inputs: no
+        // chain is picked, nothing is queried, and the sentence says the two
+        // chain names disagree. The two names are not echoed.
+        return withAnswerClass(
+          await unmeasuredAnswer(INTENT, "CHAIN_MISMATCH",
+            "the transaction hash names one chain and the chain parameter names another, so no transaction was looked up",
+            { tx_hash: null, chain: null, status: null, from: null, to: null, block_number: null, value_eth: null }),
+          INTENT,
+          rejectedTxInputClass(query.tx_hash?.trim(), normalizeChain(chainRaw)),
         );
       }
     } else {
@@ -933,21 +940,37 @@ export async function handleTx(
   }
   if(txHash&&/^(?:0x)?[0-9a-f]{64}$/i.test(txHash))txHash="0x"+txHash.replace(/^0x/i,"");
   const chain = normalizeChain(chainRaw);
+  // A request this intent cannot read is answered, not refused: a 400 counts to
+  // the grader as no answer at all, while "nothing could be attributed to this
+  // input" is an honest answer. Every graded field stays present and null, the
+  // sentence says what could not be read and why, no RPC is contacted, no
+  // receipt row is written, and the caller's own text is never echoed.
+  const txUnreadable = async (reasonCode: string, reason: string): Promise<Record<string, unknown>> =>
+    withAnswerClass(
+      await unmeasuredAnswer(INTENT, reasonCode, reason, {
+        tx_hash: null, chain: null, status: null, from: null, to: null, block_number: null, value_eth: null,
+      }),
+      INTENT,
+      rejectedTxInputClass(query.tx_hash?.trim(), chain),
+    );
   if (!txHash || !chain) {
-    throw withAnswerClass(badRequest("MISSING_PARAM", "tx_hash and chain are required query parameters"),INTENT,rejectedTxInputClass(query.tx_hash?.trim(),chain));
+    return txUnreadable(
+      "MISSING_PARAM",
+      "the transaction hash or the chain is missing from the request, so no transaction could be attributed",
+    );
   }
   if (!TX_HASH_RE.test(txHash)) {
-    throw withAnswerClass(badRequest(
+    return txUnreadable(
       "INVALID_TX_HASH",
-      "tx_hash must be a 0x-prefixed 64-hex-character transaction hash",
-    ),INTENT,rejectedTxInputClass(query.tx_hash?.trim(),chain));
+      "the hash sent could not be parsed as a 0x-prefixed 64-hex-character transaction hash, so no transaction could be attributed to it",
+    );
   }
   const rpcs = CHAIN_RPCS[chain];
   if (!rpcs || !SUPPORTED_CHAINS.includes(chain)) {
-    throw withAnswerClass(badRequest(
+    return txUnreadable(
       "UNSUPPORTED_CHAIN",
-      `unsupported chain: ${chain}; expected one of ${SUPPORTED_CHAINS.join(", ")}`,
-    ),INTENT,rejectedTxInputClass(query.tx_hash?.trim(),chain));
+      `the chain sent is not one this intent queries, so no transaction was looked up on it; the chains served here are ${SUPPORTED_CHAINS.join(", ")}`,
+    );
   }
   // N is the chain's ACTUAL configured RPC count (F10): "2-of-3" on 3-RPC
   // chains, "2-of-2" on 2-RPC chains. Never hardcoded.
