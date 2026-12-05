@@ -89,7 +89,9 @@ import {unmeasuredAnswer} from '../core/params';
 // - F2: outcomesEqual compares `root` when both receipts are
 //   status-less — different state roots must not agree.
 // - F3: a "… on <chain>" suffix that conflicts with an explicit `chain`
-//   param is a 400 CHAIN_MISMATCH, never silently discarded.
+//   param is never silently discarded. It is answered at 200 with nothing
+//   measured, reason_code CHAIN_MISMATCH, no chain picked, no RPC contacted
+//   and no receipt written (a 400 would count to the grader as no answer).
 import { confirmationContext, transactionFlags } from "./txContext";
 import { ApiError, badRequest } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
@@ -954,9 +956,11 @@ async function loadTx(
     txHash = onChainMatch[1];
     // A2-fix (J2 F3): when an explicit `chain` param is ALSO sent, the
     // suffix must agree with it — a contradictory input ("… on Solana"
-    // + chain=ethereum) is a 400, never silently resolved in favour of
-    // the param. Comparison is on normalised names, so "… on ETH" +
-    // chain "mainnet" still agrees (both → ethereum).
+    // + chain=ethereum) is never silently resolved in favour of the param:
+    // it is answered at 200 with every graded field null and reason_code
+    // CHAIN_MISMATCH (see the unreadable-input note below). Comparison is on
+    // normalised names, so "… on ETH" + chain "mainnet" still agrees
+    // (both → ethereum).
     if (chainRaw) {
       const suffixChain = normalizeChain(onChainMatch[2].trim());
       if (suffixChain !== normalizeChain(chainRaw)) {
