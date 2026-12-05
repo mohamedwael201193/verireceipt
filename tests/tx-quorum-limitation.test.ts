@@ -87,3 +87,19 @@ describe("a quorum that cannot be settled is answered, not refused", () => {
     expect(String(out.answer)).toContain("quorum disagreement");
   });
 });
+
+describe("a split-vote re-poll never discards a seen inclusion", () => {
+  it("one leg saw the tx in a block and the re-poll returns nothing: no not_found and no unanimous claim", async () => {
+    // Round 0: leg 1 sees the transaction in a block with no receipt yet, legs 2 and 3 answer
+    // nothing. The re-poll returns null from all three. The earlier inclusion must survive, so the
+    // answer cannot become not_found and cannot claim 3/3 agreement on nothing.
+    installStub((url, round) => {
+      if (byUrl(url) !== 0) return { tx: null, receipt: null };
+      return round === 0 ? { tx: txBody("0x193a989"), receipt: null } : { tx: null, receipt: null };
+    });
+    const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
+    expect(out.status).not.toBe("not_found");
+    expect(String(out.quorum_votes ?? "")).not.toBe("3/3 sources agreed");
+    expect(out).toMatchObject({ status: null, measured: false, receipt_stored: false, verdict: "unverified", confidence: 0 });
+  });
+});

@@ -1125,7 +1125,14 @@ async function loadTx(
           continue;
         }
         try {
-          repolled.push(await fetchFromRpc(outcome.rpcUrl, txHash));
+          const fresh = await fetchFromRpc(outcome.rpcUrl, txHash);
+          // A leg that already saw the transaction in a block keeps that observation unless the
+          // re-poll still shows it. An all-null re-poll must never discard a seen inclusion and turn
+          // it into not_found, and the vote must never then claim unanimous agreement on nothing.
+          // The receipt-lag re-poll below guards the same way.
+          const sawBlock = outcome.tx !== null && outcome.tx.blockNumber != null;
+          const stillSeen = fresh.tx !== null && fresh.tx.blockNumber != null;
+          repolled.push(sawBlock && !stillSeen ? outcome : fresh);
         } catch (err) {
           noteLegFailure(diag, outcome.rpcUrl, err);
           repollErrors.push(outcome.rpcUrl);
