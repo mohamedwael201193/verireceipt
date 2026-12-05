@@ -402,6 +402,10 @@ describe("URL_SAFE_GENERAL parameter aliases and the missing-field answer", () =
     expect((body.url_check as { verdict: string }).verdict).toBe("Unknown");
     expect(String(body.answer)).toContain("No answer was measured");
     expect(body.receipt).toMatchObject({ intent: "URL_SAFE_GENERAL" });
+    // The missing-field answer never writes: no row, and no audit link to a row that is not there.
+    expect(body.receipt_stored).toBe(false);
+    expect((body.receipt as { audit_url?: string }).audit_url).toBeUndefined();
+    expect(String(body.answer)).toContain("No receipt was written");
   });
 });
 
@@ -443,4 +447,22 @@ describe("URL_SAFE_GENERAL screens a bare hostname on the domain feeds", () => {
     expect(body.url).toBe("https://example.com/a%20path");
     expect((body.url_check as { verdict: string }).verdict).toBe("Safe");
   });
+});
+
+describe("URL_SAFE_GENERAL missing-field answer: no receipt row, whatever the shape", () => {
+  it.each([[{}, "empty"], [{ x: "1" }, "one junk parameter"], [{ url: "" }, "empty value"], [{ a: "1", b: "2" }, "two parameters"]])(
+    "%j (%s) writes no row and serves no audit link",
+    async (query, _label) => {
+      stub();
+      const body = await handleUrlSafe(query as unknown as Parameters<typeof handleUrlSafe>[0]);
+      expect(body.reason_code).toBe("MISSING_PARAM");
+      expect(body.receipt_stored).toBe(false);
+      const receipt = body.receipt as { receipt_id: string; audit_url?: string };
+      expect(receipt.audit_url).toBeUndefined();
+      expect("audit_url" in receipt).toBe(false);
+      const stored = await getReceiptEvidence(receipt.receipt_id);
+      expect((stored as { found?: boolean }).found).toBe(false);
+      expect(String(body.answer)).toContain("No receipt was written");
+    },
+  );
 });

@@ -1,5 +1,4 @@
 import { envelope, makeReceipt } from "./receipt";
-import { saveReceipt } from "./storage";
 
 // Query-parameter name aliasing.
 //
@@ -69,6 +68,11 @@ export async function missingParamAnswer(
   guidance: string,
   emptyFields: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
+  // A missing-field answer never writes a receipt row: the row would record
+  // nothing the answer does not already say, and any rule that lets some request
+  // shapes write is a rule a stranger can reach. One junk parameter, or ?url=
+  // with an empty value, is free to send. There is no option and no branch here,
+  // so the write cannot be reopened by passing an argument.
   const reason = `the required field "${field}" was not supplied${acceptedNames.length > 1 ? ` (accepted names: ${acceptedNames.join(", ")})` : ""}; ${guidance}`;
   const evidence = JSON.stringify({
     reason_code: "MISSING_PARAM",
@@ -79,13 +83,12 @@ export async function missingParamAnswer(
     scope: "nothing was measured: the request did not carry the field this intent grades",
   });
   const receipt = makeReceipt(intent, "local:missing-param", evidence, reason);
-  let stored = false;
-  try {
-    await saveReceipt(receipt, evidence);
-    stored = true;
-  } catch {
-    stored = false;
-  }
+  const stored = false;
+  // The receipt is never stored, so it carries no audit_url, and the key is
+  // removed rather than set to undefined so it is absent in-process too: a served
+  // link that cannot resolve is worse than no link.
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
   return envelope(
     intent,
     {
@@ -97,9 +100,9 @@ export async function missingParamAnswer(
       reason,
       receipt_stored: stored,
     },
-    receipt,
+    servedReceipt as unknown as typeof receipt,
     {
-      answer: `No answer was measured: ${reason}. Nothing was checked and no result is claimed.`,
+      answer: `No answer was measured: ${reason}. Nothing was checked and no result is claimed. No receipt was written for this answer.`,
       verdict: "unverified",
       confidence: 0,
       source: `request shape only; no upstream was contacted; stage MISSING_PARAM at ${new Date().toISOString()}`,

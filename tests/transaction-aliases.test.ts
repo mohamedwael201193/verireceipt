@@ -13,6 +13,7 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
 import { handleTransactionRisk } from "../src/handlers/transactionRisk";
+import { getReceiptEvidence } from "../src/core/storage";
 
 // Free-text mode performs no chain or sanctions lookup, so these tests are
 // offline and deterministic.
@@ -60,9 +61,27 @@ describe("TRANSACTION_RISK_GENERAL parameter aliases", () => {
     expect(String(body.answer)).toContain("No answer was measured");
   });
 
-  it("the missing-field answer carries a stored receipt", async () => {
-    const body = await handleTransactionRisk({});
-    expect(body.receipt_stored).toBe(true);
-    expect(body.receipt).toMatchObject({ intent: "TRANSACTION_RISK_GENERAL" });
+  it.each([[{}, "empty"], [{ x: "1" }, "one junk parameter"], [{ transaction: "" }, "empty value"], [{ a: "1", b: "2" }, "two parameters"]])(
+    "the missing-field answer writes no receipt row whatever the shape: %j (%s)",
+    async (query, _label) => {
+      // Any rule that lets some shapes write is a rule a stranger can reach: one junk parameter is
+      // free to send. So the write is off for every shape, and storage is read back rather than trusted.
+      const body = await handleTransactionRisk(query as unknown as Parameters<typeof handleTransactionRisk>[0]);
+      expect(body.reason_code).toBe("MISSING_PARAM");
+      expect(body.receipt_stored).toBe(false);
+      const receipt = body.receipt as { receipt_id: string; audit_url?: string };
+      expect(receipt.audit_url).toBeUndefined();
+      // getReceiptEvidence answers a record for an unknown id with found:false, not null.
+      const stored = await getReceiptEvidence(receipt.receipt_id);
+      expect((stored as { found?: boolean; evidence?: string | null }).found).toBe(false);
+      expect((stored as { evidence?: string | null }).evidence ?? null).toBeNull();
+    },
+  );
+
+  it("a normal answer still records its receipt, so the pair means what it claims", async () => {
+    const body = await handleTransactionRisk({ transaction: SCENARIO });
+    const receipt = body.receipt as { receipt_id: string };
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    expect((stored as { found?: boolean }).found).toBe(true);
   });
 });

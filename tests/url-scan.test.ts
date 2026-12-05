@@ -189,3 +189,20 @@ describe("URL_SCAN_VERDICT shares the host canonicalisation", () => {
     expect(String(body.url)).toBe("https://example.com/a%20path");
   });
 });
+
+describe("URL_SCAN missing-field answer: no receipt row, whatever the shape", () => {
+  it.each([[{}, "empty"], [{ x: "1" }, "one junk parameter"], [{ url: "" }, "empty value"], [{ a: "1", b: "2" }, "two parameters"]])(
+    "%j (%s) writes no row and serves no audit link",
+    async (query, _label) => {
+      stub();
+      const body = await handleUrlScan(query as unknown as Parameters<typeof handleUrlScan>[0]);
+      expect(body.reason_code).toBe("MISSING_PARAM");
+      expect(body.receipt_stored).toBe(false);
+      const receipt = body.receipt as { receipt_id: string; audit_url?: string };
+      expect(receipt.audit_url).toBeUndefined();
+      const stored = await getReceiptEvidence(receipt.receipt_id);
+      expect((stored as { found?: boolean }).found).toBe(false);
+      expect(String(body.answer)).toContain("No receipt was written");
+    },
+  );
+});
