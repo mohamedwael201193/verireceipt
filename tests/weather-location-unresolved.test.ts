@@ -53,6 +53,12 @@ it.each(cases)("%s is answered 200 as an unverified location limitation", async 
   expect(saveReceipt).not.toHaveBeenCalled();
   expect(hosts(f).filter((h) => h.startsWith("archive-api"))).toEqual([]);
 });
+it("the whole unresolved-location answer is pinned, including that nothing was estimated nearby", async () => {
+  stub(() => new Response(fx("none-geocode")));
+  const out: any = await createWiredWeatherHandlers().past({ location: "Nowhereville", date: DATE });
+  expect(String(out.answer)).toBe('No weather was measured: the location "Nowhereville" could not be bound to one place (no populated place matches that name). No temperature, precipitation or condition is asserted, nothing was estimated for a nearby place, and no receipt was written for this answer. Send a state or country with the name, or the coordinates.');
+  expect(String(out.source)).toBe("location resolution only; no weather source was contacted");
+});
 it("an unresolved location never carries a number the sources did not return", async () => {
   const f = stub(() => new Response(fx("none-geocode")), () => new Response(fx(`tokyo-archive-${DATE}`)));
   const out: any = await createWiredWeatherHandlers().past({ location: "Nowhereville", date: DATE });
