@@ -58,6 +58,43 @@ export function truncationSentence(t: QueryTruncation): string {
   const how = t.used_query_is_prefix ? `the search used only its first ${n} bytes` : `the search used a cleaned and shortened form of the question (${n} of ${t.original_bytes} bytes)`;
   return `The question was longer than the search slot (${t.original_bytes} bytes), so ${how}; these results do not answer the full question. `;
 }
+/**
+ * A question that quotes a title is searched by that title, not by the whole
+ * sentence. Only double quotes are read, straight or curly: single quotes also
+ * mark contractions and possessives, so they would cut a title in half.
+ * A span must be at least 12 characters and at least 3 words to count as a
+ * title; a shorter quoted fragment is ordinary prose, not a title.
+ */
+// The span must sit flush against both quotes. Without that, a closing quote in one
+// place and an opening quote in another read as one span: in
+// 'What do "LLMs" mean for the future of "work"?' the words between the two pairs
+// would be taken for a title.
+const QUOTED_SPAN_RE = /["\u201c\u201d\u201e\u00ab\u00bb]([^\s"\u201c\u201d\u201e\u00ab\u00bb](?:[^"\u201c\u201d\u201e\u00ab\u00bb]{10,598})[^\s"\u201c\u201d\u201e\u00ab\u00bb])["\u201c\u201d\u201e\u00ab\u00bb]/g;
+export function quotedTitle(q: string): string | null {
+  let best: string | null = null;
+  for (const match of q.matchAll(QUOTED_SPAN_RE)) {
+    const span = match[1].replace(/\s+/g, " ").trim().replace(/[.,;:]+$/, "").trim();
+    if (span.split(" ").length < 3) continue;
+    if (!best || span.length > best.length) best = span;
+  }
+  return best;
+}
+/** True when the index's own top record is the title that was asked for. Punctuation, case and accents are not the question. */
+export function sameTitle(a: string, b: string): boolean {
+  const norm = (s: string) => s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return norm(a) === norm(b);
+}
+/** Disclosure for a question that named a title: what was searched, and whether the index returned that title. */
+export function titleScopeSentence(quoted: string, topTitle: string | null, trunc?: QueryTruncation): string {
+  if (trunc) {
+    const n = Buffer.byteLength(trunc.used_query, "utf8");
+    const how = trunc.used_query_is_prefix ? `the search used only its first ${n} bytes` : `the search used a cleaned and shortened form of it (${n} of ${trunc.original_bytes} bytes)`;
+    return `The question quoted a title longer than the search slot (${trunc.original_bytes} bytes), so ${how}; these results do not answer the full title. `;
+  }
+  const head = `The question quoted a title, so the search used that title: "${quoted}". `;
+  if (topTitle === null) return head;
+  return sameTitle(quoted, topTitle) ? head : head + `The index's top record is a different title, so this is the closest record it holds, not an exact title match. `;
+}
 /** Public pool, no mailto (maintainer decision 2026-11-23: no
  * personal address in a public repo or third-party logs). The
  * User-Agent identifies the project by its public site instead. */
@@ -141,19 +178,29 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   // A longer question is searched by its first words, and the answer says so.
   const cleaned = cleanQuery(q);
   if (!cleaned) throw badRequest("MISSING_PARAM", "query has no searchable words");
-  const fitted = fitSearchQuery(cleaned);
-  const trunc: QueryTruncation | undefined = originalBytes > SEARCH_SLOT_BYTES
-    ? { original_bytes: originalBytes, original_sha256: createHash("sha256").update(q, "utf8").digest("hex"), used_query: fitted, used_query_is_prefix: q.startsWith(fitted) }
-    : undefined;
+  // A quoted title is the search string; only a question without one is cut to the slot.
+  const quoted = quotedTitle(cleaned);
+  const quotedBytes = quoted ? Buffer.byteLength(quoted, "utf8") : 0;
+  const fitted = fitSearchQuery(quoted ?? cleaned);
+  // A quoted title longer than the slot is cut like a long question, and the answer says so.
+  const trunc: QueryTruncation | undefined = quoted !== null
+    ? (quotedBytes > SEARCH_SLOT_BYTES
+        ? { original_bytes: quotedBytes, original_sha256: createHash("sha256").update(quoted, "utf8").digest("hex"), used_query: fitted, used_query_is_prefix: quoted.startsWith(fitted) }
+        : undefined)
+    : originalBytes > SEARCH_SLOT_BYTES
+      ? { original_bytes: originalBytes, original_sha256: createHash("sha256").update(q, "utf8").digest("hex"), used_query: fitted, used_query_is_prefix: q.startsWith(fitted) }
+      : undefined;
   const asked = q;
-  const recentText = cleaned;
+  // A word inside a quoted title is part of the title, not a request for recent work:
+  // "A New Method ..." is a 2006 paper, not a question about this year.
+  const recentText = quoted ? cleaned.split(quoted).join(" ") : cleaned;
   q = fitted;
   let year:number|undefined;
   if(query.year!==undefined){year=Number(query.year);if(!/^\d{4}$/.test(query.year)||!Number.isInteger(year)||year<1000||year>new Date().getUTCFullYear())throw badRequest('INVALID_YEAR','year must be a four-digit publication year, not in the future');}
   const currentYear=new Date().getUTCFullYear();
   const recent=ACADEMIC_RECENT_RE.test(recentText)?{minYear:year??currentYear-3,maxYear:year??currentYear}:undefined;
   const lenClass=byteLenBucket(asked);
-  try{const answered=await openAlexAnswer(q,year,recent,trunc);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;console.warn(JSON.stringify({event:'openalex_failure',class:openAlexFailureClass(error),fell_back_to:'crossref'}));}
+  try{const answered=await openAlexAnswer(q,year,recent,trunc,quoted??undefined);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;console.warn(JSON.stringify({event:'openalex_failure',class:openAlexFailureClass(error),fell_back_to:'crossref'}));}
   const url = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(normalizeAcademicQuery(q))}&rows=${recent?20:ROWS}${recent?`&filter=from-pub-date:${recent.minYear}-01-01,until-pub-date:${recent.maxYear}-12-31&sort=published&order=desc`:year?`&filter=from-pub-date:${year}-01-01,until-pub-date:${year}-12-31`:""}`;
   const observation = await cachedAcademicBody(recent?`${q} recent:${recent.minYear}-${recent.maxYear} citations:1`:year?`${q} year:${year}`:q,url,UA,body=>{parseCrossrefWorks(body);}).catch((err:unknown)=>{
     if(err&&typeof err==='object'&&'code' in err)throw err;
@@ -182,7 +229,7 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
     ? `${papers.length} of ${total} Crossref matches; top: ${papers[0].title}`
     : `No Crossref matches for this query`;
   const brief = Array.from((stale ? "STALE cached search; " : "")+briefRaw).slice(0, 80).join("");
-  const evidence = JSON.stringify({ query: q, ...(trunc ? { query_truncated: true, ...trunc } : {}), as_of: asOf, total_matches: total,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),
+  const evidence = JSON.stringify({ query: q, ...(quoted ? { search_scope: 'quoted_title', quoted_title: quoted } : {}), ...(trunc ? { query_truncated: true, ...trunc } : {}), as_of: asOf, total_matches: total,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),
     papers, skipped_items: skipped, stale, stale_reason:staleReason, age_seconds:ageSeconds,
     source_policy: "Crossref REST API, keyless public pool (no mailto: maintainer decision 2026-11-23; project User-Agent instead); single source; sorting mode disclosed",
     raw_body: raw, fetched_at: fetchedAt });
@@ -202,10 +249,11 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
     paper_titles: titles,
     dois,
     total_matches: total,
+    ...(quoted ? { search_scope: 'quoted_title', quoted_title: quoted } : {}),
     ...(trunc ? { query_truncated: true, ...trunc } : {}),
     brief, as_of:asOf, fetched_at:fetchedAt, age_seconds:ageSeconds, stale, ...(stale?{stale_reason:staleReason}:{}),
   }, receipt, {
-    answer: (trunc ? truncationSentence(trunc) : "") + (recent?`Recent publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; newest publication first. ${academicDatePolicy} `:'') + (stale ? `STALE CACHED SEARCH, not a current index query. ${staleReason}; exact result acquired ${fetchedAt}, age ${ageSeconds}s, no titles or counts updated. ` : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) + (papers.length
+    answer: (quoted ? titleScopeSentence(quoted, papers.length ? papers[0].title : null, trunc) : trunc ? truncationSentence(trunc) : "") + (recent?`Recent publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; newest publication first. ${academicDatePolicy} `:'') + (stale ? `STALE CACHED SEARCH, not a current index query. ${staleReason}; exact result acquired ${fetchedAt}, age ${ageSeconds}s, no titles or counts updated. ` : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) + (papers.length
       ? `Crossref index: ${total} works match "${q}". Top ${papers.length} by ${recent?'publication date':'Crossref relevance'}: ${listing}. ` +
         (skipped ? `${skipped} returned item(s) lacked title/DOI or both publication year and venue, or did not meet the year/citation filter, and were skipped. ` : "") +
         (recent?"The ranking uses publication date after the citation floor, not a quality judgment;":"The ranking is Crossref's own relevance order, not a quality judgment;")+ " the count is Crossref's index match count, not all scholarly papers on the topic. Metadata is as deposited; work type is not proof of peer review, and citation counts are Crossref-only."
