@@ -192,6 +192,21 @@ describe("every declared parameter on every strict route is still accepted", () 
   });
 });
 
+describe("a prototype query key is refused on every route", () => {
+  it("refuses it on a route that does not use exactQuery", async () => {
+    const app = buildServer();
+    try {
+      for (const url of ["/v1/server-uptime?__proto__=1", "/v1/server-uptime?constructor=1&prototype=2"]) {
+        const res = await app.inject({ method: "GET", url });
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body)).toMatchObject({ code: "UNKNOWN_PARAM" });
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe("the filings prototype guard still refuses", () => {
   it.each(["__proto__", "constructor", "prototype"])("%s is still a 400 UNKNOWN_PARAM, never skipped", async (key) => {
     const app = buildServer();

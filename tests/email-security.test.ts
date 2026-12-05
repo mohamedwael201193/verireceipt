@@ -8,7 +8,7 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 import { handleEmailSecurity, normalizeEmailDnsName, normalizeEmailDnsType, parseEmailDnsStatus } from "../src/handlers/emailSecurity";
 import { getReceiptEvidence, closeStorage } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
-import { exactQuery } from "../src/core/exactQuery";
+import { exactQuery, ignoredQueryKeys } from "../src/core/exactQuery";
 import { buildServer } from "../src/server";
 import { requestMetricsSnapshot, resetRequestMetricsForTests } from "../src/core/requestMetrics";
 const fixture = (name: string) => readFileSync(join(__dirname, "fixtures/email-security", name), "utf8");
@@ -36,10 +36,19 @@ describe("EMAIL_SECURITY_GENERAL normalization and exact query validation", () =
   });
   it.each(["MX", "txt", "DNSKEY", "HTTPS", "CAA", "TYPE65280", "15", "ANY", "*"])("accepts type %s", (type) => expect(normalizeEmailDnsType(type)).toBeTruthy());
   it.each(["0", "65536", "1.1", "BOGUS_TYPE", "constructor", "__proto__", "MX&name=evil"])("rejects type %s", (type) => expect(() => normalizeEmailDnsType(type)).toThrow());
-  it("does not silently select a duplicate, unknown, case-variant or prototype query key", () => {
-    for (const query of ["domain=x&domain=y", "domain=x&token=secret", "Domain=x", "__proto__=x", "constructor=x", "%64omain=x&domain=y"]) {
+  it("still refuses a repeated declared key", () => {
+    for (const query of ["domain=x&domain=y", "%64omain=x&domain=y"]) {
       expect(() => exactQuery("/v1/email-security?"+query, ["domain", "record_type"])).toThrow();
     }
+  });
+  it("skips an undeclared or case-variant name instead of refusing it, and names it", () => {
+    for (const query of ["domain=x&token=secret", "Domain=x"]) {
+      const url = "/v1/email-security?"+query;
+      expect(() => exactQuery(url, ["domain", "record_type"])).not.toThrow();
+      expect(ignoredQueryKeys(url, ["domain", "record_type"])).toHaveLength(1);
+    }
+    expect(exactQuery("/v1/email-security?domain=x&token=secret", ["domain", "record_type"])).toEqual({ domain: "x" });
+    expect(ignoredQueryKeys("/v1/email-security?domain=x&token=secret", ["domain", "record_type"])).toEqual(["token"]);
   });
 });
 describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
@@ -135,11 +144,15 @@ describe("HTTP route and privacy-safe observability", () => {
     const app = buildServer();
     try {
       expect((await app.inject({ method: "GET", url: "/v1/email-security?domain=www.iana.org&record_type=MX" })).statusCode).toBe(200);
-      expect((await app.inject({ method: "GET", url: "/v1/email-security?domain=PRIVATE_SENTINEL&record_type=MX&token=PRIVATE_SECRET" })).statusCode).toBe(400);
+      const stray = await app.inject({ method: "GET", url: "/v1/email-security?domain=www.iana.org&record_type=MX&token=PRIVATE_SECRET" });
+      expect(stray.statusCode).toBe(200);
+      // The undeclared name is named as unread; its value is never echoed.
+      expect(stray.body).toContain("Parameter not used by this intent: token");
+      expect(stray.body).not.toContain("PRIVATE_SECRET");
       expect((await app.inject({ method: "GET", url: "/PRIVATE_PATH_SENTINEL" })).statusCode).toBe(404);
       const metrics = requestMetricsSnapshot(); const serialized = JSON.stringify({ metrics, logs: logs.mock.calls });
       expect(serialized).not.toContain("PRIVATE"); expect(serialized).not.toContain("www.iana.org"); expect(serialized).not.toContain("domain=");
-      expect(metrics.EMAIL_SECURITY_GENERAL).toMatchObject({ arrived: 2, completed: 2, in_flight: 0, statuses: { "200": 1, "400": 1 } });
+      expect(metrics.EMAIL_SECURITY_GENERAL).toMatchObject({ arrived: 2, completed: 2, in_flight: 0, statuses: { "200": 2 } });
       const health = (await app.inject({ method: "GET", url: "/health" })).json(); expect(health.requests.EMAIL_SECURITY_GENERAL.completed).toBe(2);
     } finally { await app.close(); }
   });

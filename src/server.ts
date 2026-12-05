@@ -201,6 +201,14 @@ export function buildServer(): FastifyInstance {
   // it then throws a 500 we chose ourselves. Read the first value everywhere, before any handler
   // sees it; the route discloses the names it read once through withQueryNotes.
   app.addHook("onRequest", async (request) => {
+    // A prototype key is refused on every route, before any handler runs. The
+    // query parser drops it, so it used to vanish and the request answered 200;
+    // scoping the refusal to one route left the other sixty answering.
+    const qs = (request.raw.url ?? "").split("?").slice(1).join("?");
+    for (const key of new URLSearchParams(qs).keys()) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype")
+        throw badRequest("UNKNOWN_PARAM", `Query parameter "${key}" is not supported`);
+    }
     const query = request.query as unknown;
     if (!query || typeof query !== "object") return;
     for (const [key, value] of Object.entries(query as Record<string, unknown>)) {
@@ -359,13 +367,16 @@ export function buildServer(): FastifyInstance {
           );
         }
       }
-      const raw = request.query as Record<string, unknown> | null;
-      if (raw && typeof raw === "object") {
-        for (const [key, value] of Object.entries(raw)) {
-          if (Array.isArray(value)) {
-            throw badRequest("DUPLICATE_PARAM", `Query parameter "${key}" was given more than once`);
-          }
-        }
+      // A repeated key is detected from the raw URL, not from request.query:
+      // the shared onRequest hook reads the first value of every repeated key
+      // before any handler runs, so by the time this route sees the query there
+      // is no array left to test and the guarantee above would be gone.
+      const repeated = repeatedQueryKeys(request.raw.url ?? "");
+      if (repeated.length > 0) {
+        throw badRequest(
+          "DUPLICATE_PARAM",
+          `Query parameter "${repeated[0]}" was given more than once`,
+        );
       }
       return handleFilings(asQuery(request.query));
     }),
