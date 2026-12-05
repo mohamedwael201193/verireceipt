@@ -357,6 +357,13 @@ describe("run-eval-harness CLI", () => {
     return spawnSync(process.execPath, ["--import", "tsx", cli, ...args], { cwd: desk, encoding: "utf8", env: { ...process.env, ...env } });
   }
   const out = (r: { stdout: string; stderr: string }) => r.stdout + r.stderr;
+  // Three separate CLI invocations, and each one pays a cold `node --import
+  // tsx` start: 0.97-1.00 s per start measured on a single core, 3.0 s for
+  // the three. That is too little headroom under vitest's 5 s default on a
+  // slower box, where the first start also pays the transform of the whole
+  // import graph. The three refusals are independent and merging them into
+  // one invocation would lose what this pins, so the test gets its own
+  // budget instead: 15 s is five times the measured cost.
   it("refuses missing args, a non-numeric provider id, and duplicate provider ids", () => {
     const d = mkdtempSync(join(tmpdir(), "evalcli-"));
     dirs.push(d);
@@ -369,7 +376,7 @@ describe("run-eval-harness CLI", () => {
     const dup = runCli([shippedCases, join(d, "o2"), "111", "111"]);
     expect(dup.status).not.toBe(0);
     expect(out(dup)).toMatch(/duplicate provider ids/);
-  });
+  }, 15_000);
   it("refuses a non-canonical (relative) output path", () => {
     const r = runCli([shippedCases, "relative-out", "111"]);
     expect(r.status).not.toBe(0);
