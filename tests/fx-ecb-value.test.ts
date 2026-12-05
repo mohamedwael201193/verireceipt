@@ -1,11 +1,16 @@
 import {resetFxObservationsForTests} from '../src/handlers/fxObservations';
-import {afterAll,afterEach,describe,expect,it,vi} from 'vitest';
+import {afterAll,afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 const scratch=mkdtempSync('/tmp/fx-ecb-');process.env.SQLITE_PATH=join(scratch,'r.sqlite');
 import {handleFx,handleFxNow} from '../src/handlers/currencyConvert';
 afterAll(()=>rmSync(scratch,{recursive:true,force:true}));
-afterEach(()=>{resetFxObservationsForTests();vi.unstubAllGlobals();});
+// The fixtures below are pinned to the 2026-11-25 ECB publication day, so the handler's
+// clock is pinned with them: against the wall clock every case drifts into the intraday
+// branch as soon as today is no longer the fixture's date, and "the ECB value wins" stops
+// being the question these cases are asking.
+beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-25T19:12:00Z'));});
+afterEach(()=>{resetFxObservationsForTests();vi.unstubAllGlobals();vi.useRealTimers();});
 type Rates={ecb?:number;ecb2?:number;broad?:number;agg?:number};
 function stub(ccy:string,r:Rates){const low=ccy.toLowerCase();vi.stubGlobal('fetch',async(u:any)=>{const s=String(u);
  const pick=(v:number|undefined,body:()=>unknown)=>{if(v===undefined)throw Error('down');return new Response(JSON.stringify(body()));};

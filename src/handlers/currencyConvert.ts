@@ -188,6 +188,20 @@ export function rateDayKey(rateDate: string): number {
   return 0;
 }
 
+/** The ECB's own calendar day (Brussels wall clock). Its fixing is published on
+ * working days only, so "is the anchor today's session?" is a Brussels question,
+ * not a UTC one. */
+export function ecbSessionDate(now: number = Date.now()): { label: string; day: number } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Brussels", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(now));
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const label = `${pick("year")}-${pick("month")}-${pick("day")}`;
+  return { label, day: Math.floor(Date.parse(`${label}T00:00:00Z`) / 86400000) };
+}
+
+/** Sources that recompute their snapshot daily instead of republishing the ECB
+ * fixing: the only candidates for a live intraday value. */
+const INTRADAY_SOURCES = ["open.er-api.com", "fawaz currency-api"];
+
 /** Five keyless sources: three official-fix snapshots (frankfurter,
  * vatcomply, floatrates — all anchored to the ECB-style daily fix) and
  * two continuously recomputed daily snapshots (open.er-api, fawaz).
@@ -785,8 +799,21 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
  if(!panel.quotes.length){if(panel.uncovered.length)throw unprocessable('NO_DATA','keyless sources answered without this currency pair');throw upstreamUnavailable('FX_SOURCES_DOWN','no usable keyless rate observation; no rate guessed');}
  if(panel.quotes.some(q=>{const age=Date.now()-Date.parse(q.observedAt);return !Number.isFinite(age)||age<0||age>FX_MAX_OBSERVATION_AGE_MS;}))throw upstreamUnavailable('FX_OBSERVATION_STALE','rate observation exceeds 5 minutes; no stale value served');
  const ecbPrimary=panel.quotes.find(q=>q.source===ECB_PRIMARY),ecbFallback=panel.quotes.find(q=>q.source===ECB_FALLBACK),ecbQuote=ecbPrimary??ecbFallback;
- let serving:typeof panel.quotes,excluded:typeof panel.quotes,rate:number,basis:'ecb_primary'|'ecb_fallback'|'median_no_ecb';
- if(ecbQuote){serving=[ecbQuote];excluded=[];rate=ecbQuote.rate;basis=ecbPrimary?'ecb_primary':'ecb_fallback';}
+ const session=ecbSessionDate();
+ const anchorDay=ecbQuote?rateDayKey(ecbQuote.rateDate):0;
+ // A fixing older than today's ECB session is a reference, not a "now" value: on a
+ // non-publication day (weekend, TARGET holiday) it is the previous working day's
+ // price, and before the day's publication it is yesterday's. The freshest live
+ // intraday observation is then the value, the fixing is the named reference, and
+ // the two are disclosed side by side: never averaged, never swapped silently.
+ const fixingNotFromSession=!!ecbQuote&&anchorDay!==session.day;
+ const intradayFresh=fixingNotFromSession
+  ?panel.quotes.filter(q=>INTRADAY_SOURCES.includes(q.source)&&rateDayKey(q.rateDate)>anchorDay)
+    .sort((a,b)=>rateDayKey(b.rateDate)-rateDayKey(a.rateDate)||INTRADAY_SOURCES.indexOf(a.source)-INTRADAY_SOURCES.indexOf(b.source))[0]
+  :undefined;
+ let serving:typeof panel.quotes,excluded:typeof panel.quotes,rate:number,basis:'ecb_primary'|'ecb_fallback'|'intraday_primary'|'median_no_ecb';
+ if(ecbQuote&&intradayFresh){serving=[intradayFresh];excluded=[];rate=intradayFresh.rate;basis='intraday_primary';}
+ else if(ecbQuote){serving=[ecbQuote];excluded=[];rate=ecbQuote.rate;basis=ecbPrimary?'ecb_primary':'ecb_fallback';}
  else{let selected;try{selected=selectObservedRates(panel.quotes);}catch{throw upstreamUnavailable('FX_SOURCES_DISAGREE','keyless rate panel lacks an agreeing majority within 0.5%; no blended rate served');}
   serving=selected.serving;excluded=selected.excluded;rate=selected.rate;basis='median_no_ecb';}
  const crossChecks=basis==='median_no_ecb'?[]:panel.quotes.filter(q=>q!==serving[0]).map(q=>{const pct=(q.rate-rate)/rate*100;return{source:q.source,rate:q.rate,rate_date:q.rateDate,diff_pct:Math.round(pct*10000)/10000,flagged:Math.abs(pct)>FX_CROSS_CHECK_FLAG_PCT};});
@@ -794,11 +821,21 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
  if(!Number.isFinite(rate)||rate<=0||(intent!==INTENT&&(rate<FX_NOW_RATE_MIN||rate>FX_NOW_RATE_MAX)))throw upstreamUnavailable('FX_RATE_OUT_OF_RANGE','observed median outside contract bounds');
  const dates=serving.map(q=>({source:q.source,rate_date:q.rateDate})),converted=Math.round(amount*rate*1e6)/1e6;
  const observedAt=serving.map(q=>q.observedAt).sort()[0];
- const evidence=JSON.stringify({from_currency:from,to_currency:to,amount,rate_served:rate,selection_policy:basis==='median_no_ecb'?'no ECB reference quote available: median of the agreeing majority of the other observations within 0.5 percent; no majority refuses':'the ECB reference rate is the served value; other observations are a cross-check only, flagged above 1 percent, never blended',value_basis:basis,cross_checks:crossChecks,observation_cache_ms:55000,max_observation_age_ms:300000,observed_at:observedAt,sources:panel.quotes.map(q=>({source:q.source,url:q.url,raw_body:q.rawBody,rate:q.rate,rate_date:q.rateDate,observed_at:q.observedAt})),serving_sources:serving.map(q=>q.source),excluded_sources:excluded.map(q=>q.source),failed_sources:panel.failed,publication_dates:dates,market_freshness:'source publication dates retained; recently fetched does not imply current market pricing'});
- const receipt=makeReceipt(intent,serving.map(q=>q.url).join(' + '),evidence,basis==='median_no_ecb'?'keyless reference-rate median with publication dates':'ECB reference rate with cross-check observations and publication dates');receipt.fetched_at=observedAt;
+ const selectionPolicy=basis==='median_no_ecb'?'no ECB reference quote available: median of the agreeing majority of the other observations within 0.5 percent; no majority refuses':basis==='intraday_primary'?'the served value is the freshest live intraday observation; the ECB reference rate is the named reference, never the value, and the two are not blended':'the ECB reference rate is the served value; other observations are a cross-check only, flagged above 1 percent, never blended';
+ const evidence=JSON.stringify({from_currency:from,to_currency:to,amount,rate_served:rate,selection_policy:selectionPolicy,value_basis:basis,reference_rate:basis==='intraday_primary'?{source:ecbQuote!.source,rate:ecbQuote!.rate,rate_date:ecbQuote!.rateDate}:null,ecb_session_date:session.label,anchor_publication_date:ecbQuote?ecbQuote.rateDate:null,cross_checks:crossChecks,observation_cache_ms:55000,max_observation_age_ms:300000,observed_at:observedAt,sources:panel.quotes.map(q=>({source:q.source,url:q.url,raw_body:q.rawBody,rate:q.rate,rate_date:q.rateDate,observed_at:q.observedAt})),serving_sources:serving.map(q=>q.source),excluded_sources:excluded.map(q=>q.source),failed_sources:panel.failed,publication_dates:dates,market_freshness:'source publication dates retained; recently fetched does not imply current market pricing'});
+ const receipt=makeReceipt(intent,serving.map(q=>q.url).join(' + '),evidence,basis==='median_no_ecb'?'keyless reference-rate median with publication dates':basis==='intraday_primary'?'live intraday observation served as the value with the ECB fixing recorded as the named reference':'ECB reference rate with cross-check observations and publication dates');receipt.fetched_at=observedAt;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- const degraded=basis==='median_no_ecb'?(serving.length<3||excluded.length>0||panel.failed.length>0):(basis==='ecb_fallback'||crossChecks.length===0);
+ const degraded=basis==='median_no_ecb'?(serving.length<3||excluded.length>0||panel.failed.length>0):(basis==='ecb_fallback'||basis==='intraday_primary'||crossChecks.length===0);
  const fields:Record<string,unknown>={rate,rate_date:dates.map(d=>d.rate_date).join('; '),rate_dates:dates,observed_at:observedAt,sources_used:serving.map(q=>q.source),value_basis:basis,cross_checks:crossChecks};
+ if(basis==='intraday_primary')Object.assign(fields,{reference_rate:ecbQuote!.rate,reference_rate_date:ecbQuote!.rateDate,reference_source:ecbQuote!.source,ecb_session_date:session.label});
  if(intent===INTENT)Object.assign(fields,{converted_amount:converted,from_currency:from,to_currency:to,amount});else fields.currency=to;
- return withAnswerClass(envelope(intent,fields,receipt,{answer:basis==='median_no_ecb'?`${amount} ${from} = ${converted} ${to}; mid-market reference-rate median ${rate}, from ${serving.length} of 3 keyless observations. Observed ${observedAt}. Upstream rate dates: ${dates.map(d=>d.rate_date).join('; ')}. Sources publish reference snapshots; this is not a five-minute market-freshness claim.`+(excluded.length?` Dropped ${excluded.length} outlier outside the agreeing 0.5 percent majority.`:'')+(panel.failed.length?` ${panel.failed.length} source unavailable or without coverage.`:''):`${amount} ${from} = ${converted} ${to}; ECB reference rate ${rate} (${serving[0].source}), rate date ${serving[0].rateDate}. Observed ${observedAt}. `+(basis==='ecb_fallback'?`The primary ECB reference source did not answer, so the other ECB-based source is served. `:'')+(crossChecks.length?`Cross-check against other observations (never used as the value): ${crossChecks.map(c=>`${c.source} ${c.rate} (${c.diff_pct>=0?'+':''}${c.diff_pct}%, dated ${c.rate_date})`).join('; ')}.`+(flagged.length?` FLAGGED: ${flagged.map(c=>c.source).join(', ')} differ${flagged.length===1?'s':''} from the ECB rate by more than ${FX_CROSS_CHECK_FLAG_PCT}%.`:` All within ${FX_CROSS_CHECK_FLAG_PCT}%.`):' No other observation was available to cross-check.')+' The ECB publishes one reference rate per working day; this is not a five-minute market-freshness claim.',verdict:'verified',confidence:degraded?0.9:1,source:serving.map(q=>q.source+' '+q.url).join(' + ')+(degraded?' (degraded reference panel)':'')+(basis==='median_no_ecb'?'':' ; cross-check only: '+crossChecks.map(c=>c.source).join(', '))}),intent,{currency:to,from_currency:from,source_set:serving.map(q=>q.source),serving_rule:basis==='median_no_ecb'?(serving.length===1?'freshest_alone':'full_median'):'anchor_cluster'});
+ const fixingOlderThanSession=!!ecbQuote&&anchorDay<session.day;
+ const anchorAgeProse=fixingOlderThanSession&&basis!=='intraday_primary'?`The fixing is dated ${ecbQuote!.rateDate}, older than the current session ${session.label}, and no fresher live observation was available: the fixing is served as the value with its date disclosed rather than presented as current. `:'';
+ const crossCheckProse=crossChecks.length?`Cross-check against other observations (never used as the value): ${crossChecks.map(c=>`${c.source} ${c.rate} (${c.diff_pct>=0?'+':''}${c.diff_pct}%, dated ${c.rate_date})`).join('; ')}.`+(flagged.length?` FLAGGED: ${flagged.map(c=>c.source).join(', ')} differ${flagged.length===1?'s':''} from the served value by more than ${FX_CROSS_CHECK_FLAG_PCT}%.`:` All within ${FX_CROSS_CHECK_FLAG_PCT}% of the served value.`):' No other observation was available to cross-check.';
+ const answer=basis==='median_no_ecb'
+  ?`${amount} ${from} = ${converted} ${to}; mid-market reference-rate median ${rate}, from ${serving.length} of 3 keyless observations. Observed ${observedAt}. Upstream rate dates: ${dates.map(d=>d.rate_date).join('; ')}. Sources publish reference snapshots; this is not a five-minute market-freshness claim.`+(excluded.length?` Dropped ${excluded.length} outlier outside the agreeing 0.5 percent majority.`:'')+(panel.failed.length?` ${panel.failed.length} source unavailable or without coverage.`:'')
+  :basis==='intraday_primary'
+   ?`${amount} ${from} = ${converted} ${to}; the value served is the live intraday observation from ${serving[0].source} at ${rate}, dated ${serving[0].rateDate}. The ECB reference rate ${ecbQuote!.rate} (${ecbQuote!.source}, dated ${ecbQuote!.rateDate}) is the reference, not the value: the ECB publishes one fixing per working day and its latest fixing is dated ${ecbQuote!.rateDate} while the current session is ${session.label}. Observed ${observedAt}. `+crossCheckProse+' The two are disclosed side by side and never averaged; this is not a five-minute market-freshness claim.'
+   :`${amount} ${from} = ${converted} ${to}; ECB reference rate ${rate} (${serving[0].source}) is the value served, rate date ${serving[0].rateDate}. Observed ${observedAt}. `+anchorAgeProse+(basis==='ecb_fallback'?`The primary ECB reference source did not answer, so the other ECB-based source is served. `:'')+crossCheckProse+' The ECB publishes one reference rate per working day; this is not a five-minute market-freshness claim.';
+ return withAnswerClass(envelope(intent,fields,receipt,{answer,verdict:'verified',confidence:degraded?0.9:1,source:serving.map(q=>q.source+' '+q.url).join(' + ')+(degraded?' (degraded reference panel)':'')+(basis==='median_no_ecb'?'':' ; cross-check only: '+crossChecks.map(c=>c.source).join(', '))}),intent,{currency:to,from_currency:from,source_set:serving.map(q=>q.source),serving_rule:basis==='median_no_ecb'?(serving.length===1?'freshest_alone':'full_median'):basis==='intraday_primary'?'freshest_alone':'anchor_cluster'});
 }
