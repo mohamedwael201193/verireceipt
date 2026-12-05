@@ -2140,7 +2140,7 @@ function upstreamFailureClass(detail: string): string {
   const status = /\bHTTP (\d{3})\b/.exec(detail);
   if (status) return status[1];
   if (/fetch failed|network|socket|ECONN|ENOTFOUND|EAI_AGAIN|aborted|timed? ?out/i.test(detail)) return 'no response';
-  if (/malformed|not JSON|empty body|payload|not match/i.test(detail)) return 'a body that could not be read';
+  if (/malformed|not JSON|empty body|payload|not match|mismatch/i.test(detail)) return 'a body that could not be read';
   return 'an error';
 }
 
@@ -2160,7 +2160,9 @@ function filingsUnreadAnswer(
   const why =
     code === 'ESEF_UNAVAILABLE'
       ? 'the XBRL International ESEF index could not be read'
-      : `the SEC EDGAR read failed (SEC returned ${upstreamFailureClass(detail)})`;
+      : code === 'RECEIPT_STORE_FAILED'
+        ? 'the answer could not be stored as a receipt'
+        : `the SEC EDGAR read failed (SEC returned ${upstreamFailureClass(detail)})`;
   return withIgnoredKeys(
     {
       answer: `No filing count was measured for ${entity} over ${period}: ${why}. No filing count is asserted, and no receipt was written for this answer.`,
