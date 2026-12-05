@@ -76,11 +76,24 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     expect(answerDiagnostics("TRANSACTION_RISK_GENERAL", out).answerClass).toMatchObject({ mode: "hash_lookup", found_chain: "base", probe_errors_bucket: "0" });
   });
 
-  it("a clean all-null scan is TX_NOT_FOUND and names every probed chain", async () => {
+  it("a clean all-null scan is a definite negative answer, not a refusal: LOW, found false, every probed chain named", async () => {
     stub({ holds: [] });
-    await expect(handleTransactionRisk({ transaction: HASH })).rejects.toMatchObject({
-      status: 422, code: "TX_NOT_FOUND", message: expect.stringContaining("ethereum, base, arbitrum, optimism, polygon"),
-    });
+    const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
+    expect(out.risk_level).toBe("LOW");
+    expect(out.risk_score).toBe(0.2);
+    expect(out.found).toBe(false);
+    expect(out.verdict).toBe("low_risk");
+    expect(out.subject).toBe(HASH);
+    expect(out.subject_type).toBe("transaction");
+    expect(Array.isArray(out.signals)).toBe(true);
+    expect(out.signals.join(" ")).toContain("NOT_FOUND_ON_PROBED_CHAINS");
+    expect(out.signals.join(" ")).toContain("ethereum, base, arbitrum, optimism, polygon");
+    expect(String(out.summary)).toContain("ethereum, base, arbitrum, optimism, polygon");
+    expect(String(out.summary)).toContain("not proof it does not exist on another chain");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    expect(ev.found).toBe(false);
+    expect(ev.probe_errors).toBe(0);
+    expect(ev.probe_bodies.ethereum).toContain('"result":null');
   });
 
   it("a hash that resolves on two chains is AMBIGUOUS_CHAIN, never a pick", async () => {

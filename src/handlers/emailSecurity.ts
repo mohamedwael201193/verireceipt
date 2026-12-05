@@ -102,7 +102,7 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   await saveReceipt(receipt, evidence);
   const details = observations.map((row) => `${row.resolver}: DNS Status ${row.status}${row.truncated ? " (truncated response)" : ""}`).join("; ");
   return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
-    answer: `${mapping}. ${name} ${type}: lookup_ok=${lookupOk}. ${details}. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
+    answer: `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}. Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
     confidence: unavailable.length ? 0.9 : 1,
     source: `Public DNS-over-HTTPS; exact source responses and query binding are in the receipt. No model or threat-safety inference.`,

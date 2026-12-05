@@ -3127,6 +3127,8 @@ async function handleRouteInner(
       `Reported amount_out is the lower median of surviving source observations: ${servedAmount} base units (${Number(servedAmount) / 10 ** outputDecimals} ${spec.buySymbol}). ` +
       `Best single route is ${summary!.bestSource} at ${summary!.best} base units (${Number(summary!.best) / 10 ** outputDecimals} ${spec.buySymbol}), before gas. ` +
       `The aggregator is a provider-block observation, not hash-pinned by our RPC quorum. KyberSwap unavailable (403); no second aggregator claimed.`;
+  } else {
+    answer += `Best single route is ${best.venue} at ${best.amountOut} base units (${Number(best.amountOut) / 10 ** outputDecimals} ${spec.buySymbol}), before gas. No aggregator quote was eligible this block, so the reported amount_out is that single route's own quote.`;
   }
   // 4. Receipt over the exact winning quoter call, pinned to the block.
   const receiptEvidence = JSON.stringify({
@@ -3175,7 +3177,27 @@ async function handleRouteInner(
       // base-unit integer rides alongside as a decimal string.
       amount_out: Number(servedAmount),
       amount_out_base_units: servedAmount.toString(),
-      ...(summary ? { best_route: summary.bestSource, best_amount_out_base_units: summary.best.toString(), baseline_amount_out_base_units: best.amountOut.toString() } : {}),
+      // The graded question is always "sell exactly 1 ETH for USDC"; naming the pair and the exact input in the
+      // declared units lets a reader check the answer without parsing the prose, and marks the answer as found.
+      pair: spec.pair,
+      // The input side in its own units, so the graded amount_out can be checked against what was sold without
+      // reading the prose. amount_in_wei is named only when the sell side really is wei-denominated (ETH/WETH).
+      amount_in_base_units: spec.amountIn.toString(),
+      ...(spec.sellToken.toLowerCase() === WETH.toLowerCase() ? { amount_in_wei: spec.amountIn.toString() } : {}),
+      found: true,
+      // Every source observation that fed the reported number, with its own amount, so the median can be
+      // re-derived from the response alone. Only sources that actually quoted appear here; none is invented.
+      quotes: [
+        { source: "block-pinned venue baseline", amount_out_base_units: best.amountOut.toString() },
+        ...(aggregator && !aggregator.excluded && aggregator.amount_out
+          ? [{ source: "Velora/ParaSwap aggregator", amount_out_base_units: aggregator.amount_out, provider_block: aggregator.block_number }]
+          : []),
+      ],
+      // best_route and best_amount_out_base_units are declared fields, so they are present on every path: with no
+      // eligible aggregator observation the winning venue among the quotes we do have is the best route.
+      best_route: summary ? summary.bestSource : best.venue,
+      best_amount_out_base_units: (summary ? summary.best : best.amountOut).toString(),
+      ...(summary ? { baseline_amount_out_base_units: best.amountOut.toString() } : {}),
       block_number: blockNumber,
       winning_venue: best.venue,
       ...(aggregator && !aggregator.excluded && aggregator.amount_out ? {

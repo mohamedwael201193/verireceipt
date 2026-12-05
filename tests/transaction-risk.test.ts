@@ -83,12 +83,15 @@ describe("TRANSACTION_RISK_GENERAL", () => {
     stub({ sdn: "ERR" });
     await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 502, code: "SANCTIONS_UNAVAILABLE" });
   });
-  it("RPC outage is a 502 and an unknown hash a 422", async () => {
+  it("RPC outage is a 502 and an unknown hash is an assessed negative", async () => {
     stub({ rpc: "down" });
     await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 502, code: "RPC_QUORUM_UNREACHABLE" });
     vi.unstubAllGlobals();
     stub({ rpc: "notfound" });
-    await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 422, code: "TX_NOT_FOUND" });
+    const out = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    expect(out.found).toBe(false);
+    expect(out.risk_level).toBe("LOW");
+    expect(out.verdict).toBe("low_risk");
   });
   it("risk levels follow the published rubric", () => {
     expect(riskLevel(0)).toBe("LOW");

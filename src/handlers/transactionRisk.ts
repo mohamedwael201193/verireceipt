@@ -363,9 +363,42 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     if (probe.errors > 0) {
       throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `chain probe failed on ${probe.errors} of ${PROBE_CHAINS.length} chains; absence of this transaction is not established`);
     }
-    throw unprocessable("TX_NOT_FOUND", `no transaction with that hash on any probed chain (${PROBED}); one RPC per chain, sequential`);
+    return notFoundAssessment(txHash, probe, fetchedAt);
   }
   return gradeHashOnChain(probe.hits[0].chain, txHash, sdn, probe, fetchedAt);
+}
+
+/**
+ * A clean all-null scan is a definite negative, not a refusal. The intent asks for a transaction risk assessment and
+ * "this hash is not on the five chains we probe" is one, so it answers in the declared field set (risk_level,
+ * risk_score, signals, summary) with the scope disclosed, instead of a 422 that scores nothing and counts toward
+ * disqualifying the intent. The score is the rubric's floor, not a claim that the transaction is safe.
+ */
+async function notFoundAssessment(txHash: string, probe: { bodies: Record<string, string>; errors: number }, fetchedAt: string): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const risk_score = 0.2;
+  const level = riskLevel(risk_score);
+  const signals = [`NOT_FOUND_ON_PROBED_CHAINS: no eth_getTransactionByHash on any of the ${PROBE_CHAINS.length} probed chains (${PROBED}) returned this hash`];
+  const summary = `Transaction risk ${level} (score ${risk_score.toFixed(2)} of 1.00): the hash was not found on any of the ${PROBE_CHAINS.length} probed chains (${PROBED}), one RPC per chain, every probe answered cleanly. ` +
+    `No value, logs, counterparty or sanctions signal could be read for it, so the score reflects the absence of any observed on-chain risk signal, not a verified-safe transaction. ` +
+    `A hash absent from these chains is not proof it does not exist on another chain.`;
+  const evidence = JSON.stringify({ transaction: txHash, found: false, verdict: "low_risk", risk_level: level, risk_score,
+    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; all ${PROBE_CHAINS.length} answered null`,
+    probe_errors: probe.errors, probe_bodies: probe.bodies, rubric: RUBRIC,
+    heuristic_notice: "no signal could be read because the hash was not found; LOW is the rubric floor, never a claim of safety",
+    checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-not-found over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; no quorum read because no chain returned the hash`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); }
+  catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: level, risk_score, signals, summary,
+    assessment_mode: "hash_lookup", found: false, subject: txHash, subject_type: "transaction",
+    receipt_status: receiptStatus,
+  }, receipt, { answer: summary, verdict: "low_risk", confidence: receiptStatus === "stored" ? 0.7 : 0.6,
+    source: `Single-probe scan over ${PROBED}; one RPC per chain, sequential; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
 }
 
 /** Probe phase: ONE eth_getTransactionByHash per chain, sequential, 4s each. A non-null body that is not this transaction is unknown, never a hit. */

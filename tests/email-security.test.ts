@@ -46,6 +46,8 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
   it("does not mistake real NOERROR/CNAME-only bodies for missing MX records", async () => {
     const mock = twoBodies(); const result = await handleEmailSecurity({ domain: "www.iana.org.", record_type: "mx" });
     expect(result.lookup_ok).toBe(true); expect(result.answer).toContain("not record presence");
+    // The answer leads with the resolved outcome; the query method comes after it, never instead of it.
+    expect(String(result.answer)).toMatch(/^The MX query for www\.iana\.org resolved \(DNS Status 0, NOERROR\)/);
     expect(mock).toHaveBeenCalledTimes(2); expect(String(mock.mock.calls[0][0])).toContain("type=15");
     const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string; fetched_at: string };
     const stored = await getReceiptEvidence(receipt.receipt_id); expect(stored).not.toBeNull();
@@ -91,6 +93,9 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     const start = performance.now();
     const result = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
     expect(performance.now()-start).toBeLessThan(1250); expect(result.lookup_ok).toBe(true); expect(result.answer).toContain("coverage is degraded");
+    // One resolver answered, so the answer may not claim resolver agreement.
+    expect(String(result.answer)).toContain("Only one resolver answered");
+    expect(String(result.answer)).not.toContain("both resolvers agree");
     release(new Response(cloudflare())); await new Promise(setImmediate);
   });
   it("rejects invalid input before any source access", async () => {

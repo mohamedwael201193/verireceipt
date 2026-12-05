@@ -446,6 +446,15 @@ describe("wstETH/ETH end-to-end (stubbed RPCs)", () => {
       expect(result.amount_out).toBe(Number(STETH_RATE));
       expect(result.amount_out_base_units).toBe(STETH_RATE.toString());
       expect(BigInt(result.amount_out_base_units as string)).toBe(STETH_RATE);
+      // The graded question names the pair and the amount sold; both are declared, and the answer is marked found.
+      expect(result.found).toBe(true);
+      expect(result.pair).toBe("wstETH/ETH");
+      expect(BigInt(result.amount_in_base_units as string)).toBeGreaterThan(0n);
+      expect(result.quotes).toEqual([{ source: "block-pinned venue baseline", amount_out_base_units: STETH_RATE.toString() }]);
+      // No aggregator quote on this path, so best_route falls back to the winning venue among the quotes we have.
+      expect(result.best_route).toBe("Curve stETH pool");
+      expect(result.best_amount_out_base_units).toBe(STETH_RATE.toString());
+      expect(String(result.answer)).toContain("Best single route is Curve stETH pool");
       expect(result.winning_venue).toBe("Curve stETH pool");
       expect(result.confidence).toBe(1.0);
       const answer = result.answer as string;

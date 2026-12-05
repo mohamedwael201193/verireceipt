@@ -195,7 +195,7 @@ it('API health records failed DNS as a real negative observation, never an inven
 it('DNS empty result is not connection refused and uptime discloses not-probed',async()=>{
  fakeDns({'empty.example.com':[]});
  expect((await handleApiHealth({url:'empty.example.com'})).dns_status).toBe('no_addresses');
- __clearRateLimitsForTests();expect(await handleServerUptime({host:'missing.example.com'})).toMatchObject({guard_code:'DNS_UNRESOLVABLE',http_attempted:false,reachable_now:null});
+ __clearRateLimitsForTests();expect(await handleServerUptime({host:'missing.example.com'})).toMatchObject({guard_code:'DNS_UNRESOLVABLE',status:'not_measured',http_attempted:false,reachable_now:null});
 });
 it('DNS deadline emits a timeout observation at2s with no HTTP attempt',async()=>{
  vi.useFakeTimers();__setLookupForTests((async()=>new Promise(()=>{}))as any);vi.mocked(httpsRequest).mockClear();
@@ -229,7 +229,7 @@ it('uptime malformed/missing input and rate limits remain refusals, not successf
 
 it('blocked uptime route returns an honest200unknown envelope without probing',async()=>{
  const app=buildServer();vi.mocked(httpsRequest).mockClear();vi.mocked(httpRequest).mockClear();
- try{const r=await app.inject({method:'GET',url:'/v1/server-uptime?host=localhost'});expect(r.statusCode).toBe(200);expect(r.json()).toMatchObject({http_attempted:false,reachable_now:null,verdict:'unverified',guard_code:'PRIVATE_HOST'});expect(httpsRequest).not.toHaveBeenCalled();expect(httpRequest).not.toHaveBeenCalled();}finally{await app.close();}
+ try{const r=await app.inject({method:'GET',url:'/v1/server-uptime?host=localhost'});expect(r.statusCode).toBe(200);expect(r.json()).toMatchObject({http_attempted:false,status:'not_measured',reachable_now:null,verdict:'unverified',guard_code:'PRIVATE_HOST'});expect(httpsRequest).not.toHaveBeenCalled();expect(httpRequest).not.toHaveBeenCalled();}finally{await app.close();}
 });
 
 it('deduplicates guard refusal writes for one raw-input hash for60s, with bounded capacity',async()=>{

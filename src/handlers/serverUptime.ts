@@ -46,7 +46,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
     const evidence=JSON.stringify({requested_target_sha256:targetHash,checked_at:checkedAt,http_attempted:false,guard_code:code,reachable_now:null,http_status:null,latency_ms:null,scope:'guard decision only; no uptime or reachability measurement'});
     const receipt=makeReceipt(INTENT,'https://verireceipt.onrender.com/v1/server-uptime',evidence,'local safety guard decision; target not probed');
     try { await saveReceipt(receipt,evidence); } catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','guard decision evidence could not be stored'); }
-    return envelope(INTENT,{host:null,reachable_now:null,http_status:null,latency_ms:null,http_attempted:false,guard_code:code},receipt,{
+    return envelope(INTENT,{host:null,status:'not_measured',reachable_now:null,http_status:null,latency_ms:null,http_attempted:false,guard_code:code},receipt,{
       answer:`Host not probed. ${reasons[code]} No HTTP connection was attempted. Reachability and uptime are unknown; no availability measurement is claimed.`,
       verdict:'unverified',confidence:0,source:'local safety guard decision only; no target connection',
     });
@@ -79,6 +79,9 @@ export async function handleServerUptime(query: Record<string, string | undefine
   return envelope(INTENT, {
     host: target.hostname,
     ...sample,
+    // The failure paths already answer with a status word; the success path answered only in booleans, so the
+    // direct answer to "is it up" was left for the reader to infer. Same word, same declared field, every path.
+    status: sample.probe_successes === 0 ? 'unreachable' : sample.probe_successes === 3 ? 'reachable' : 'partially_reachable',
     reachable_now: reachableNow,
     http_status: status || null,
     latency_ms: latency,
