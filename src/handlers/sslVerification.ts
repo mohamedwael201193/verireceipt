@@ -11,6 +11,7 @@ import { domainToASCII } from "node:url";
 import { connect, checkServerIdentity, type PeerCertificate } from "node:tls";
 import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
+import { unmeasuredAnswer } from "../core/params";
 import { saveReceipt } from "../core/storage";
 
 export const INTENT = "SSL_VERIFICATION_CERT";
@@ -175,6 +176,17 @@ export function runHedged<T, I>(
   });
 }
 
+// A TLS failure that produced no observation (the name does not resolve, or no handshake
+// completed) is answered as a limitation: the host we read, every value null, no receipt.
+async function sslUnmeasured(host: string, code: string, reason: string): Promise<Record<string, unknown>> {
+  const answer = await unmeasuredAnswer(INTENT, code, reason, {
+    certificate_valid: null, host, as_of: null, valid_from: null, valid_to: null, fingerprint_sha256: null,
+  });
+  const receipt = answer.receipt as Record<string, unknown> | undefined;
+  if (receipt) receipt.quorum_votes = null;
+  return answer;
+}
+
 async function loadSsl(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"host",firstHostname);
   if (!query.host?.trim()) throw badRequest("MISSING_PARAM", "host is required");
@@ -188,9 +200,11 @@ async function loadSsl(query: Record<string, string | undefined>): Promise<Recor
     ]);
     addresses = resolved;
   } catch {
-    throw upstreamUnavailable("TLS_DNS_UNAVAILABLE", `could not resolve a public IPv4 address for ${host}`);
+    return sslUnmeasured(host, "TLS_DNS_UNAVAILABLE", `could not resolve a public IPv4 address for ${host}, so no TLS handshake was attempted`);
   } finally { if (timer) clearTimeout(timer); }
-  if (!addresses.length) throw upstreamUnavailable("TLS_DNS_UNAVAILABLE", "no IPv4 addresses returned");
+  if (!addresses.length) {
+    return sslUnmeasured(host, "TLS_DNS_UNAVAILABLE", `the name ${host} returned no public IPv4 address, so no TLS handshake was attempted`);
+  }
   if (addresses.some((a) => !isPublicTlsAddress(a.address))) {
     throw badRequest("PRIVATE_HOST", "host resolves to a non-public address; connection refused");
   }
@@ -226,7 +240,7 @@ async function loadSsl(query: Record<string, string | undefined>): Promise<Recor
       source: `Direct TLS handshake to ${host}:443 at vetted address ${address}; exact peer DER chain in receipt; no application request sent`,
     });
   }
-  throw upstreamUnavailable("TLS_PROBE_UNAVAILABLE", `no TLS probe for ${host} produced a saved, verifiable certificate receipt`);
+  return sslUnmeasured(host, "TLS_PROBE_UNAVAILABLE", `no TLS handshake with ${host} on port 443 completed, so no certificate was observed`);
 }
 
 const sslCache=new TenMinuteObservation();

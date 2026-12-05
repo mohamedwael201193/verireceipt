@@ -52,9 +52,13 @@ describe("TLS safety and classification", () => {
     expect(() => certificateVerdict(false, "UNEXPECTED_INTERNAL_FAILURE", false)).toThrow();
     expect(() => certificateVerdict(false, null, false)).toThrow();
   });
-  it("DNS failure is unavailable, never certificate_valid=false", async () => {
+  it("DNS failure answers a limitation with the host read and no certificate value", async () => {
+    resetSslCacheForTests();
     vi.mocked(dns.lookup).mockRejectedValueOnce(new Error("resolver unavailable"));
-    await expect(handleSsl({ host: "example.com" })).rejects.toMatchObject({ status: 502, code: "TLS_DNS_UNAVAILABLE" });
+    const out: any = await handleSsl({ host: "example.com" });
+    expect(out.answer).toBe("No value was measured: could not resolve a public IPv4 address for example.com, so no TLS handshake was attempted. No result is claimed, and no receipt was written for this answer.");
+    expect(out).toMatchObject({ certificate_valid: null, host: "example.com", as_of: null, valid_from: null, valid_to: null, fingerprint_sha256: null, measured: false, reason_code: "TLS_DNS_UNAVAILABLE", receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(out.receipt.quorum_votes).toBeNull();
   });
   it("resolved private address is blocked before the TLS connection", async () => {
     vi.mocked(dns.lookup).mockResolvedValueOnce([{ address: "127.0.0.1", family: 4 }] as never);
@@ -84,7 +88,7 @@ describe("TLS safety and classification", () => {
     expect(JSON.parse(stored.evidence.toString()).failed_attempts).toHaveLength(2);
   }, 12000);
 
-  it("both rounds failing still refuse, with at most four TLS attempts", async () => {
+  it("both rounds failing answer a limitation, with at most four TLS attempts", async () => {
     const before = vi.mocked(tls.connect).mock.calls.length;
     for (let i = 0; i < 4; i++) {
       vi.mocked(tls.connect).mockImplementationOnce((() => {
@@ -95,7 +99,11 @@ describe("TLS safety and classification", () => {
       }) as never);
     }
     vi.mocked(dns.lookup).mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }, { address: "1.1.1.1", family: 4 }] as never);
-    await expect(handleSsl({ host: "example.com" })).rejects.toMatchObject({ status: 502, code: "TLS_PROBE_UNAVAILABLE" });
+    resetSslCacheForTests();
+    const out: any = await handleSsl({ host: "example.com" });
+    expect(out.answer).toBe("No value was measured: no TLS handshake with example.com on port 443 completed, so no certificate was observed. No result is claimed, and no receipt was written for this answer.");
+    expect(out).toMatchObject({ certificate_valid: null, host: "example.com", measured: false, reason_code: "TLS_PROBE_UNAVAILABLE", receipt_stored: false });
+    expect(out.receipt.quorum_votes).toBeNull();
     expect(vi.mocked(tls.connect).mock.calls.length - before).toBe(4);
   });
 
@@ -124,7 +132,7 @@ describe("real live TLS peers, no simulated certificates", () => {
     }, 15000);
   }
 });
-it('SSL cached real observation preserves DER receipt and expires by ten minutes',async()=>{const a=await handleSsl({host:'google.com'});const start=Date.now(),calls=vi.mocked(tls.connect).mock.calls.length;vi.useFakeTimers();try{vi.setSystemTime(start+599999);const b=await handleSsl({host:'GOOGLE.COM.'});expect(vi.mocked(tls.connect).mock.calls.length).toBe(calls);expect(b.receipt).toEqual(a.receipt);expect(b.as_of).toBe(a.as_of);expect(b.observation_cached).toBe(true);expect(b.answer).toContain('not a new source check');vi.setSystemTime(start+600001);vi.mocked(dns.lookup).mockRejectedValueOnce(Error('test unavailable'));await expect(handleSsl({host:'google.com'})).rejects.toMatchObject({code:'TLS_DNS_UNAVAILABLE'});}finally{vi.useRealTimers();}},15000);
+it('SSL cached real observation preserves DER receipt and expires by ten minutes',async()=>{const a=await handleSsl({host:'google.com'});const start=Date.now(),calls=vi.mocked(tls.connect).mock.calls.length;vi.useFakeTimers();try{vi.setSystemTime(start+599999);const b=await handleSsl({host:'GOOGLE.COM.'});expect(vi.mocked(tls.connect).mock.calls.length).toBe(calls);expect(b.receipt).toEqual(a.receipt);expect(b.as_of).toBe(a.as_of);expect(b.observation_cached).toBe(true);expect(b.answer).toContain('not a new source check');vi.setSystemTime(start+600001);vi.mocked(dns.lookup).mockRejectedValueOnce(Error('test unavailable'));const after:any=await handleSsl({host:'google.com'});expect(after.answer).toBe('No value was measured: could not resolve a public IPv4 address for google.com, so no TLS handshake was attempted. No result is claimed, and no receipt was written for this answer.');expect(after).toMatchObject({certificate_valid:null,measured:false,reason_code:'TLS_DNS_UNAVAILABLE',receipt_stored:false});}finally{vi.useRealTimers();}},15000);
 it('SSL cache recomputes after receipt evidence is pruned',async()=>{const a=await handleSsl({host:'google.com'});const {getDb}=await import('../src/core/db');getDb().prepare('UPDATE miner_receipts SET evidence_gzip=NULL,evidence_bytes=0 WHERE receipt_id=?').run((a.receipt as any).receipt_id);expect((await getReceiptEvidence((a.receipt as any).receipt_id)).evidence).toBeNull();const b=await handleSsl({host:'google.com'});expect(b.observation_cached).toBe(false);expect((b.receipt as any).receipt_id).not.toBe((a.receipt as any).receipt_id);expect((await getReceiptEvidence((b.receipt as any).receipt_id)).evidence?.length).toBeGreaterThan(0);},15000);
 
 import { runHedged } from "../src/handlers/sslVerification";
