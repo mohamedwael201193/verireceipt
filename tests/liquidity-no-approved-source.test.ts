@@ -19,6 +19,8 @@ it('no approved source at all answers the disclosed null instead of refusing', a
     expect(r.liquidity_usd).toBeNull();
     expect(r.reason_code).toBe('NO_APPROVED_SOURCE_OBSERVATION');
     expect(r.receipt_stored).toBe(false);
+    // No receipt was stored, so the served receipt must not carry a link that cannot resolve.
+    expect((r.receipt as Record<string, unknown>).audit_url).toBeUndefined();
     expect(r.answer).toBe(sentence(' (no source is approved to be contacted)'));
     expect(r.pool).toBe('0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640');
     expect(r.chain).toBe('ethereum');
@@ -30,6 +32,7 @@ it('approved sources that all fail answer the disclosed null and name what was t
     expect(r.verdict).toBe('unverified');
     expect(r.liquidity_usd).toBeNull();
     expect(r.sources_tried).toEqual(['dex:unavailable', 'gecko:unavailable']);
+    expect((r.receipt as Record<string, unknown>).audit_url).toBeUndefined();
     expect(r.answer).toBe(sentence('; sources tried: dex:unavailable, gecko:unavailable'));
     expect(saveReceipt).not.toHaveBeenCalled();
 });
