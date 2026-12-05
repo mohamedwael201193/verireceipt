@@ -24,9 +24,22 @@ import { saveReceipt } from "../core/storage";
 import { cachedHolderBody, resetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
 import { recordUpstreamError } from "../core/upstreams";
 import { normalizeChain } from "./txLookup";
+import { unmeasuredAnswer } from "../core/params";
 import { ADDRESS_RE, TOKEN_CONTRACTS, isNativeSymbol, labeledTokenContract, tokenContractFor } from "./tokenContracts";
 
 export const INTENT = "TOKEN_HOLDER_COUNT_GENERAL";
+
+/** A shape we can read but cannot measure: the request is echoed, every value is null,
+ * no receipt is written, and the receipt's vote slot stays empty. */
+async function holdersUnmeasured(code: string, reason: string, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const answer = await unmeasuredAnswer(INTENT, code, reason, {
+    token: null, chain: null, holders_count: null, token_symbol: null, as_of: null, fetched_at: null, stale: false, ...extra,
+  });
+  const receipt = answer.receipt as Record<string, unknown> | undefined;
+  if (receipt) receipt.quorum_votes = null;
+  return answer;
+}
+
 
 const HTTP_TIMEOUT_MS = 4000;
 /** Scored range upper bound from the intent contract. */
@@ -257,9 +270,13 @@ async function holderLookup(
   } else if (ADDRESS_RE.test(tokenRaw)) {
     contract = tokenRaw;
   } else if (isNativeSymbol(chain, tokenRaw)) {
-    throw unprocessable(
-      "UNSUPPORTED_TOKEN",
-      `${tokenRaw} is the native coin on ${chain}; holder counts are served for ERC-20 tokens only`,
+    // A native coin has no ERC-20 holder set at all: the shape is read, and the answer says
+    // so with the wrapped token to ask for instead, rather than refusing the request.
+    const wrapped = ({ ethereum: "WETH", base: "WETH", arbitrum: "WETH", optimism: "WETH", polygon: "WPOL", bsc: "WBNB", avalanche: "WAVAX" } as Record<string, string>)[chain] ?? "the wrapped token";
+    return holdersUnmeasured(
+      "NATIVE_COIN",
+      `${tokenRaw.toUpperCase()} is the native coin on ${chain} and has no ERC-20 holder set, so no holder count was measured; ask for ${wrapped} on ${chain} instead`,
+      { chain, token_read: tokenRaw.toUpperCase(), wrapped_token: wrapped },
     );
   } else {
     const symbolKey = tokenNameAlias(tokenRaw) ?? tokenRaw;

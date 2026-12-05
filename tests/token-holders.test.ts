@@ -72,12 +72,11 @@ describe("validation", () => {
     );
   });
 
-  it("422 for native coin and unverified symbol; 400 on chain conflict", async () => {
-    await expectApiError(
-      handleTokenHolders({ token: "ETH", chain: "ethereum" }),
-      422,
-      "UNSUPPORTED_TOKEN",
-    );
+  it("native coin answers the limitation, unverified symbol stays refused, 400 on chain conflict", async () => {
+    const native: any = await handleTokenHolders({ token: "ETH", chain: "ethereum" });
+    expect(native.answer).toBe("No value was measured: ETH is the native coin on ethereum and has no ERC-20 holder set, so no holder count was measured; ask for WETH on ethereum instead. No result is claimed, and no receipt was written for this answer.");
+    expect(native).toMatchObject({ measured: false, reason_code: "NATIVE_COIN", holders_count: null, token: null, chain: "ethereum", token_read: "ETH", wrapped_token: "WETH", receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(native.receipt.quorum_votes).toBeNull();
     await expectApiError(
       handleTokenHolders({ token: "NOPE", chain: "ethereum" }),
       422,

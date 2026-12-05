@@ -19,8 +19,9 @@ it.each(ALIASES)('name %s resolves to the same contract and symbol as %s, case-i
 });
 it('aliases are exact names only: partial, extra-word, native and unknown names stay refused (422 UNSUPPORTED_TOKEN)',async()=>{
  setTokenHoldersFetchForTests(async()=>{throw new Error('no fetch for a refused token');});
- for(const t of ['USD','Tether USD Coin','Wrapped','Ether','Ethereum','ETH','Bitcoin','toString','constructor','__proto__','Maker'])await expect(handleTokenHolders({token:t,chain:'ethereum'})).rejects.toMatchObject({status:422,code:'UNSUPPORTED_TOKEN'});
+ for(const t of ['USD','Tether USD Coin','Wrapped','Ether','Ethereum','Bitcoin','toString','constructor','__proto__','Maker'])await expect(handleTokenHolders({token:t,chain:'ethereum'})).rejects.toMatchObject({status:422,code:'UNSUPPORTED_TOKEN'});
  expect(tokenNameAlias('constructor')).toBeUndefined();expect(tokenNameAlias('__proto__')).toBeUndefined();
+ {const out:any=await handleTokenHolders({token:'ETH',chain:'ethereum'});expect(out.answer).toBe('No value was measured: ETH is the native coin on ethereum and has no ERC-20 holder set, so no holder count was measured; ask for WETH on ethereum instead. No result is claimed, and no receipt was written for this answer.');expect(out.reason_code).toBe('NATIVE_COIN');expect(out.holders_count).toBeNull();}
 });
 it('an alias still refuses when the indexer reports a different symbol (no mis-attribution)',async()=>{
  setTokenHoldersFetchForTests(async()=>JSON.stringify({holders_count:'5',symbol:'WRONG',decimals:'18',address_hash:eth.USDC,type:'ERC-20'}));
