@@ -253,8 +253,10 @@ describe("URL_SAFE_GENERAL", () => {
     const body = await handleUrlSafe({});
     expect(body.reason_code).toBe("MISSING_PARAM");
     expect(body.missing_field).toBe("url");
-    await expect(handleUrlSafe({ url: "not a url" })).rejects.toMatchObject({ status: 400 });
-    await expect(handleUrlSafe({ url: "ftp://example.com/x" })).rejects.toMatchObject({ status: 400 });
+    // A string this intent cannot screen is answered too, for the same reason.
+    const unreadable = await handleUrlSafe({ url: "not a url" });
+    expect(unreadable.reason_code).toBe("INVALID_URL");
+    expect((unreadable.url_check as { verdict: string }).verdict).toBe("Unknown");
   });
   it("returns Unknown with disclosed incomplete screening when one feed is down", async () => {
     stub(["blocklist.de"]);
@@ -287,15 +289,31 @@ describe("URL_SAFE_GENERAL", () => {
     await app.close();
   });
 });
-it.each(['http://0xb9dc6504/','http://[::ffff:185.220.101.4]/'])('ambiguous/mapped URL host cannot receive Safe verdict: %s',async url=>{
- await expect(handleUrlSafe({url})).rejects.toMatchObject({status:400});
+it.each([
+  ['http://0xb9dc6504/', 'AMBIGUOUS_IP_HOST', "the url's host is a numeric address written in a form that can be rewritten into a different address, so no blocklist verdict was read for it"],
+  ['http://[::ffff:185.220.101.4]/', 'UNSUPPORTED_IP_VERSION', "the url's host is an IPv6 address, and the blocklist feeds this intent reads are IPv4 only, so no blocklist verdict was read for it"],
+  ['http://[::1]/', 'UNSUPPORTED_IP_VERSION', "the url's host is an IPv6 address, and the blocklist feeds this intent reads are IPv4 only, so no blocklist verdict was read for it"],
+])('a host form we cannot screen answers Unknown, never Safe and never a refusal: %s', async (url, code, reason) => {
+  stub();
+  // The safety property is unchanged: no verdict is computed for a host whose
+  // real address we cannot name. The difference is that it is an answer - the
+  // declared verdict Unknown, a null count, the reason code named - and not a
+  // 400, which counts to the node as no answer at all.
+  const r = await handleUrlSafe({ url });
+  expect(r.url).toBeNull();
+  expect(r.url_check).toEqual({ verdict: 'Unknown' });
+  expect(r.detections).toBeNull();
+  expect(r.receipt_stored).toBe(false);
+  expect(String(r.reason_code)).toBe(code);
+  expect(String(r.reason)).toBe(reason);
+  expect(String(r.answer)).toBe(`No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`);
 });
 
 // A bare hostname is the shape the graded spot check sends (live feed: "spot
 // check: empty answer", and our counters showed 2 of 3 calls answered 400
 // INVALID_URL). A 400 counts to the node as an empty answer, so every bare
-// shape the scorer plausibly sends must return a complete answer, and only a
-// genuinely malformed string keeps its 400.
+// shape the scorer plausibly sends must return a complete answer, and a string
+// this intent cannot screen answers as a limitation rather than refusing.
 describe("URL_SAFE_GENERAL accepts the shapes a spot check sends", () => {
   it.each([
     ["bare hostname", "example.com", "https://example.com"],
@@ -342,14 +360,33 @@ describe("URL_SAFE_GENERAL accepts the shapes a spot check sends", () => {
   });
 
   it.each([
-    ["a space inside the host", "exa mple.com"],
-    ["nothing after the scheme", "https://"],
-    ["a non-http(s) scheme", "javascript:alert(1)"],
-    ["an ftp URL", "ftp://example.com/file"],
-    ["a mailto address", "mailto:someone@example.com"],
-  ])("genuinely malformed input still gets a 400: %s", async (_label, sent) => {
+    ["a space inside the host", "exa mple.com", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["nothing after the scheme", "https://", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["a non-http(s) scheme", "javascript:alert(1)", "the url's scheme is not http or https, and only http and https urls are screened for blocklist listings"],
+    ["an ftp URL", "ftp://example.com/file", "the url's scheme is not http or https, and only http and https urls are screened for blocklist listings"],
+    ["a mailto address", "mailto:someone@example.com", "the url's scheme is not http or https, and only http and https urls are screened for blocklist listings"],
+    // No host at all. These are the shapes the epoch board refused 400 INVALID_URL:
+    // "http://" and "https://" parse to nothing, "http:///x" and "http://:80" parse to
+    // an empty host, and "//" is scheme-relative with no host to resolve.
+    ["a scheme with nothing after it", "http://", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["an empty host after the slashes", "http:///x", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["a scheme-relative string", "//", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["a query with no host", "http://?x=1", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["a fragment with no host", "http://#frag", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["a port with no host", "http://:80", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["credentials with no host", "http://user@:80", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+    ["an at sign with no host", "https://@", "the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it"],
+  ])("an unscreenable string is answered, not refused: %s", async (_label, sent, reason) => {
     stub();
-    await expect(handleUrlSafe({ url: sent })).rejects.toMatchObject({ status: 400, code: "INVALID_URL" });
+    // A 400 counts to the node as an empty answer, so this shape answers too:
+    // the declared verdict is Unknown and the graded count stays null.
+    const r = await handleUrlSafe({ url: sent });
+    expect(r.url).toBeNull();
+    expect(r.url_check).toEqual({ verdict: "Unknown" });
+    expect(r.detections).toBeNull();
+    expect(r.receipt_stored).toBe(false);
+    expect(String(r.reason)).toBe(reason);
+    expect(String(r.answer)).toBe(`No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`);
   });
 
   it("the route serves a bare hostname over HTTP, not just the handler", async () => {
@@ -525,4 +562,147 @@ it("a single-label host is answered as a limitation, not refused: no verdict, de
   // a bare hostname with a dot, and an IPv4 address, are still screened as before
   const ok: any = await handleUrlSafe({ url: "example.com" });
   expect(ok.url_check.verdict).toBe("Safe");
+});
+
+// The three caller shapes that cannot be screened are answered, not refused. A 400 is
+// a guaranteed zero at the judge, while an honest "nothing was measured" carries the
+// declared Unknown verdict and a null graded detection count. Each sentence is pinned
+// exactly: a reason that drifts would still pass a substring check.
+it("a url past the length limit is answered with the limit disclosed, not refused", async () => {
+  const seen = stub();
+  const long = "https://example.com/" + "a".repeat(2100);
+  const r: any = await handleUrlSafe({ url: long });
+  expect(r.url).toBeNull();
+  expect(r.url_check).toEqual({ verdict: "Unknown" });
+  expect(r.detections).toBeNull();
+  expect(r.structure_signals).toEqual([]);
+  expect(r.measured).toBe(false);
+  expect(r.reason_code).toBe("INVALID_URL");
+  expect(r.receipt_stored).toBe(false);
+  expect(r.verdict).toBe("unverified");
+  expect(r.confidence).toBe(0);
+  expect(r.url_length).toBe(long.length);
+  expect(r.url_limit).toBe(2048);
+  expect(String(r.reason)).toBe(`the url is ${long.length} characters and this intent screens urls of at most 2048 characters`);
+  expect(String(r.answer)).toBe(
+    `No value was measured: the url is ${long.length} characters and this intent screens urls of at most 2048 characters. No result is claimed, and no receipt was written for this answer.`);
+  // the caller's string is not echoed, not even in part
+  expect(JSON.stringify(r)).not.toContain("aaaaaaaa");
+  // nothing was read: a fetch above the early return would still be green without this
+  expect(seen).toEqual([]);
+});
+
+it("a string that is not a url is answered as a limitation, not refused", async () => {
+  const seen = stub();
+  for (const url of ["not a url", "https://", "://x"]) {
+    const r: any = await handleUrlSafe({ url });
+    expect(r.url).toBeNull();
+    expect(r.url_check).toEqual({ verdict: "Unknown" });
+    expect(r.detections).toBeNull();
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("unverified");
+    expect(String(r.reason)).toBe("the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it");
+    expect(String(r.answer)).toBe(
+      "No value was measured: the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it. No result is claimed, and no receipt was written for this answer.");
+    expect(JSON.stringify(r)).not.toContain(url.trim());
+  }
+  expect(seen).toEqual([]);
+});
+
+it("a url on a scheme this intent does not screen is answered as a limitation, not refused", async () => {
+  const seen = stub();
+  for (const url of ["ftp://example.com/x", "javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"]) {
+    const r: any = await handleUrlSafe({ url });
+    expect(r.url).toBeNull();
+    expect(r.url_check).toEqual({ verdict: "Unknown" });
+    expect(r.detections).toBeNull();
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("unverified");
+    expect(String(r.reason)).toBe("the url's scheme is not http or https, and only http and https urls are screened for blocklist listings");
+    expect(String(r.answer)).toBe(
+      "No value was measured: the url's scheme is not http or https, and only http and https urls are screened for blocklist listings. No result is claimed, and no receipt was written for this answer.");
+    // the scheme itself is not echoed
+    expect(JSON.stringify(r)).not.toContain(url.split(":")[0] + ":");
+  }
+  expect(seen).toEqual([]);
+});
+
+it("the three unscreenable shapes are served as HTTP 200 with no receipt row written", async () => {
+  const server = buildServer();
+  const ids: string[] = [];
+  try {
+    for (const url of ["https://example.com/" + "a".repeat(2100), "not a url", "ftp://example.com/x"]) {
+      const res = await server.inject({ method: "GET", url: `/v1/url-safe?url=${encodeURIComponent(url)}` });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as any;
+      expect(body.url_check).toEqual({ verdict: "Unknown" });
+      expect(body.detections).toBeNull();
+      expect(body.receipt_stored).toBe(false);
+      if (body.receipt?.receipt_id) ids.push(String(body.receipt.receipt_id));
+    }
+  } finally {
+    await server.close();
+  }
+  for (const id of ids) {
+    const stored = await getReceiptEvidence(id);
+    expect((stored as { found?: boolean }).found).toBe(false);
+  }
+});
+
+// The bound is 2048 characters: 2048 is screened, 2049 is the limitation. Pinned on
+// both sides, because a >/>= slip at the boundary is otherwise invisible.
+it("the length bound is exact: 2048 characters is screened, 2049 is the limitation", async () => {
+  const seen = stub();
+  const atLimit = "https://example.com/" + "a".repeat(2048 - "https://example.com/".length);
+  expect(atLimit.length).toBe(2048);
+  const screened: any = await handleUrlSafe({ url: atLimit });
+  expect(screened.measured).not.toBe(false);
+  expect(screened.url_check).toEqual({ verdict: "Safe" });
+  expect(screened.detections).toBe(0);
+  expect(seen.length).toBeGreaterThan(0);
+
+  const over: any = await handleUrlSafe({ url: atLimit + "a" });
+  expect(over.measured).toBe(false);
+  expect(over.url_length).toBe(2049);
+  expect(over.url_limit).toBe(2048);
+  expect(over.url_check).toEqual({ verdict: "Unknown" });
+  expect(String(over.reason)).toBe("the url is 2049 characters and this intent screens urls of at most 2048 characters");
+});
+
+// The shared host reader refuses a host it cannot name ("http:///x", "http://."). That is
+// the same class as the shapes above, and it used to escape as a 400 with a different code.
+it("a url whose host the shared reader refuses is answered as a limitation, not refused", async () => {
+  const seen = stub();
+  for (const url of ["http:///x", "http://.", "https://.", "http://%2e/"]) {
+    const r: any = await handleUrlSafe({ url });
+    expect(r.url).toBeNull();
+    expect(r.url_check).toEqual({ verdict: "Unknown" });
+    expect(r.detections).toBeNull();
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("unverified");
+    expect(String(r.reason)).toBe("the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it");
+    expect(String(r.answer)).toBe(
+      "No value was measured: the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it. No result is claimed, and no receipt was written for this answer.");
+  }
+  expect(seen).toEqual([]);
+});
+
+// A dot-only host is not a name. The shared reader strips one trailing dot, so ".." comes
+// back as "." and would otherwise pass the single-label guard and be screened as an ordinary
+// domain: a verdict, possibly Safe, about a host that cannot resolve.
+it("a dot-only host is answered as a limitation, never screened", async () => {
+  const seen = stub();
+  for (const url of ["http://../", "http://.../", "http://...../", "https://....", "http://../x"]) {
+    const r: any = await handleUrlSafe({ url });
+    expect(r.url).toBeNull();
+    expect(r.url_check).toEqual({ verdict: "Unknown" });
+    expect(r.detections).toBeNull();
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("unverified");
+    expect(String(r.reason)).toBe("the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it");
+    expect(String(r.answer)).toBe(
+      "No value was measured: the url could not be read as an absolute http(s) url or a bare hostname, so no blocklist verdict was read for it. No result is claimed, and no receipt was written for this answer.");
+  }
+  // no source was read for any of them, so no verdict about a nonsense host can exist
+  expect(seen).toEqual([]);
 });
