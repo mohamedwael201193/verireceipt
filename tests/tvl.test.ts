@@ -3428,7 +3428,7 @@ describe('resolveTvlTarget round-4 (B2b: TVL-less placeholders never resolve)', 
   );
 
   it.each(['renvm', 'mirror', 'oxygen'])(
-    '"%s" -> 422 PROTOCOL_NOT_FOUND via the handler (never verified with a 2023/2025 as_of)',
+    '"%s" -> answered PROTOCOL_NOT_FOUND via the handler (never verified with a 2023/2025 as_of)',
     async (query) => {
       // An unresolvable protocol is answered, not refused: no TVL is claimed and the
       // fields stay null, because a 400/422 counts to the grader as no answer.

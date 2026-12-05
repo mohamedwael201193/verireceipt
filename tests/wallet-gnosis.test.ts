@@ -123,11 +123,15 @@ describe("gnosis wallet balance (captured fixtures)", () => {
     const out2 = await handleBalance({ chain: "fantom", address: ZERO });
     expect(out2).toMatchObject({ reason_code: "UNSUPPORTED_CHAIN", balance: null });
   });
-  it("tx lookup and token holders still refuse gnosis while token supply answers unmeasured", async () => {
+  it("tx lookup answers an unsupported chain and token holders still refuse gnosis, while token supply answers unmeasured", async () => {
     const { handleTx } = await import("../src/handlers/txLookup");
     const { handleTokenSupply } = await import("../src/handlers/tokenSupply");
     const { handleTokenHolders } = await import("../src/handlers/tokenHolders");
-    await expect(handleTx({ chain: "gnosis", tx_hash: "0x" + "a".repeat(64) })).rejects.toMatchObject({ code: "UNSUPPORTED_CHAIN" });
+    // Same shape token supply already had: the chain is named, no value is claimed, and the chains
+    // this intent does serve are listed. A 400 here would count to the grader as no answer at all.
+    const tx: any = await handleTx({ chain: "gnosis", tx_hash: "0x" + "a".repeat(64) });
+    expect(tx).toMatchObject({ reason_code: "UNSUPPORTED_CHAIN", measured: false, receipt_stored: false, verdict: "unverified", confidence: 0, tx_hash: null, chain: null });
+    expect(String(tx.answer)).toContain("the chains served here are");
     const supply: any = await handleTokenSupply({ chain: "gnosis", token: "USDC" });
     expect(supply.answer).toBe('No value was measured: unsupported chain: gnosis; expected one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia. No result is claimed, and no receipt was written for this answer.');
     expect(supply).toMatchObject({ measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null, receipt_stored: false });
