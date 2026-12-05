@@ -38,6 +38,7 @@
 //   value >= 100 ETH                                       -> +0.1
 //   levels: >=0.75 CRITICAL, >=0.5 HIGH, >=0.25 MEDIUM, else LOW
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { missingParamAnswer, param } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { transactionQuorum } from "../core/transactionQuorum";
@@ -331,10 +332,16 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
 }
 
 export async function handleTransactionRisk(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const rawInput=query.transaction;
+  // The live feed sends this field as tx_hash; transaction stays canonical, and
+  // an alias reaches the identical code path so the answer is the same answer.
+  const rawInput=param(query,"transaction","tx_hash","tx");
   if(rawInput!==undefined&&(rawInput.length>2000||/[\x00-\x1f\x7f]/.test(rawInput)))throw badRequest("INVALID_TRANSACTION", "transaction must be at most 2000 printable characters");
   const input = rawInput?.trim();
-  if (!input) throw badRequest("MISSING_PARAM", "transaction is required as a hash or description");
+  if (!input) {
+    return missingParamAnswer(INTENT, "transaction", ["transaction", "tx_hash", "tx"],
+      "send the transaction hash (0x + 64 hex) or a plain description of the transaction to assess",
+      { risk_level: null, risk_score: null, signals: [], assessment_mode: "not_assessed", sanctions_screened: false });
+  }
   if (input.length > 2000 || /[\x00-\x1f]/.test(input)) throw badRequest("INVALID_TRANSACTION", "transaction must be at most 2000 printable characters");
   const normalized = input.toLowerCase();
   const txHash = /^(?:0x)?[0-9a-f]{64}$/.test(normalized) ? '0x' + normalized.replace(/^0x/, '') : null;

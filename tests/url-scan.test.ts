@@ -100,9 +100,11 @@ describe("URL_SCAN_VERDICT", () => {
     expect(String(stored.evidence)).toContain("example.com");
     expect(String(stored.evidence)).toContain("NOT fetched");
   });
-  it("missing, malformed and non-http(s) URLs are 400", async () => {
+  it("a missing url is answered and only genuinely malformed input is refused", async () => {
     stub();
-    await expect(handleUrlScan({})).rejects.toMatchObject({ status: 400 });
+    const body = await handleUrlScan({});
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.missing_field).toBe("url");
     await expect(handleUrlScan({ url: "not a url" })).rejects.toMatchObject({ status: 400 });
     await expect(handleUrlScan({ url: "ftp://example.com/x" })).rejects.toMatchObject({ status: 400 });
   });
@@ -120,11 +122,14 @@ describe("URL_SCAN_VERDICT", () => {
     expect(body.safe).toBe(true);
     await app.close();
   });
-  it("GET /v1/url-scan without url is a 400 envelope", async () => {
+  it("GET /v1/url-scan without url is a 200 that names the missing field", async () => {
     stub();
     const app = await buildServer();
     const res = await app.inject({ method: "GET", url: "/v1/url-scan" });
-    expect(res.statusCode).toBe(400);
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { reason_code: string; missing_field: string };
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.missing_field).toBe("url");
     await app.close();
   });
 });
@@ -137,4 +142,34 @@ it('listed targets are not contacted and clean feed results retain probe failure
 });
 it.each(['http://0xb9dc6504/','http://[::ffff:185.220.101.4]/'])('ambiguous/mapped URL host cannot receive safe verdict: %s',async url=>{
  await expect(handleUrlScan({url})).rejects.toMatchObject({status:400});
+});
+
+// One validator, one fix: the bare-hostname shape the spot check sends, the
+// same parameter aliases, and a missing field answered instead of refused.
+describe("URL_SCAN_VERDICT shares the URL_SAFE input contract", () => {
+  it.each([
+    ["bare hostname", "example.com"],
+    ["bare hostname with path", "example.com/login"],
+    ["scheme-relative", "//example.com/login"],
+  ])("accepts %s", async (_label, sent) => {
+    stub();
+    const result = await handleUrlScan({ url: sent });
+    expect(String(result.url)).toMatch(/^https:\/\//);
+    expect(typeof result.safe).toBe("boolean");
+  });
+
+  it.each(["url", "link", "domain", "hostname"])("answers the same for the %s alias", async (name) => {
+    stub();
+    const result = await handleUrlScan({ [name]: "example.com" } as Record<string, string>);
+    expect(String(result.url)).toBe("https://example.com");
+  });
+
+  it("a missing url is a 200 that names the field and the accepted names, not a 400", async () => {
+    stub();
+    const body = await handleUrlScan({});
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.missing_field).toBe("url");
+    expect(body.accepted_names).toEqual(["url", "link", "domain", "hostname"]);
+    expect(body.measured).toBe(false);
+  });
 });

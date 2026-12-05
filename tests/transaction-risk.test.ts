@@ -42,8 +42,13 @@ function stub(opts: Opts = {}): void {
   });
 }
 describe("TRANSACTION_RISK_GENERAL", () => {
-  it("requires an ethereum mainnet tx hash", async () => {
-    await expect(handleTransactionRisk({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+  it("a missing transaction is answered, not refused: 200 naming the field, and a bad hash is unassessed", async () => {
+    // A 400 counts to the node as an empty answer, so a missing field is a 200
+    // that says which field was missing and which names we accept.
+    const body = await handleTransactionRisk({});
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.missing_field).toBe("transaction");
+    expect(body.measured).toBe(false);
     expect((await handleTransactionRisk({transaction:"1234"})).risk_level).toBeNull();
   });
   it("extracts only Digital Currency Address entries from the SDN text", () => {

@@ -24,6 +24,7 @@ import { saveReceipt } from "../core/storage";
 import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, type IndicatorMatch } from "./threatIntel";
 import { structureReasons } from "./urlStructure";
 import { withAnswerClass } from "../core/answerClass";
+import { missingParamAnswer, param } from "../core/params";
 
 export const INTENT = "URL_SAFE_GENERAL";
 
@@ -52,8 +53,12 @@ export function normalizeUrlInput(sent: string): string {
 }
 
 export async function handleUrlSafe(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const sent = query.url?.trim();
-  if (!sent) throw badRequest("MISSING_PARAM", "url is required: the http(s) URL to check");
+  const sent = param(query, "url", "link", "domain", "hostname")?.trim();
+  if (!sent) {
+    return missingParamAnswer(INTENT, "url", ["url", "link", "domain", "hostname"],
+      "send the URL to check, absolute (https://example.com/path) or as a bare hostname (example.com)",
+      { url: null, url_check: { verdict: "Unknown" }, detections: null, structure_signals: [] });
+  }
   if (sent.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
   const raw = normalizeUrlInput(sent);
   let parsed: URL;

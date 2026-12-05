@@ -23,14 +23,23 @@ import { badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { probeUrlHeaders } from './urlProbe';
+import { normalizeUrlInput } from "./urlSafe";
+import { missingParamAnswer, param } from "../core/params";
 import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, type IndicatorMatch } from "./threatIntel";
 
 export const INTENT = "URL_SCAN_VERDICT";
 
 export async function handleUrlScan(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const raw = query.url?.trim();
-  if (!raw) throw badRequest("MISSING_PARAM", "url is required: the http(s) URL to screen");
-  if (raw.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
+  const sent = param(query, "url", "link", "domain", "hostname")?.trim();
+  if (!sent) {
+    return missingParamAnswer(INTENT, "url", ["url", "link", "domain", "hostname"],
+      "send the URL to screen, absolute (https://example.com/path) or as a bare hostname (example.com)",
+      { url: null, url_check: { verdict: "Unknown" }, detections: null });
+  }
+  if (sent.length > 2048) throw badRequest("INVALID_URL", "url is over 2048 characters");
+  // One validator, one fix: a bare hostname is a URL with an implied scheme, and
+  // the spot check sends exactly that shape. See urlSafe.normalizeUrlInput.
+  const raw = normalizeUrlInput(sent);
   let parsed: URL;
   try {
     parsed = new URL(raw);

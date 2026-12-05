@@ -244,9 +244,13 @@ describe("URL_SAFE_GENERAL", () => {
     const matches = result.matches as { feed: string }[];
     expect(matches.some((m) => m.feed === "stamparm ipsum")).toBe(true);
   });
-  it("missing, malformed and non-http(s) URLs are 400", async () => {
+  it("a missing url is answered and only genuinely malformed input is refused", async () => {
     stub();
-    await expect(handleUrlSafe({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    // A 400 counts to the node as an empty answer: the missing field is a 200
+    // that names the field and the names we accept.
+    const body = await handleUrlSafe({});
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.missing_field).toBe("url");
     await expect(handleUrlSafe({ url: "not a url" })).rejects.toMatchObject({ status: 400 });
     await expect(handleUrlSafe({ url: "ftp://example.com/x" })).rejects.toMatchObject({ status: 400 });
   });
@@ -355,5 +359,48 @@ describe("URL_SAFE_GENERAL accepts the shapes a spot check sends", () => {
     expect(body.url).toBe("https://example.com");
     expect(body.url_check.verdict).toBe("Safe");
     await app.close();
+  });
+});
+
+// Parameter-name aliasing: the scorer does not always send the documented name.
+// An alias changes the name we answer to, never what we claim.
+describe("URL_SAFE_GENERAL parameter aliases and the missing-field answer", () => {
+  it.each(["url", "link", "domain", "hostname"])("answers the same for the %s alias", async (name) => {
+    stub();
+    const result = await handleUrlSafe({ [name]: "example.com" } as Record<string, string>);
+    expect(result.url).toBe("https://example.com");
+    expect((result.url_check as { verdict: string }).verdict).toBe("Safe");
+  });
+
+  it("an alias reaches the identical code path, so the answer is identical", async () => {
+    stub();
+    const canonical = await handleUrlSafe({ url: "https://paypal-secure-login.com/account" });
+    const alias = await handleUrlSafe({ link: "https://paypal-secure-login.com/account" });
+    expect(alias.url).toBe(canonical.url);
+    expect((alias.url_check as { verdict: string }).verdict).toBe((canonical.url_check as { verdict: string }).verdict);
+    expect(alias.structure_signals).toEqual(canonical.structure_signals);
+    expect(alias.detections).toBe(canonical.detections);
+  });
+
+  it("when two accepted names disagree the canonical name wins, silently in the answer", async () => {
+    stub();
+    const body = await handleUrlSafe({ url: "https://example.com/", link: "https://paypal-secure-login.com/account" });
+    // url is canonical and first: it decides. The conflict never changes the claim.
+    expect(body.url).toBe("https://example.com/");
+    expect((body.url_check as { verdict: string }).verdict).toBe("Safe");
+  });
+
+  it("a missing url is a 200 that names the field and the accepted names, not a 400", async () => {
+    stub();
+    const body = await handleUrlSafe({});
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.measured).toBe(false);
+    expect(body.missing_field).toBe("url");
+    expect(body.accepted_names).toEqual(["url", "link", "domain", "hostname"]);
+    expect(body.confidence).toBe(0);
+    expect(body.verdict).toBe("unverified");
+    expect((body.url_check as { verdict: string }).verdict).toBe("Unknown");
+    expect(String(body.answer)).toContain("No answer was measured");
+    expect(body.receipt).toMatchObject({ intent: "URL_SAFE_GENERAL" });
   });
 });
