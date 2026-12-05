@@ -1,6 +1,7 @@
 import {triageSignals,triagePriority,PRIORITY_RULE} from './triageSignals';
 import{TenMinuteObservation}from'./tenMinuteObservation';
 import {queryFallback} from '../core/queryFallback';
+import {unmeasuredAnswer} from '../core/params';
 // CVE_LOOKUP_CVSS: real CVSS v3 assessments from the published CVE record.
 // NVD is disabled by default. Literal CVE_NVD_ENABLED=true opts in only
 // after aggregate egress request ownership has been verified operationally.
@@ -230,11 +231,30 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
 // disagreement-refused doctrine. The answer says what the number is: a
 // published base severity score, not a prediction of exploitation.
 export const TRIAGE_INTENT = "VULNERABILITY_TRIAGE_GENERAL";
+const TRIAGE_EMPTY: Record<string, unknown> = { cvss_base_score: null, severity: null, kev_listed: null, kev_date_added: null, kev_required_action: null,
+  epss_probability: null, epss_percentile: null, epss_date: null, priority: null, cvss_version: null, vector: null, description: null, published: null };
+function triageUnmeasured(code: string, reason: string, id: string | null): Promise<Record<string, unknown>> {
+  return unmeasuredAnswer(TRIAGE_INTENT, code, reason, { ...TRIAGE_EMPTY, cve_id: id });
+}
+/** Every CVE identifier a caller wrote, folded to CVE-YYYY-NNNN: any case, spaces, underscores or unicode dashes between the parts, or a bare YYYY-NNNN. */
+export function extractCveIds(text: string | undefined): string[] {
+  if (typeof text !== 'string') return [];
+  const found = new Set<string>();
+  for (const m of text.matchAll(/CVE[\s_\u2010-\u2015-]*(\d{4})[\s_\u2010-\u2015-]*(\d{4,19})(?!\d)/gi)) found.add(`CVE-${m[1]}-${m[2]}`);
+  if (found.size === 0) { const bare = /^\s*(\d{4})[\s_\u2010-\u2015-](\d{4,19})\s*$/.exec(text); if (bare) found.add(`CVE-${bare[1]}-${bare[2]}`); }
+  return [...found];
+}
+function triageIds(query: Record<string, string | undefined>): { ids: string[]; supplied: boolean } {
+  const field = typeof query.cve_id === 'string' && query.cve_id.trim() !== '' ? query.cve_id : undefined;
+  const text = field ?? (typeof query.query === 'string' && query.query.trim() !== '' ? query.query : undefined);
+  return { ids: extractCveIds(text), supplied: text !== undefined };
+}
 async function loadVulnTriage(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  query=queryFallback(query,"cve_id",text=>text.match(/CVE-\d{4}-\d{4,}/i)?.[0].toUpperCase());
-  const id = query.cve_id?.trim().toUpperCase();
-  if (!id) throw badRequest("MISSING_PARAM", "cve_id is required");
-  if (!/^CVE-\d{4}-\d{4,19}$/.test(id)) throw badRequest("INVALID_CVE", "cve_id must have CVE-YYYY-NNNN format");
+  const { ids, supplied } = triageIds(query);
+  if (!supplied) return triageUnmeasured('MISSING_CVE', 'no cve_id was supplied, so no CVE was looked up; send one identifier such as CVE-2021-44228', null);
+  if (ids.length === 0) return triageUnmeasured('UNREADABLE_CVE', 'the value supplied for cve_id holds no CVE identifier of the form CVE-YYYY-NNNN, so no CVE was looked up', null);
+  if (ids.length > 1) return triageUnmeasured('MULTIPLE_CVE', `the request names ${ids.length} different CVE identifiers (${ids.join(', ')}); no single score was measured, send exactly one`, null);
+  const id = ids[0];
   const signalsPending=triageSignals(id);
   const nvd = `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=${id}`;
   const mitre = `https://cveawg.mitre.org/api/cve/${id}`;
@@ -244,18 +264,18 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     fetchRecord(mitre, (raw) => parseMitreCve(id, mitre, raw)),
   ]);
   if (outcomes.some(r => r?.status === 'rejected' && r.reason instanceof RejectedCveRecord)) {
-    throw unprocessable('CVE_REJECTED', `a matching source marks ${id} rejected; refusing another source's published score`);
+    return triageUnmeasured('CVE_REJECTED', `a matching source marks ${id} rejected, so no score is claimed for it`, id);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); throw upstreamUnavailable("CVE_SOURCES_DOWN", `no source returned a usable record for ${id}`); }
+  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); return triageUnmeasured('CVE_SOURCES_DOWN', `no source returned a usable record for ${id}, so no score was measured`, id); }
   // CVSS v3.1 only: the contract pins the version, so a v3.0 assessment
   // is not a valid answer here and is never substituted.
   const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null && r.assessment.version === "3.1");
-  if (!candidates.length) throw unprocessable("NO_CVSS_V3_1", `no published CVSS v3.1 base score found for ${id}; v3.0, v2 and v4 scores are not substituted`);
+  if (!candidates.length) return triageUnmeasured('NO_CVSS_V3_1', `no published CVSS v3.1 base score was found for ${id}; v3.0, v2 and v4 scores are not substituted`, id);
   const scores = candidates.map((c) => c.assessment.score);
   if (Math.max(...scores) - Math.min(...scores) > 0.30000001) {
-    throw upstreamUnavailable("CVE_ASSESSMENTS_DISAGREE", `published CVSS v3.1 assessments disagree for ${id}: ` +
-      candidates.map((c) => `${c.assessment.assessor}=${c.assessment.score}`).join("; ") + "; refusing to average them");
+    return triageUnmeasured('CVE_ASSESSMENTS_DISAGREE', `published CVSS v3.1 assessments disagree for ${id}: ` +
+      candidates.map((c) => `${c.assessment.assessor}=${c.assessment.score}`).join("; ") + "; they are not averaged", id);
   }
   // Source order keeps the NVD primary assessment first when NVD served one.
   const winner = candidates[0];
@@ -275,7 +295,7 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     await saveReceipt(receipt, evidence);
   } catch {
     // A published assessment is not a receipted answer until its evidence is stored.
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    return triageUnmeasured('RECEIPT_PERSIST_FAILED', `the published assessment for ${id} could not be evidenced because the receipt could not be stored, so no score is claimed`, id);
   }
   const assessmentText = candidates.map((c) => `${c.assessment.assessor}: ${c.assessment.score}`).join("; ");
   return envelope(TRIAGE_INTENT, { cve_id: id, cvss_base_score: chosen.score, severity: cvssSeverity(chosen.score),
@@ -293,8 +313,12 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
 }
 
 export async function handleVulnTriage(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{
- const filled=queryFallback(query,'cve_id',text=>text.match(/CVE-\d{4}-\d{4,}/i)?.[0].toUpperCase());
- const id=filled.cve_id?.trim().toUpperCase();
- if(!id||!/^CVE-\d{4}-\d{4,19}$/.test(id))return loadVulnTriage(filled);
- return triageCache.get(id+':nvd:'+(process.env.CVE_NVD_ENABLED==='true'),()=>loadVulnTriage(filled),result=>{const sources=result.triage_sources as any;return Math.min(sources?.kev?.kev_status==='available'?Date.parse(sources.kev.kev_catalog_released)+7*86400000:Infinity,sources?.epss?.epss_status==='available'?Date.parse(sources.epss.epss_date)+3*86400000:Infinity);});
+ try{
+  const {ids}=triageIds(query&&typeof query==='object'?query:{});
+  if(ids.length!==1)return await loadVulnTriage(query??{});
+  const id=ids[0],filled={...query,cve_id:id};
+ return await triageCache.get(id+':nvd:'+(process.env.CVE_NVD_ENABLED==='true'),()=>loadVulnTriage(filled),result=>{const sources=result.triage_sources as any;return Math.min(sources?.kev?.kev_status==='available'?Date.parse(sources.kev.kev_catalog_released)+7*86400000:Infinity,sources?.epss?.epss_status==='available'?Date.parse(sources.epss.epss_date)+3*86400000:Infinity);});
+ }catch(error){
+  return triageUnmeasured('TRIAGE_UNAVAILABLE','the triage read could not be completed, so no score was measured',null);
+ }
 }

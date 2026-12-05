@@ -111,7 +111,8 @@ it("/v1/vulnerability-triage INVALID_CVE: cve_id wins, else the same free-text s
 });
 it("handler status and error codes are unchanged for both routes", async () => {
   await expect(handleCve({ cve_id: "CVE-24-12345" })).rejects.toMatchObject({ status: 400, code: "INVALID_CVE" });
-  await expect(handleVulnTriage({ cve_id: "CVE-24-12345" })).rejects.toMatchObject({ status: 400, code: "INVALID_CVE" });
-  await expect(handleVulnTriage({ query: "tell me about CVE-2024-" + "1".repeat(25) })).rejects.toMatchObject({ status: 400, code: "INVALID_CVE" });
+  // The triage route answers 200 with nothing measured where it once refused.
+  expect((await handleVulnTriage({ cve_id: "CVE-24-12345" })).reason_code).toBe("UNREADABLE_CVE");
+  expect((await handleVulnTriage({ query: "tell me about CVE-2024-" + "1".repeat(25) })).reason_code).toBe("UNREADABLE_CVE");
   expect(refusalParamClass("/v1/cve", "MISSING_PARAM", {})).toBeNull();
 });

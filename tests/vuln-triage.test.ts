@@ -19,11 +19,15 @@ function sources(a: string | null, b: string | null): void {
     return new Response(raw, { status: 200 });
   });
 }
+const unmeasuredSentence = (reason: string) => `No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`;
 describe("VULNERABILITY_TRIAGE_GENERAL", () => {
   it("validates before fetching", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");
-    await expect(handleVulnTriage({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleVulnTriage({ cve_id: "foo" })).rejects.toMatchObject({ status: 400, code: "INVALID_CVE" });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    expect((await handleVulnTriage({})).answer).toBe(unmeasuredSentence("no cve_id was supplied, so no CVE was looked up; send one identifier such as CVE-2021-44228"));
+    expect((await handleVulnTriage({ cve_id: "foo" })).answer).toBe(unmeasuredSentence("the value supplied for cve_id holds no CVE identifier of the form CVE-YYYY-NNNN, so no CVE was looked up"));
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
   it("serves the NVD primary CVSS v3.1 base score, agreeing with the published record", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");
@@ -50,7 +54,7 @@ describe("VULNERABILITY_TRIAGE_GENERAL", () => {
     v30.vulnerabilities[0].cve.metrics.cvssMetricV30[0].cvssData.version = "3.0";
     v30.vulnerabilities[0].cve.metrics.cvssMetricV30[0].cvssData.vectorString = "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H";
     sources(JSON.stringify(v30), null);
-    await expect(handleVulnTriage({ cve_id: "CVE-2021-44228" })).rejects.toMatchObject({ status: 422, code: "NO_CVSS_V3_1" });
+    expect((await handleVulnTriage({ cve_id: "CVE-2021-44228" })).answer).toBe(unmeasuredSentence("no published CVSS v3.1 base score was found for CVE-2021-44228; v3.0, v2 and v4 scores are not substituted"));
   });
   it("serves the NVD value at 0.9 when published v3.1 assessments agree within tolerance", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");
@@ -67,13 +71,13 @@ describe("VULNERABILITY_TRIAGE_GENERAL", () => {
     const edited = JSON.parse(mitre);
     edited.containers.adp[1].metrics[0].cvssV3_1.baseScore = 9.0;
     sources(nvd, JSON.stringify(edited));
-    await expect(handleVulnTriage({ cve_id: "CVE-2021-44228" })).rejects.toMatchObject({ status: 502, code: "CVE_ASSESSMENTS_DISAGREE" });
+    expect((await handleVulnTriage({ cve_id: "CVE-2021-44228" })).reason_code).toBe("CVE_ASSESSMENTS_DISAGREE");
   });
   it("a rejected source record can never be outbid by a published score", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");
     const rejected = JSON.parse(mitre); rejected.cveMetadata.state = "REJECTED";
     sources(nvd, JSON.stringify(rejected));
-    await expect(handleVulnTriage({ cve_id: "CVE-2021-44228" })).rejects.toMatchObject({ status: 422, code: "CVE_REJECTED" });
+    expect((await handleVulnTriage({ cve_id: "CVE-2021-44228" })).answer).toBe(unmeasuredSentence("a matching source marks CVE-2021-44228 rejected, so no score is claimed for it"));
   });
   it("with NVD disabled by policy, the published record serves at 0.9 and names the policy", async () => {
     sources(nvd, mitre); // CVE_NVD_ENABLED unset: NVD leg is skipped before any request
