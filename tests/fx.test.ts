@@ -52,6 +52,14 @@ describe("settleWithStragglerGrace coverage accounting", () => {
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
+/** Pin the handler's clock to a fixture's publication day, so "is the fixing
+ * today's session?" is answered against the fixture rather than the wall clock.
+ * shouldAdvanceTime keeps real time flowing, so the per-source budgets still fire. */
+function atFixingDay(iso: string): void {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.setSystemTime(new Date(iso));
+}
+
 function frankfurterBody(rate: number, date = "2026-11-21"): string {
   return JSON.stringify({ amount: 1.0, base: "USD", date, rates: { EUR: rate } });
 }
@@ -121,6 +129,7 @@ function stubFxSources(opts: StubOpts, counts?: { exchangeRateApi?: number }): v
 
 afterEach(() => { resetFxObservationsForTests();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 async function expectApiError(p: Promise<unknown>, status: number, code: string): Promise<void> {
@@ -216,6 +225,7 @@ describe("handleFx validation (stubbed, no network use)", () => {
 
 describe("handleFx answers (stubbed sources)", () => {
   it("all sources agree -> the ECB rate is served at confidence 1.0 with a recomputable receipt", async () => {
+    atFixingDay("2026-11-21T19:12:00Z");
     stubFxSources({
       frankfurter: frankfurterBody(0.91),
       openEr: openErBody(0.9102),
@@ -239,7 +249,8 @@ describe("handleFx answers (stubbed sources)", () => {
     expect(parsed.sources).toHaveLength(4);
   });
 
-  it("weekend snapshots serve the ECB rate, the later-dated others only cross-check", async () => {
+  it("a fixing dated the current session is served, the later-dated others only cross-check", async () => {
+    atFixingDay("2026-11-20T19:12:00Z");
     stubFxSources({
       frankfurter: frankfurterBody(0.90992, "2026-11-20"),
       vatcomply: vatcomplyBody(0.909918, "2026-11-20"),
@@ -255,7 +266,8 @@ describe("handleFx answers (stubbed sources)", () => {
     expect(result.sources_used).toHaveLength(1);
   });
 
-  it("weekend-shaped quotes keep the ECB date and the cross-check dates", async () => {
+  it("the served fixing keeps its own date and the cross-check dates stay on the observations", async () => {
+    atFixingDay("2026-11-20T19:12:00Z");
     stubFxSources({
       frankfurter: frankfurterBody(0.90992, "2026-11-20"),
       openEr: openErBody(0.911256, "Sun, 22 Nov 2026 00:02:32 +0000"),
@@ -275,6 +287,7 @@ describe("handleFx answers (stubbed sources)", () => {
   });
 
   it("mixed-date quotes serve the ECB rate", async () => {
+    atFixingDay("2026-11-20T19:12:00Z");
     stubFxSources({
       frankfurter: frankfurterBody(0.90992, "2026-11-20"),
       openEr: openErBody(0.911134, "Mon, 23 Nov 2026 00:02:32 +0000"),
@@ -294,6 +307,7 @@ describe("handleFx answers (stubbed sources)", () => {
   });
 
   it("a spread-out pool still serves the ECB rate, not a pool median", async () => {
+    atFixingDay("2026-11-20T19:12:00Z");
     stubFxSources({
       frankfurter: frankfurterBody(0.90992, "2026-11-20"),
       openEr: openErBody(0.911134, "Mon, 23 Nov 2026 00:02:32 +0000"),
@@ -323,6 +337,7 @@ describe("handleFx answers (stubbed sources)", () => {
   });
 
   it("kill-each-source failover: the ECB rate holds unless its source is down, then the other ECB-based source serves", async () => {
+    atFixingDay("2026-11-21T19:12:00Z");
     for (const killed of ["frankfurter", "openEr", "fawaz"] as const) {
       const opts: StubOpts = {
         frankfurter: frankfurterBody(0.91),
@@ -346,6 +361,7 @@ describe("handleFx answers (stubbed sources)", () => {
   });
 
   it("a HUNG source is bounded by the four-second source budget", async () => {
+    atFixingDay("2026-11-21T19:12:00Z");
     stubFxSources({
       frankfurter: "HANG",
       openEr: openErBody(0.9101),
@@ -487,6 +503,7 @@ describe("keyed ExchangeRate-API sixth leg (EGP panel + NO_DATA fallback only)",
   });
 
   it("keyed leg is never consulted for the major USD/EUR panel", async () => {
+    atFixingDay("2026-11-20T19:12:00Z");
     process.env.EXCHANGE_RATE_API_KEY = KEY;
     const counts: { exchangeRateApi?: number } = {};
     stubFxSources(
