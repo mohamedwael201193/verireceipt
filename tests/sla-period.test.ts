@@ -1,4 +1,4 @@
-vi.mock('../src/handlers/slaSourceCache',()=>({readSlaBody:async(url:string,_host:string,ua:string)=>{if((globalThis as {__slaCapacity?:boolean}).__slaCapacity)throw Object.assign(new Error('queue'),{code:'STATUSPAGE_CAPACITY'});const r=await fetch(url,{headers:{'User-Agent':ua}});if(!r.ok)throw new Error('source unavailable');return {url,raw:await r.text(),fetchedAt:new Date().toISOString()};}}));
+vi.mock('../src/handlers/slaSourceCache',()=>({readSlaBody:async(url:string,_host:string,ua:string)=>{const cap=(globalThis as {__slaCapacityFor?:string}).__slaCapacityFor;if(cap&&(cap==='all'||url.includes(cap)))throw Object.assign(new Error('queue'),{code:'STATUSPAGE_CAPACITY'});const r=await fetch(url,{headers:{'User-Agent':ua}});if(!r.ok)throw new Error('source unavailable');return {url,raw:await r.text(),fetchedAt:new Date().toISOString()};}}));
 import {afterEach,expect,it,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -9,7 +9,7 @@ import {handleSlaCompliance} from '../src/handlers/slaCompliance';
 import {buildServer} from '../src/server';
 const summary=readFileSync(join(__dirname,'fixtures/sla-resolution/github-summary.json'),'utf8');
 const incidents=readFileSync(join(__dirname,'fixtures/sla-compliance/github-incidents.json'),'utf8');
-afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();vi.clearAllMocks();delete (globalThis as {__slaCapacity?:boolean}).__slaCapacity;});
+afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();vi.clearAllMocks();delete (globalThis as {__slaCapacityFor?:string}).__slaCapacityFor;});
 it.each(['2026-13','last month','nonsense','91d','0d','999999 days'])('free string %s is 200 with unknown nulls and no guessed fetch',async(period)=>{
  const f=vi.fn();vi.stubGlobal('fetch',f);const app=buildServer();
  try {
@@ -89,11 +89,29 @@ it('a binding-check whose evidence cannot be stored names that, never a measurem
 });
 it('a read held back by our own pacing queue does not blame the source',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
- (globalThis as {__slaCapacity?:boolean}).__slaCapacity=true;
+ (globalThis as {__slaCapacityFor?:string}).__slaCapacityFor='all';
  const out=await handleSlaCompliance({service:'github',period:'30'});
  expect(out.reason_code).toBe('STATUSPAGE_CAPACITY');expect(out.measured).toBe(false);expect(out.uptime_pct).toBeNull();
  expect(String(out.answer)).toContain('held back by our own pacing queue');
  expect(String(out.answer)).not.toContain('statuspage incident source could not be read');
+});
+it('a pacing hold on the incidents read is named as ours, not as the source',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ (globalThis as {__slaCapacityFor?:string}).__slaCapacityFor='incidents.json';
+ const out=await handleSlaCompliance({service:'github',period:'30'});
+ expect(out.reason_code).toBe('STATUSPAGE_CAPACITY');expect(out.measured).toBe(false);expect(out.uptime_pct).toBeNull();
+ expect(String(out.answer)).toContain('held back by our own pacing queue');
+ expect(String(out.answer)).not.toContain('the statuspage incident source could not be read');
+});
+it('a pacing hold on the history read does not blame the vendor history page',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ (globalThis as {__slaCapacityFor?:string}).__slaCapacityFor='history.json';
+ const out=await handleSlaCompliance({service:'github',period:'2026-10'});
+ expect(out.reason_code).toBeUndefined();expect(out.uptime_pct).toBeNull();expect(out.status).toBe('unknown');expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);
+ expect(String(out.answer)).toContain('held back by our own pacing queue');
+ expect(String(out.answer)).not.toContain('the vendor history page could not be read');
 });
 it('an unbound service says the period was not measured and claims no verdict',async()=>{
  const out=await handleSlaCompliance({service:'acme-internal',period:'30'});

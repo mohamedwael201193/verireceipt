@@ -229,7 +229,9 @@ async function monthlyUptime(service:string,host:string,component:string|null,ca
   const groups:any[]=[],bodies:{url:string;fetched_at:string;body:string}[]=[];
   for(const page of pages){
    const url=`https://${host}/history.json?page=${page}`;
-   let got;try{got=await readSlaBody(url,host,UA,SOURCE_TIMEOUT_MS);}catch{return {reason:'the vendor history page could not be read'};}
+   let got;try{got=await readSlaBody(url,host,UA,SOURCE_TIMEOUT_MS);}catch(error){
+    if((error as {code?:unknown})?.code==='STATUSPAGE_CAPACITY')return {reason:'the history read was held back by our own pacing queue and did not complete'};
+    return {reason:'the vendor history page could not be read'};}
    const need=[cal,prev].filter(c=>historyPageFor(c,now)===page);
    const parsed=readHistoryPage(got.raw,page,need);
    if(!parsed.ok)return {reason:parsed.reason};
@@ -248,7 +250,9 @@ async function monthlyUptime(service:string,host:string,component:string|null,ca
    try{const got=await readSlaBody(feedUrl,host,UA,SOURCE_TIMEOUT_MS);const feed=JSON.parse(got.raw);
     later=feed.incidents.some((i:any)=>typeof i?.started_at==='string'&&Date.parse(i.started_at)>=end);
     bodies.push({url:feedUrl,fetched_at:got.fetchedAt,body:got.raw});
-   }catch{return {reason:quiet+' (the incidents feed could not be read)'};}
+   }catch(error){
+    if((error as {code?:unknown})?.code==='STATUSPAGE_CAPACITY')return {reason:quiet+' (the incidents feed read was held back by our own pacing queue and did not complete)'};
+    return {reason:quiet+' (the incidents feed could not be read)'};}
    if(!later)return {reason:quiet+' (the incidents feed has no incident dated after the month)'};
    liveness='liveness checked: the history lists incidents and the incidents feed has an incident dated after the month';
   }
