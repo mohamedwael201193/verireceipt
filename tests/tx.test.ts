@@ -1930,10 +1930,13 @@ describe("handleTx stubbed A2: chain synonyms + 'on <chain>' split", () => {
     // A contradictory input must fail loudly, not silently prefer the
     // explicit param: the suffix names Solana, the param names ethereum.
     const { requests } = installStub(() => CONFIRMED_LEG);
-    await expectUnmeasured(
-      handleTx({ tx_hash: `${CONFIRMED_TX} on Solana`, chain: "ethereum" }),
-      "CHAIN_MISMATCH",
-    );
+    const out: any = await handleTx({ tx_hash: `${CONFIRMED_TX} on Solana`, chain: "ethereum" });
+    await expectUnmeasured(out, "CHAIN_MISMATCH");
+    // The sentence itself is the answer: it must say the two chain names disagree, and it must
+    // not echo either name back. Asserting the six null fields alone passes for the wrong reason.
+    expect(String(out.answer)).toContain("the transaction hash names one chain and the chain parameter names another, so no transaction was looked up");
+    expect(String(out.answer)).not.toContain("Solana");
+    expect(String(out.answer)).not.toContain("ethereum");
     expect(requests.length).toBe(0);
   });
 

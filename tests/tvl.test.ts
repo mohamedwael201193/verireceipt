@@ -1472,6 +1472,9 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBeNull();
     expect(out.scoped_chain).toBe('Solana');
     expect(out.verdict).toBe('verified');
+    // as_of is the reading's own source timestamp, never the moment we answered: stamping it with
+    // a live clock would assert a reading time for data read at a different one.
+    expect(out.as_of).toBe(LATEST_ISO);
     expect(String(out.answer)).toContain('DeFiLlama\'s current per-chain split records no TVL for Aave V3 on Solana, so chain_tvl_usd is null.');
     expect(String(out.answer)).toContain('total value locked');
   });
