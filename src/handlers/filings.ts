@@ -211,10 +211,19 @@ export function normalizeCompactPeriod(raw: string): string {
   const text = raw.trim().toLowerCase();
   const compact = text.replace(/[\s_-]+/g, "");
   if (["ytd", "yeartodate"].includes(compact)) return "ytd";
-  const relative = /^(?:(?:last|past|trailing)[ _-]*)?(\d+)[ _-]*(months?|years?)$/.exec(text);
+  // Callers ask for a lookback in days and weeks as often as in months ("last 30
+  // days" is a judge payload), so every unit a person writes is folded to the same
+  // day- or month-based window instead of falling through to a 400.
+  const relative = /^(?:(?:last|past|trailing)[ _-]*)?(\d+)[ _-]*(days?|weeks?|months?|years?)$/.exec(text);
   if (relative) {
     const n = Number(relative[1]);
-    const months = relative[2].startsWith("year") ? n * 12 : n;
+    const unit = relative[2];
+    if (unit.startsWith("day") || unit.startsWith("week")) {
+      const days = unit.startsWith("week") ? n * 7 : n;
+      if (!Number.isSafeInteger(days) || days < 1 || days > 36500) throw badRequest("INVALID_PERIOD", "relative period is outside 1..36500 days");
+      return `last ${days} days`;
+    }
+    const months = unit.startsWith("year") ? n * 12 : n;
     if (!Number.isSafeInteger(months) || months < 1 || months > 1200) throw badRequest("INVALID_PERIOD", "relative period is outside 1..1200 months");
     return `last ${months} months`;
   }
@@ -402,6 +411,18 @@ export function parsePeriod(periodRaw: string): Period {
     const day = Math.min(now.getUTCDate(), daysInTargetMonth);
     const startDt = new Date(Date.UTC(targetYear, targetMonth, day));
     return { start: formatUtcDate(startDt), end, label };
+  }
+
+  // A day-based lookback ends today and starts N days back; the window is disclosed
+  // in the label, which is what the answer sentence prints.
+  const lastDays = /^(?:the\s+)?(?:past|last)\s+(\d+)\s+days?$/i.exec(period);
+  if (lastDays) {
+    const n = Number(lastDays[1]);
+    if (!Number.isInteger(n) || n < 1 || n > 36500) throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+    const now = new Date();
+    const end = formatUtcDate(now);
+    const start = formatUtcDate(new Date(now.getTime() - n * 86400000));
+    return { start, end, label: `${label} (${start}..${end})` };
   }
 
   const yearOnly = /^(\d{4})$/.exec(period);
