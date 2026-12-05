@@ -4,6 +4,8 @@ process.env.SQLITE_PATH=mkdtempSync('/tmp/holder-bsc429-')+'/r.sqlite';
 import {handleTokenHolders,setTokenHoldersFetchForTests} from '../src/handlers/tokenHolders';
 import {answerDiagnostics,sanitizeAnswerClass} from '../src/core/answerClass';
 import {sha256Hex} from '../src/core/receipt';
+// A refusal and an answered limitation both name the class: read whichever the call produced.
+const refusalCode=(x:any)=>x?.reason_code??x?.code??'none';
 const raw=readFileSync('tests/fixtures/holder-gecko/bsc-usdt.json','utf8'),data=JSON.parse(raw).data.attributes;
 afterEach(()=>{setTokenHoldersFetchForTests(null);vi.unstubAllGlobals();vi.useRealTimers();});
 it.each(['symbol','address'])('BSC %s failure logs class and upstream429 only, no input/body values',async kind=>{const token=kind==='symbol'?'USDT':data.address;vi.stubGlobal('fetch',async()=>new Response('PRIVATE_BODY',{status:429}));const e=await handleTokenHolders({chain:'bsc',token}).catch(e=>e);expect(e.code).toBe('INDEXER_UNREACHABLE');const diag=answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass;expect(diag).toEqual({upstream_name:'geckoterminal',upstream_failure:'rate_limited',token_class:kind,upstream_http_status:429,upstream_http_class:'429',gecko_calls_last_60s_bucket:'0-10'});expect(JSON.stringify(diag)).not.toContain(token);expect(JSON.stringify(e)).not.toContain('token_class');});
@@ -19,9 +21,9 @@ it('retains all eight capacity slots after caller timeout and frees one only on 
  const token=(i:number)=>'0x'+i.toString(16).padStart(40,'0');
  const flights=Array.from({length:8},(_,i)=>handleTokenHolders({chain:'optimism',token:token(i+1)}).catch(e=>e));
  await vi.advanceTimersByTimeAsync(0);expect(f).toHaveBeenCalledTimes(8);
- expect((await handleTokenHolders({chain:'optimism',token:token(9)}).catch(e=>e)).code).toBe('INDEXER_UNREACHABLE');expect(f).toHaveBeenCalledTimes(8);
+ expect(refusalCode(await handleTokenHolders({chain:'optimism',token:token(9)}).catch(e=>e))).toBe('INDEXER_UNREACHABLE');expect(f).toHaveBeenCalledTimes(8);
  await vi.advanceTimersByTimeAsync(4001);await Promise.all(flights);
- expect((await handleTokenHolders({chain:'optimism',token:token(10)}).catch(e=>e)).code).toBe('INDEXER_UNREACHABLE');expect(f).toHaveBeenCalledTimes(8);
+ expect(refusalCode(await handleTokenHolders({chain:'optimism',token:token(10)}).catch(e=>e))).toBe('INDEXER_UNREACHABLE');expect(f).toHaveBeenCalledTimes(8);
  releases[0](new Response('{}'));await vi.advanceTimersByTimeAsync(0);
  const admitted=handleTokenHolders({chain:'optimism',token:token(11)}).catch(e=>e);await vi.advanceTimersByTimeAsync(0);expect(f).toHaveBeenCalledTimes(9);
  for(const release of releases.slice(1))release(new Response('{}'));

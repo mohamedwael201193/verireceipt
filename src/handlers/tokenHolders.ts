@@ -21,7 +21,7 @@ import {withAnswerClass} from '../core/answerClass';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { cachedHolderBody, resetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
+import { cachedHolderBody, forceResetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
 import { recordUpstreamError } from "../core/upstreams";
 import { normalizeChain } from "./txLookup";
 import { unmeasuredAnswer } from "../core/params";
@@ -84,7 +84,9 @@ type FetchText = (url: string) => Promise<string>;
 let fetchImpl: FetchText | null = null;
 export function setTokenHoldersFetchForTests(impl: FetchText | null): void {
   fetchImpl = impl;
-  resetHolderCacheForTests();
+  // Clears the source cache even when an answered outage is still settling; a plain reset would
+  // throw on an active queue and poison the rest of a test file.
+  forceResetHolderCacheForTests();
   holderResults.clear();
 }
 
