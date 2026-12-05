@@ -19,7 +19,7 @@ const sdnWith = readFileSync(join(__dirname, "fixtures/transaction-risk/sdn-exce
 const sdnWithout = sdnWith.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]{40}/g, "Digital Currency Address - ETH 0x1111111111111111111111111111111111111111");
 const rpcBody = (result: unknown) => JSON.stringify({ jsonrpc: "2.0", id: 1, result });
 // Brief 21: the bare hash is probed once per chain; this stub answers on ethereum only.
-const ETH_HOSTS = ["eth-mainnet.public.blastapi.io", "eth.drpc.org", "rpc.mevblocker.io"];
+const ETH_HOSTS = ["gateway.tenderly.co", "eth.drpc.org", "rpc.mevblocker.io"];
 const stubNet = (sdn = sdnWithout) => vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
   if (String(url).includes("ofac.treas.gov")) return new Response(sdn, { status: 200 });
   if (!ETH_HOSTS.some((h) => String(url).includes(h))) return new Response(rpcBody(null), { status: 200 });

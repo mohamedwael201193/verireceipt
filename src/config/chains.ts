@@ -69,9 +69,15 @@
 // (0x1b9e2b48…, block 26454409) AND on an unknown hash (null/null, no
 // archive gate). S5's claim that publicnode served the reference tx is
 // stale — re-checked live by A2, it does not.
+// A3 (2026-12-05): blastapi's public ethereum endpoint answers 429 "exceeded its compute units per second
+// capacity" under burst from our own egress, which took the whole ethereum quorum down (pin stage
+// heads_unavailable at 23:19Z). Replaced on ethereum by https://gateway.tenderly.co/public/mainnet,
+// keyless and verified live 2026-12-05 on a finalized head AND on the pre-Byzantium reference tx
+// 0x5c504ed4...2060 (block 46147) that publicnode could not serve, so it is archive-capable where
+// publicnode is not. Same three legs, one replaced; drpc and mevblocker unchanged.
 export const CHAIN_RPCS: Record<string, string[]> = {
   ethereum: [
-    "https://eth-mainnet.public.blastapi.io",
+    "https://gateway.tenderly.co/public/mainnet",
     "https://eth.drpc.org",
     "https://rpc.mevblocker.io",
   ],
@@ -143,7 +149,7 @@ export const WALLET_ONLY_RPCS: Record<string, string[]> = {
 };
 
 export const MAINNET_RPCS: string[] = [
-  "https://eth-mainnet.public.blastapi.io",
+  "https://gateway.tenderly.co/public/mainnet",
   "https://eth.drpc.org",
   "https://rpc.mevblocker.io",
 ];

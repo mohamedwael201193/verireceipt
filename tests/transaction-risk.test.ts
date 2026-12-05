@@ -23,7 +23,7 @@ function rpcBody(result: unknown): string {
 // Brief 21: a bare hash is probed once per chain (ethereum, base, arbitrum, optimism,
 // polygon). These stubs answer on the ethereum RPCs only; every other chain's probe
 // answers a clean null, exactly as a chain that does not hold the transaction would.
-const ETH_HOSTS = ["eth-mainnet.public.blastapi.io", "eth.drpc.org", "rpc.mevblocker.io"];
+const ETH_HOSTS = ["gateway.tenderly.co", "eth.drpc.org", "rpc.mevblocker.io"];
 const isEthRpc = (u: string) => ETH_HOSTS.some((h) => u.includes(h));
 const notThisChain = () => new Response(rpcBody(null), { status: 200 });
 type Opts = { sdn?: string | "ERR"; rpc?: "ok" | "down" | "notfound" };

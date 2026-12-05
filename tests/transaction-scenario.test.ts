@@ -31,7 +31,7 @@ it.each([tx.hash.toUpperCase(),tx.hash.slice(2).toUpperCase()])('normalizes vali
  vi.stubGlobal('fetch',async(url:unknown,init?:RequestInit)=>{
   if(String(url).includes('ofac.treas.gov'))return new Response(readFileSync(join(__dirname,'fixtures/transaction-risk/sdn-excerpt.csv'),'utf8'));
   // Brief 21: the bare hash is probed once per chain; only ethereum holds this fixture.
-  if(!String(url).includes('eth-mainnet.public.blastapi.io')&&!String(url).includes('eth.drpc.org')&&!String(url).includes('rpc.mevblocker.io'))return new Response(JSON.stringify({result:null}));
+  if(!String(url).includes('gateway.tenderly.co')&&!String(url).includes('eth.drpc.org')&&!String(url).includes('rpc.mevblocker.io'))return new Response(JSON.stringify({result:null}));
   const q=JSON.parse(String(init?.body));hashes.push(q.params[0]);
   return new Response(JSON.stringify({result:q.method==='eth_getTransactionReceipt'?rc:tx}));
  });
