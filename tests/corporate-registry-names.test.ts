@@ -96,3 +96,73 @@ it("a registry jurisdiction subdivision belongs to its country", async () => {
   expect(out).toMatchObject({ legal_name: "PAYWARD, INC.", jurisdiction: "US", lookup_status: "found" });
 }, 20000);
 
+it("two completion candidates that both confirm answer the ambiguity, never the first", async () => {
+  vi.stubGlobal("fetch", async (u: unknown) => {
+    const url = String(u);
+    if (url.includes("fuzzycompletions")) {
+      return new Response(JSON.stringify({ data: [
+        { type: "fuzzycompletions", attributes: { value: "PAYWARD, INC." }, relationships: { "lei-records": { data: { id: "254900IE1ULEZR01BF54" } } } },
+        { type: "fuzzycompletions", attributes: { value: "Payward, Inc" }, relationships: { "lei-records": { data: { id: "5493001KJTIIGC8Y1R14" } } } },
+      ] }));
+    }
+    if (url.includes("/lei-records/254900IE1ULEZR01BF54")) return new Response(JSON.stringify(recordBody("PAYWARD, INC.", "US-DE", "254900IE1ULEZR01BF54")));
+    if (url.includes("/lei-records/5493001KJTIIGC8Y1R14")) return new Response(JSON.stringify(recordBody("Payward, Inc", "US-WA", "5493001KJTIIGC8Y1R14")));
+    return new Response(JSON.stringify({ data: [record("KRAKEN", "US", "969500D0HW8ZG236AL34")], meta: { pagination: { total: 600, current_page: 1, per_page: 100 } } }));
+  });
+  const out: any = await handleGleifRegistry("Payward, Inc.", "United States");
+  expect(out.answer).toBe('No value was measured: more than one registry entity in US has a name read from "Payward, Inc.", so no single entity was chosen. No result is claimed, and no receipt was written for this answer.');
+  expect(out).toMatchObject({ measured: false, reason_code: "AMBIGUOUS_COMPANY", lei: null, legal_name: null, lookup_status: null, receipt_stored: false });
+  expect(out.receipt.quorum_votes).toBeNull();
+}, 30000);
+
+it("a same-name row in another country is skipped in the search and never served", async () => {
+  stubSearch({ "Payward, Inc.": [record("PAYWARD, INC.", "GB", "5493001KJTIIGC8Y1R15")] });
+  const out: any = await handleGleifRegistry("Payward, Inc.", "US");
+  expect(out.lookup_status).toBe("not_found");
+  expect(out.lei).toBeNull();
+  expect(String(out.answer)).toContain("No exact legal-name match");
+}, 20000);
+
+it("a completion candidate in another country is skipped and never served", async () => {
+  vi.stubGlobal("fetch", async (u: unknown) => {
+    const url = String(u);
+    if (url.includes("fuzzycompletions")) {
+      return new Response(JSON.stringify({ data: [
+        { type: "fuzzycompletions", attributes: { value: "PAYWARD, INC." }, relationships: { "lei-records": { data: { id: "5493001KJTIIGC8Y1R15" } } } },
+      ] }));
+    }
+    if (url.includes("/lei-records/5493001KJTIIGC8Y1R15")) return new Response(JSON.stringify(recordBody("PAYWARD, INC.", "GB", "5493001KJTIIGC8Y1R15")));
+    return new Response(JSON.stringify({ data: [record("KRAKEN", "US", "969500D0HW8ZG236AL34")], meta: { pagination: { total: 600, current_page: 1, per_page: 100 } } }));
+  });
+  const out: any = await handleGleifRegistry("Payward, Inc.", "US");
+  expect(out.lei).toBeNull();
+  expect(out.lookup_status).toBeNull();
+  expect(out.reason_code).toBe("AMBIGUOUS_COMPANY");
+  expect(String(out.answer)).toContain("than one search can settle");
+}, 30000);
+
+it("a search reporting more rows than the cap answers the incomplete-page envelope", async () => {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (u: unknown) => { calls.push(String(u)); return new Response(JSON.stringify({ data: [record("KRAKEN", "US", "969500D0HW8ZG236AL34")], meta: { pagination: { total: 501, current_page: 1, per_page: 100 } } })); });
+  const out: any = await handleGleifRegistry("Kraken Holdings Zq9", "US");
+  expect(out.answer).toBe('No value was measured: the registry holds more rows matching the names read from "Kraken Holdings Zq9" in US than one search can settle, so no single entity was chosen. No result is claimed, and no receipt was written for this answer.');
+  expect(out).toMatchObject({ measured: false, reason_code: "AMBIGUOUS_COMPANY", legal_name: null, lei: null, lookup_status: null, receipt_stored: false });
+  expect(out.receipt.quorum_votes).toBeNull();
+  // Over the cap we stop on the first page: no pagination is attempted on a search we will not settle.
+  expect(calls.filter((c) => c.includes("page%5Bnumber%5D") || c.includes("page[number]"))).toHaveLength(0);
+  expect(calls.filter((c) => c.includes("fuzzycompletions"))).toHaveLength(1);
+}, 20000);
+
+it("the legal suffix is stripped at most twice and at most four names are searched", async () => {
+  expect(companyNameVariants("Alpha Beta Inc. LLC Ltd.")).toEqual(["Alpha Beta Inc. LLC Ltd.", "Alpha Beta Inc"]);
+  const searched: string[] = [];
+  vi.stubGlobal("fetch", async (u: unknown) => {
+    const url = String(u);
+    if (!url.includes("fuzzycompletions") && !url.includes("/lei-records/")) searched.push(new URL(url).searchParams.get("filter[entity.legalName]") ?? "");
+    return new Response(JSON.stringify({ data: [], meta: { pagination: { total: 0, current_page: 1, per_page: 100 } } }));
+  });
+  await handleGleifRegistry("Alpha (Beta) Gamma Inc.", "GB");
+  expect(searched.length).toBeLessThanOrEqual(4);
+  expect(searched[0]).toBe("Alpha (Beta) Gamma Inc.");
+}, 20000);
+

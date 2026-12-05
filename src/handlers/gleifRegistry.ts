@@ -32,7 +32,7 @@ const LEGAL_SUFFIXES=new Set(['inc','incorporated','llc','lc','ltd','limited','c
 function stripLegalSuffix(name:string):string {
  let t=name.replace(/[\s,.;]+$/,'').trim();
  for(let i=0;i<2;i++){
-  const m=t.match(/^(.*?)[\s,]+([A-Za-z./ ]+)$/);
+  const m=t.match(/^(.*)[\s,]+([A-Za-z./ ]+)$/);
   if(!m)break;
   if(!LEGAL_SUFFIXES.has(m[2].toLowerCase().replace(/\./g,'').replace(/\s+/g,' ').trim()))break;
   t=m[1].replace(/[\s,.;]+$/,'').trim();
