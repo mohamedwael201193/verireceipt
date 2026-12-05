@@ -157,6 +157,7 @@ function stormReason(code: string): [string, string] {
 export async function handleStormAlert(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await stormAlert(query ?? {}); }
   catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "storm_alert_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = stormReason(error instanceof ApiError ? error.code : "");
     return unmeasuredAnswer(INTENT, code, reason, STORM_EMPTY);
   }
