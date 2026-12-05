@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+process.env.SQLITE_PATH = join(mkdtempSync("/tmp/uptime-len-"), "receipts.sqlite");
 import { handleServerUptime, resetUptimeRefusalsForTests } from "../src/handlers/serverUptime";
+import { getReceiptEvidence } from "../src/core/storage";
 
 beforeEach(() => { resetUptimeRefusalsForTests(); });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -19,6 +23,11 @@ describe("SERVER_UPTIME_MONITOR_GENERAL target length", () => {
     expect(r.verdict).toBe("unverified");
     expect(r.confidence).toBe(0);
     expect(f).not.toHaveBeenCalled();
+    // The measured length is in the receipt evidence, on this branch only.
+    const stored: any = await getReceiptEvidence(r.receipt.receipt_id);
+    const evidence = JSON.parse(stored.evidence.toString());
+    expect(evidence.target_length).toBe(320);
+    expect(evidence.target_limit).toBe(300);
   });
   it("names the limit and never repeats the target", async () => {
     vi.stubGlobal("fetch", vi.fn());

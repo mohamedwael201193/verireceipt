@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+process.env.SQLITE_PATH = join(mkdtempSync("/tmp/api-health-len-"), "receipts.sqlite");
 import { handleApiHealth } from "../src/handlers/apiHealth";
+import { answerDiagnostics } from "../src/core/answerClass";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -25,6 +29,10 @@ describe("API_HEALTH_CHECK_GENERAL target length", () => {
     expect(r.receipt.audit_url).toBeUndefined();
     expect(r.receipt.quorum_votes).toBeNull();
     expect(f).not.toHaveBeenCalled();
+    // This branch writes no receipt row by design ("no receipt was written for this
+    // answer"), so the evidence object is not retrievable; the length and limit that a
+    // reader sees are pinned on the served envelope above.
+    expect(answerDiagnostics("API_HEALTH_CHECK_GENERAL", r).answerClass?.health_result).toBe("not_measured");
   });
   it("names the limit and never repeats the target", async () => {
     vi.stubGlobal("fetch", vi.fn());

@@ -8,6 +8,7 @@
 import {diagnosticErrorCode} from '../core/requestMetrics';
 import { upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
+import { withAnswerClass } from "../core/answerClass";
 import { saveReceipt, getReceiptEvidence } from "../core/storage";
 import { guardPublicHttpUrl, measureGet, dnsProbeFailure, type DnsProbeFailure, type GuardedTarget } from "./ssrfGuard";
 
@@ -46,7 +47,7 @@ export async function handleApiHealth(query: Record<string, string | undefined>)
       const served:Record<string,unknown>={...receipt};delete served.audit_url;
       // No source was read, so the field that means "how many sources agreed" is null.
       served.quorum_votes=null as unknown as string;
-      return envelope(INTENT,{url:null,url_length:raw.length,url_limit:300,healthy:null,reachable:null,http_status:null,latency_ms:null,http_attempted:false,measured:false,reason_code:'URL_TOO_LONG',reason,receipt_stored:false},served as unknown as typeof receipt,{answer:`Nothing was measured: ${reason}. The target was not shortened, because a shortened target is a different service, so no DNS resolution or HTTP request was made, healthy and reachable are null (not false), and no receipt was written for this answer. This is not a health result.`,verdict:'unverified',confidence:0,source:'request shape only; no DNS resolution and no HTTP request'});
+      return withAnswerClass(envelope(INTENT,{url:null,url_length:raw.length,url_limit:300,healthy:null,reachable:null,http_status:null,latency_ms:null,http_attempted:false,measured:false,reason_code:'URL_TOO_LONG',reason,receipt_stored:false},served as unknown as typeof receipt,{answer:`Nothing was measured: ${reason}. The target was not shortened, because a shortened target is a different service, so no DNS resolution or HTTP request was made, healthy and reachable are null (not false), and no receipt was written for this answer. This is not a health result.`,verdict:'unverified',confidence:0,source:'request shape only; no DNS resolution and no HTTP request'}),INTENT,{health_result:'not_measured'});
     }
     if(!dnsFailure){let host:string|null=null;try{host=new URL(/^https?:\/\//i.test(query.url??'')?query.url!:'https://'+query.url).hostname;}catch{}
       console.info(JSON.stringify({event:'api_health_refused',host,code:error&&typeof error==='object'&&'code'in error?diagnosticErrorCode(error.code):'OTHER_ERROR'}));throw error;}
@@ -91,7 +92,7 @@ export async function handleApiHealth(query: Record<string, string | undefined>)
     : reachable
     ? `${target.url} answered HTTP ${status} in ${latency} ms — ${healthy ? "healthy" : "reachable but unhealthy (status >= 400)"}, measured once from this server at ${checkedAt}. Redirects were not followed. This is one measurement from one vantage, not a global-availability or historical claim.`
     : `${target.url} did not answer within ${TIMEOUT_MS / 1000}s (${errorClass}), measured once from this server at ${checkedAt}. This is one measurement from one vantage; the target may be reachable from elsewhere.`;
-  const result=envelope(INTENT, {
+  const result=withAnswerClass(envelope(INTENT, {
     url: target.url,
     healthy,
     reachable,
@@ -99,7 +100,7 @@ export async function handleApiHealth(query: Record<string, string | undefined>)
     latency_ms: latency >= 0 ? latency : null,
     ...(dnsFailure?{dns_status:dnsFailure.kind,dns_latency_ms:dnsFailure.latency_ms,http_attempted:false}:{}),
   }, receipt, { answer, verdict: "verified", confidence: 0.85,
-    source: dnsFailure?`DNS observation from this server at ${checkedAt}; no HTTP attempted`:`measured from this server at ${checkedAt}; single GET, redirects not followed` });
+    source: dnsFailure?`DNS observation from this server at ${checkedAt}; no HTTP attempted`:`measured from this server at ${checkedAt}; single GET, redirects not followed` }),INTENT,{health_result:'measured'});
   if(checks.size>=1024)checks.delete(checks.keys().next().value!);
   checks.set(target.url,{at:Date.parse(checkedAt),value:result});
   return result;
