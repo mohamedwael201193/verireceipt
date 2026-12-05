@@ -89,7 +89,12 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  const oAmb=o.candidates.length>=2,dAmb=d.candidates.length>=2;
  if(!oAmb&&!dAmb)return {o,d};
  const fixed=(p:ResolvedPoint):RouteCandidate[]=>[{latitude:p.lat,longitude:p.lon,label:p.label,rank:1,provider:p.provider}];
- const oc=oAmb?o.candidates:fixed(o),dc=dAmb?d.candidates:fixed(d);
+ // A side whose city rows were all small places carries the street geocoder's own rank-1 row marked prominent:
+ // prefer it over the smaller places that merely share the name. Distance still decides among equally prominent rows.
+ const preferred=(cands:RouteCandidate[]):RouteCandidate[]=>{const prom=cands.filter(c=>c.prominent);return prom.length?prom:cands;};
+ const ocAll=oAmb?o.candidates:fixed(o),dcAll=dAmb?d.candidates:fixed(d);
+ const oc=oAmb?preferred(o.candidates):ocAll,dc=dAmb?preferred(d.candidates):dcAll;
+ const prominenceNote=oc.length<ocAll.length||dc.length<dcAll.length?'; the street geocoder\'s own rank-1 row was preferred because the city index held only small places for that name, and every other row is listed in the receipt':'';
  let best:{a:RouteCandidate;b:RouteCandidate;km:number}|undefined;
  for(const a of oc)for(const b of dc){
   const km=greatCircleKm(a,b);
@@ -97,7 +102,7 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  }
  const b=best!,lab=(c:RouteCandidate)=>c.label+' ('+c.latitude+', '+c.longitude+')';
  const pairLabel=(c:RouteCandidate,p:ResolvedPoint,amb:boolean)=>amb?lab(c):p.label;
- const pair='chose the closest pair among '+oc.length+' x '+dc.length+' candidates ('+pairLabel(b.a,o,oAmb)+' to '+pairLabel(b.b,d,dAmb)+', great-circle '+b.km.toFixed(1)+' km); not confirmed unique';
+ const pair='chose the closest pair among '+oc.length+' x '+dc.length+' candidates ('+pairLabel(b.a,o,oAmb)+' to '+pairLabel(b.b,d,dAmb)+', great-circle '+b.km.toFixed(1)+' km)'+prominenceNote+'; not confirmed unique';
  const mk=(p:ResolvedPoint,c:RouteCandidate):ResolvedPoint=>({...p,lat:c.latitude,lon:c.longitude,label:lab(c),
   selection:'chose '+lab(c)+' ('+c.provider+' rank '+c.rank+' of the first rows it returned); '+pair+(p.qualNote??'')});
  return {o:oAmb?mk(o,b.a):o,d:dAmb?mk(d,b.b):d};

@@ -10,7 +10,28 @@ export function parseRankedLocation(raw:string,provider:'Open-Meteo'|'Photon'):R
  if(typeof lat!=='number'||typeof lon!=='number'||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||!label|| (provider==='Photon'&&(h.geometry?.type!=='Point'||!Array.isArray(h.geometry.coordinates)||h.geometry.coordinates.some((x:unknown)=>typeof x!=='number'))))throw new Error('invalid top geocoder result');
  return {latitude:lat,longitude:lon,label,count:rows.length,rank:1,provider};
 }
-export interface RouteCandidate {latitude:number;longitude:number;label:string;rank:number;provider:string}
+export interface RouteCandidate {latitude:number;longitude:number;label:string;rank:number;provider:string;/** Set only on the street geocoder's own rank-1 row when the city index held nothing but small places for this name: the prominence evidence the pair chooser prefers. */prominent?:true}
+/** A city-index row with fewer people than this is a small place. When every row a name returns is small, the name most
+ * likely belongs to a feature the city index does not hold (a park, a square, a monument), so the street geocoder's own
+ * rank-1 row is the better evidence of what the name means. The number is a policy threshold, not a place. */
+export const LANDMARK_POPULATION_MAX=100000;
+/** Photon's own row categories that mean "a populated place". A row that is one of these is never treated as the
+ * prominent landmark a small-place name stands for: Highland Park is a real town in Illinois, not a park. */
+const POPULATED_PLACE_TYPES=new Set(['city','county','state','country','district']);
+const POPULATED_PLACE_VALUES=new Set(['city','town','village','hamlet','suburb','neighbourhood','quarter','borough','isolated_dwelling','locality']);
+/** True when the street geocoder's first row for this name is itself a populated place, read from its own type and OSM tags. */
+export function streetRowIsPopulatedPlace(raw:string):boolean{
+ const p=JSON.parse(raw)?.features?.[0]?.properties;
+ if(!p||typeof p!=='object')return false;
+ if(POPULATED_PLACE_TYPES.has(String(p.type)))return true;
+ return p.osm_key==='place'&&POPULATED_PLACE_VALUES.has(String(p.osm_value));
+}
+/** True when the city geocoder returned at least two rows for this name and every one of them is a small populated place. */
+export function cityRowsAreSmallPlaces(raw:string):boolean{
+ const rows=JSON.parse(raw)?.results;
+ if(!Array.isArray(rows)||rows.length<2)return false;
+ return rows.slice(0,5).every((r:any)=>(typeof r?.feature_code!=='string'||/^PPL/.test(r.feature_code))&&(typeof r?.population!=='number'||r.population<LANDMARK_POPULATION_MAX));
+}
 /** Up to the first 5 rows the provider already returned, in provider order, each validated exactly like rank 1
  * Rank is the provider's own position. No extra call. The candidates deliberately include non-city Open-Meteo rows (parks, mountains,
  * monuments): the closest-pair chooser picks by distance, and those are real places. Rank-1 selection (resolveEndpoint) still applies isCityRow. */
@@ -174,7 +195,32 @@ export async function resolveRoutePlace(rawQuery:string,deadlineAt:number=Date.n
    const body=await read(url,deadlineAt);captures.push({url,body:body.raw,fetched_at:body.fetchedAt});fetched.push({provider,raw:body.raw});parsing=true;const hit=parseRankedLocation(body.raw,provider);
    // An Open-Meteo rank 1 that is not a populated place or administrative division (a park, a mountain, a monument) is not a city: ask the street geocoder, never fall back to it.
    if(hit&&provider==='Open-Meteo'&&!isCityRow(JSON.parse(body.raw).results[0])){outcomes[provider]='not_city';continue;}
-   if(hit)return {hit,candidates:allCandidates(fetched),captures};outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY',GEOCODER_BUSY_MESSAGE);if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt==='busy')throw upstreamUnavailable('GEOCODER_BUSY',GEOCODER_BUSY_MESSAGE);if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
+   if(hit){
+    if(provider!=='Open-Meteo')return {hit,candidates:allCandidates(fetched),captures};
+    const cityCandidates=allCandidates(fetched);
+    // The name has several city rows and every one of them is a small place: the name probably belongs to a feature the
+    // city index does not hold. Ask the street geocoder for the same name and mark its own rank-1 row as the prominent
+    // one, so the pair chooser prefers it. A failed read changes nothing: the city rows stand and the answer says so.
+    if(cityCandidates.length>=2&&cityRowsAreSmallPlaces(body.raw)){
+     try{
+      const photonUrl=`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&limit=10&lang=en`;
+      const pb=await read(photonUrl,deadlineAt);
+      captures.push({url:photonUrl,body:pb.raw,fetched_at:pb.fetchedAt});fetched.push({provider:'Photon',raw:pb.raw});
+      const street=allCandidates(fetched).filter(c=>c.provider==='Photon');
+      // A body with no usable row is not a hit.
+      outcomes.Photon=street.length?'hit':'no_result';
+      // Only a row that is not itself a populated place is the landmark this name stands for. A town that
+      // shares the name is a real place of its own, and proximity must keep deciding for it.
+      const mark=street.length>0&&street[0].rank===1&&!streetRowIsPopulatedPlace(pb.raw);
+      const marked=allCandidates(fetched).map(c=>mark&&c.provider==='Photon'&&c.rank===1?{...c,prominent:true as const}:c);
+      // A body with no usable row is worth a line: it says the street geocoder was asked and gave nothing usable.
+      if(!street.length)logGeocodeOutcome(outcomes,which??'',qualifierMatched);
+      return {hit,candidates:marked,captures};
+     }catch(e){outcomes.Photon=geocodeFailureOutcome(e,false);}
+    }
+    return {hit,candidates:cityCandidates,captures};
+   }
+   outcomes[provider]='no_result';}catch(e){outcomes[provider]=geocodeFailureOutcome(e,parsing);logGeocodeOutcome(outcomes,which??'',qualifierMatched);if(e instanceof GeocoderBusy)throw upstreamUnavailable('GEOCODER_BUSY',GEOCODER_BUSY_MESSAGE);if(provider==='Photon'){const alt=await tryNominatim(query,deadlineAt,which??'',outcomes.Photon);if(alt==='busy')throw upstreamUnavailable('GEOCODER_BUSY',GEOCODER_BUSY_MESSAGE);if(alt)return alt;}throw upstreamUnavailable('GEOCODER_UNREACHABLE','route geocoder unavailable or invalid; no retry, bypass or guessed location');}
  }
  logGeocodeOutcome(outcomes,which??'',qualifierMatched);
  throw unprocessable('PLACE_NOT_FOUND','neither city nor street geocoder returned a location; pass valid lat,lon');
