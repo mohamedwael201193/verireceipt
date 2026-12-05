@@ -27,6 +27,7 @@
 // exactly when the aggregate conclusion is success. A commit with no
 // checks and no statuses serves neutral with passed=false and says
 // there is nothing to verify — never an invented pass.
+import { createHash } from "node:crypto";
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { withAnswerClass } from "../core/answerClass";
 import { envelope, makeReceipt } from "../core/receipt";
@@ -160,7 +161,23 @@ export async function handleCodePatchVerify(query: Record<string, string | undef
   let ref: PatchRef;
   try { ref = parsePatchRef(raw); }
   catch {
-    return withAnswerClass({ answer: "passed=false; conclusion=neutral; failing checks: unknown. The input does not resolve to a GitHub repository, commit, pull request or Actions run. No CI result was fetched or verified.", conclusion: "neutral", passed: false, commit: null, pipeline: null, verdict: "unavailable", confidence: 0, receipt: null }, INTENT, patchInputClass(raw));
+    // A refusal is an answer: it carries a receipt, records the input as a hash plus
+    // closed labels instead of echoing it, and states that no CI source was read.
+    const shape = patchInputClass(raw);
+    const refusedAt = new Date().toISOString();
+    const refusalEvidence = JSON.stringify({ patch_sha256: createHash("sha256").update(raw.trim(), "utf8").digest("hex"), ...shape, as_of: refusedAt,
+      source_policy: "no upstream read: the input does not resolve to a GitHub repository, commit, pull request or Actions run" });
+    const refusalReceipt = makeReceipt(INTENT, "no upstream read (input did not resolve to a GitHub ref)", refusalEvidence, "input refused; no CI source was read");
+    refusalReceipt.fetched_at = refusedAt;
+    try {
+      await saveReceipt(refusalReceipt, refusalEvidence);
+    } catch {
+      throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    }
+    return withAnswerClass(envelope(INTENT, { conclusion: "neutral", passed: false, commit: null, pipeline: null }, refusalReceipt, {
+      answer: "passed=false; conclusion=neutral; failing checks: unknown. The input does not resolve to a GitHub repository, commit, pull request or Actions run. No CI result was fetched or verified.",
+      verdict: "unverified", confidence: 0, source: `no upstream read; input refused at ${refusedAt}`,
+    }), INTENT, shape);
   }
   const base = `https://api.github.com/repos/${ref.owner}/${ref.repo}`;
   let sha = ref.ref;

@@ -19,6 +19,7 @@
 //
 // Unreadable chains remain explicit unknowns. consistent=false with
 // complete=false means consistency was not established, not a proven mismatch.
+import { createHash } from "node:crypto";
 import { ApiError, badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -93,7 +94,21 @@ export async function handleCrossChainState(query: Record<string, string | undef
     ...(chains.length<2?['A second distinct chain was missing; fewer than two chains were parsed']:[])];
   if(!validReference||!supported.length){
     const summary=limitations.join('. ')+'. Consistency could not be verified here; consistent=false means unverified, not a proven inconsistency. Nothing was inferred; no bridge transfer was verified or refuted.';
-    return {answer:summary,consistent:false,complete:false,reference_type:validReference?mode:'unsupported',per_chain:[],address:reference,status:'not verifiable here',chains,summary,verdict:'unverified',confidence:0,source:'none',checked_at:new Date().toISOString()};
+    // A refusal is an answer: it is receipted like one, with the input recorded as a
+    // hash and closed labels rather than echoed, and it says no upstream was read.
+    const refusedAt=new Date().toISOString();
+    const refusalEvidence=JSON.stringify({ reference_sha256:createHash('sha256').update(reference,'utf8').digest('hex'),
+      reference_length:reference.length, reference_type:validReference?mode:'unsupported', chains, limitations, as_of:refusedAt,
+      source_policy:'no upstream read: the request was refused before any chain query', consistent:false, complete:false });
+    const refusalReceipt=makeReceipt(INTENT,'no upstream read (request refused before any chain query)',refusalEvidence,'request refused; no chain was queried');
+    refusalReceipt.fetched_at=refusedAt;
+    try {
+      await saveReceipt(refusalReceipt, refusalEvidence);
+    } catch {
+      throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    }
+    return envelope(INTENT, { consistent:false, complete:false, reference_type:validReference?mode:'unsupported', per_chain:[], address:reference, status:'not verifiable here', chains, summary }, refusalReceipt,
+      { answer: summary, verdict:"unverified", confidence:0, source:`no upstream read; request refused at ${refusedAt}` });
   }
   const fetchedAt = new Date().toISOString();
   const states: ChainState[] = [];
