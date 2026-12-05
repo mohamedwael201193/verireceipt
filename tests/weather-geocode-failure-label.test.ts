@@ -3,7 +3,7 @@
 // test says so. Failing fetches (429, timeout, transport) are INJECTED fetch behaviours, labelled synthetic.
 import { readFileSync } from "node:fs";
 import { it, expect, vi, afterEach, beforeEach, describe } from "vitest";
-import { resolveArchiveLocation, geocodeFailureOutcome } from "../src/handlers/openMeteoArchive";
+import { resolveArchiveLocation, geocodeFailureOutcome, pickGeocode } from "../src/handlers/openMeteoArchive";
 import { createWiredWeatherHandlers } from "../src/handlers/weatherWired";
 vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => {}) }));
 const fx = (n: string) => readFileSync(`tests/fixtures/weather-archive/unbound/${n}.json`, "utf8");
@@ -28,10 +28,12 @@ describe("weather_geocode_failed", () => {
     await expect(resolveArchiveLocation(q("Tokyo"), signal)).rejects.toThrow("no exact");
     expect(lines()[0]).toMatchObject({ geocode_outcome: "no_exact_place", results_count_bucket: "4_plus" });
   });
-  it("real ambiguous body (Springfield): ambiguous", async () => {
+  it("a real ambiguous body resolves to the most populous exact match and logs nothing", async () => {
     respond(fx("springfield-geocode"));
-    await expect(resolveArchiveLocation(q("Springfield"), signal)).rejects.toThrow("ambiguous");
-    expect(lines()[0]).toMatchObject({ geocode_outcome: "ambiguous", results_count_bucket: "4_plus", word_count_bucket: "1", has_qualifier: false });
+    const out = await resolveArchiveLocation(q("Springfield"), signal);
+    expect(out.name).toBe("Springfield, US");
+    expect(String(out.geo?.ambiguity)).toContain("the name matched 6 places; read Springfield, Missouri, US as the most populous exact match; also matched Springfield, Massachusetts, US; Springfield, Illinois, US; Springfield, Oregon, US");
+    expect(lines()).toHaveLength(0);
   });
   it("two equal-population same-name hits (derived from the Springfield body): ambiguous, bucket 2_3", async () => {
     const d = JSON.parse(fx("springfield-geocode"));
@@ -92,9 +94,8 @@ describe("weather_geocode_failed", () => {
     await expect(resolveArchiveLocation(q("Tokyo"), signal)).rejects.toBe(odd);
     expect(lines().map((l) => l.geocode_outcome)).toEqual(["timeout", "transport", "other"]);
   });
-  it("the pick refusal error object and message are unchanged", async () => {
-    respond(fx("springfield-geocode"));
-    const e = await resolveArchiveLocation(q("Springfield"), signal).catch((x) => x);
+  it("strict picking still refuses an ambiguous name with the same error object and message", () => {
+    const e = (() => { try { pickGeocode("Springfield", fx("springfield-geocode")); } catch (x) { return x; } })();
     expect(e).toBeInstanceOf(Error);
     expect((e as Error).message).toBe("geocoder match is ambiguous");
   });
@@ -120,18 +121,22 @@ describe("weather_geocode_failed", () => {
   });
   it("a throwing logger cannot change the thrown error", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("sink down"); });
-    respond(fx("springfield-geocode"));
-    await expect(resolveArchiveLocation(q("Springfield"), signal)).rejects.toThrow("geocoder match is ambiguous");
+    respond(fx("none-geocode"));
+    await expect(resolveArchiveLocation(q("Nowhereville"), signal)).rejects.toThrow("no exact");
   });
-  it("end to end through the weather handler: still 502 APPROVED_SOURCES_UNAVAILABLE and one line", async () => {
+  it("end to end through the weather handler: the value is served with the place named", async () => {
     vi.stubGlobal("fetch", vi.fn(async (u: unknown) => {
       const url = new URL(String(u));
       if (url.hostname.startsWith("geocoding-api")) return new Response(fx("springfield-geocode"));
-      return new Response("{}", { status: 500 });
+      const d = JSON.parse(fx("tokyo-archive-2026-11-15")); d.latitude = 37.215; d.longitude = -93.298;
+      return new Response(JSON.stringify(d));
     }));
-    await expect(createWiredWeatherHandlers().past({ location: "Springfield", date: "2026-11-15" })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
-    expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toMatchObject({ geocode_outcome: "ambiguous" });
+    const out: any = await createWiredWeatherHandlers().past({ location: "Springfield", date: "2026-11-15" });
+    expect(out.verdict).toBe("verified");
+    expect(typeof out.temp_max_c).toBe("number");
+    expect(String(out.answer)).toContain("Location note: the name matched 6 places; read Springfield, Missouri, US as the most populous exact match; also matched Springfield, Massachusetts, US");
+    expect(out.place_ambiguity).toContain("read Springfield, Missouri, US");
+    expect(lines()).toHaveLength(0);
   });
   it("classifier edges (injected error objects, labelled)", () => {
     expect(geocodeFailureOutcome(new Error("weather source HTTP 429"), false)).toBe("http_429");

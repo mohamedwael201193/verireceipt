@@ -31,6 +31,11 @@ function cityStub(slug: string) {
   return stub({ geo: () => new Response(fx(`${slug}-geocode`)), archive: () => new Response(fx(`${slug}-archive-${DATE}`)) });
 }
 
+function archiveAt(lat: number, lon: number) {
+  const d = JSON.parse(fx(`tokyo-archive-${DATE}`)); d.latitude = lat; d.longitude = lon;
+  return JSON.stringify(d);
+}
+
 it.each(CITIES)("%s (unbound) is served from the Open-Meteo archive at the geocoded point, labelled a grid estimate", async (city, slug, place, lat) => {
   const f = cityStub(slug);
   const out: any = await createWiredWeatherHandlers().past({ location: city, date: DATE });
@@ -50,10 +55,21 @@ it.each(CITIES)("%s (unbound) is served from the Open-Meteo archive at the geoco
   const raw = JSON.parse(JSON.parse(evidence).raw_body);
   expect(raw.geocoder_raw_body).toBe(fx(`${slug}-geocode`)); expect(raw.source_raw_body).toBe(fx(`${slug}-archive-${DATE}`)); expect(raw.geocoder_pick.country_code).toBe(place.slice(-2));
 });
-it.each(["springfield", "cambridge"])("%s is ambiguous in the geocoder: refused, archive never read, no receipt", async (slug) => {
-  const f = stub({ geo: () => new Response(fx(`${slug}-geocode`)), archive: () => new Response(fx("tokyo-archive-2026-11-15")) });
-  await expect(createWiredWeatherHandlers().past({ location: slug[0].toUpperCase() + slug.slice(1), date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
-  expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com"]); expect(saveReceipt).not.toHaveBeenCalled();
+const AMBIGUOUS: [string, string, string, string][] = [
+  ["Springfield", "springfield", "Springfield, Missouri, US", "Springfield, Massachusetts, US"],
+  ["Cambridge", "cambridge", "Cambridge, England, GB", "Cambridge, Ontario, CA"],
+];
+it.each(AMBIGUOUS)("%s resolves to the most populous exact match and names the place read", async (city, slug, read, other) => {
+  const top = JSON.parse(fx(`${slug}-geocode`)).results.filter((r: any) => r.name.toLowerCase() === slug).sort((a: any, b: any) => (b.population ?? 0) - (a.population ?? 0))[0];
+  const f = stub({ geo: () => new Response(fx(`${slug}-geocode`)), archive: () => new Response(archiveAt(top.latitude, top.longitude)) });
+  const out: any = await createWiredWeatherHandlers().past({ location: city, date: DATE });
+  expect(out.verdict).toBe("verified");
+  expect(typeof out.temp_max_c).toBe("number");
+  expect(String(out.answer)).toContain(`read ${read} as the most populous exact match`);
+  expect(String(out.answer)).toContain(`also matched ${other}`);
+  expect(out.place_ambiguity).toContain(`read ${read} as the most populous exact match`);
+  expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);
+  expect(saveReceipt).toHaveBeenCalledTimes(1);
 });
 it("no geocoder result, geocoder HTTP error and a non-place result all refuse before the archive", async () => {
   for (const geo of [() => new Response(fx("none-geocode")), () => new Response("", { status: 500 }), () => new Response(fx("tokyo-geocode").replace(/"feature_code":"PPL[A-Z0-9]*"/g, '"feature_code":"MT"'))]) {
@@ -151,10 +167,22 @@ it("pickGeocode with qualifier: 'Paris, Texas' picks US Paris, never FR Paris (r
   const pick = pickGeocode("Paris", fx("paris-geocode"), "Texas");
   expect(pick.country_code).toBe("US"); expect(pick.admin1).toBe("Texas"); expect(pick.country).toBe("United States");
 });
-it('"Springfield, USA" stays ambiguous and refuses (real geocoder fixture, 10x rule after the qualifier filter)', async () => {
-  const f = stub({ geo: () => new Response(fx("springfield-geocode")), archive: () => new Response(fx("tokyo-archive-2026-11-15")) });
-  await expect(createWiredWeatherHandlers().past({ location: "Springfield, USA", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
-  expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com"]); expect(saveReceipt).not.toHaveBeenCalled();
+it('"Springfield, USA" reads the most populous US match and names the state', async () => {
+  const f = stub({ geo: () => new Response(fx("springfield-geocode")), archive: () => new Response(archiveAt(37.215, -93.298)) });
+  const out: any = await createWiredWeatherHandlers().past({ location: "Springfield, USA", date: DATE });
+  expect(out.verdict).toBe("verified");
+  expect(String(out.answer)).toContain("read Springfield, Missouri, US as the most populous exact match");
+  expect(String(out.answer)).not.toContain("England");
+  expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);
+});
+it("a tie between same-name places still refuses: no arbitrary pick, archive never read", async () => {
+  const d = JSON.parse(fx("springfield-geocode"));
+  const hits = d.results.filter((r: any) => r.name === "Springfield" && /^PPL/.test(r.feature_code)).slice(0, 2).map((r: any) => ({ ...r, population: 1000 }));
+  expect(hits).toHaveLength(2);
+  const f = stub({ geo: () => new Response(JSON.stringify({ results: hits })), archive: () => new Response(archiveAt(37.215, -93.298)) });
+  await expect(createWiredWeatherHandlers().past({ location: "Springfield", date: DATE })).rejects.toMatchObject({ status: 502, code: "APPROVED_SOURCES_UNAVAILABLE" });
+  expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com"]);
+  expect(saveReceipt).not.toHaveBeenCalled();
 });
 it('"London, Narnia" matches no qualifier and refuses before the archive', async () => {
   const f = stub({ geo: () => new Response(londonGeo()), archive: () => new Response(archiveBody(51.5, -0.12, DATE)) });

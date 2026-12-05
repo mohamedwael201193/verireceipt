@@ -4,7 +4,9 @@ import type {DailyArchiveResult} from './weatherObservations';
 import type {ObservationSource} from '../core/observedSources';
 import coordinates from '../data/weatherArchiveCoordinates.json';
 const GEOCODER='https://geocoding-api.open-meteo.com/v1/search';
-export interface GeocodePick{name:string,country_code:string,admin1:string|null,latitude:number,longitude:number,population:number|null,feature_code:string,country?:string}
+export interface GeocodePick{name:string,country_code:string,admin1:string|null,latitude:number,longitude:number,population:number|null,feature_code:string,country?:string,otherMatches?:PlaceCandidate[]}
+/** A place that also matched the same exact name, kept only for disclosure. */
+export interface PlaceCandidate{name:string,admin1:string|null,country:string|null,country_code:string,population:number|null}
 const fold=(v:string)=>v.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
 /** Folded common qualifier aliases: the geocoder's ISO country_code is GB for the United Kingdom and US for the
  * United States, so the everyday codes UK and USA match by alias. Only these two are aliased. */
@@ -19,7 +21,7 @@ export function qualifierMatches(qualifier:string,r:{country?:unknown,country_co
  * unique, or when the most populous match has at least 10x the population of every other match. Anything else refuses.
  * When a qualifier is given (the part after the first comma in a "City, Country" location), exact matches are first
  * filtered to those whose country name, country_code or admin1 matches it; none matching refuses like any no-match. */
-export function pickGeocode(query:string,raw:string,qualifier?:string):GeocodePick{
+export function pickGeocode(query:string,raw:string,qualifier?:string,options:{readMostPopulous?:boolean}={}):GeocodePick{
  const d=JSON.parse(raw),results:any[]=Array.isArray(d?.results)?d.results:[];
  let exact=results.filter(r=>r&&typeof r.name==='string'&&fold(r.name)===fold(query)&&typeof r.feature_code==='string'&&/^PPL/.test(r.feature_code)&&typeof r.country_code==='string'&&/^[A-Z]{2}$/.test(r.country_code)&&Number.isFinite(r.latitude)&&Number.isFinite(r.longitude)&&Math.abs(r.latitude)<=90&&Math.abs(r.longitude)<=180);
  if(!exact.length)throw Error('geocoder found no exact populated place');
@@ -29,8 +31,12 @@ export function pickGeocode(query:string,raw:string,qualifier?:string):GeocodePi
  }
  const pop=(r:any)=>Number.isFinite(r.population)&&r.population>0?r.population:0;
  const sorted=[...exact].sort((a,b)=>pop(b)-pop(a)),top=sorted[0];
- if(sorted.length>1&&!(pop(top)>0&&pop(top)>=10*pop(sorted[1])))throw Error('geocoder match is ambiguous');
- return{name:top.name,country_code:top.country_code,admin1:typeof top.admin1==='string'?top.admin1:null,latitude:top.latitude,longitude:top.longitude,population:pop(top)>0?pop(top):null,feature_code:top.feature_code,...(qualifier!==undefined?{country:typeof top.country==='string'?top.country:null}:{})};
+ const ambiguous=sorted.length>1&&!(pop(top)>0&&pop(top)>=10*pop(sorted[1]));
+ // Reading one of several matches is allowed only when one is strictly the most populous: a tie or an
+ // unknown population stays ambiguous, because then the pick would be arbitrary.
+ if(ambiguous&&!(options.readMostPopulous&&pop(top)>0&&pop(top)>pop(sorted[1])))throw Error('geocoder match is ambiguous');
+ const others=ambiguous?sorted.slice(1,6).map(r=>({name:r.name,admin1:typeof r.admin1==='string'?r.admin1:null,country:typeof r.country==='string'?r.country:null,country_code:r.country_code,population:pop(r)>0?pop(r):null})):undefined;
+ return{name:top.name,country_code:top.country_code,admin1:typeof top.admin1==='string'?top.admin1:null,latitude:top.latitude,longitude:top.longitude,population:pop(top)>0?pop(top):null,feature_code:top.feature_code,...(qualifier!==undefined?{country:typeof top.country==='string'?top.country:null}:{}),...(others?{otherMatches:others}:{})};
 }
 /** Logging only: closed outcome for a failed geocoder step. Reads the exact fixed messages pickGeocode throws and the
  * source helper's closed class; never returns, stores or logs message text, the location, URL or any result field. */
@@ -73,7 +79,7 @@ export function coordinatePoint(raw:string):{latitude:number,longitude:number}|u
 /** Resolve the query location to coordinates: reviewed binding, else a caller-supplied point, else the geocoder (unique populated place only). Shared with the NASA POWER fallback so both read the same point. */
 export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSignal){
   const binding=Object.entries(coordinates).find(([name])=>name.toLowerCase()===q.location.toLowerCase());
-  let name:string,c:{latitude:number,longitude:number},geo:{url:string,raw:string,pick:GeocodePick,requested?:string,matchedCountry?:string}|undefined;
+  let name:string,c:{latitude:number,longitude:number},geo:{url:string,raw:string,pick:GeocodePick,requested?:string,matchedCountry?:string,ambiguity?:string}|undefined;
   let bindingNote:string;
   const point=binding?undefined:coordinatePoint(q.location);
   if(binding){[name,c]=binding;bindingNote='reviewed station or city binding; no geocoding';}
@@ -88,9 +94,11 @@ export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSign
    const qualifier=comma<0?undefined:requested.slice(comma+1).trim()||undefined;
    const url=GEOCODER+'?'+new URLSearchParams({name:city,count:'10',language:'en',format:'json'});
    let raw:string|undefined,pick:GeocodePick;
-   try{raw=await weatherSourceBody(url,signal);pick=pickGeocode(city,raw,qualifier);}
+   try{raw=await weatherSourceBody(url,signal);pick=pickGeocode(city,raw,qualifier,{readMostPopulous:true});}
    catch(e){logGeocodeFailed(e,raw,city,qualifier!==undefined);throw e;}
-   geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{})};
+   const label=(x:{name:string,admin1:string|null,country:string|null,country_code:string})=>x.name+(x.admin1?', '+x.admin1:'')+', '+x.country_code;
+   const topLabel=label({name:pick.name,admin1:pick.admin1,country:pick.country??null,country_code:pick.country_code});
+   geo={url,raw,pick,...(qualifier!==undefined?{requested,matchedCountry:typeof pick.country==='string'?pick.country:pick.country_code}:{}),...(pick.otherMatches?{ambiguity:'the name matched '+(pick.otherMatches.length+1)+' places; read '+topLabel+' as the most populous exact match; also matched '+pick.otherMatches.map(label).join('; ')}:{})};
    name=pick.name+', '+pick.country_code;c={latitude:pick.latitude,longitude:pick.longitude};
    bindingNote=qualifier!==undefined?'unbound location resolved by Open-Meteo geocoding; exact-name populated place for the city part, qualifier matched against country name/country_code/admin1':'unbound location resolved by Open-Meteo geocoding; unique exact-name populated place only';
   }
@@ -106,7 +114,7 @@ export async function readArchiveAt(q:PastWeatherQuery,signal:AbortSignal,loc:Ar
   const values=['temperature_2m_max','temperature_2m_min','precipitation_sum'].map(k=>{if(!Array.isArray(daily[k])||daily[k].length!==1)throw Error('archive day shape');return daily[k][0];});
   const fetchedAt=new Date().toISOString();let value:DailyArchiveResult;
   if(values.every(v=>v===null))value={noRecord:true,station:'ERA5GRID000',date:q.date,...(loc.point?{coordinatePoint:true as const}:{})};
-  else{if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('archive incomplete values');value={station:'ERA5GRID000',name:name+' ERA5 grid cell (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'ERA5',...(geo?{resolved_place:name}:{})},reportingPeriod:'UTC calendar day',method:'era5_reanalysis'};}
+  else{if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('archive incomplete values');value={station:'ERA5GRID000',name:name+' ERA5 grid cell (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'ERA5',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'UTC calendar day',method:'era5_reanalysis'};}
   return{identity:weatherIdentity(q),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:raw,requested_coordinates:c,...(geo?{geocoder_url:geo.url,geocoder_raw_body:geo.raw,geocoder_pick:geo.pick,...(geo.requested!==undefined?{requested_location:geo.requested,matched_country:geo.matchedCountry??null}:{})}:{}),location_binding:binding,method:'ERA5 reanalysis, not a measured station record',source_docs:'https://open-meteo.com/en/docs/historical-weather-api'}),observedAt:fetchedAt,fetchedAt,value};
 }
 export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveResult>={
