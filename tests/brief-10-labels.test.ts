@@ -158,14 +158,14 @@ function weatherStub(metar: Metar, stations = 1): void {
     return Promise.resolve(new Response(metar, { status: 200 }));
   });
 }
-const callWeather = (location: string): Promise<unknown> => handleWeatherCheck({ location }).then(() => undefined, (e) => e);
+const callWeather = (location: string): Promise<unknown> => handleWeatherCheck({ location }).then((v) => v, (e) => e);
 const fresh = () => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-23T00:00:00Z")); };
 
 describe("weather_check_failed", () => {
   it.each([["503", "http_5xx"], ["429", "http_429"], ["403", "http_403"], ["404", "http_other"]])("metar_unreachable on HTTP %s: fetch_class %s, 502 METAR_UNREACHABLE unchanged", async (status, cls) => {
     weatherStub(status as Metar);
     const err = await callWeather("HECA");
-    expect(err).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(err).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only("weather_check_failed");
     expect(l).toEqual({ event: "weather_check_failed", reason: "metar_unreachable", fetch_class: cls, tried_count: "1", candidates_bucket: "0",
       used_icao_fallthrough: false, elapsed_ms_bucket: "le_1000",
@@ -179,7 +179,7 @@ describe("weather_check_failed", () => {
     weatherStub("hang");
     const p = callWeather("HECA");
     await vi.advanceTimersByTimeAsync(20000);
-    expect(await p).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await p).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     expect(only("weather_check_failed")).toMatchObject({ reason: "metar_unreachable", fetch_class: "timeout" });
   });
   it.each([[3, "2-3"], [4, "4+"], [1, "1"]])("candidate and tried buckets for %s stations", async (n, bucket) => {
@@ -197,7 +197,7 @@ describe("weather_check_failed", () => {
     weatherStub("hang", 2); // first METAR hangs to the 9 s budget; the second starts after it and is refused unread
     const p = callWeather("Cairo");
     await vi.advanceTimersByTimeAsync(30000);
-    expect(await p).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await p).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     expect(only("weather_check_failed")).toMatchObject({ reason: "metar_unreachable", fetch_class: "budget_exhausted", tried_count: "2-3", elapsed_ms_bucket: "le_10000" });
   });
   it("elapsed bucket for a slow but answered failure: le_4000", async () => {
@@ -210,27 +210,27 @@ describe("weather_check_failed", () => {
   });
   it("station_not_found: explicit station with an empty METAR list", async () => {
     weatherStub("[]");
-    expect(await callWeather("icao:ZZZZ")).toMatchObject({ status: 422, code: "STATION_NOT_FOUND" });
+    expect(await callWeather("icao:ZZZZ")).toMatchObject({ reason_code: "STATION_NOT_FOUND", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only("weather_check_failed");
     expect(l).toMatchObject({ reason: "station_not_found", fetch_class: "none", tried_count: "1", candidates_bucket: "0", used_icao_fallthrough: false });
     expectClosed(l, ["ZZZZ"]);
   });
   it("no_usable_station: place with 5 candidates (4+), none reports, tried 4+", async () => {
     weatherStub("[]", 5);
-    expect(await callWeather("Cairo")).toMatchObject({ status: 422, code: "NO_USABLE_OBSERVATION" });
+    expect(await callWeather("Cairo")).toMatchObject({ reason_code: "NO_USABLE_OBSERVATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only("weather_check_failed");
     expect(l).toMatchObject({ reason: "no_usable_station", tried_count: "4+", candidates_bucket: "4+", used_icao_fallthrough: false });
     expectClosed(l, ["Cairo", "Egypt"]);
   });
   it("no_usable_station with 2 candidates (2-3) and the ICAO fall-through flag set", async () => {
     weatherStub("[]", 2);
-    expect(await callWeather("Zzzz")).toMatchObject({ status: 422, code: "NO_USABLE_OBSERVATION" });
+    expect(await callWeather("Zzzz")).toMatchObject({ reason_code: "NO_USABLE_OBSERVATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     expect(only("weather_check_failed")).toMatchObject({ reason: "no_usable_station", tried_count: "2-3", candidates_bucket: "2-3", used_icao_fallthrough: true });
   });
   it("unusable_obs: stale real HECA body, parse_reason stale, 422 unchanged", async () => {
     vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
     weatherStub(heca);
-    expect(await callWeather("HECA")).toMatchObject({ status: 422, code: "NO_USABLE_OBSERVATION" });
+    expect(await callWeather("HECA")).toMatchObject({ reason_code: "NO_USABLE_OBSERVATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only("weather_check_failed");
     expect(l).toMatchObject({ reason: "unusable_obs", fetch_class: "parse", parse_reason: "stale", tried_count: "1", candidates_bucket: "0" });
     expectClosed(l, ["stale or from"]);
@@ -254,7 +254,7 @@ describe("weather_check_failed", () => {
   it("a throwing logger leaves the 422 unchanged; success logs nothing", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("x"); });
     weatherStub("[]", 2);
-    expect(await callWeather("Cairo")).toMatchObject({ status: 422, code: "NO_USABLE_OBSERVATION" });
+    expect(await callWeather("Cairo")).toMatchObject({ reason_code: "NO_USABLE_OBSERVATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     vi.mocked(console.warn).mockReset().mockImplementation(() => {});
     fresh();
     weatherStub(heca);

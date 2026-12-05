@@ -30,7 +30,8 @@
 // observation still comes from that station's own verified METAR. The
 // answer always names the resolved place, the actual observing station
 // and its distance caveat (an airport station is not the whole city).
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { parseMetar } from "./weatherObservations";
@@ -74,7 +75,8 @@ async function readWeatherText(url: string, deadline: number, onFail?: (c: Weath
   finally{clearTimeout(timer);}
 }
 
-const LATLON_RE = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+// "27.345,-97.225", "27.345 -97.225", "27.345; -97.225" and "(27.345, -97.225)" are one coordinate pair.
+const LATLON_RE = /^\s*[([]?\s*(-?\d{1,2}(?:\.\d+)?)\s*(?:,|;|\s)\s*(-?\d{1,3}(?:\.\d+)?)\s*[)\]]?\s*$/;
 
 interface StationInfo { icaoId?: string; lat?: number; lon?: number; site?: string; siteType?: string[] }
 
@@ -152,7 +154,30 @@ function logWeatherCheckFailed(l: WeatherCheckLog): void {
   }
 }
 
+const WEATHER_EMPTY = { temperature_c: null, location: null, station_name: null, latitude: null, longitude: null, observed_at: null, resolved_place: null, station_distance_km: null };
+function weatherReason(code: string, message: string): [string, string] {
+  const own = message.replace(/[.\s]+$/, "");
+  switch (code) {
+    case "MISSING_PARAM": return ["MISSING_LOCATION", "no location was supplied, so no temperature was measured; send an ICAO station code, a place name or lat,lon"];
+    case "BAD_LOCATION": case "INVALID_LOCATION": return ["UNREADABLE_LOCATION", "the location could not be read as a station code, a place name or latitude,longitude, so no temperature was measured"];
+    case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", "the geocoder returned no place for that location, so no temperature was measured; a place name with its country, or lat,lon, may resolve"];
+    case "AMBIGUOUS_LOCATION": return ["AMBIGUOUS_LOCATION", own];
+    case "STATION_NOT_FOUND": return ["STATION_NOT_FOUND", own];
+    case "NO_USABLE_OBSERVATION": return ["NO_USABLE_OBSERVATION", own];
+    case "METAR_UNREACHABLE": case "UPSTREAM_UNREACHABLE": case "GEOCODER_MALFORMED": case "STATIONINFO_MALFORMED": return ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read within the time budget, so no temperature was measured"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the observation could not be evidenced because the receipt could not be stored, so no result is claimed"];
+    default: return ["WEATHER_UNAVAILABLE", "the temperature read could not be completed, so no temperature was measured"];
+  }
+}
 export async function handleWeatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  try { return await weatherCheck(query ?? {}); }
+  catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "weather_check_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
+    const [code, reason] = weatherReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
+    return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
+  }
+}
+async function weatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawLocation = query.location?.trim();
   if (!rawLocation) throw badRequest("MISSING_PARAM", "location is required: an ICAO station code, \"lat,lon\", or a place name");
   const sourceDeadline=Date.now()+9000;

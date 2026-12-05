@@ -19,14 +19,14 @@ function stub(body: string | "ERR" = heca): void {
 }
 describe("WEATHER_CHECK_TEMPERATURE", () => {
   it("requires a location; unknown place names refuse honestly", async () => {
-    await expect(handleWeatherCheck({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    expect(await handleWeatherCheck({})).toMatchObject({ reason_code: "MISSING_LOCATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     // Geocoder finds nothing for the query: 422 PLACE_NOT_FOUND, never a guess.
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response('{"results":[]}', { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    await expect(handleWeatherCheck({ location: "Zzznotaplace" })).rejects.toMatchObject({ status: 422, code: "PLACE_NOT_FOUND" });
+    expect(await handleWeatherCheck({ location: "Zzznotaplace" })).toMatchObject({ reason_code: "PLACE_NOT_FOUND", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
   });
 
   it("W1: a place name resolves through the geocoder to the nearest reporting station, disclosed", async () => {
@@ -85,9 +85,7 @@ describe("WEATHER_CHECK_TEMPERATURE", () => {
       if (u.startsWith("https://aviationweather.gov/api/data/metar")) return new Response("[]", { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    await expect(handleWeatherCheck({ location: "51.5,-0.12" })).rejects.toMatchObject({
-      status: 422, code: "NO_USABLE_OBSERVATION", message: expect.stringContaining("EGRB, EGXX"),
-    });
+    expect(await handleWeatherCheck({ location: "51.5,-0.12" })).toMatchObject({ reason_code: "NO_USABLE_OBSERVATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null, answer: expect.stringContaining("EGRB, EGXX") });
   });
 
   it("W1: direct lat,lon coordinates skip the geocoder and say so", async () => {
@@ -103,7 +101,7 @@ describe("WEATHER_CHECK_TEMPERATURE", () => {
     const result = await handleWeatherCheck({ location: "30.04,31.24" });
     expect(result.temperature_c).toBe(16);
     expect(String(result.resolved_place)).toContain("coordinates given directly");
-    await expect(handleWeatherCheck({ location: "91,0" })).rejects.toMatchObject({ status: 400, code: "BAD_LOCATION" });
+    expect(await handleWeatherCheck({ location: "91,0" })).toMatchObject({ reason_code: "UNREADABLE_LOCATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
   });
   it("serves the measured station temperature with identity and freshness", async () => {
     // Freeze within the fixture's 90-minute freshness window (obs 23:30Z).
@@ -125,16 +123,16 @@ describe("WEATHER_CHECK_TEMPERATURE", () => {
     stub("[]");
     // W1b: a purely alphabetic 4-letter token with no station falls
     // through to the geocoder; an alphanumeric code stays station-only.
-    await expect(handleWeatherCheck({ location: "ZZ1Q" })).rejects.toMatchObject({ status: 422, code: "STATION_NOT_FOUND" });
-    await expect(handleWeatherCheck({ location: "ZZZQ" })).rejects.toMatchObject({ status: 422, code: "PLACE_NOT_FOUND" });
+    expect(await handleWeatherCheck({ location: "ZZ1Q" })).toMatchObject({ reason_code: "STATION_NOT_FOUND", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
+    expect(await handleWeatherCheck({ location: "ZZZQ" })).toMatchObject({ reason_code: "PLACE_NOT_FOUND", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     vi.unstubAllGlobals();
     stub("ERR");
-    await expect(handleWeatherCheck({ location: "HECA" })).rejects.toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await handleWeatherCheck({ location: "HECA" })).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
   });
   it("a stale observation is refused, not served", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T05:00:00Z")); // > 90 min after 23:30Z obs
     stub();
-    await expect(handleWeatherCheck({ location: "HECA" })).rejects.toMatchObject({ status: 422, code: "NO_USABLE_OBSERVATION" });
+    expect(await handleWeatherCheck({ location: "HECA" })).toMatchObject({ reason_code: "NO_USABLE_OBSERVATION", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
   });
   it("GET /v1/weather-check is wired", async () => {
     const app = buildServer();
@@ -207,15 +205,11 @@ describe("W1b", () => {
       if (u.includes("ids=HECA")) return new Response(heca, { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    let err: unknown;
-    try {
-      await handleWeatherCheck({ location: "HECA" });
-    } catch (e) { err = e; }
-    const e = err as { status?: number; code?: string; message?: string };
-    expect(e.status).toBe(422);
-    expect(e.code).toBe("NO_USABLE_OBSERVATION");
-    expect(String(e.message)).toContain("unusable observation (");
-    expect(String(e.message).length).toBeGreaterThan("HECA: unusable observation ()".length);
+    const e: any = await handleWeatherCheck({ location: "HECA" });
+    expect(e.reason_code).toBe("NO_USABLE_OBSERVATION");
+    expect(e.measured).toBe(false);
+    expect(String(e.answer)).toContain("unusable observation (");
+    expect(String(e.answer).length).toBeGreaterThan("HECA: unusable observation ()".length);
   });
 });
 
@@ -232,16 +226,12 @@ describe("W1c dual-match ambiguity", () => {
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response(limaGeo, { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    let err: unknown;
-    try {
-      await handleWeatherCheck({ location: "Lima" });
-    } catch (e) { err = e; }
-    const e = err as { status?: number; code?: string; message?: string };
-    expect(e.status).toBe(422);
-    expect(e.code).toBe("AMBIGUOUS_LOCATION");
-    expect(String(e.message)).toContain("LIMA");
-    expect(String(e.message)).toContain("Lima, Lima Province, Peru");
-    expect(String(e.message)).toContain("icao:LIMA");
+    const e: any = await handleWeatherCheck({ location: "Lima" });
+    expect(e.reason_code).toBe("AMBIGUOUS_LOCATION");
+    expect(e.measured).toBe(false);
+    expect(String(e.answer)).toContain("LIMA");
+    expect(String(e.answer)).toContain("Lima, Lima Province, Peru");
+    expect(String(e.answer)).toContain("icao:LIMA");
   });
 
   it("the icao: prefix forces the station reading", async () => {
@@ -322,10 +312,95 @@ describe("W1b/c case rule", () => {
   });
 });
 
-describe('required weather source budget',()=>{
- it.each(['fetch','body'])('%s ignores abort: refuses by9s with no duplicate underlying request; one settlement frees host',async mode=>{const {resetWeatherSourcesForTests}=await import('../src/handlers/weatherCheck');resetWeatherSourcesForTests();vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));let calls=0;const releases:(()=>void)[]=[];vi.stubGlobal('fetch',async()=>{calls++;if(mode==='fetch')return new Promise<Response>(r=>releases.push(()=>r(new Response(heca))));return new Response(new ReadableStream({start(c){releases.push(()=>{c.enqueue(new TextEncoder().encode(heca));c.close();});}}));});try{let settled=false;const pending=Promise.all(Array.from({length:4},()=>handleWeatherCheck({location:'HECA'}).catch(e=>e))).then(x=>{settled=true;return x;});await vi.advanceTimersByTimeAsync(8999);expect(settled).toBe(false);await vi.advanceTimersByTimeAsync(1);for(const e of await pending)expect(e).toMatchObject({status:502,code:'METAR_UNREACHABLE'});await expect(handleWeatherCheck({location:'HECA'})).rejects.toMatchObject({status:502});expect(calls).toBe(4);releases.shift()!();await vi.advanceTimersByTimeAsync(1);vi.stubGlobal('fetch',async()=>{calls++;return new Response(heca);});expect((await handleWeatherCheck({location:'HECA'})).temperature_c).toBe(16);expect(calls).toBe(5);for(const r of releases)r();await vi.advanceTimersByTimeAsync(1);}finally{resetWeatherSourcesForTests();}});
- it('slow geocode leaves only remaining budget for station directory',async()=>{const {resetWeatherSourcesForTests}=await import('../src/handlers/weatherCheck');resetWeatherSourcesForTests();vi.useFakeTimers();const releases:((r:Response)=>void)[]=[];vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('geocoding-api')){await new Promise(r=>setTimeout(r,8000));return new Response(JSON.stringify({results:[{name:'Cairo',latitude:30,longitude:31,country:'Egypt',country_code:'EG'}]}));}return new Promise<Response>(r=>releases.push(r));});try{let settled=false;const pending=handleWeatherCheck({location:'Cairo'}).catch(e=>{settled=true;return e;});await vi.advanceTimersByTimeAsync(8999);expect(settled).toBe(false);await vi.advanceTimersByTimeAsync(1);expect(settled).toBe(true);expect(await pending).toMatchObject({status:502});for(const r of releases)r(new Response('[]'));await vi.advanceTimersByTimeAsync(1);}finally{resetWeatherSourcesForTests();}});
- it('oversized but parseable source body and redirect policy preserve fail-closed behavior',async()=>{vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));let policy:unknown;vi.stubGlobal('fetch',async(_u:any,o:any)=>{policy=o.redirect;return new Response(' '.repeat(2097153)+heca);});await expect(handleWeatherCheck({location:'HECA'})).rejects.toMatchObject({status:502,code:'METAR_UNREACHABLE'});expect(policy).toBe('error');});
-});
+describe("required weather source budget", () => {
+  it.each(["fetch", "body"])("%s ignores abort: refuses by 9s with no duplicate request; one settlement frees the host", async (mode) => {
+    const { resetWeatherSourcesForTests } = await import("../src/handlers/weatherCheck");
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    let calls = 0;
+    const releases: (() => void)[] = [];
+    vi.stubGlobal("fetch", async () => {
+      calls++;
+      if (mode === "fetch") return new Promise<Response>((r) => releases.push(() => r(new Response(heca))));
+      return new Response(new ReadableStream({ start(c) { releases.push(() => { c.enqueue(new TextEncoder().encode(heca)); c.close(); }); } }));
+    });
+    try {
+      let settled = false;
+      const pending = Promise.all(Array.from({ length: 4 }, () => handleWeatherCheck({ location: "HECA" }))).then((x) => { settled = true; return x; });
+      await vi.advanceTimersByTimeAsync(8999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      for (const r of await pending) expect(r).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, temperature_c: null });
+      expect(calls).toBe(4);
+      // The four hung reads still hold the host, so a fifth call refuses without opening a request.
+      expect(await handleWeatherCheck({ location: "HECA" })).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false });
+      expect(calls).toBe(4);
+      releases.shift()!();
+      await vi.advanceTimersByTimeAsync(1);
+      vi.stubGlobal("fetch", async () => { calls++; return new Response(heca); });
+      expect((await handleWeatherCheck({ location: "HECA" })).temperature_c).toBe(16);
+      expect(calls).toBe(5);
+      for (const r of releases) r();
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      resetWeatherSourcesForTests();
+    }
+  });
 
-it('healthy overlapping station reads both preserve real captured temperature',async()=>{vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));const releases:((r:Response)=>void)[]=[];vi.stubGlobal('fetch',()=>new Promise<Response>(r=>releases.push(r)));const a=handleWeatherCheck({location:'HECA'}),b=handleWeatherCheck({location:'HECA'});await vi.advanceTimersByTimeAsync(0);expect(releases.length).toBe(2);for(const r of releases)r(new Response(heca));expect((await a).temperature_c).toBe(16);expect((await b).temperature_c).toBe(16);});
+  it("a slow geocode leaves only the remaining budget for the station directory", async () => {
+    const { resetWeatherSourcesForTests } = await import("../src/handlers/weatherCheck");
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (u: unknown) => {
+      if (String(u).includes("geocoding-api")) {
+        await new Promise((r) => setTimeout(r, 8000));
+        return new Response(JSON.stringify({ results: [{ name: "Cairo", latitude: 30, longitude: 31, country: "Egypt", country_code: "EG" }] }));
+      }
+      return new Promise<Response>(() => {});
+    });
+    try {
+      const pending = handleWeatherCheck({ location: "Cairo" }).then((v) => v, (e) => e);
+      await vi.advanceTimersByTimeAsync(8000);
+      await vi.advanceTimersByTimeAsync(1000);
+      const out: any = await pending;
+      expect(out).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, temperature_c: null });
+      expect(String(out.answer)).toContain("the weather sources could not be read within the time budget");
+    } finally {
+      resetWeatherSourcesForTests();
+    }
+  });
+
+  it("an oversized source body is refused and the redirect policy stays fail-closed", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    let policy: unknown;
+    vi.stubGlobal("fetch", async (_u: unknown, o: any) => {
+      policy = o.redirect;
+      return new Response(" ".repeat(2097153) + heca);
+    });
+    const out = await handleWeatherCheck({ location: "HECA" });
+    expect(out).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, temperature_c: null });
+    expect(policy).toBe("error");
+  });
+
+  it("healthy overlapping station reads both preserve the real captured temperature", async () => {
+    const { resetWeatherSourcesForTests } = await import("../src/handlers/weatherCheck");
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    const releases: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", () => new Promise<Response>((r) => releases.push(r)));
+    try {
+      const a = handleWeatherCheck({ location: "HECA" });
+      const b = handleWeatherCheck({ location: "HECA" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releases.length).toBe(2);
+      for (const r of releases) r(new Response(heca));
+      expect((await a).temperature_c).toBe(16);
+      expect((await b).temperature_c).toBe(16);
+    } finally {
+      resetWeatherSourcesForTests();
+    }
+  });
+});

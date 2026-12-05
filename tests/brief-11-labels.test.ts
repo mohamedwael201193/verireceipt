@@ -12,7 +12,7 @@ const warns = (): Array<Record<string, unknown>> => vi.mocked(console.warn).mock
 const only = (): Record<string, unknown> => { const f = warns(); expect(f).toHaveLength(1); return f[0]; };
 beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); resetWeatherSourcesForTests(); });
-const call = (location: string): Promise<unknown> => handleWeatherCheck({ location }).then(() => undefined, (e) => e);
+const call = (location: string): Promise<unknown> => handleWeatherCheck({ location }).then((v) => v, (e) => e);
 const CLOSED = new Set(["timeout", "http_429", "http_403", "http_5xx", "http_other", "parse", "other", "budget_exhausted", "concurrency_cap", "network_error"]);
 function expectClosed(l: Record<string, unknown>): void {
   const raw = JSON.stringify(l);
@@ -40,7 +40,7 @@ describe("weather_check_failed first-cause fields", () => {
     stub("hang", 3);
     const p = call("Cairo");
     await vi.advanceTimersByTimeAsync(30000);
-    expect(await p).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await p).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only();
     expect(l).toMatchObject({ reason: "metar_unreachable", fetch_class: "budget_exhausted", first_fail_class: "timeout",
       station_rank_of_first_fail_bucket: "1", tried_count: "2-3" });
@@ -57,7 +57,7 @@ describe("weather_check_failed first-cause fields", () => {
     vi.mocked(console.warn).mockClear();
     const heca = readFileSync(join(__dirname, "fixtures/weather-check/metar-heca.json"), "utf8");
     vi.stubGlobal("fetch", () => Promise.resolve(new Response(heca, { status: 200 })));
-    expect(await call("HECE")).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await call("HECE")).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only();
     expect(l).toMatchObject({ fetch_class: "concurrency_cap", first_fail_class: "concurrency_cap", attempts_started_bucket: "0" });
     expect(l.fail_class_counts).toEqual({ concurrency_cap: 1 });
@@ -65,7 +65,7 @@ describe("weather_check_failed first-cause fields", () => {
   });
   it("network_error: fetch throws before any status and is not our own abort", async () => {
     stub("throw");
-    expect(await call("HECA")).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await call("HECA")).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only();
     expect(l).toMatchObject({ fetch_class: "network_error", first_fail_class: "network_error", attempts_started_bucket: "1",
       station_rank_of_first_fail_bucket: "1", budget_left_at_first_fail_bucket: "le_9000" });
@@ -97,7 +97,7 @@ describe("weather_check_failed first-cause fields", () => {
   });
   it("HTTP refusals keep their class and counts", async () => {
     stub("503", 2);
-    expect(await call("Cairo")).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await call("Cairo")).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only();
     expect(l).toMatchObject({ fetch_class: "http_5xx", first_fail_class: "http_5xx", tried_count: "2-3" });
     expect(l.fail_class_counts).toEqual({ http_5xx: 2 });
@@ -118,6 +118,6 @@ describe("weather_check_failed first-cause fields", () => {
   it("a throwing logger leaves the error unchanged", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("x"); });
     stub("throw");
-    expect(await call("HECA")).toMatchObject({ status: 502, code: "METAR_UNREACHABLE" });
+    expect(await call("HECA")).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
   });
 });
