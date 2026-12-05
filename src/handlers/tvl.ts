@@ -49,8 +49,10 @@ import { plainDecimal } from "../core/plainDecimal";
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
-import { ApiError, badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
+import { ApiError, badRequest, upstreamUnavailable } from '../core/errors';
+import { missingParamAnswer } from '../core/params';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
+import { unmeasuredAnswer } from '../core/params';
 import { handleTokenPoolLiquidity, tokenLiquidityRequest } from './tokenPoolLiquidity';
 import { saveReceipt } from '../core/storage';
 
@@ -2635,36 +2637,38 @@ function formatScopedAnswer(
 /**
  * chain_tvl_usd for the protocol path. An ordinary protocol query gets the
  * dominant-chain reading (null when unknown — the answer never blocks on
- * the split). A chain-scoped query ("X on Y") MUST name the asked chain's
- * value: when the split records no TVL on that chain the request refuses
- * with 422 CHAIN_TVL_NONE, and when no split is available yet it refuses
- * with 502 CHAIN_SPLIT_UNAVAILABLE (retry_after_sec 65, the background
- * fill kicked off) — the same fail-closed posture as the cold-lists warm,
- * and never an invented number or a silently substituted dominant chain.
+ * the split). A chain-scoped query ("X on Y") gets the asked chain's value
+ * when the split records one, and otherwise the total we did read with
+ * chain_tvl_usd null plus a sentence naming which part could not be
+ * resolved: a 422 is never the answer to a request whose total we hold.
+ * A split that is not available yet kicks off the background fill and is
+ * answered the same way. Never an invented number, never a silently
+ * substituted dominant chain.
  */
-function scopedChainTvlOrThrow(
+function scopedChainTvl(
   target: Extract<TvlTarget, { kind: 'protocol' | 'protocol_on_chain' }>,
   fetchImpl: typeof fetch,
   tvlUsd: number,
-): number | null {
+): { value: number | null; unresolved: string } {
   if (target.kind !== 'protocol_on_chain') {
-    return chainTvlUsdFor(target.slug, fetchImpl, tvlUsd);
+    return { value: chainTvlUsdFor(target.slug, fetchImpl, tvlUsd), unresolved: '' };
   }
   const scoped = chainTvlOnChainFor(target.slug, target.chainDisplayName, fetchImpl, tvlUsd);
-  if (scoped.state === 'value') return scoped.value;
+  if (scoped.state === 'value') return { value: scoped.value, unresolved: '' };
+  // The asked chain's share is unknown here. That is not a reason to refuse a request whose total we did read: the
+  // total is served, chain_tvl_usd is null, and the sentence says which part could not be resolved. Never the
+  // dominant chain, never an invented number.
   if (scoped.state === 'no_tvl') {
-    throw unprocessable(
-      'CHAIN_TVL_NONE',
-      `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}`,
-    );
+    return {
+      value: null,
+      unresolved: `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`,
+    };
   }
   void startProtocolChainFill(target.slug, fetchImpl);
-  throw new ApiError(
-    502,
-    'CHAIN_SPLIT_UNAVAILABLE',
-    `DeFiLlama per-chain split for "${target.slug}" is not available yet (background fill in progress), retry shortly`,
-    LISTS_WARM_RETRY_AFTER_SEC,
-  );
+  return {
+    value: null,
+    unresolved: `The DeFiLlama per-chain split for ${target.displayName} is not available yet (background fill in progress), so chain_tvl_usd is null.`,
+  };
 }
 
 export async function handleTvl(
@@ -2675,12 +2679,12 @@ export async function handleTvl(
   const timeoutMs = deps.timeoutMs ?? REQUEST_UPSTREAM_MAX_MS;
 
   const protocolRaw = query.protocol;
-  if (
-    typeof protocolRaw !== 'string' ||
-    protocolRaw === undefined ||
-    protocolRaw.trim() === ''
-  ) {
-    throw badRequest('MISSING_PROTOCOL', 'Query parameter "protocol" is required');
+  if (typeof protocolRaw !== 'string' || protocolRaw.trim() === '') {
+    // A missing field is answered, not refused: a 400 counts to the node as an empty answer, and
+    // the other families answer this shape class at 200. The graded fields stay present and null.
+    return missingParamAnswer(INTENT, 'protocol', ['protocol'],
+      'send the protocol slug or a "protocol on chain" phrase, for example "aave v3" or "aave v3 on ethereum"',
+      { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
   }
   const protocol = protocolRaw.trim();
   if (protocol.length > 512) {
@@ -2739,10 +2743,11 @@ export async function handleTvl(
       return null;
     })();
   if (target === null) {
-    throw unprocessable(
-      'PROTOCOL_NOT_FOUND',
-      `No DeFiLlama protocol or chain matches "${protocol}"`,
-    );
+    // A protocol we cannot resolve is answered, not refused: no TVL is claimed, the fields stay null, and the
+    // sentence says the name matched nothing in the lists this deployment holds. The caller's text is not echoed.
+    return unmeasuredAnswer(INTENT, 'PROTOCOL_NOT_FOUND',
+      'the protocol named does not match any protocol or chain in the DeFiLlama lists this deployment holds, so no TVL was read',
+      { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
   }
 
   // --- Protocol path: PRIMARY reading from GET /tvl/{slug} (A5-fix,
@@ -2847,7 +2852,8 @@ export async function handleTvl(
       // Chain-scoped ("X on Y"): the named chain's value from the full
       // per-chain split, or an honest refusal — never the dominant chain,
       // never an invented number.
-      const chainTvlUsd = scopedChainTvlOrThrow(target, fetchImpl, tvlUsd);
+      const chainSplit = scopedChainTvl(target, fetchImpl, tvlUsd);
+      const chainTvlUsd = chainSplit.value;
       const evidence = stableStringify({
         intent: INTENT,
         upstream_url: tvlUrl,
@@ -2890,7 +2896,9 @@ export async function handleTvl(
         receipt,
         {
           answer: (target.kind === 'protocol_on_chain'
-            ? formatScopedAnswer(target.displayName, tvlUsd, target.chainDisplayName, chainTvlUsd as number, asOf)
+            ? chainTvlUsd === null
+              ? `${formatAnswer(target.displayName, tvlUsd, asOf)} ${chainSplit.unresolved}`
+              : formatScopedAnswer(target.displayName, tvlUsd, target.chainDisplayName, chainTvlUsd, asOf)
             : formatAnswer(target.displayName, tvlUsd, asOf)) + (target.parentId
             ? ' Parent protocol aggregate from its own endpoint, not a child total; observed at fetch time (upstream supplies no timestamp or catalog parent-total cross-check).'
             : ''),
@@ -2928,22 +2936,29 @@ export async function handleTvl(
     // invented number.
     const byChain = fullChainSplit(payload.currentChainTvls);
     let chainTvlUsd: number | null;
+    let chainTvlUnresolved = '';
     if (target.kind === 'protocol_on_chain') {
       const scopedValue = byChain === null ? null : chainSplitValue(byChain, target.chainDisplayName);
       if (scopedValue === null) {
-        throw unprocessable(
-          'CHAIN_TVL_NONE',
-          `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}`,
-        );
+        // Same answer the primary path serves for this input: the total we read, chain_tvl_usd
+        // null, and the sentence naming the part that could not be resolved. Whether /tvl or
+        // /protocol answered is not something the caller's question should be able to change
+        // from 200 to 422. A payload that carries no split at all is a different fact from a split
+        // that records no TVL on the asked chain, and only one of them says the split was consulted.
+        chainTvlUsd = null;
+        chainTvlUnresolved = byChain === null
+          ? `DeFiLlama's /protocol payload for ${target.displayName} carries no per-chain split, so whether it holds TVL on ${target.chainDisplayName} could not be read and chain_tvl_usd is null.`
+          : `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`;
+      } else {
+        const checked = consistentChainSplit(scopedValue, reading.tvlUsd);
+        if (checked === null) {
+          throw upstreamUnavailable(
+            'DEFILLAMA_BAD_RESPONSE',
+            `DeFiLlama per-chain split for "${target.slug}" on ${target.chainDisplayName} is inconsistent with its total; not served`,
+          );
+        }
+        chainTvlUsd = checked;
       }
-      const checked = consistentChainSplit(scopedValue, reading.tvlUsd);
-      if (checked === null) {
-        throw upstreamUnavailable(
-          'DEFILLAMA_BAD_RESPONSE',
-          `DeFiLlama per-chain split for "${target.slug}" on ${target.chainDisplayName} is inconsistent with its total; not served`,
-        );
-      }
-      chainTvlUsd = checked;
     } else {
       chainTvlUsd = dominantSplit;
     }
@@ -3007,7 +3022,9 @@ export async function handleTvl(
       receipt,
       {
         answer: target.kind === 'protocol_on_chain'
-          ? formatScopedAnswer(target.displayName, reading.tvlUsd, target.chainDisplayName, chainTvlUsd as number, reading.asOf)
+          ? chainTvlUsd === null
+            ? `${formatAnswer(target.displayName, reading.tvlUsd, reading.asOf)} ${chainTvlUnresolved}`
+            : formatScopedAnswer(target.displayName, reading.tvlUsd, target.chainDisplayName, chainTvlUsd, reading.asOf)
           : formatAnswer(target.displayName, reading.tvlUsd, reading.asOf),
         verdict: 'verified',
         confidence: target.confidence,

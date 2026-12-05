@@ -311,11 +311,11 @@ describe('graded sentence strings resolve to the protocol they name', () => {
     });
   });
 
-  it('a sentence with an unknown protocol stays an honest 422', async () => {
+  it('a sentence with an unknown protocol answers PROTOCOL_NOT_FOUND, no value claimed', async () => {
     expect(handlerTarget('total value locked in zzzzqq on ethereum')).toBeNull();
-    const err = await rejection(handleTvl({ protocol: 'total value locked in zzzzqq on ethereum' }, { fetchImpl: seedFetch() }));
-    expect(err.status).toBe(422);
-    expect(err.code).toBe('PROTOCOL_NOT_FOUND');
+    const out: any = await handleTvl({ protocol: 'total value locked in zzzzqq on ethereum' }, { fetchImpl: seedFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
   });
 
   it('a sentence naming only the metric adds nothing: "tvl" stays a 422, "the" keeps its pre-existing target', async () => {
@@ -325,9 +325,9 @@ describe('graded sentence strings resolve to the protocol they name', () => {
     // wrapper contributes nothing to it, so the target stays exactly as it was.
     expect(stripTvlWrapper('the')).toBeNull();
     expect(handlerTarget('the')).toEqual(firstThree('the', PROTOCOLS, CHAINS));
-    const err = await rejection(handleTvl({ protocol: 'tvl' }, { fetchImpl: seedFetch() }));
-    expect(err.status).toBe(422);
-    expect(err.code).toBe('PROTOCOL_NOT_FOUND');
+    const out: any = await handleTvl({ protocol: 'tvl' }, { fetchImpl: seedFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
   });
 
   it('end to end: the Aave sentence serves the same reading and chain share as "Aave V3 on Ethereum"', async () => {
@@ -346,11 +346,25 @@ describe('graded sentence strings resolve to the protocol they name', () => {
     expect(wrapped.verdict).toBe(plain.verdict);
   });
 
+  // What these cases pin is RESOLUTION: every graded sentence names a protocol
+  // and a chain, so none of them may end as PROTOCOL_NOT_FOUND.
+  // Bare "uniswap" is a prefix target with no catalog row of its own, so the
+  // stubbed upstream has no /tvl body for it and the fixture cannot serve a
+  // total (live, /protocol/uniswap answers as the parent aggregate). That
+  // sentence therefore fails on the READ and must say so — DEFILLAMA_UNAVAILABLE,
+  // never a refusal of the caller's words.
+  const GRADED_READ_FAILS = new Set(['What is the total value locked in Uniswap on Ethereum']);
   it.each(GRADED.filter(([q]) => q !== 'Total value locked in Aave V3 on Ethereum'))(
     'end to end: %j gets past resolution (no PROTOCOL_NOT_FOUND)',
     async (input) => {
-      const err = await rejection(handleTvl({ protocol: input }, { fetchImpl: seedFetch() }));
-      expect(err.code).not.toBe('PROTOCOL_NOT_FOUND');
+      if (GRADED_READ_FAILS.has(input)) {
+        const err = await rejection(handleTvl({ protocol: input }, { fetchImpl: seedFetch() }));
+        expect(err.code).toBe('DEFILLAMA_UNAVAILABLE');
+        expect(err.code).not.toBe('PROTOCOL_NOT_FOUND');
+        return;
+      }
+      const out: any = await handleTvl({ protocol: input }, { fetchImpl: seedFetch() });
+      expect(out.reason_code).not.toBe('PROTOCOL_NOT_FOUND');
     },
   );
 });

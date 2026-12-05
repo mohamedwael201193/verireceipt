@@ -225,11 +225,12 @@ describe('refusals', () => {
 });
 
 describe('everything else keeps the old path', () => {
-  it('two addresses, an unknown chain, or no chain never read GeckoTerminal and stay PROTOCOL_NOT_FOUND', async () => {
+  it('two addresses, an unknown chain, or no chain never read GeckoTerminal and answer PROTOCOL_NOT_FOUND with no value', async () => {
     stub(() => new Response(RAW, { status: 200 }));
     for (const q of [`${USDC} and ${USDC.replace('8335', '8336')} on base`, `${USDC} on solana`, `${USDC}`]) {
-      const e = await code(handleTvl({ protocol: q }));
-      expect([e.status, e.code]).toEqual([422, 'PROTOCOL_NOT_FOUND']);
+      const out: any = await handleTvl({ protocol: q });
+      expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+      expect(out.tvl_usd).toBeNull();
     }
     expect(calls).toHaveLength(0);
   });

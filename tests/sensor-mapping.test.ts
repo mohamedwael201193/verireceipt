@@ -11,9 +11,9 @@ it('declares exact canonical inputs and literal schema unit with narrow station 
  expect(yaml.semantics.supported_intents).toContain(intent);const m=yaml.intent_mapping[intent];expect(m.endpoint).toBe('/v1/sensor-telemetry');expect(m.input).toEqual({sensor:{from:'sensor'},metric:{from:'metric'}});expect(m.output).toEqual({sensor:{path:'sensor'},metric:{path:'metric'},value:{path:'value',unit:"the sensor's unit"},unit:{path:'unit'},observed_at:{path:'observed_at'}});
  const e=yaml.endpoints.find((e:any)=>e.path===m.endpoint);expect(e.params.query.required.map((p:any)=>p.name)).toEqual(['sensor','metric']);for(const phrase of['NDBC:44013','water_temperature or air_temperature','at most hourly per process','90 minutes','Missing latest MM','Automated gross-error QC only'])expect(e.description).toContain(phrase);
 });
-it('keeps other metrics and other stations refused with no upstream fetch and no substitution',async()=>{
+it('keeps other metrics and other stations unmeasured at 200 with no upstream fetch and no substitution',async()=>{
  const f=vi.fn();vi.stubGlobal('fetch',f);const app=buildServer();
- try{for(const q of['sensor=NDBC:44013&metric=wind_speed','sensor=NDBC:99999&metric=water_temperature','sensor=NDBC:99999&metric=wind_speed']){const r=await app.inject({method:'GET',url:'/v1/sensor-telemetry?'+q});expect(r.statusCode).toBeGreaterThanOrEqual(400);expect(r.statusCode).toBeLessThan(500);expect(r.json().value).toBeUndefined();}expect(f).not.toHaveBeenCalled();
+ try{for(const q of['sensor=NDBC:44013&metric=wind_speed','sensor=NDBC:99999&metric=water_temperature','sensor=NDBC:99999&metric=wind_speed']){const r=await app.inject({method:'GET',url:'/v1/sensor-telemetry?'+q});expect(r.statusCode).toBe(200);const body=r.json();expect(body).toMatchObject({measured:false,reason_code:'INVALID_SENSOR_METRIC',value:null,sensor:null,metric:null});expect(body.receipt_stored).toBe(false);}expect(f).not.toHaveBeenCalled();
  }finally{await app.close();}
 });
 it('actual buoy values through route satisfy mirror with Celsius unit disclosed and no numeric raw backfill',async()=>{

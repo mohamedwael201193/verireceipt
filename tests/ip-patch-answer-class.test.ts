@@ -89,8 +89,12 @@ it('PRIVATE_IP return is tagged with the range family; INVALID_IP and the over-l
  const r=await handleIpGeolocation({ip:'10.6.6.6'});
  expect(r.verdict).toBe('no_data');
  expect(answerDiagnostics('IP_GEOLOCATION_GENERAL',r).answerClass).toEqual({ip_class:'v4_private_10'});
- try{await handleIpGeolocation({ip:'999.1.2.3'});expect.unreachable();}catch(e){expect(answerDiagnostics('IP_GEOLOCATION_GENERAL',e).answerClass).toEqual({ip_class:'invalid'});}
- try{await handleIpGeolocation({ip:'9'.repeat(46)});expect.unreachable();}catch(e){expect(answerDiagnostics('IP_GEOLOCATION_GENERAL',e).answerClass).toEqual({ip_class:'too_long'});}
+ const bad=await handleIpGeolocation({ip:'999.1.2.3'});
+ expect(bad.verdict).toBe('no_data');
+ expect(answerDiagnostics('IP_GEOLOCATION_GENERAL',bad).answerClass).toEqual({ip_class:'invalid'});
+ const long=await handleIpGeolocation({ip:'9'.repeat(46)});
+ expect(long.verdict).toBe('no_data');
+ expect(answerDiagnostics('IP_GEOLOCATION_GENERAL',long).answerClass).toEqual({ip_class:'too_long'});
 });
 
 it('unparseable patch return is tagged with the fixed input class and length bucket',async()=>{
@@ -108,21 +112,25 @@ it('a PRIVATE_IP answer logs the fixed ip_class, never the address',async()=>{
  await app.close();
 });
 
-it('an INVALID_IP refusal logs ip_class invalid, never the input',async()=>{
+it('an unreadable IP answers 200 and logs ip_class invalid, never the input',async()=>{
  const app=buildServer();
  const res=await app.inject({method:'GET',url:'/v1/ip-geolocation?ip=zz9.8.7.6'});
- expect(res.statusCode).toBe(400);
- expect(completions().at(-1)).toMatchObject({intent:'IP_GEOLOCATION_GENERAL',status:'400',answer_class:{ip_class:'invalid'}});
+ expect(res.statusCode).toBe(200);
+ expect(completions().at(-1)).toMatchObject({intent:'IP_GEOLOCATION_GENERAL',status:'200',answer_class:{ip_class:'invalid'}});
  expect(JSON.stringify(lines)).not.toContain('zz9.8.7.6');
  await app.close();
 });
 
-it('the over-long case logs ip_class too_long, never the input',async()=>{
+it('the over-long case answers 200 and logs ip_class too_long, never the input',async()=>{
  const app=buildServer();
  const long='9'.repeat(46);
  const res=await app.inject({method:'GET',url:'/v1/ip-geolocation?ip='+long});
- expect(res.statusCode).toBe(400);
- expect(completions().at(-1)).toMatchObject({intent:'IP_GEOLOCATION_GENERAL',status:'400',answer_class:{ip_class:'too_long'}});
+ expect(res.statusCode).toBe(200);
+ const body:any=res.json();
+ expect(body).toMatchObject({verdict:'no_data',confidence:0,ip:null,country:null,city:null,isp:null,latitude:null,longitude:null,receipt:null});
+ expect(String(body.answer)).toContain('longer than the 45 characters an IPv6 address can take');
+ expect(String(body.answer)).toContain('no geolocation source was asked');
+ expect(completions().at(-1)).toMatchObject({intent:'IP_GEOLOCATION_GENERAL',status:'200',answer_class:{ip_class:'too_long'}});
  expect(JSON.stringify(lines)).not.toContain(long);
  await app.close();
 });
