@@ -32,3 +32,32 @@ it('August 2023 counts all seventeen listed incidents: 1417 minutes, independent
 it('Bitbucket November 2026 from the real capture: 99.0023, 431 minutes, 2 counted incidents, impact none included',async()=>{vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));const urls=stub({'1':fx('bitbucket-p1')});const r:any=await handleSlaCompliance({service:'bitbucket',period:'November 2026'});expect(r).toMatchObject({uptime_pct:99.0023,downtime_minutes:431,counted_incidents:2,verdict:'verified',confidence:0.85,sla_target_pct:null,compliant:null});const a=String(r.answer);expect(a).toContain('an incident the vendor labelled impact "none" is in the count because it is in the feed');expect(a).toContain('not a measurement of user-visible downtime');expect(a).toContain('is defined per each Covered Experience');expect(a).toContain('platform-wide status-page figure');expect(a).not.toContain('the SLA was missed');expect(a).not.toContain('listed across the two months read');expect(urls).toEqual(['https://bitbucket.status.atlassian.com/history.json?page=1']);});
 it('an incident listed under both the previous month and the target month counts once',async()=>{vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));const d=JSON.parse(fx('bitbucket-p1'));const cross={name:'Crossing incident',impact:'minor',timestamp:"Oct <var data-var='date'>31</var>, <var data-var='time'>23:00</var> - Nov <var data-var='date'>1</var>, <var data-var='time'>01:00</var> UTC"};d.months.find((m:any)=>m.name==='October').incidents=[cross];d.months.find((m:any)=>m.name==='November').incidents=[cross];stub({'1':JSON.stringify(d)});const r:any=await handleSlaCompliance({service:'bitbucket',period:'November 2026'});expect(r).toMatchObject({counted_incidents:1,downtime_minutes:60,uptime_pct:99.8611,verdict:'verified'});expect(String(r.answer)).toContain('60 minutes across 1 incident the vendor listed for that month');});
 it('a vendor with no comparable published target keeps the honest null and says so',async()=>{vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));stub({'1':fx('bitbucket-p1')});const r:any=await handleSlaCompliance({service:'digitalocean',period:'November 2026'});expect(r).toMatchObject({uptime_pct:99.0023,sla_target_pct:null,compliant:null,verdict:'verified'});expect(String(r.answer)).toContain('no published uptime commitment that measures this platform is held here');expect(String(r.answer)).toContain('NOT stated');});
+it('a clause that excludes components and excused downtime states the met direction and withholds a shortfall',async()=>{
+  vi.setSystemTime(new Date('2026-12-05T12:00:00Z'));
+  const base:any=JSON.parse(fx('bitbucket-p1'));
+  const page=(incidents:any[])=>{const p=JSON.parse(JSON.stringify(base));
+    p.page_status.page.name='Vercel';p.page_status.page.subdomain='www.vercel-status';p.page_status.page.domain='www.vercel-status.com';
+    const nov=p.months.find((m:any)=>m.name==='November'&&m.year===2026);
+    nov.incidents=incidents;return JSON.stringify(p);};
+  // At or above target: no listed incident, so the month is 100% and 99.99 is met. The positive
+  // direction is safe even though our figure counts incidents the clause excludes.
+  stub({'1':page([])});
+  const met:any=await handleSlaCompliance({service:'vercel',period:'November 2026'});
+  expect(met.sla_target_pct).toBe(99.99);
+  expect(met.compliant).toBe(true);
+  expect(String(met.answer)).toContain('the SLA was met');
+  expect(String(met.answer)).not.toContain('compliant is NOT stated');
+  resetSlaSourceCacheForTests();
+  // Below target: six hours of API outage in a 30-day month is 99.1667%, under 99.99. The clause
+  // excludes the API and Excused Downtime, so a shortfall here is not necessarily a contractual
+  // miss and the negative is withheld with the reason named.
+  stub({'1':page([{code:'v1',name:'API outage',message:'resolved',impact:'major',timestamp:"Nov <var data-var='date'>10</var>, <var data-var='time'>00:00</var> - <var data-var='time'>06:00</var> UTC"}])});
+  const miss:any=await handleSlaCompliance({service:'vercel',period:'November 2026'});
+  expect(miss.uptime_pct).toBeLessThan(99.99);
+  expect(miss.sla_target_pct).toBe(99.99);
+  expect(miss.compliant).toBeNull();
+  const a=String(miss.answer);
+  expect(a).toContain('compliant is NOT stated');
+  expect(a).toContain('the API and the CLI, and Excused Downtime');
+  expect(a).not.toContain('NOT compliant');
+});
