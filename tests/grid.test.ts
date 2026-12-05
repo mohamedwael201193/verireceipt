@@ -109,6 +109,11 @@ function isoToCaisoGmt(iso: string): string {
   return iso.replace(".000Z", "-00:00").replace(/Z$/, "-00:00");
 }
 
+/** Count of minted receipts — an answered-with-nulls query must mint none. */
+function gridReceiptCount(): number {
+  return (getDb().prepare("SELECT COUNT(*) AS n FROM miner_receipts").get() as { n: number }).n;
+}
+
 async function expectApiError(
   promise: Promise<unknown>,
   status: number,
@@ -127,21 +132,47 @@ async function expectApiError(
 }
 
 describe("handleGridPrice validation", () => {
-  it("malformed interval_start -> 400 INVALID_INTERVAL", async () => {
-    for (const bad of ["not-a-date", "2026-11-20 05:00:00", "2026-11-20T05:00:00", "2026-13-45T99:99:99Z", ""]) {
-      const err = await expectApiError(
-        handleGridPrice({ node_or_zone: "EE", interval_start: bad }),
-        400,
-        "INVALID_INTERVAL",
-      );
-      expect(err.message).toBeTruthy();
+  it("unreadable interval_start -> answered 200 with nulls, unverified, no receipt row", async () => {
+    // A 400 for the shape of the field this intent grades is scored by the
+    // node as no answer at all: epoch 121 zeroed GRID_POWER_PRICE on
+    // INVALID_INTERVAL. An unreadable value is answered, never refused.
+    const before = gridReceiptCount();
+    for (const bad of ["not-a-date", "yesterday", "2026-13-45T99:99:99Z", "2026-02-30T14:00:00Z"]) {
+      const res = await handleGridPrice({ node_or_zone: "EE", interval_start: bad });
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(res.interval_start).toBeNull();
+      expect(res.market).toBeNull();
+      expect(res.measured).toBe(false);
+      expect(res.reason_code).toBe("INVALID_INTERVAL");
+      expect(res.receipt_stored).toBe(false);
+      expect(res.verdict).toBe("unverified");
+      expect(res.confidence).toBe(0);
     }
+    expect(gridReceiptCount()).toBe(before);
   });
 
-  it("missing params -> 400", async () => {
-    await expectApiError(handleGridPrice({ interval_start: pastIso(2) }), 400, "INVALID_NODE");
-    await expectApiError(handleGridPrice({ node_or_zone: "EE" }), 400, "INVALID_INTERVAL");
-    await expectApiError(handleGridPrice({}), 400, "INVALID_NODE");
+  it("a missing node is answered 200 with the field named; an absent interval answers 200 with nulls", async () => {
+    for (const q of [{ interval_start: pastIso(2) }, {}]) {
+      const res = await handleGridPrice(q);
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(res.measured).toBe(false);
+      expect(res.reason_code).toBe("MISSING_PARAM");
+      expect(res.missing_field).toBe("node_or_zone");
+      expect(res.receipt_stored).toBe(false);
+      expect(res.verdict).toBe("unverified");
+      expect(res.confidence).toBe(0);
+    }
+    for (const absent of [undefined, "", "   "]) {
+      const res = await handleGridPrice({ node_or_zone: "EE", interval_start: absent });
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(res.interval_start).toBeNull();
+      expect(res.measured).toBe(false);
+      expect(res.reason_code).toBe("MISSING_PARAM");
+      expect(res.missing_field).toBe("interval_start");
+      expect(res.receipt_stored).toBe(false);
+      expect(res.verdict).toBe("unverified");
+      expect(res.confidence).toBe(0);
+    }
   });
 
   it("future interval -> latest finished interval served, honestly labelled", async () => {
@@ -1210,12 +1241,18 @@ describe("GRID round-2 J2: refusal-matrix gaps (M6)", () => {
     expect(err.message).toContain("03:00");
   });
 
-  it("non-UTC offset interval -> 400 INVALID_INTERVAL; +00:00 is accepted", async () => {
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: "2026-11-20T05:00:00+02:00" }),
-      400,
-      "INVALID_INTERVAL",
-    );
+  it("non-UTC offset interval is read as the UTC instant it names; +00:00 is accepted", async () => {
+    // 2026-11-20T05:00:00+02:00 names 03:00 UTC, not 05:00 UTC. Serving the
+    // same wall-clock hour would silently measure a window nobody asked for.
+    const at03 = "2026-11-20T03:00:00.000Z";
+    const at05 = "2026-11-20T05:00:00.000Z";
+    saveGridPrice("EE", at03, 33.33, "Elering EE");
+    saveGridPrice("EE", at05, 55.55, "Elering EE");
+    const shifted = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-11-20T05:00:00+02:00" });
+    expect(shifted.interval_start).toBe(at03);
+    expect(shifted.lmp_usd_per_mwh).toBe(33.33);
+    expect(shifted.interval_start_form).toBe("iso8601_offset");
+    expect(String(shifted.answer)).toContain("carried a UTC offset");
     const interval = pastIso(15);
     saveGridPrice("EE", interval, 42.42, "Elering EE");
     const plusZero = interval.replace("Z", "+00:00");
@@ -2552,18 +2589,19 @@ describe("GRID A4-FIX F1: rollover interval_start is rejected, never served", ()
     return (getDb().prepare("SELECT COUNT(*) AS n FROM miner_receipts").get() as { n: number }).n;
   }
 
-  it("Feb 30 / Apr 31 / Feb 29 (non-leap) / hour 24 -> 400 INVALID_INTERVAL", async () => {
+  it("Feb 30 / Apr 31 / Feb 29 (non-leap) / hour 24 -> answered with nulls, never a rolled-over window", async () => {
     for (const bad of [
       "2026-02-30T14:00:00Z",
       "2026-04-31T14:00:00Z",
       "2026-02-29T14:00:00Z",
       "2026-11-19T24:00:00Z",
     ]) {
-      await expectApiError(
-        handleGridPrice({ node_or_zone: "CAISO", interval_start: bad }),
-        400,
-        "INVALID_INTERVAL",
-      );
+      const res = await handleGridPrice({ node_or_zone: "CAISO", interval_start: bad });
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(res.interval_start).toBeNull();
+      expect(res.reason_code).toBe("INVALID_INTERVAL");
+      expect(res.verdict).toBe("unverified");
+      expect(res.confidence).toBe(0);
     }
   });
 
@@ -2579,11 +2617,10 @@ describe("GRID A4-FIX F1: rollover interval_start is rejected, never served", ()
     // any cache lookup or fetch.
     globalThis.fetch = (() => Promise.reject(new Error("NETWORK MUST NOT BE CALLED"))) as typeof fetch;
     try {
-      await expectApiError(
-        handleGridPrice({ node_or_zone: "ZONE_J", interval_start: "2026-02-30T14:00:00Z" }),
-        400,
-        "INVALID_INTERVAL",
-      );
+      const res = await handleGridPrice({ node_or_zone: "ZONE_J", interval_start: "2026-02-30T14:00:00Z" });
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(res.interval_start).toBeNull();
+      expect(res.reason_code).toBe("INVALID_INTERVAL");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -4333,38 +4370,36 @@ describe("handleGridPrice question fallback", () => {
     expect(res.lmp_usd_per_mwh).toBe(44.4);
   });
 
-  it("question with no zone candidate -> 400 INVALID_NODE (same as absent param)", async () => {
-    await expectApiError(
-      handleGridPrice({ question: "What was the grid power price at 2026-11-19T03:00:00Z?" }),
-      400,
-      "INVALID_NODE",
-    );
+  it("question with no zone candidate -> answered 200 with the field named, same as an absent param", async () => {
+    const res = await handleGridPrice({ question: "What was the grid power price at 2026-11-19T03:00:00Z?" });
+    expect(res.reason_code).toBe("MISSING_PARAM");
+    expect(res.missing_field).toBe("node_or_zone");
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(res.receipt_stored).toBe(false);
   });
 
-  it("question with a zone but no parseable datetime -> 400 INVALID_INTERVAL", async () => {
-    await expectApiError(
-      handleGridPrice({ question: "What is the EE LMP right now?" }),
-      400,
-      "INVALID_INTERVAL",
-    );
+  it("question with a zone but no parseable datetime -> answered 200 with nulls", async () => {
+    const res = await handleGridPrice({ question: "What is the EE LMP right now?" });
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(res.interval_start).toBeNull();
+    expect(res.reason_code).toBe("MISSING_PARAM");
+    expect(res.missing_field).toBe("interval_start");
   });
 
-  it("question naming a nonexistent calendar date -> 400 INVALID_INTERVAL (rollover-hardened path)", async () => {
-    await expectApiError(
-      handleGridPrice({ question: "What was the EE LMP at 2026-02-30T05:00:00Z?" }),
-      400,
-      "INVALID_INTERVAL",
-    );
+  it("question naming a nonexistent calendar date -> answered with nulls (rollover-hardened path)", async () => {
+    const res = await handleGridPrice({ question: "What was the EE LMP at 2026-02-30T05:00:00Z?" });
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(res.interval_start).toBeNull();
+    expect(res.reason_code).toBe("INVALID_INTERVAL");
   });
 
   it("case guard: lowercase english words containing zone tokens extract nothing", async () => {
     // "final" contains fi, "between" contains ee, "western" contains west:
     // none may resolve to FI / EE / WEST.
-    await expectApiError(
-      handleGridPrice({ question: "what is the final fee between western nodes at 2026-11-19T03:00:00Z?" }),
-      400,
-      "INVALID_NODE",
-    );
+    const res = await handleGridPrice({ question: "what is the final fee between western nodes at 2026-11-19T03:00:00Z?" });
+    expect(res.reason_code).toBe("MISSING_PARAM");
+    expect(res.missing_field).toBe("node_or_zone");
+    expect(res.lmp_usd_per_mwh).toBeNull();
   });
 
   it("time-first phrasing: '05:00 UTC on 2026-11-19' recovers the interval", async () => {
@@ -4684,5 +4719,164 @@ describe("Brief L: closed failure labels for the on-demand CAISO fetch (logging 
     expect(gridLiveFailureFields({ failure: "parse", attempts: 9, node_class: "sp15", interval_age: "lt_6h" })).toEqual({});
     expect(gridLiveFailureFields({ failure: "parse", attempts: 2, node_class: "sp15", interval_age: "lt_6h", node: "PRIVATE" })).toEqual({ failure: "parse", attempts: 2, node_class: "sp15", interval_age: "lt_6h" });
     expect(refusalParamClass("/v1/grid-price", "GRID_CACHE_STALE", {}, undefined, { failure: "parse", attempts: 2, node_class: "sp15", interval_age: "lt_6h" })).not.toHaveProperty("failure");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// interval_start: every shape a real caller sends is read. Epoch 121 zeroed
+// GRID_POWER_PRICE (0.9786 at epoch 113) with 400 INVALID_INTERVAL on the
+// shape the scorer sent; a shape we do not recognise must never cost the
+// intent its answer. The intent covers a Pacific-time market, so a non-UTC
+// offset is the reading that can silently shift a measurement.
+// ---------------------------------------------------------------------------
+describe("GRID interval_start shapes", () => {
+  const at05 = "2026-12-04T05:00:00.000Z";
+  const at03 = "2026-12-04T03:00:00.000Z";
+  const at00 = "2026-12-04T00:00:00.000Z";
+
+  function seed(): void {
+    saveGridPrice("EE", at05, 61.5, "Elering EE");
+    saveGridPrice("EE", at03, 33.3, "Elering EE");
+    saveGridPrice("EE", at00, 12.5, "Elering EE");
+  }
+
+  it("canonical ISO-8601 UTC spellings serve the interval they name", async () => {
+    seed();
+    for (const value of [
+      "2026-12-04T05:00:00Z",
+      "2026-12-04T05:00:00.000Z",
+      "2026-12-04T05:00:00+00:00",
+      "2026-12-04T05:00:00-00:00",
+    ]) {
+      const res = await handleGridPrice({ node_or_zone: "EE", interval_start: value });
+      expect(res.interval_start).toBe(at05);
+      expect(res.lmp_usd_per_mwh).toBe(61.5);
+      expect(res.verdict).toBe("verified");
+    }
+  });
+
+  // One test per accepted shape, so each acceptance is pinned on its own.
+  for (const [label, value] of [
+    ["lowercase z", "2026-12-04t05:00:00z"],
+    ["a space separator", "2026-12-04 05:00:00Z"],
+    ["a trailing UTC word", "2026-12-04 05:00 UTC"],
+    ["a truncated time", "2026-12-04T05:00Z"],
+    ["fractional seconds", "2026-12-04T05:00:00.123Z"],
+  ] as const) {
+    it("is read: " + label, async () => {
+      seed();
+      const res = await handleGridPrice({ node_or_zone: "EE", interval_start: value });
+      expect(res.interval_start).toBe(at05);
+      expect(res.lmp_usd_per_mwh).toBe(61.5);
+      expect(res.verdict).toBe("verified");
+    });
+  }
+
+  it("a date alone is read as 00:00 UTC on that date and the answer says so", async () => {
+    seed();
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04" });
+    expect(res.interval_start).toBe(at00);
+    expect(res.lmp_usd_per_mwh).toBe(12.5);
+    expect(res.interval_start_input).toBe("2026-12-04");
+    expect(res.interval_start_form).toBe("date_only");
+    expect(String(res.answer)).toContain("named a date only");
+  });
+
+  it("a US month/day/year date is read in UTC and the answer says so", async () => {
+    seed();
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: "12/04/2026 05:00" });
+    expect(res.interval_start).toBe(at05);
+    expect(res.lmp_usd_per_mwh).toBe(61.5);
+    expect(res.interval_start_form).toBe("us_month_first");
+    expect(String(res.answer)).toContain("US month/day/year");
+    const midnight = await handleGridPrice({ node_or_zone: "EE", interval_start: "12/04/2026" });
+    expect(midnight.interval_start).toBe(at00);
+  });
+
+  it("epoch seconds are read", async () => {
+    seed();
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: String(Date.parse(at05) / 1000) });
+    expect(res.interval_start).toBe(at05);
+    expect(res.lmp_usd_per_mwh).toBe(61.5);
+    expect(res.interval_start_form).toBe("epoch_seconds");
+    expect(String(res.answer)).toContain("Unix epoch");
+  });
+
+  it("epoch milliseconds are read", async () => {
+    seed();
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: String(Date.parse(at05)) });
+    expect(res.interval_start).toBe(at05);
+    expect(res.lmp_usd_per_mwh).toBe(61.5);
+    expect(res.interval_start_form).toBe("epoch_millis");
+    expect(String(res.answer)).toContain("Unix epoch");
+  });
+
+  it("a '+' the query parser decoded to a space is read as the offset it was", async () => {
+    seed();
+    const zero = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04T05:00:00 00:00" });
+    expect(zero.interval_start).toBe(at05);
+    expect(zero.lmp_usd_per_mwh).toBe(61.5);
+    expect(zero.interval_start_form).toBe("iso8601_utc");
+    // A decoded non-zero offset shifts the instant: 05:00 at +02:00 is 03:00 UTC.
+    const shifted = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04T05:00:00 02:00" });
+    expect(shifted.interval_start).toBe(at03);
+    expect(shifted.lmp_usd_per_mwh).toBe(33.3);
+    expect(shifted.interval_start_form).toBe("iso8601_offset");
+  });
+
+  it("a non-UTC offset lands on the UTC window it names, never the same wall clock", async () => {
+    seed();
+    // 05:00 at UTC+02:00 is 03:00 UTC: the served price must be the 03:00
+    // row, and the 05:00 row must not be served for it.
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04T05:00:00+02:00" });
+    expect(res.interval_start).toBe(at03);
+    expect(res.lmp_usd_per_mwh).toBe(33.3);
+    expect(res.interval_start_form).toBe("iso8601_offset");
+    expect(String(res.answer)).toContain("carried a UTC offset");
+    // A negative offset shifts the other way: 05:00 at UTC-06:00 is 11:00 UTC.
+    saveGridPrice("EE", "2026-12-04T11:00:00.000Z", 77.5, "Elering EE");
+    const west = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04T05:00:00-06:00" });
+    expect(west.interval_start).toBe("2026-12-04T11:00:00.000Z");
+    expect(west.lmp_usd_per_mwh).toBe(77.5);
+    // The same wall clock with no offset is UTC: it serves the 05:00 row.
+    const local = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04T05:00:00" });
+    expect(local.interval_start).toBe(at05);
+    expect(local.lmp_usd_per_mwh).toBe(61.5);
+    expect(local.interval_start_form).toBe("iso8601_local");
+    expect(String(local.answer)).toContain("carried no UTC offset");
+  });
+
+  it("the parameter-name aliases are accepted and the answer names the one used", async () => {
+    seed();
+    for (const name of ["interval", "intervalStart", "start_time", "timestamp", "settlement_interval"]) {
+      const res = await handleGridPrice({ node_or_zone: "EE", [name]: "2026-12-04T05:00:00Z" });
+      expect(res.interval_start).toBe(at05);
+      expect(res.lmp_usd_per_mwh).toBe(61.5);
+      expect(String(res.answer)).toContain('"' + name + '"');
+    }
+    // The canonical name still wins when both are present.
+    const both = await handleGridPrice({
+      node_or_zone: "EE",
+      interval_start: "2026-12-04T05:00:00Z",
+      interval: "2026-12-04T03:00:00Z",
+    });
+    expect(both.interval_start).toBe(at05);
+  });
+
+  it("a value naming no real instant answers 200 with nulls and writes no receipt row", async () => {
+    seed();
+    const before = gridReceiptCount();
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-12-04T05:00:00Z trailing" });
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(res.interval_start).toBeNull();
+    expect(res.node_or_zone).toBe("EE");
+    expect(res.currency).toBe("USD");
+    expect(res.interval_start_input).toBe("2026-12-04T05:00:00Z trailing");
+    expect(res.measured).toBe(false);
+    expect(res.receipt_stored).toBe(false);
+    expect(res.verdict).toBe("unverified");
+    expect(res.confidence).toBe(0);
+    expect(String(res.answer)).toContain("could not be read");
+    expect(gridReceiptCount()).toBe(before);
   });
 });

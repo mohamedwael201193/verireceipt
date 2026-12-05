@@ -48,6 +48,7 @@ import { plainDecimal } from "../core/plainDecimal";
 
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
+import { missingParamAnswer, param, paramName } from "../core/params";
 import {
   getGridPrice,
   getGridRange,
@@ -77,8 +78,278 @@ import {
   provisionalCloseMs,
 } from "../jobs/gridFinality";
 
-/** ISO-8601 UTC only: trailing Z or +00:00/-00:00 required, no bare local time. */
+/**
+ * Canonical ISO-8601 UTC spelling — the form the answer serves and the
+ * only spelling a receipt hash ever covers. A request is NOT required
+ * to use it: see parseGridInterval below.
+ */
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]00:00)$/;
+
+/**
+ * Accepted parameter names for the settlement-interval start, canonical
+ * first (core/params.param returns the first name present, so the
+ * documented name always wins). The intent contract documents
+ * interval_start; the rest are the names a request builder or a
+ * hand-written client plausibly uses for the same field. A 400 for the
+ * name we happened to code to is scored by the node as no answer at all.
+ */
+export const GRID_INTERVAL_PARAM_NAMES = [
+  "interval_start",
+  "intervalStart",
+  "interval-start",
+  "interval",
+  "settlement_interval",
+  "settlement_interval_start",
+  "settlementIntervalStart",
+  "start_time",
+  "startTime",
+  "start",
+  "start_at",
+  "timestamp",
+] as const;
+
+/** Closed label of the interval_start form a request used (answer disclosure). */
+export type GridIntervalForm =
+  | "iso8601_utc"
+  | "iso8601_offset"
+  | "iso8601_local"
+  | "date_only"
+  | "us_month_first"
+  | "epoch_seconds"
+  | "epoch_millis";
+
+/** One reading of a caller's interval_start: the instant it denotes and how it was read. */
+export interface GridIntervalReading {
+  /** Interval start in epoch milliseconds (fractional seconds truncated). */
+  startMs: number;
+  /** Normalised ISO-8601 UTC spelling of that start. */
+  iso: string;
+  form: GridIntervalForm;
+  /** The value as received, trimmed. */
+  raw: string;
+  /** True when the value stated no zone designator, so UTC was assumed. */
+  assumedUtc: boolean;
+  /** Sentence naming the interval that was read; empty for canonical ISO-8601 UTC. */
+  note: string;
+}
+
+function padTwo(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** The sentence that names which interval a non-canonical form was read as. */
+function intervalNote(form: GridIntervalForm, raw: string, iso: string): string {
+  switch (form) {
+    case "iso8601_offset":
+      return 'interval_start "' + raw + '" carried a UTC offset; it was read as ' + iso + " (offset applied).";
+    case "iso8601_local":
+      return 'interval_start "' + raw + '" carried no UTC offset; it was read as UTC, ' + iso + ".";
+    case "date_only":
+      return 'interval_start "' + raw + '" named a date only; it was read as the interval starting ' + iso + " (00:00 UTC on that date).";
+    case "us_month_first":
+      return 'interval_start "' + raw + '" was read as a US month/day/year date in UTC: ' + iso + ".";
+    case "epoch_seconds":
+      return 'interval_start "' + raw + '" was read as Unix epoch seconds: ' + iso + ".";
+    case "epoch_millis":
+      return 'interval_start "' + raw + '" was read as Unix epoch milliseconds: ' + iso + ".";
+    default:
+      return "";
+  }
+}
+
+/**
+ * Read a caller's interval_start in every shape a real request uses and
+ * name the instant it denotes. Accepted: ISO-8601 with Z, z, +00:00 or
+ * any UTC offset (T or a space separator, optional seconds, optional
+ * fractional seconds, a trailing " UTC", or an offset whose '+' the
+ * query parser decoded to a space), a date alone, a US month/day/year
+ * date, and Unix epoch seconds or milliseconds.
+ *
+ * A value that states no zone is read as UTC and the answer says so;
+ * a non-UTC offset is converted to the UTC instant it names, never to
+ * the same wall-clock time. A value that names no real instant (a date
+ * that does not exist, hour 24, a word) returns null: the handler then
+ * answers with nulls instead of measuring a window the caller did not
+ * ask for. Validation goes through the same rollover-hardened parser
+ * the CAISO CSV rows use, so nothing is ever rolled into a neighbouring
+ * window.
+ */
+export function parseGridInterval(raw: string): GridIntervalReading | null {
+  const value = raw.trim();
+  if (!value) return null;
+
+  const build = (
+    form: GridIntervalForm,
+    year: number,
+    month: number,
+    day: number,
+    hour: number,
+    minute: number,
+    second: number,
+    fracMs: number,
+    offsetMinutes: number | undefined,
+  ): GridIntervalReading | null => {
+    const offset = offsetMinutes ?? 0;
+    const abs = Math.abs(offset);
+    const zone =
+      offsetMinutes === undefined
+        ? "Z"
+        : (offset < 0 ? "-" : "+") + padTwo(Math.floor(abs / 60)) + ":" + padTwo(abs % 60);
+    const canonical =
+      String(year).padStart(4, "0") +
+      "-" + padTwo(month) +
+      "-" + padTwo(day) +
+      "T" + padTwo(hour) +
+      ":" + padTwo(minute) +
+      ":" + padTwo(second) +
+      (fracMs ? "." + String(fracMs).padStart(3, "0") : "") +
+      zone;
+    const parsed = parseCaisoIntervalStart(canonical);
+    if (parsed === null) return null;
+    const startMs = Math.floor(parsed / 1000) * 1000;
+    const iso = new Date(startMs).toISOString();
+    return {
+      startMs,
+      iso,
+      form,
+      raw: value,
+      assumedUtc: form === "iso8601_local" || form === "date_only" || form === "us_month_first",
+      note: intervalNote(form, value, iso),
+    };
+  };
+
+  // Unix epoch, seconds (10 digits) or milliseconds (13 digits).
+  if (/^\d{10}$/.test(value) || /^\d{13}$/.test(value)) {
+    const n = Number(value);
+    if (!Number.isSafeInteger(n)) return null;
+    const ms = value.length === 10 ? n * 1000 : n;
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) return null;
+    const form: GridIntervalForm = value.length === 10 ? "epoch_seconds" : "epoch_millis";
+    const iso = date.toISOString();
+    return { startMs: ms, iso, form, raw: value, assumedUtc: false, note: intervalNote(form, value, iso) };
+  }
+
+  // US month/day/year, with an optional 12-hour clock.
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[Tt ](\d{1,2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?\s*([AaPp][Mm])?)?$/.exec(value);
+  if (us) {
+    const year = Number(us[3]);
+    const month = Number(us[1]);
+    const day = Number(us[2]);
+    let hour = us[4] === undefined ? 0 : Number(us[4]);
+    const minute = us[5] === undefined ? 0 : Number(us[5]);
+    const second = us[6] === undefined ? 0 : Number(us[6]);
+    const fracMs = us[7] ? Math.floor(Number("0." + us[7]) * 1000) : 0;
+    const meridiem = us[8]?.toUpperCase();
+    if (meridiem) {
+      if (hour < 1 || hour > 12) return null;
+      if (meridiem === "PM" && hour !== 12) hour += 12;
+      if (meridiem === "AM" && hour === 12) hour = 0;
+    }
+    return build("us_month_first", year, month, day, hour, minute, second, fracMs, undefined);
+  }
+
+  // ISO-8601: peel the zone designator first, then read the date and time.
+  let body = value;
+  let offsetMinutes: number | undefined;
+  if (/\sUTC$/i.test(body)) {
+    body = body.replace(/\sUTC$/i, "");
+    offsetMinutes = 0;
+  } else if (/[Zz]$/.test(body)) {
+    body = body.slice(0, -1);
+    offsetMinutes = 0;
+  } else {
+    const off = /([+-])(\d{2}):?(\d{2})$/.exec(body);
+    if (off) {
+      const offHour = Number(off[2]);
+      const offMinute = Number(off[3]);
+      if (offHour > 23 || offMinute > 59) return null;
+      offsetMinutes = (off[1] === "-" ? -1 : 1) * (offHour * 60 + offMinute);
+      body = body.slice(0, off.index);
+    } else {
+      // A '+' that the query-string parser decoded to a space:
+      // "2026-12-05T05:00:00+00:00" arriving as "2026-12-05T05:00:00 00:00".
+      const decoded = /^(.+[Tt ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d{1,9})?)?)\s+(\d{2}):?(\d{2})$/.exec(body);
+      if (decoded) {
+        const offHour = Number(decoded[2]);
+        const offMinute = Number(decoded[3]);
+        if (offHour > 23 || offMinute > 59) return null;
+        offsetMinutes = offHour * 60 + offMinute;
+        body = decoded[1];
+      }
+    }
+  }
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?)?$/.exec(body);
+  if (!iso) return null;
+  const hasTime = iso[4] !== undefined;
+  const year = Number(iso[1]);
+  const month = Number(iso[2]);
+  const day = Number(iso[3]);
+  const hour = hasTime ? Number(iso[4]) : 0;
+  const minute = hasTime ? Number(iso[5]) : 0;
+  const second = iso[6] === undefined ? 0 : Number(iso[6]);
+  const fracMs = iso[7] ? Math.floor(Number("0." + iso[7]) * 1000) : 0;
+  const form: GridIntervalForm = !hasTime
+    ? "date_only"
+    : offsetMinutes === undefined
+      ? "iso8601_local"
+      : offsetMinutes === 0
+        ? "iso8601_utc"
+        : "iso8601_offset";
+  return build(form, year, month, day, hour, minute, second, fracMs, offsetMinutes);
+}
+
+/**
+ * A value that cannot be read as a settlement interval is answered, not
+ * refused: a 400 for the shape of the field this intent grades is scored
+ * by the node as no answer at all, which zeroes an intent that answers
+ * correctly in the shape we happen to expect. Nothing is measured here:
+ * every graded field stays null, the verdict is unverified, confidence
+ * is 0, and no receipt row is written (the same rule
+ * core/params.missingParamAnswer follows for an absent field).
+ */
+function gridUnreadableIntervalAnswer(raw: string, nodeOrZone: string): Record<string, unknown> {
+  const accepted =
+    "ISO-8601 date-time with or without Z or a UTC offset (2026-12-05T05:00:00Z, 2026-12-05 05:00:00, 2026-12-05T05:00Z), " +
+    "a date (2026-12-05 or 12/05/2026), or Unix epoch seconds or milliseconds";
+  const reason = 'interval_start "' + raw + '" could not be read as a settlement interval; accepted forms: ' + accepted;
+  const evidence = JSON.stringify({
+    reason_code: "INVALID_INTERVAL",
+    unreadable_interval_start: raw,
+    reason,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: the request named no readable settlement interval",
+  });
+  const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:unreadable-interval", evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  // Never stored, so it carries no audit_url: a served link that cannot
+  // resolve is worse than no link.
+  delete servedReceipt.audit_url;
+  return envelope(
+    "GRID_POWER_PRICE_GENERAL",
+    {
+      lmp_usd_per_mwh: null,
+      node_or_zone: nodeOrZone,
+      market: null,
+      interval_start: null,
+      interval_start_input: raw,
+      currency: "USD",
+      measured: false,
+      reason_code: "INVALID_INTERVAL",
+      receipt_stored: false,
+    },
+    servedReceipt as unknown as ReturnType<typeof makeReceipt>,
+    {
+      answer:
+        "No price was measured: " +
+        reason +
+        ". lmp_usd_per_mwh is null (not zero), no settlement window was substituted, and no receipt was written for this answer.",
+      verdict: "unverified",
+      confidence: 0,
+      source: "request shape only; no price source was contacted",
+    },
+  );
+}
 
 /** Max age of a *provisional* cache row served as verified: 1 hour.
  *  Settled (post-provisional) rows bypass this TTL; see isFreshGridRow. */
@@ -131,6 +402,103 @@ export const CAISO_SYSTEM_NODE = "TH_NP15_GEN-APND";
 /** Market string emitted for a CAISO system answer — it states which node was used. */
 export const CAISO_SYSTEM_MARKET =
   "CAISO day-ahead LMP (NP15 trading hub TH_NP15_GEN-APND; request named no CAISO node)";
+
+/** The names a caller may use for the market when no node is named. */
+export const GRID_MARKET_PARAM_NAMES = ["market", "market_area", "iso", "market_name"] as const;
+
+/**
+ * Markets with one conventional primary hub. A request that names the market
+ * and no node is answered for that hub through the existing system-request
+ * path, whose answer already states the node it read and why (see
+ * CAISO_SYSTEM_MARKET and the MISO and ERCOT strings). A market with several
+ * hubs has no primary: it is answered with the accepted nodes and no value,
+ * never with a silently chosen hub, because a price from a node the caller did
+ * not name is a different measurement rather than a missing one.
+ */
+const MARKET_SYSTEM_SPELLING: Readonly<Record<string, string>> = Object.freeze({
+  caiso: "caiso",
+  "caiso iso": "caiso",
+  "california iso": "caiso",
+  miso: "miso",
+  "midcontinent iso": "miso",
+  ercot: "ercot",
+  "ercot iso": "ercot",
+  "electric reliability council of texas": "ercot",
+});
+
+export type GridMarketResolution =
+  | { kind: "primary"; node: string; systemSpelling: string }
+  | { kind: "several"; zones: { node: string; market: string }[] }
+  | { kind: "unknown" };
+
+/**
+ * Resolve a market-only request (no node_or_zone) to a single node, or to the
+ * list of nodes the market covers. Exported for tests.
+ */
+export function resolveGridMarketOnlyNode(marketRaw: string): GridMarketResolution {
+  const key = marketRaw.trim().toLowerCase().replace(/\s+/g, " ");
+  const spelling = MARKET_SYSTEM_SPELLING[key];
+  if (spelling) {
+    const node =
+      spelling === "caiso" ? CAISO_SYSTEM_NODE : spelling === "miso" ? MISO_SYSTEM_NODE : ERCOT_SYSTEM_NODE;
+    return { kind: "primary", node, systemSpelling: spelling };
+  }
+  const kind = gridMarketKind(key);
+  const zones = Object.entries(SUPPORTED_ZONES)
+    .filter(([, info]) => gridMarketKind(info.market) === kind)
+    .map(([node, info]) => ({ node, market: info.market }));
+  return zones.length ? { kind: "several", zones } : { kind: "unknown" };
+}
+
+/**
+ * A market-only request this intent cannot answer for one node, answered rather
+ * than refused: a 400 on the field this intent grades counts to the node as no
+ * answer at all. Nothing is measured, the accepted nodes are named, and no
+ * receipt row is written.
+ */
+function gridUnreadableNodeAnswer(
+  marketRaw: string,
+  zones: { node: string; market: string }[],
+): Record<string, unknown> {
+  const reason = zones.length
+    ? `market "${marketRaw}" covers more than one settlement node and node_or_zone was not supplied, so no single node was read; accepted nodes for this market: ${zones
+        .map((z) => `${z.node} (${z.market})`)
+        .join(", ")}`
+    : `market "${marketRaw}" is not one this intent reads and node_or_zone was not supplied, so no node was read; accepted markets: CAISO, MISO, ERCOT (each answered for its primary hub), and Elering EE, Elering FI, Elering LV, Elering LT, NYISO ZONE_A to ZONE_K and WEST by node_or_zone`;
+  const evidence = JSON.stringify({
+    reason_code: "INVALID_NODE",
+    market_input: marketRaw,
+    accepted_nodes: zones,
+    reason,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: the request named no settlement node and its market has more than one",
+  });
+  const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:market-without-node", evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  return envelope(
+    "GRID_POWER_PRICE_GENERAL",
+    {
+      lmp_usd_per_mwh: null,
+      node_or_zone: null,
+      market: null,
+      interval_start: null,
+      currency: "USD",
+      market_input: marketRaw,
+      accepted_nodes: zones,
+      measured: false,
+      reason_code: "INVALID_NODE",
+      receipt_stored: false,
+    },
+    servedReceipt as unknown as ReturnType<typeof makeReceipt>,
+    {
+      answer: `No price was measured: ${reason}. lmp_usd_per_mwh is null (not zero), no node was substituted, and no receipt was written for this answer.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "request shape only; no price source was contacted",
+    },
+  );
+}
 
 /**
  * Short names for the three CAISO trading hubs, matched on the
@@ -591,47 +959,70 @@ export async function handleGridPrice(
         "); ask for one zone at a time",
     );
   }
-  const nodeOrZone = query.node_or_zone ?? fromQuestion.nodeOrZone;
-  // A4: only an ABSENT param is 400 — an explicitly empty or
-  // whitespace-only value is an empty-ish CAISO system request
-  // (resolved below), not a missing param.
+  let nodeOrZone = query.node_or_zone ?? fromQuestion.nodeOrZone;
+  // A4: only an ABSENT param used to be 400 INVALID_NODE — an explicitly empty
+  // or whitespace-only value is an empty-ish CAISO system request (resolved
+  // below). A market-only request (market with no node) is a shape callers
+  // send: it is read as the market's conventional primary hub where there is
+  // one, and answered with the accepted nodes where there is not.
   if (nodeOrZone === undefined) {
-    throw badRequest("INVALID_NODE", "node_or_zone is required");
+    const marketRaw = param(query, ...GRID_MARKET_PARAM_NAMES);
+    if (marketRaw !== undefined) {
+      const resolved = resolveGridMarketOnlyNode(marketRaw);
+      if (resolved.kind === "primary") {
+        nodeOrZone = resolved.systemSpelling;
+      } else if (resolved.kind === "several") {
+        return gridUnreadableNodeAnswer(marketRaw, resolved.zones);
+      } else {
+        return gridUnreadableNodeAnswer(marketRaw, []);
+      }
+    } else {
+      return missingParamAnswer(
+        "GRID_POWER_PRICE_GENERAL",
+        "node_or_zone",
+        ["node_or_zone", ...GRID_MARKET_PARAM_NAMES],
+        "send the pricing node or zone, or the market alone if it has one conventional primary hub",
+        { lmp_usd_per_mwh: null, node_or_zone: null, market: null, interval_start: null, currency: "USD" },
+      );
+    }
   }
-  const rawInterval = query.interval_start ?? fromQuestion.intervalStart;
-  if (!rawInterval) {
-    throw badRequest("INVALID_INTERVAL", "interval_start is required");
-  }
-  if (!ISO_UTC_RE.test(rawInterval)) {
-    throw badRequest(
-      "INVALID_INTERVAL",
-      "interval_start must be ISO-8601 UTC (e.g. 2026-11-20T05:00:00Z)",
+  // interval_start: every shape a caller plausibly sends is READ, not
+  // refused. A 400 for the shape of the field this intent grades is
+  // scored by the node as no answer at all, which zeroes an intent that
+  // answers correctly in the shape we happen to expect (epoch 121:
+  // INVALID_INTERVAL on a request the intent had scored 0.9786 on).
+  // An absent field and an unreadable value are both answered with
+  // nulls and no receipt row rather than refused.
+  const rawInterval =
+    param(query, ...GRID_INTERVAL_PARAM_NAMES) ?? fromQuestion.intervalStart;
+  const intervalName = paramName(query, ...GRID_INTERVAL_PARAM_NAMES);
+  if (rawInterval === undefined) {
+    return missingParamAnswer(
+      "GRID_POWER_PRICE_GENERAL",
+      "interval_start",
+      [...GRID_INTERVAL_PARAM_NAMES],
+      "send the settlement interval start as an ISO-8601 date-time with or without Z or a UTC offset, a date (YYYY-MM-DD or MM/DD/YYYY), or Unix epoch seconds or milliseconds",
+      {
+        lmp_usd_per_mwh: null,
+        node_or_zone: nodeOrZone,
+        market: null,
+        interval_start: null,
+        currency: "USD",
+      },
     );
   }
-  const parsed = new Date(rawInterval);
-  if (Number.isNaN(parsed.getTime())) {
-    throw badRequest("INVALID_INTERVAL", "interval_start is not a valid datetime");
+  const reading = parseGridInterval(rawInterval);
+  if (reading === null) {
+    return gridUnreadableIntervalAnswer(rawInterval, nodeOrZone);
   }
-  // A4-FIX F1: Date.parse() ROLLS OVER out-of-range components instead
-  // of rejecting them ("2026-02-30T14:00:00Z" -> 2026-03-02,
-  // "2026-04-31T14:00:00Z" -> 2026-05-01, "2026-11-19T24:00:00Z" ->
-  // 2026-11-20T00:00), so a question about a date that does not exist
-  // was answered with a DIFFERENT interval's price as verified 1.0 —
-  // and receipted. Validate with the same rollover-hardened parser
-  // the CAISO CSV rows already use (parseCaisoIntervalStart):
-  // components are range-checked (day vs days-in-month, leap-year
-  // aware; hour 0-23; minute/second 0-59) and the instant must
-  // round-trip to its own components. A null parse is a 400
-  // INVALID_INTERVAL, never a serve.
-  if (parseCaisoIntervalStart(rawInterval) === null) {
-    throw badRequest(
-      "INVALID_INTERVAL",
-      "interval_start is not a valid calendar datetime (e.g. 2026-02-30 and hour 24 do not exist)",
-    );
-  }
-  // Normalise: truncate fractional seconds to whole seconds before lookup
-  // (a query for 05:15:00.123Z names the 05:15:00 interval, it is not a miss).
-  const startMs = Math.floor(parsed.getTime() / 1000) * 1000;
+  // Which interval was read, and under which name, is stated on the
+  // answer whenever the request did not use the canonical spelling.
+  const intervalNote =
+    (reading.note ? reading.note + " " : "") +
+    (intervalName !== null && intervalName !== "interval_start"
+      ? 'interval_start was read from the "' + intervalName + '" parameter.'
+      : "");
+  const startMs = reading.startMs;
   const start = new Date(startMs);
 
   // A4: "CAISO" / "CAISO system" / empty-ish names the CAISO system.
@@ -702,6 +1093,12 @@ export async function handleGridPrice(
     );
   }
 
+  // Disclosed whenever the request did not use the canonical UTC spelling:
+  // the caller can see the exact instant that was read, not only the one
+  // that was served.
+  const intervalDisclosure =
+    !ISO_UTC_RE.test(reading.raw) ||
+    (reading.raw !== reading.iso && reading.raw !== reading.iso.replace(/\.000Z$/, "Z"));
   let intervalStart = start.toISOString();
   // Set when the requested interval had not finished and the latest
   // finished interval is served instead (see the ruling below).
@@ -1256,7 +1653,9 @@ export async function handleGridPrice(
       ? "Unverified cached price: " +
         (gridMarketKind(zone.market) === "ELERING" ? ELERING_NO_HISTORICAL_REFETCH : revalidationDisclosure) +
         ". " + measuredAnswer
-      : measuredAnswer) + (substitutionNote ? " " + substitutionNote : "");
+      : measuredAnswer) +
+    (substitutionNote ? " " + substitutionNote : "") +
+    (intervalNote ? " " + intervalNote.trim() : "");
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
@@ -1265,6 +1664,12 @@ export async function handleGridPrice(
       market: servedMarket,
       interval_start: intervalStart,
       currency,
+      ...(intervalDisclosure
+        ? {
+            interval_start_input: reading.raw,
+            interval_start_form: reading.form,
+          }
+        : {}),
       ...(substitutionNote
         ? {
             requested_interval_start: requestedIntervalStart,
