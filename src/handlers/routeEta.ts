@@ -15,6 +15,15 @@
 // 2026-11-23. Fair use respected: exactly one lightweight request
 // (overview=false, steps=false) per answer, identifying User-Agent.
 //
+// KNOWN LIMIT, recorded 2026-12-05 and deliberately not fixed yet: chooseClosestPair ranks the candidates of an
+// ambiguous endpoint by great-circle distance alone. A nearby hotel, shop or parking lot whose name contains part of
+// the query can therefore beat the venue's own row - "Seattle Convention Center" resolved to a hotel 0.4 km away
+// while the venue's own row sat at rank 1 in the street geocoder's answer, and "JFK Airport" resolved to an employee
+// parking lot. Any fix has to settle the ordering between an exact-name match, a whole-phrase match and the
+// small-place prominence rule BEFORE it touches this chooser: each rule that fixes one of those three cases was
+// measured to break another (a phrase match hands JFK to the parking lot; an exact-name match hands Central Park back
+// to New Jersey at 178 km). Changing the chooser without that decision trades one documented behaviour for another.
+//
 // HONEST SCOPE, stated in every answer: this is the OSRM routing
 // MODEL's static estimate for the car profile — no live traffic, no
 // closures — and the demo server carries no uptime guarantee. The
