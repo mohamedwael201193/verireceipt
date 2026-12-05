@@ -2943,9 +2943,12 @@ export async function handleTvl(
         // Same answer the primary path serves for this input: the total we read, chain_tvl_usd
         // null, and the sentence naming the part that could not be resolved. Whether /tvl or
         // /protocol answered is not something the caller's question should be able to change
-        // from 200 to 422.
+        // from 200 to 422. A payload that carries no split at all is a different fact from a split
+        // that records no TVL on the asked chain, and only one of them says the split was consulted.
         chainTvlUsd = null;
-        chainTvlUnresolved = `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`;
+        chainTvlUnresolved = byChain === null
+          ? `DeFiLlama's /protocol payload for ${target.displayName} carries no per-chain split, so whether it holds TVL on ${target.chainDisplayName} could not be read and chain_tvl_usd is null.`
+          : `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`;
       } else {
         const checked = consistentChainSplit(scopedValue, reading.tvlUsd);
         if (checked === null) {

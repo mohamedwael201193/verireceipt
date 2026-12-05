@@ -993,6 +993,9 @@ describe('handleTvl with fixture transport', () => {
     // fields stay null, because a 400/422 counts to the grader as no answer.
     const out = await handleTvl({ protocol: 'zzzznotreal' }, { fetchImpl: fixtureFetch() });
     expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    // Nothing was read, so there is no reading time to report: a live clock here would stamp an
+    // as_of on an answer that measured nothing.
+    expect(out.as_of).toBeNull();
     expect(out.tvl_usd).toBeNull();
     expect(out.chain_tvl_usd).toBeNull();
     expect(out.protocol_or_chain).toBeNull();
@@ -1477,6 +1480,25 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.as_of).toBe(LATEST_ISO);
     expect(String(out.answer)).toContain('DeFiLlama\'s current per-chain split records no TVL for Aave V3 on Solana, so chain_tvl_usd is null.');
     expect(String(out.answer)).toContain('total value locked');
+  });
+
+  it('fallback path says the split was not available, not that it records no TVL, when the payload carries none', async () => {
+    // Two different facts: a split we read that holds no value on the chain, and a payload with no
+    // split at all. Only the first says the split was consulted.
+    const base = fixtureFetch();
+    const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/tvl/aave-v3') return new Response('definitive failure', { status: 404 });
+      const res = await base(url);
+      const body = JSON.parse(await res.text());
+      delete body.currentChainTvls;
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    const out = await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl });
+    expect(out.tvl_usd).toBe(15121752429);
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).toContain("carries no per-chain split, so whether it holds TVL on Solana could not be read");
+    expect(String(out.answer)).not.toContain('records no TVL');
   });
 
   it('the borrowed metric bucket is never a chain: "aave v3 on ethereum" excludes Ethereum-borrowed', async () => {
