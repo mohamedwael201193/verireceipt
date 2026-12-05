@@ -214,19 +214,25 @@ async function loadSsl(query: Record<string, string | undefined>): Promise<Recor
   // result and is not retried; the first attempt with a saved receipt wins.
   const deadline = Date.now() + 8000;
   const retryAddresses = [...addresses.slice(0, 2), ...addresses.slice(0, 2)].map((a) => a.address);
+  // The handshake and the receipt write are separate steps. A handshake that completed is a
+  // real observation, so a store failure must never be reported as a handshake that never
+  // happened: the winning probe returns its evidence and the receipt is written once, here.
   const outcome = await runHedged(retryAddresses, async (address, budget, signal, failuresSoFar) => {
     const result = await probeTls(host, address, budget, signal);
+    return { address, result, failed: failuresSoFar() };
+  }, { deadline });
+  if (outcome.ok) {
+    const { address, result, failed } = outcome.value;
     const asOf = new Date().toISOString();
     // Evidence lists only the attempts that failed before this one finished.
     const evidence = JSON.stringify({ host, port: 443, address, observed_at: asOf, ...result,
-      failed_attempts: failuresSoFar().map((f) => ({ address: f.item, error: f.error })),
+      failed_attempts: failed.map((f) => ({ address: f.item, error: f.error })),
       trust_scope: "Node installed CA set and hostname check; no explicit revocation or OCSP check" });
     const receipt = makeReceipt(INTENT, `https://${host}/`, evidence, "1 direct TLS peer, not multi-vantage consensus");
-    await saveReceipt(receipt, evidence);
-    return { address, result, asOf, receipt };
-  }, { deadline });
-  if (outcome.ok) {
-    const { address, result, asOf, receipt } = outcome.value;
+    try { await saveReceipt(receipt, evidence); }
+    catch {
+      return sslUnmeasured(host, "RECEIPT_PERSIST_FAILED", `the TLS handshake with ${host} on port 443 completed but its evidence could not be stored, so no certificate result is claimed`);
+    }
     return envelope(INTENT, { certificate_valid: result.valid, host, as_of: asOf,
       valid_from: result.valid_from, valid_to: result.valid_to, fingerprint_sha256: result.fingerprint256 }, receipt, {
       // The evidence is verified even when the observed certificate
