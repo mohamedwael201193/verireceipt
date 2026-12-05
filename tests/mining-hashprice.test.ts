@@ -31,12 +31,13 @@ describe("MINING_HASHPRICE_VERIFY_GENERAL", () => {
     expect(Math.round(sats * 100) / 100).toBeCloseTo(43321.48, 0);
     expect(Math.round(usd * 100) / 100).toBeCloseTo(26.4, 0);
   });
-  it("validates block_height and refuses historical heights honestly", async () => {
+  it("answers every block height it cannot read and serves the one it can", async () => {
     stub();
-    await expect(handleMiningHashprice({ block_height: "-1" })).rejects.toMatchObject({ status: 400, code: "BAD_HEIGHT" });
-    await expect(handleMiningHashprice({ block_height: "1000000001" })).rejects.toMatchObject({ status: 400, code: "BAD_HEIGHT" });
-    await expect(handleMiningHashprice({ block_height: "999999999" })).rejects.toMatchObject({ status: 422, code: "ABOVE_TIP" });
-    await expect(handleMiningHashprice({ block_height: "0" })).rejects.toMatchObject({ status: 400, code: "BAD_HEIGHT" });
+    for (const bad of ["-1", "1000000001", "abc", "84,00", "840000.5"]) {
+      const out = await handleMiningHashprice({ block_height: bad });
+      expect(out).toMatchObject({ reason_code: "UNREADABLE_HEIGHT", measured: false, hashprice_sats_per_ph_day: null, block_height: null });
+    }
+    expect((await handleMiningHashprice({ block_height: "999999999" })).reason_code).toBe("ABOVE_TIP");
     const ok = await handleMiningHashprice({ block_height: "977127" });
     expect(ok.block_height).toBe(977127);
   });
@@ -56,21 +57,23 @@ describe("MINING_HASHPRICE_VERIFY_GENERAL", () => {
     expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
     expect(JSON.parse(stored.evidence.toString("utf8")).formula).toContain("subsidy");
   });
-  it("any missing measured input is an honest 502, never partial math", async () => {
+  it("any missing measured input answers with nothing measured, never partial math", async () => {
     stub({ fail: "coinbase" });
-    await expect(handleMiningHashprice({})).rejects.toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
+    expect(await handleMiningHashprice({})).toMatchObject({ reason_code: "HASHPRICE_SOURCES_UNAVAILABLE", measured: false, hashprice_sats_per_ph_day: null });
     vi.unstubAllGlobals();
     stub({ fail: "hashrate" });
-    await expect(handleMiningHashprice({})).rejects.toMatchObject({ status: 502 });
+    expect((await handleMiningHashprice({})).reason_code).toBe("HASHPRICE_SOURCES_UNAVAILABLE");
   });
-  it("an out-of-range computation is refused, not served", async () => {
+  it("an unusable spot answer is answered, not served", async () => {
     const tinySpot = JSON.stringify({ data: { amount: "0", base: "BTC", currency: "USD" } });
     vi.stubGlobal("fetch", async (url: string) => {
       const u = String(url);
       const body = u.includes("hashrate") ? hr : u.includes("fees") ? fees : u.includes("tip") ? tip : tinySpot;
       return new Response(body, { status: 200 });
     });
-    await expect(handleMiningHashprice({})).rejects.toMatchObject({ status: 422, code: "NO_USABLE_SPOT" });
+    const out = await handleMiningHashprice({});
+    expect(out.reason_code).toBe("HASHPRICE_SOURCES_UNAVAILABLE");
+    expect(out.hashprice_sats_per_ph_day).toBeNull();
   });
   it("GET /v1/mining-hashprice is wired", async () => {
     const app = buildServer();
@@ -104,9 +107,9 @@ describe("single-block historical hashprice from actual mempool bodies", () => {
     expect(fetcher).toHaveBeenCalledTimes(4);
     await handleMiningHashprice({ block_height: String(height) }); expect(fetcher).toHaveBeenCalledTimes(5);
   });
-  it("historical upstream503 is disclosed503", async () => {
+  it("a historical upstream 503 answers with nothing measured", async () => {
     historicalStub(840000, true);
-    await expect(handleMiningHashprice({ block_height: "840000" })).rejects.toMatchObject({ status: 503, code: "UPSTREAM_UNREACHABLE" });
+    expect(await handleMiningHashprice({ block_height: "840000" })).toMatchObject({ reason_code: "HASHPRICE_SOURCES_UNAVAILABLE", measured: false });
   });
 });
 it("historical cache reuses at59s and expires at60s",async()=>{
@@ -126,11 +129,11 @@ describe('historical daily-price age scope',()=>{
   setup(age);const out=await handleMiningHashprice({block_height:'840000'});expect(String(out.answer)).toContain(age+' seconds before');expect(String(out.answer)).toContain('daily historical observation');
   const r=out.receipt as any;const stored=await getReceiptEvidence(r.receipt_id);expect(JSON.parse(stored.evidence!.toString()).price_age_seconds).toBe(age);
  });
- it.each([259201,-1])('refuses stale or future price age %ss',async age=>{setup(age);await expect(handleMiningHashprice({block_height:'840000'})).rejects.toMatchObject({code:'BAD_PRICE'});});
+ it.each([259201,-1])('answers a stale or future price age %ss with nothing measured',async age=>{setup(age);const out=await handleMiningHashprice({block_height:'840000'});expect(out.reason_code).toBe('HISTORICAL_UNAVAILABLE');expect(out.measured).toBe(false);expect(out.hashprice_sats_per_ph_day).toBeNull();});
  it('real block100000 passes price age but preserves the numeric contract refusal and logs requested height',async()=>{
   const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
   vi.stubGlobal('fetch',async(u:unknown)=>new Response(String(u).includes('tip/height')?tip:String(u).includes('block-height')?fx('block-100000-hash.txt'):String(u).includes('historical-price')?fx('block-100000-price.json'):fx('block-100000.json')));
-  await expect(handleMiningHashprice({block_height:'100000'})).rejects.toMatchObject({code:'OUT_OF_CONTRACT_RANGE'});
+  const out=await handleMiningHashprice({block_height:'100000'});expect(out.reason_code).toBe('OUT_OF_CONTRACT_RANGE');expect(out.measured).toBe(false);
   expect(warn).toHaveBeenCalledWith(JSON.stringify({event:'hashprice_historical_refusal',requested_height:100000,code:'OUT_OF_CONTRACT_RANGE'}));warn.mockRestore();
  });
 });

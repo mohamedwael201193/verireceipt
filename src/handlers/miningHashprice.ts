@@ -18,6 +18,7 @@
 //
 // Historical blocks use their own reward, difficulty and historical USD price.
 // This single-block basis is distinct from the unchanged current weekly basis.
+import { unmeasuredAnswer } from "../core/params";
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -83,6 +84,32 @@ async function fetchText(url: string): Promise<string> {
 
 export const INTENT = "MINING_HASHPRICE_VERIFY_GENERAL";
 
+const HASHPRICE_EMPTY = { hashprice_sats_per_ph_day: null, block_height: null, hashrate_eh_s: null, hashprice_usd_per_ph_day: null };
+function hashpriceReason(code: string, message: string): [string, string] {
+  const own = message.replace(/[.\s]+$/, "");
+  switch (code) {
+    case "BAD_HEIGHT": return ["UNREADABLE_HEIGHT", "the block height could not be read as a whole number of blocks, so no hashprice was measured; send a decimal integer such as 840000"];
+    case "ABOVE_TIP": case "HISTORICAL_NOT_SERVED": return [code, own];
+    case "BAD_BLOCK": case "BAD_PRICE": return ["HISTORICAL_UNAVAILABLE", "the historical block or its USD price could not be read for that height, so no hashprice was measured"];
+    case "UPSTREAM_UNREACHABLE": case "NO_USABLE_TIP": case "NO_USABLE_HASHRATE": case "NO_USABLE_FEES": case "NO_USABLE_SPOT": return ["HASHPRICE_SOURCES_UNAVAILABLE", "one or more measured inputs could not be read within the time budget, so no hashprice was measured"];
+    case "OUT_OF_CONTRACT_RANGE": return ["OUT_OF_CONTRACT_RANGE", "the computed hashprice falls outside the contract range of 1 to 1,000,000,000 sats per PH per day, so nothing is claimed"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the hashprice could not be evidenced because the receipt could not be stored, so no result is claimed"];
+    default: return ["HASHPRICE_UNAVAILABLE", "the hashprice read could not be completed, so no hashprice was measured"];
+  }
+}
+
+/** Reads a block height the way callers write it: "840000", " 840,000 ",
+ * "840000.0" and "0xCD140" are one height. Anything else is not a height. */
+export function parseBlockHeight(raw: string | number | undefined | null): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : Number.NaN;
+  const t = raw.trim();
+  if (t === "") return null;
+  if (/^0[xX][0-9a-fA-F]+$/.test(t)) return Number.parseInt(t.slice(2), 16);
+  const grouped = t.replace(/(\d)[,_](?=\d{3}(?:\D|$))/g, "$1");
+  return /^\d+(?:\.0+)?$/.test(grouped) ? Number(grouped) : Number.NaN;
+}
+
 const historicalCache = new Map<number, { at: number; value: Record<string, unknown> }>();
 export function resetHashpriceCacheForTests(): void { historicalCache.clear(); }
 async function historicalHashprice(height: number, fetchedAt: string): Promise<Record<string, unknown>> {
@@ -114,10 +141,18 @@ async function historicalHashprice(height: number, fetchedAt: string): Promise<R
 }
 
 export async function handleMiningHashprice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  try { return await miningHashprice(query ?? {}); }
+  catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "mining_hashprice_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
+    const [code, reason] = hashpriceReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
+    return unmeasuredAnswer(INTENT, code, reason, HASHPRICE_EMPTY);
+  }
+}
+async function miningHashprice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   let requestedHeight: number | null = null;
-  if (query.block_height !== undefined && query.block_height.trim() !== "") {
-    const h = Number(query.block_height);
-    if (!Number.isInteger(h) || h < 1 || h > 1000000000) throw badRequest("BAD_HEIGHT", "block_height must be an integer in [1, 1000000000]");
+  {
+    const h = parseBlockHeight(query.block_height);
+    if (h !== null && (!Number.isInteger(h) || h < 0 || h > 1000000000)) throw badRequest("BAD_HEIGHT", "block_height must be a whole block height in [0, 1000000000]");
     requestedHeight = h;
   }
   const fetchedAt = new Date().toISOString();
