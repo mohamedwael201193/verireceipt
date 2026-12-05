@@ -6,7 +6,7 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
 import { resetRouteGeocoderForTests } from "../src/handlers/routeGeocoder";
-import { handleRouteEta, resetRouteSourceForTests } from "../src/handlers/routeEta";
+import { handleRouteEta, coordsInLabel, resetRouteSourceForTests } from "../src/handlers/routeEta";
 beforeEach(() => { resetRouteGeocoderForTests(); resetRouteSourceForTests(); });
 const corpus = readFileSync(join(__dirname, "fixtures/route-eta/osrm-corpus-to-calallen.json"), "utf8");
 const Q = { origin: "27.345,-97.225", destination: "27.8006,-97.3961" };
@@ -49,4 +49,22 @@ it("a named place is served with the input, the resolved name and its coordinate
 it("an unknown place is unmeasured and names the destination side", async () => {
   vi.stubGlobal("fetch", async (u: unknown) => new Response(String(u).includes("open-meteo") ? '{"results":[]}' : '{"features":[]}'));
   await unmeasured({ origin: "27.345,-97.225", destination: "Zzqx Nowhere" }, "PLACE_NOT_FOUND", S("neither geocoder returned a location for the destination, so no route was measured; a place name with its city, or lat,lon, may resolve"));
+});
+
+it("coordinates already in a label are found as whole tokens, never as a digit run inside a name", () => {
+  expect(coordsInLabel("Calallen, Texas, United States (27.8006, -97.3961)", 27.8006, -97.3961)).toBe(true);
+  expect(coordsInLabel("27.345,-97.225", 27.345, -97.225)).toBe(true);
+  expect(coordsInLabel("Suite 30 Cafe, Springfield", 30, -97)).toBe(false);
+  expect(coordsInLabel("Route 27.3456, Somewhere -97.2251", 27.345, -97.225)).toBe(false);
+  expect(coordsInLabel("Unit 127.345, -97.225 Main St", 27.345, -97.225)).toBe(false);
+});
+it("a non-API fault answers unmeasured, with a closed log line and no input", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const out: any = await handleRouteEta({ origin: { secret: "x" } as any, destination: "27.8006,-97.3961" });
+  expect(out.measured).toBe(false);
+  expect(out.answer).toContain("No value was measured");
+  const lines = warn.mock.calls.map((c) => String(c[0]));
+  expect(lines.map((l) => JSON.parse(l))).toContainEqual({ event: "route_eta_internal_fault", code: "unexpected" });
+  expect(lines.join("")).not.toContain("secret");
+  warn.mockRestore();
 });

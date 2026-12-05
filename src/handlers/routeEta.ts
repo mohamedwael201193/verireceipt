@@ -174,11 +174,17 @@ function routeReason(code: string, which: "origin" | "destination" | null): [str
     default: return ["ROUTE_UNAVAILABLE", "the route read could not be completed, so no duration was measured"];
   }
 }
+/** True when the label already carries this exact coordinate pair as whole tokens, not as a digit run inside a street number or name. */
+export function coordsInLabel(label: string, lat: number, lon: number): boolean {
+  const num = (n: number) => String(n).replace(/[.]/g, "\\.");
+  return new RegExp(`(?<![\\d.])${num(lat)}(?![\\d])[^\\d-]*${num(lon)}(?![\\d])`).test(label);
+}
 export async function handleRouteEta(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   let side: "origin" | "destination" | null = null;
   try {
     return await routeEta(query ?? {}, (w) => { side = w; });
   } catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "route_eta_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = routeReason(error instanceof ApiError ? error.code : "", side);
     return unmeasuredAnswer(INTENT, code, reason, ROUTE_EMPTY);
   }
@@ -217,7 +223,7 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
   }
   const km = (route.distance_m / 1000).toFixed(1);
   const mins = Math.round(durationS / 60);
-  const withCoords = (p: {label: string; lat: number; lon: number}) => p.label.includes(`${p.lat}`) ? p.label : `${p.label} (${p.lat}, ${p.lon})`;
+  const withCoords = (p: {label: string; lat: number; lon: number}) => coordsInLabel(p.label, p.lat, p.lon) ? p.label : `${p.label} (${p.lat}, ${p.lon})`;
   const routed = ` Routed origin "${String(query.origin).trim()}" as ${withCoords(o)} and destination "${String(query.destination).trim()}" as ${withCoords(dst)}.`;
   const answerDetail =
     `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}. ` +
