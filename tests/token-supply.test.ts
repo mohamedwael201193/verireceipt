@@ -26,17 +26,13 @@ import { TOKEN_CONTRACTS } from "../src/handlers/tokenContracts";
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const USDC_ETH = TOKEN_CONTRACTS.ethereum.USDC;
 
-async function expectApiError(p: Promise<unknown>, status: number, code: string): Promise<void> {
-  try {
-    await p;
-  } catch (err) {
-    expect(err).toBeInstanceOf(ApiError);
-    const e = err as ApiError;
-    expect(e.status).toBe(status);
-    expect(e.code).toBe(code);
-    return;
-  }
-  throw new Error(`expected ApiError ${status}/${code} but the call succeeded`);
+/** The call answers with nothing measured and names the reason; it never refuses the shape. */
+async function expectUnmeasured(p: Promise<unknown>, code: string): Promise<void> {
+  const out = (await p) as { measured?: boolean; reason_code?: string; answer?: string; total_supply?: unknown };
+  expect(out.measured).toBe(false);
+  expect(out.total_supply).toBeNull();
+  expect(out.reason_code).toBe(code);
+  expect(String(out.answer)).toMatch(/^No value was measured: .+\. No result is claimed, and no receipt was written for this answer\.$/);
 }
 
 function abiString(s: string): string {
@@ -91,31 +87,27 @@ afterEach(() => {
 const ETH = CHAIN_RPCS.ethereum;
 
 describe("handleTokenSupply validation (no network use)", () => {
-  it("rejects a missing token with 400 MISSING_PARAM", async () => {
-    await expectApiError(handleTokenSupply({}), 400, "MISSING_PARAM");
+  it("answers a missing token with MISSING_TOKEN and nothing measured", async () => {
+    await expectUnmeasured(handleTokenSupply({}), "MISSING_TOKEN");
   });
 
-  it("rejects an unsupported chain with 400 UNSUPPORTED_CHAIN", async () => {
-    await expectApiError(handleTokenSupply({ token: "USDC on solana" }), 400, "UNSUPPORTED_CHAIN");
+  it("answers an unsupported chain with UNSUPPORTED_CHAIN", async () => {
+    await expectUnmeasured(handleTokenSupply({ token: "USDC on solana" }), "UNSUPPORTED_CHAIN");
   });
 
-  it("rejects an unknown symbol with 422 UNSUPPORTED_TOKEN", async () => {
-    await expectApiError(
-      handleTokenSupply({ token: "NOPECOIN on ethereum" }),
-      422,
-      "UNSUPPORTED_TOKEN",
+  it("answers an unknown symbol with UNSUPPORTED_TOKEN", async () => {
+    await expectUnmeasured(
+      handleTokenSupply({ token: "NOPECOIN on ethereum" }), "UNSUPPORTED_TOKEN",
     );
   });
 
-  it("rejects a native symbol with 422 UNSUPPORTED_TOKEN (no totalSupply contract)", async () => {
-    await expectApiError(handleTokenSupply({ token: "ETH on ethereum" }), 422, "UNSUPPORTED_TOKEN");
+  it("answers a native symbol with UNSUPPORTED_TOKEN (no totalSupply contract)", async () => {
+    await expectUnmeasured(handleTokenSupply({ token: "ETH on ethereum" }), "UNSUPPORTED_TOKEN");
   });
 
-  it("rejects a contradictory chain suffix with 400 CHAIN_MISMATCH", async () => {
-    await expectApiError(
-      handleTokenSupply({ token: "USDC on base", chain: "ethereum" }),
-      400,
-      "CHAIN_MISMATCH",
+  it("answers a contradictory chain suffix with CHAIN_MISMATCH", async () => {
+    await expectUnmeasured(
+      handleTokenSupply({ token: "USDC on base", chain: "ethereum" }), "CHAIN_MISMATCH",
     );
   });
 });
@@ -169,7 +161,7 @@ describe("display-label input validation", () => {
   });
 
   it("a chainless UNLISTED symbol refuses; raw address discloses incomplete discovery", async () => {
-    await expectApiError(handleTokenSupply({ token: "NOSUCHTOKEN" }), 400, "MISSING_PARAM");
+    await expectUnmeasured(handleTokenSupply({ token: "NOSUCHTOKEN" }), "MISSING_TOKEN");
     vi.stubGlobal('fetch',async()=>new Response('',{status:503}));
     const out=await handleTokenSupply({token:USDC_ETH});
     expect(out).toMatchObject({total_supply:null,chain:null,matched_chains:[],verdict:'no_data'});
@@ -188,20 +180,20 @@ describe("display-label input validation", () => {
   it.each([
     `USDC (${TOKEN_CONTRACTS.ethereum.DAI}) on ethereum`,
     `ETH (${TOKEN_CONTRACTS.ethereum.WETH}) on ethereum`,
-  ])("rejects contradictory label and address: %s", async (token) => {
-    await expectApiError(handleTokenSupply({ token }), 400, "TOKEN_CONTRACT_MISMATCH");
+  ])("answers a contradictory label and address: %s", async (token) => {
+    await expectUnmeasured(handleTokenSupply({ token }), "TOKEN_CONTRACT_MISMATCH");
   });
 
   it.each([
     `USDC (${USDC_ETH.slice(0, -1)})`,
     `USDC (${USDC_ETH}) (${USDC_ETH})`,
     `USDC (${USDC_ETH}) trailing`,
-  ])("rejects malformed or multiple display addresses: %s", async (token) => {
-    await expectApiError(handleTokenSupply({ token, chain: "ethereum" }), 422, "UNSUPPORTED_TOKEN");
+  ])("answers malformed or multiple display addresses: %s", async (token) => {
+    await expectUnmeasured(handleTokenSupply({ token, chain: "ethereum" }), "UNSUPPORTED_TOKEN");
   });
 
-  it("still rejects a contradictory chain before reading the explicit address", async () => {
-    await expectApiError(handleTokenSupply({ token: `USDC (${USDC_ETH}) on base`, chain: "ethereum" }), 400, "CHAIN_MISMATCH");
+  it("still answers a contradictory chain before reading the explicit address", async () => {
+    await expectUnmeasured(handleTokenSupply({ token: `USDC (${USDC_ETH}) on base`, chain: "ethereum" }), "CHAIN_MISMATCH");
   });
 });
 
@@ -291,22 +283,22 @@ describe("handleTokenSupply quorum (stubbed fetch)", () => {
     expect(res.confidence).toBe(0.9);
   });
 
-  it("502 QUORUM_DISAGREEMENT on a persistent supply split", async () => {
+  it("QUORUM_DISAGREEMENT on a persistent supply split", async () => {
     stubSupplyFetch({
       [ETH[0]]: supplyBehavior(1000n, 6, "USDC"),
       [ETH[1]]: supplyBehavior(2000n, 6, "USDC"),
       [ETH[2]]: { results: {} },
     });
-    await expectApiError(handleTokenSupply({ token: "USDC on ethereum" }), 502, "QUORUM_DISAGREEMENT");
+    await expectUnmeasured(handleTokenSupply({ token: "USDC on ethereum" }), "QUORUM_DISAGREEMENT");
   }, 15000);
 
-  it("502 QUORUM_UNREACHABLE when every leg fails", async () => {
+  it("QUORUM_UNREACHABLE when every leg fails", async () => {
     stubSupplyFetch({
       [ETH[0]]: { results: {} },
       [ETH[1]]: { results: {} },
       [ETH[2]]: { results: {} },
     });
-    await expectApiError(handleTokenSupply({ token: "USDC on ethereum" }), 502, "QUORUM_UNREACHABLE");
+    await expectUnmeasured(handleTokenSupply({ token: "USDC on ethereum" }), "QUORUM_UNREACHABLE");
   });
 });
 

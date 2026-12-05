@@ -82,8 +82,9 @@ describe("WLD supply (recorded finalized eth_calls)", () => {
     expect(String(out.answer)).not.toContain("canonical home chain");
   });
 
-  it("an unrelated unknown symbol still gives the same 400 MISSING_PARAM refusal", async () => {
-    try { await handleTokenSupply({ token: "ZZZQ" }); throw new Error("expected refusal"); }
-    catch (e) { expect(e).toBeInstanceOf(ApiError); expect((e as ApiError).status).toBe(400); expect((e as ApiError).code).toBe("MISSING_PARAM"); }
+  it("an unrelated unknown symbol still answers MISSING_TOKEN with nothing measured", async () => {
+    const out = await handleTokenSupply({ token: "ZZZQ" });
+    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_TOKEN", total_supply: null });
+    expect(String(out.answer)).toContain("no token was supplied, so no total supply was measured");
   });
 });

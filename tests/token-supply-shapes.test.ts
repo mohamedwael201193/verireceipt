@@ -1,0 +1,139 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const state = vi.hoisted(() => ({ failSave: false }));
+vi.mock("../src/core/storage", async (orig) => {
+  const actual = (await orig()) as Record<string, unknown>;
+  return {
+    ...actual,
+    saveReceipt: async (r: unknown, e: string) => {
+      if (state.failSave) throw new Error("disk full");
+      return (actual.saveReceipt as (a: unknown, b: string) => Promise<void>)(r, e);
+    },
+  };
+});
+import { handleTokenSupply } from "../src/handlers/tokenSupply";
+import { CHAIN_RPCS } from "../src/config/chains";
+import { TOKEN_CONTRACTS } from "../src/handlers/tokenContracts";
+
+afterEach(() => { vi.unstubAllGlobals(); state.failSave = false; });
+
+const S = (r: string) => `No value was measured: ${r}. No result is claimed, and no receipt was written for this answer.`;
+const NOTHING = { total_supply: null, supply_base_units: null, decimals: null, token_symbol: null, chain: null, as_of: null, measured: false, verdict: "unverified", confidence: 0, receipt_stored: false };
+const noNetwork = () => { const f = vi.fn(); vi.stubGlobal("fetch", f); return f; };
+
+describe("TOKEN_TOTAL_SUPPLY answers 200 with nothing measured", () => {
+  it("no token at all", async () => {
+    const f = noNetwork();
+    for (const q of [{}, { token: "" }, { token: "   " }]) {
+      const out = await handleTokenSupply(q as Record<string, string | undefined>);
+      expect(out.answer).toBe(S('no token was supplied, so no total supply was measured; send a symbol with its chain ("USDC on ethereum") or a 0x contract address with a chain'));
+      expect(out).toMatchObject({ ...NOTHING, reason_code: "MISSING_TOKEN" });
+    }
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("a bare symbol the registry does not know", async () => {
+    const f = noNetwork();
+    const out = await handleTokenSupply({ token: "NOSUCHTOKEN" });
+    expect(out.reason_code).toBe("MISSING_TOKEN");
+    expect(out.measured).toBe(false);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("the token given twice with different values", async () => {
+    const f = noNetwork();
+    const out = await handleTokenSupply({ token: "USDC on ethereum", symbol: "DAI on ethereum" });
+    expect(out.answer).toBe(S("the token was given more than once with different values, so no total supply was measured; send one exact token"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "TOKEN_INPUT_CONFLICT" });
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("a chain the slice does not serve", async () => {
+    const f = noNetwork();
+    const out = await handleTokenSupply({ token: "USDC on solana" });
+    expect(out.reason_code).toBe("UNSUPPORTED_CHAIN");
+    expect(out.answer).toBe(S(`unsupported chain: solana; expected one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia`));
+    expect(out).toMatchObject(NOTHING);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("a contradictory chain between the token text and the chain parameter", async () => {
+    const out = await handleTokenSupply({ token: "USDC on base", chain: "ethereum" });
+    expect(out.answer).toBe(S("conflicting chain: token names 'base' but chain parameter is 'ethereum'"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "CHAIN_MISMATCH" });
+  });
+
+  it("a native coin, which has no totalSupply contract", async () => {
+    const out = await handleTokenSupply({ token: "ETH on ethereum" });
+    expect(out.reason_code).toBe("UNSUPPORTED_TOKEN");
+    expect(out.answer).toBe(S("ETH is the native coin on ethereum and has no totalSupply() contract; ask for the wrapped token (WETH/WPOL) instead"));
+  });
+
+  it("a symbol the chain registry does not list", async () => {
+    const out = await handleTokenSupply({ token: "NOPECOIN on ethereum" });
+    expect(out.reason_code).toBe("UNSUPPORTED_TOKEN");
+    expect(String(out.answer)).toContain("unsupported token: NOPECOIN on ethereum; pass a 0x contract address or one of: ");
+  });
+
+  it("a label that contradicts its own address", async () => {
+    const out = await handleTokenSupply({ token: `USDC (${TOKEN_CONTRACTS.ethereum.DAI}) on ethereum` });
+    expect(out.reason_code).toBe("TOKEN_CONTRACT_MISMATCH");
+    expect(out.measured).toBe(false);
+    expect(out.total_supply).toBeNull();
+  });
+});
+
+describe("TOKEN_TOTAL_SUPPLY reads the token spellings callers send", () => {
+  it("a symbol with its chain in the token text, in any case and with padding", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+    const out = await handleTokenSupply({ token: "  usdc ON Ethereum " });
+    // The chain is read and the registry resolves the symbol, so the only thing missing is the quorum.
+    expect(out.reason_code).toBe("QUORUM_UNREACHABLE");
+    expect(out.measured).toBe(false);
+    expect(out.chain).toBeNull();
+  });
+
+  it("the same token through every accepted alias is one input", async () => {
+    for (const key of ["token", "query", "q", "input", "symbol", "asset"]) {
+      const out = await handleTokenSupply({ [key]: "USDC on wrong-chain" });
+      expect(out.reason_code).toBe("UNSUPPORTED_CHAIN");
+    }
+  });
+
+  it("a raw contract address with no chain discloses discovery instead of refusing", async () => {
+    vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+    const out = await handleTokenSupply({ token: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" });
+    expect(out).toMatchObject({ total_supply: null, chain: null, verdict: "no_data" });
+  });
+});
+
+describe("TOKEN_TOTAL_SUPPLY internal faults", () => {
+  it("an unexpected fault logs a closed label with no input and still answers", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const hostile = { get token(): string { throw new TypeError("boom 4242424242424242"); } } as unknown as Record<string, string | undefined>;
+    const out = await handleTokenSupply(hostile);
+    expect(out.answer).toBe(S("the total supply read could not be completed, so no total supply was measured"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "SUPPLY_UNAVAILABLE" });
+    const lines = warn.mock.calls.map((c) => String(c[0]));
+    expect(lines.map((l) => JSON.parse(l))).toContainEqual({ event: "token_supply_internal_fault", code: "unexpected" });
+    expect(lines.join("")).not.toMatch(/4242|boom/);
+    warn.mockRestore();
+  });
+});
+
+describe("TOKEN_TOTAL_SUPPLY without a receipt", () => {
+  it("a supply that cannot be evidenced is not claimed", async () => {
+    const capture = JSON.parse(readFileSync(join(__dirname, "fixtures/token-chain-supply/usdc-finalized.json"), "utf8")) as { legs: { url: string; responses: { request: { params: { data: string }[] }; raw: string }[] }[] };
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: unknown }) => {
+      const request = JSON.parse(String(init?.body)) as { params: { data: string }[] };
+      const leg = capture.legs.find((l) => l.url === String(url)) ?? capture.legs[0];
+      const response = leg.responses.find((r) => r.request.params[0].data === request.params[0].data)!;
+      return new Response(response.raw);
+    });
+    state.failSave = true;
+    const out = await handleTokenSupply({ token: "USDC", chain: "ethereum" });
+    expect(out.answer).toBe(S("the supply could not be evidenced because the receipt could not be stored, so no result is claimed"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "RECEIPT_PERSIST_FAILED" });
+  });
+});

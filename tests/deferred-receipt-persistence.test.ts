@@ -79,6 +79,9 @@ const cases: Scenario[] = [
   { name: "ERC20 wallet balance", route: "/v1/balance", captured: fixture.scenarios.balance_token, handler: handleBalance },
 ];
 const expected = { status: 502, code: "RECEIPT_PERSIST_FAILED", message: "receipt evidence could not be stored; answer unavailable" };
+/** The supply intent answers 200 with nothing measured instead of a 502. */
+const unmeasuredSupply = { measured: false, reason_code: "RECEIPT_PERSIST_FAILED", total_supply: null, verdict: "unverified", confidence: 0 };
+const isSupply = (item: Scenario) => item.route === "/v1/token-supply";
 const call = (item: Scenario) => { cursors = new Map(); return item.handler(item.captured.query); };
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -100,7 +103,8 @@ for (const item of cases) describe(item.name, () => {
     vi.mocked(saveReceipt).mockRejectedValueOnce(reason);
     const result = await call(item).then(value => ({ value, error: undefined }), error => ({ value: undefined, error }));
     expect(saveReceipt).toHaveBeenCalledTimes(1);
-    expect(result.error).toMatchObject(expected); expect(result.value).toBeUndefined();
+    if (isSupply(item)) { expect(result.error).toBeUndefined(); expect(result.value).toMatchObject(unmeasuredSupply); }
+    else { expect(result.error).toMatchObject(expected); expect(result.value).toBeUndefined(); }
     expect(console.warn).not.toHaveBeenCalled();
   });
   it("keeps the real observed answer and exact SQLite/HTTP evidence bytes", async () => {
@@ -145,9 +149,18 @@ for (const item of cases) describe(item.name, () => {
     const app = buildServer();
     try {
       const response = await app.inject({ method: "GET", url: item.route + "?" + new URLSearchParams(item.captured.query) });
-      expect(saveReceipt).toHaveBeenCalledTimes(1); expect(response.statusCode).toBe(502);
-      expect(response.json()).toEqual({ error: "receipt_persist_failed", code: expected.code, message: expected.message });
-      expect(response.body).not.toMatch(/original-http-storage-detail|rcpt_|verified|confidence/);
+      expect(saveReceipt).toHaveBeenCalledTimes(1);
+      if (isSupply(item)) {
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject(unmeasuredSupply);
+        expect(response.body).not.toMatch(/original-http-storage-detail/);
+        expect(response.body).not.toContain('"verdict":"verified"');
+        expect(response.body).not.toContain('"receipt_stored":true');
+      } else {
+        expect(response.statusCode).toBe(502);
+        expect(response.json()).toEqual({ error: "receipt_persist_failed", code: expected.code, message: expected.message });
+        expect(response.body).not.toMatch(/original-http-storage-detail|rcpt_|verified|confidence/);
+      }
     } finally { await app.close(); }
   });
   it("withholds success for a pending save and refuses later rejection", async () => {
@@ -157,7 +170,9 @@ for (const item of cases) describe(item.name, () => {
     const outcome = call(item).then(value => { settled = true; return { value, error: undefined }; }, error => { settled = true; return { value: undefined, error }; });
     await vi.waitFor(() => expect(saveReceipt).toHaveBeenCalledTimes(1));
     expect(settled).toBe(false); rejectSave(new Error("original-deferred-storage-detail"));
-    const result = await outcome; expect(result.error).toMatchObject(expected); expect(result.value).toBeUndefined();
+    const result = await outcome;
+    if (isSupply(item)) { expect(result.error).toBeUndefined(); expect(result.value).toMatchObject(unmeasuredSupply); }
+    else { expect(result.error).toMatchObject(expected); expect(result.value).toBeUndefined(); }
   });
 });
 it("persists the publisher's empty Aruba bytes as disclosed no-data, never a numeric answer", async () => {

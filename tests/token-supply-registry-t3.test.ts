@@ -72,9 +72,10 @@ describe("T3 registry (ethereum)", () => {
     expect(tokenContractFor("ethereum", "ZZZQ")).toBeUndefined();
   });
 
-  it("unknown ZZZQ still gives the same 400 MISSING_PARAM refusal", async () => {
-    try { await handleTokenSupply({ token: "ZZZQ" }); throw new Error("expected refusal"); }
-    catch (e) { expect(e).toBeInstanceOf(ApiError); expect((e as ApiError).status).toBe(400); expect((e as ApiError).code).toBe("MISSING_PARAM"); }
+  it("unknown ZZZQ still answers MISSING_TOKEN with nothing measured", async () => {
+    const out = await handleTokenSupply({ token: "ZZZQ" });
+    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_TOKEN", total_supply: null });
+    expect(String(out.answer)).toContain("no token was supplied, so no total supply was measured");
   });
 
   it("LIVE: each address has decimals 18 and the expected on-chain symbol at finalized", async () => {

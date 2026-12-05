@@ -25,7 +25,8 @@ import {symbolBucket} from '../core/symbolVocab';
 // TOKEN_CONTRACTS map is 422 UNSUPPORTED_TOKEN; a raw 0x contract
 // address with an explicit chain uses the finalized quorum. Native coins have no totalSupply() contract —
 // a native symbol is 422 with a pointer to WETH/WPOL.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
 import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
@@ -155,7 +156,28 @@ function agreeingPair(legs: SupplyLeg[]): { leg: SupplyLeg; count: number } | nu
 
 export function supplyInputClass(token:string|undefined,chain:string|undefined){const value=token?.trim()??'';return{token_shape:!value?'empty':ADDRESS_RE.test(value)?'address':/\s/.test(value)?'name_with_spaces':'symbol',has_chain:!!chain,in_registry:!!value&&Object.keys(TOKEN_CONTRACTS).some(c=>!!tokenContractFor(c,value)),...(value?{symbol_bucket:symbolBucket(value)}:{})};}
 
+const SUPPLY_EMPTY = { total_supply: null, supply_base_units: null, decimals: null, token_symbol: null, chain: null, as_of: null };
+function supplyReason(code: string, message: string): [string, string] {
+  const own = message.replace(/[.\s]+$/, "");
+  switch (code) {
+    case "MISSING_PARAM": return ["MISSING_TOKEN", "no token was supplied, so no total supply was measured; send a symbol with its chain (\"USDC on ethereum\") or a 0x contract address with a chain"];
+    case "TOKEN_INPUT_CONFLICT": return ["TOKEN_INPUT_CONFLICT", "the token was given more than once with different values, so no total supply was measured; send one exact token"];
+    case "CHAIN_MISMATCH": case "TOKEN_CONTRACT_MISMATCH": case "UNSUPPORTED_CHAIN": case "UNSUPPORTED_TOKEN": case "QUORUM_DISAGREEMENT": case "QUORUM_UNREACHABLE": return [code, own];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the supply could not be evidenced because the receipt could not be stored, so no result is claimed"];
+    default: return ["SUPPLY_UNAVAILABLE", "the total supply read could not be completed, so no total supply was measured"];
+  }
+}
 export async function handleTokenSupply(
+  query: Record<string, string | undefined>,
+): Promise<Record<string, unknown>> {
+  try { return await tokenSupply(query ?? {}); }
+  catch (error) {
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "token_supply_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
+    const [code, reason] = supplyReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
+    return unmeasuredAnswer(INTENT, code, reason, SUPPLY_EMPTY);
+  }
+}
+async function tokenSupply(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
   if (query.token?.trim()) { const {query: _ignored, ...declared}=query; query=declared; }
