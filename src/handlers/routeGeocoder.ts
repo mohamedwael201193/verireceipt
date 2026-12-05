@@ -77,7 +77,18 @@ export const ROUTE_GEOCODE_BUDGET_MS=7500;
 const READ_TIMEOUT_MS:Record<'Photon'|'Open-Meteo'|'Nominatim',number>={'Open-Meteo':1200,Photon:2500,Nominatim:2500};
 /** Photon is the last resort for a place Open-Meteo does not know, and it is often slow: it may use whatever the request budget still allows, up to this long (never below its base timeout, never past the geocode deadline). */
 export const PHOTON_EXTENDED_READ_MS=4000;
-const readTimeoutMs=(provider:'Photon'|'Open-Meteo'|'Nominatim',deadlineAt:number)=>provider==='Photon'?Math.min(PHOTON_EXTENDED_READ_MS,Math.max(READ_TIMEOUT_MS.Photon,deadlineAt-Date.now()-100)):READ_TIMEOUT_MS[provider];
+/** A fresh instance pays DNS and TLS on its first outbound read, so that one read gets at least this much room. It is a
+ * floor, never a ceiling: a host whose own timeout is already longer keeps it, and the request deadline still caps it. */
+export const COLD_START_READ_MS=2500;
+const coldSeen:Record<'Photon'|'Open-Meteo'|'Nominatim',boolean>={'Open-Meteo':false,Photon:false,Nominatim:false};
+const isColdRead=(provider:'Photon'|'Open-Meteo'|'Nominatim')=>!coldSeen[provider];
+/** Test hook: treat every host as cold again, so the first-read allowance can be exercised. */
+export function markProvidersColdForTests():void{for(const p of ['Open-Meteo','Photon','Nominatim'] as const)coldSeen[p]=false;}
+const readTimeoutMs=(provider:'Photon'|'Open-Meteo'|'Nominatim',deadlineAt:number)=>{
+ const base=provider==='Photon'?Math.min(PHOTON_EXTENDED_READ_MS,Math.max(READ_TIMEOUT_MS.Photon,deadlineAt-Date.now()-100)):READ_TIMEOUT_MS[provider];
+ if(!isColdRead(provider))return base;
+ return Math.max(base,Math.min(COLD_START_READ_MS,deadlineAt-Date.now()-100));
+};
 /** Closed label for why a fetch failed before any HTTP answer (a fetch-level TypeError carries the system error as its cause). Never the message, host or address. */
 export const TRANSPORT_CAUSES=['dns','refused','reset','connect_timeout','tls','unreachable','other'] as const;
 export type TransportCause=typeof TRANSPORT_CAUSES[number];
@@ -100,7 +111,9 @@ let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000
 export const PROVIDER_HALT_MS=300000;
 /** A Photon timeout or other non-refusal failure halts Photon only this long (a refusal, HTTP 403 or 429, keeps PROVIDER_HALT_MS). */
 export const PHOTON_TIMEOUT_HALT_MS=2000;
-export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart={'Open-Meteo':0,Photon:0,Nominatim:0};haltedUntil={Photon:0,'Open-Meteo':0,Nominatim:0};}
+export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart={'Open-Meteo':0,Photon:0,Nominatim:0};haltedUntil={Photon:0,'Open-Meteo':0,Nominatim:0};
+ // Every host starts warm here: a test that wants the first-read allowance asks for it with markProvidersColdForTests.
+ for(const p of ['Open-Meteo','Photon','Nominatim'] as const)coldSeen[p]=true;}
 /** The one wording for a request whose reads could not be given a start slot inside its budget. */
 const GEOCODER_BUSY_MESSAGE='route geocoder queue is full for this request: reads are kept 1.1 s apart and the wait would exceed the response budget; nothing was guessed, retry shortly';
 const isRefusal=(e:unknown)=>['http_403','http_429'].includes(publicSourceFailure(e));
@@ -123,15 +136,23 @@ async function read(url:string,deadlineAt:number) {
   // Pacing is per host: no host is read more than once per 1.1 s, which is what every provider's policy actually asks for, and a read
   // on one host never waits behind a slot reserved for another. The hosts are paced independently and never share a slot.
   const wait=Math.max(0,nextStart[provider]-Date.now());
-  if(wait+READ_TIMEOUT_MS[provider]>deadlineAt-Date.now()){
+  // Admit against the timeout this read will actually use, so admission and the read agree. A host's first read never
+  // waits on a slot, so this only matters for a cold read that would otherwise be refused as busy; it is a consistency
+  // choice, not a separately observable one.
+  const rt=readTimeoutMs(provider,deadlineAt);
+  if(wait+rt>deadlineAt-Date.now()){
    try{console.warn(JSON.stringify({event:'route_geocode_queue_refused',provider,wait_ms_bucket:msBucket(wait),remaining_ms_bucket:msBucket(deadlineAt-Date.now())}));}catch{/* never throws */}
    throw new GeocoderBusy(wait);
   }
   if(!budget.take())throw new Error('geocoder conservative budget exhausted');
   nextStart[provider]=Date.now()+wait+1100;
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
-  let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();const rt=readTimeoutMs(provider,deadlineAt);
-  try{return await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{}),...(transportCause(e)?{transport_cause:transportCause(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
+  let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();
+  try{const body=await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));
+   // The host is warm only once a read has come back: a connect that never completed (the incident's 1200 ms abort) leaves
+   // the next read just as cold, and the call after it took 2193 ms. The tradeoff is deliberate: a host that keeps failing
+   // stays cold, so every request pays up to 2500 ms on it until one read answers, still bounded by that request's budget.
+   coldSeen[provider]=true;return body;}catch(e){console.warn(JSON.stringify({event:'route_geocoder_read_failed',provider,error:e instanceof Error?e.name:'non-error',timeout:e instanceof Error&&/deadline|timeout|abort/i.test(e.message+e.name),elapsed_ms:Date.now()-startedAt,halts_provider_ms:haltMs(provider,e),...(provider==='Photon'?{photon_halt_reason:photonHaltReason(e)}:{}),...(transportCause(e)?{transport_cause:transportCause(e)}:{})}));if(haltMs(provider,e)>0)haltedUntil[provider]=Date.now()+haltMs(provider,e);throw e;}
  });
 }
 export type GeocodeOutcome='hit'|'no_result'|'not_city'|'http_429'|'http_403'|'timeout'|'halted'|'budget'|'busy'|'parse'|'other'|'not_asked';
