@@ -653,12 +653,11 @@ describe('handleFilings — envelope shape (stubbed upstream)', () => {
       fedreg: FEDREG_FIXTURE,
       calls,
     });
-    const err = await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
-    expect(err.retryAfterSec).toBe(60);
+const unread1 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread1.verdict).toBe('no_data');
+    expect(unread1.filing_count).toBeNull();
+    expect(unread1.receipt).toBeNull();
+    expect(String(unread1.answer)).toContain('SEC returned 429');
     expect(calls.fedreg).toBe(0);
     expect(calls.submissions).toBe(1);
   });
@@ -670,11 +669,10 @@ describe('handleFilings — envelope shape (stubbed upstream)', () => {
       fedreg: FEDREG_FIXTURE,
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread2 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread2.verdict).toBe('no_data');
+    expect(unread2.filing_count).toBeNull();
+    expect(unread2.receipt).toBeNull();
     expect(calls.fedreg).toBe(0);
     expect(calls.submissions).toBe(1);
   });
@@ -687,11 +685,10 @@ describe('handleFilings — envelope shape (stubbed upstream)', () => {
       fedreg: { count: 0, results: [] },
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread3 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread3.verdict).toBe('no_data');
+    expect(unread3.filing_count).toBeNull();
+    expect(unread3.receipt).toBeNull();
     expect(calls.fedreg).toBe(0);
   });
 
@@ -703,11 +700,10 @@ describe('handleFilings — envelope shape (stubbed upstream)', () => {
       fedreg: FEDREG_FIXTURE,
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread4 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread4.verdict).toBe('no_data');
+    expect(unread4.filing_count).toBeNull();
+    expect(unread4.receipt).toBeNull();
     expect(calls.fedreg).toBe(0);
   });
 
@@ -746,20 +742,18 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
 
   it('EDGAR 200 with malformed JSON -> 502 SEC_UNAVAILABLE (ApiError, not raw SyntaxError)', async () => {
     const fetchImpl = stubFetchFactory({ submissionsRaw: '<html>not json</html>' });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread5 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread5.verdict).toBe('no_data');
+    expect(unread5.filing_count).toBeNull();
+    expect(unread5.receipt).toBeNull();
   });
 
   it('EDGAR 200 with empty body -> 502 SEC_UNAVAILABLE', async () => {
     const fetchImpl = stubFetchFactory({ submissionsRaw: '' });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread6 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread6.verdict).toBe('no_data');
+    expect(unread6.filing_count).toBeNull();
+    expect(unread6.receipt).toBeNull();
   });
 
   it('ROUND 8 (Federal Register fallback removed): was "FedReg 200 with malformed JSON -> 502 FEDREG_UNAVAILABLE" -> now 422, federalregister.gov never fetched', async () => {
@@ -776,11 +770,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
   it('EDGAR 200 payload without cik -> 502 SEC_UNAVAILABLE (never a "verified" zero)', async () => {
     const noCik = { filings: SUBMISSIONS_FIXTURE.filings };
     const fetchImpl = stubFetchFactory({ submissions: noCik });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread7 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread7.verdict).toBe('no_data');
+    expect(unread7.filing_count).toBeNull();
+    expect(unread7.receipt).toBeNull();
   });
 
   it('EDGAR 200 payload with malformed filingDate -> 502 SEC_UNAVAILABLE', async () => {
@@ -794,11 +787,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
       },
     };
     const fetchImpl = stubFetchFactory({ submissions: badDate });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread8 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread8.verdict).toBe('no_data');
+    expect(unread8.filing_count).toBeNull();
+    expect(unread8.receipt).toBeNull();
   });
 
   it('generic entities -> 422 AMBIGUOUS_ENTITY', async () => {
@@ -873,11 +865,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
     const fetchImpl = stubFetchFactory({
       submissions: { cik: '320193', filings: { recent: 'garbage' } },
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread9 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread9.verdict).toBe('no_data');
+    expect(unread9.filing_count).toBeNull();
+    expect(unread9.receipt).toBeNull();
   });
 
   it('EDGAR 200 with accessionNumber missing (filingDate present) -> 502 SEC_UNAVAILABLE', async () => {
@@ -885,11 +876,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
     const fetchImpl = stubFetchFactory({
       submissions: { cik: '320193', filings: { recent: recentWithoutAccession } },
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread10 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread10.verdict).toBe('no_data');
+    expect(unread10.filing_count).toBeNull();
+    expect(unread10.receipt).toBeNull();
   });
 
   it('EDGAR 200 with filingDate as a bare string -> 502 SEC_UNAVAILABLE', async () => {
@@ -901,11 +891,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
         },
       },
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread11 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread11.verdict).toBe('no_data');
+    expect(unread11.filing_count).toBeNull();
+    expect(unread11.receipt).toBeNull();
   });
 
   it('EDGAR 200 with accessionNumber as a bare string -> 502 (never a fabricated "0" filing)', async () => {
@@ -922,20 +911,18 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
         },
       },
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread12 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread12.verdict).toBe('no_data');
+    expect(unread12.filing_count).toBeNull();
+    expect(unread12.receipt).toBeNull();
   });
 
   it('EDGAR 200 with filings missing entirely (CIK-only payload) -> 502 SEC_UNAVAILABLE', async () => {
     const fetchImpl = stubFetchFactory({ submissions: { cik: '320193' } });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread13 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread13.verdict).toBe('no_data');
+    expect(unread13.filing_count).toBeNull();
+    expect(unread13.receipt).toBeNull();
   });
 
   it('EDGAR 200 with mismatched recent lengths (1 accession vs 4 dates/forms/docs) -> 502', async () => {
@@ -950,11 +937,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
         },
       },
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread14 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread14.verdict).toBe('no_data');
+    expect(unread14.filing_count).toBeNull();
+    expect(unread14.receipt).toBeNull();
   });
 
   it('EDGAR 200 with genuinely empty recent arrays -> verified, 0 filings', async () => {
@@ -977,11 +963,10 @@ describe('handleFilings — upstream hardening (stubbed upstream)', () => {
     // Apple's accession under Microsoft's CIK would build an impossible
     // URL (.../data/789019/000032019326000001/aapl-20260105.htm).
     const fetchImpl = stubFetchFactory({ submissions: submissionsWithCik('789019') });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread15 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread15.verdict).toBe('no_data');
+    expect(unread15.filing_count).toBeNull();
+    expect(unread15.receipt).toBeNull();
   });
 
   it('ROUND 8 (Federal Register fallback removed): was "FedReg results as a string -> 502 FEDREG_UNAVAILABLE (not 422)" -> now 422, federalregister.gov never fetched', async () => {
@@ -1081,20 +1066,20 @@ describe('handleFilings — tickers 200 with malformed JSON (stubbed upstream)',
     __clearTickersCacheForTests();
   });
 
-  it('malformed tickers 200 with no cache -> 502 SEC_UNAVAILABLE, never a raw SyntaxError', async () => {
+  it('malformed tickers 200 with no cache -> answered unread, never a raw SyntaxError', async () => {
     // SEC genuinely returns HTML error pages on a 200; the unguarded
     // res.json() used to let the SyntaxError escape the handler raw.
     const fetchImpl = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
       tickersRaw: '<html>not json</html>',
     });
-    const err = await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err).not.toBeInstanceOf(SyntaxError);
+const unread16 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread16.verdict).toBe('no_data');
+    expect(unread16.filing_count).toBeNull();
+    expect(unread16.receipt).toBeNull();
+    // The sentence names the status class, so a reader can tell a 200 that was not
+    // JSON from a 429 or a dead host.
+    expect(String(unread16.answer)).toContain('SEC returned a body that could not be read');
   });
 
   it('malformed tickers 200 with a stale cache past TTL -> stale cache served', async () => {
@@ -1197,18 +1182,16 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
     __clearTickersCacheForTests();
   });
 
-  it('B1: tickers 200 with JSON null, no cache -> 502 SEC_UNAVAILABLE, never a raw TypeError', async () => {
+  it('B1: tickers 200 with JSON null, no cache -> answered unread, never a raw TypeError', async () => {
     const fetchImpl = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
       tickersRaw: 'null',
     });
-    const err = await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err).not.toBeInstanceOf(TypeError);
+const unread17 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread17.verdict).toBe('no_data');
+    expect(unread17.filing_count).toBeNull();
+    expect(unread17.receipt).toBeNull();
+    expect(String(unread17.answer)).toContain('SEC returned a body that could not be read');
   });
 
   it('B1: null-JSON tickers do NOT poison the cache — a good stub after recovers', async () => {
@@ -1218,11 +1201,10 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
       tickersRaw: 'null',
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread18 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch });
+    expect(unread18.verdict).toBe('no_data');
+    expect(unread18.filing_count).toBeNull();
+    expect(unread18.receipt).toBeNull();
     expect(calls.tickers).toBe(1);
     const goodFetch = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
@@ -1258,7 +1240,7 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
     }
   });
 
-  it('B2: tickers entry null / [null] / missing ticker / bad cik_str -> 502, never a raw TypeError', async () => {
+  it('B2: tickers entry null / [null] / missing ticker / bad cik_str -> answered unread, never a raw TypeError', async () => {
     const badPayloads: string[] = [
       '{"0":null}',
       '[null]',
@@ -1278,12 +1260,11 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
         submissions: SUBMISSIONS_FIXTURE,
         tickersRaw: raw,
       });
-      const err = await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
-      expect(err).not.toBeInstanceOf(TypeError);
+const unread19 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread19.verdict).toBe('no_data');
+    expect(unread19.filing_count).toBeNull();
+    expect(unread19.receipt).toBeNull();
+      expect(String(unread19.answer)).toContain('SEC returned a body that could not be read');
     }
   });
 
@@ -1294,11 +1275,10 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
       tickersRaw: '{"0":null}',
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread20 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch });
+    expect(unread20.verdict).toBe('no_data');
+    expect(unread20.filing_count).toBeNull();
+    expect(unread20.receipt).toBeNull();
     const goodFetch = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
       tickersRaw: JSON.stringify(TICKERS_FIXTURE),
@@ -1319,11 +1299,10 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
         tickersRaw: raw,
         calls,
       });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread21 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread21.verdict).toBe('no_data');
+    expect(unread21.filing_count).toBeNull();
+    expect(unread21.receipt).toBeNull();
       expect(calls.fedreg).toBe(0);
       expect(calls.tickers).toBe(1);
     }
@@ -1337,11 +1316,10 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
       tickersRaw: '{}',
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread22 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread22.verdict).toBe('no_data');
+    expect(unread22.filing_count).toBeNull();
+    expect(unread22.receipt).toBeNull();
     expect(calls.fedreg).toBe(0);
   });
 
@@ -1353,11 +1331,10 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
       tickersRaw: '{}',
       calls,
     });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread23 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch });
+    expect(unread23.verdict).toBe('no_data');
+    expect(unread23.filing_count).toBeNull();
+    expect(unread23.receipt).toBeNull();
     const goodFetch = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
       tickersRaw: JSON.stringify(TICKERS_FIXTURE),
@@ -1432,17 +1409,16 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
     }
   });
 
-  it('tickers 200 with an empty body -> 502 SEC_UNAVAILABLE (never a raw SyntaxError)', async () => {
+  it('tickers 200 with an empty body -> answered unread (never a raw SyntaxError)', async () => {
     const fetchImpl = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
       tickersRaw: '',
     });
-    const err = await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
-    expect(err).not.toBeInstanceOf(SyntaxError);
+const unread24 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread24.verdict).toBe('no_data');
+    expect(unread24.filing_count).toBeNull();
+    expect(unread24.receipt).toBeNull();
+    expect(String(unread24.answer)).toContain('SEC returned a body that could not be read');
   });
 
   it('tickers 403/429/500 with no cache -> 502 SEC_UNAVAILABLE, FedReg never called', async () => {
@@ -1455,11 +1431,10 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
         tickersStatus: status,
         calls,
       });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread25 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread25.verdict).toBe('no_data');
+    expect(unread25.filing_count).toBeNull();
+    expect(unread25.receipt).toBeNull();
       expect(calls.fedreg).toBe(0);
     }
   });
@@ -1504,7 +1479,7 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
     expect(calls.submissions).toBe(11);
   });
 
-  it('M3: 10 concurrent malformed-tickers requests all 502 with ONE tickers fetch', async () => {
+  it('M3: 10 concurrent malformed-tickers requests are all answered with ONE tickers fetch', async () => {
     const calls = { fedreg: 0, submissions: 0, tickers: 0 };
     const fetchImpl = stubFetchFactory({
       submissions: SUBMISSIONS_FIXTURE,
@@ -1516,11 +1491,15 @@ describe('handleFilings — tickers shape validation B1/B2/B3 (stubbed upstream)
         handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
       ),
     );
-    expect(settled.filter((s) => s.status === 'rejected')).toHaveLength(10);
+    // Every one of the ten is answered, not refused: the count stays null, the
+    // sentence names the status class, and the ten share one tickers fetch.
+    expect(settled.filter((s) => s.status === 'fulfilled')).toHaveLength(10);
     for (const s of settled) {
-      expect((s as PromiseRejectedResult).reason).toBeInstanceOf(ApiError);
-      expect(((s as PromiseRejectedResult).reason as ApiError).status).toBe(502);
-      expect(((s as PromiseRejectedResult).reason as ApiError).code).toBe('SEC_UNAVAILABLE');
+      const out = (s as PromiseFulfilledResult<Record<string, unknown>>).value;
+      expect(out.verdict).toBe('no_data');
+      expect(out.filing_count).toBeNull();
+      expect(out.receipt).toBeNull();
+      expect(String(out.answer)).toContain('SEC returned a body that could not be read');
     }
     expect(calls.tickers).toBe(1);
   });
@@ -1852,11 +1831,10 @@ describe('handleFilings — M1 submissions CIK comparison (stubbed upstream)', (
     for (const cik of ['abc', 0, -320193]) {
       const payload = { ...SUBMISSIONS_FIXTURE, cik };
       const fetchImpl = stubFetchFactory({ submissions: payload });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread26 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread26.verdict).toBe('no_data');
+    expect(unread26.filing_count).toBeNull();
+    expect(unread26.receipt).toBeNull();
     }
   });
 
@@ -1916,10 +1894,12 @@ describe('handleFilings — adversarial inputs + refusal matrix (stubbed upstrea
       });
       try {
         const out=await handleFilings({ entity, period: '2026' }, { fetchImpl });
-        if(entity==='Apple (Inc.)'){expect(out.verdict).toBe('verified');expect(out.filing_count).toBe(1);}else{expect(out.verdict).toBe('no_data');expect(out).not.toHaveProperty('filing_count');}
+        if(entity==='Apple (Inc.)'){expect(out.verdict).toBe('verified');expect(out.filing_count).toBe(1);}else{expect(out.verdict).toBe('no_data');expect(out.filing_count ?? null).toBeNull();expect(String(out.answer)).toMatch(/No filing count|found no matching legal entity/);}
       } catch (err) {
+        // A refusal here is the caller's shape (400) or a discovery outcome (422);
+        // a read that failed is answered above, so no 5xx may escape.
         expect(err).toBeInstanceOf(ApiError);
-        expect([400, 422, 502]).toContain((err as ApiError).status);
+        expect([400, 422]).toContain((err as ApiError).status);
       }
     }
   });
@@ -1948,7 +1928,10 @@ describe('handleFilings — adversarial inputs + refusal matrix (stubbed upstrea
     // 502 — EDGAR down for a resolved ticker (FedReg never called).
     const calls = { fedreg: 0, submissions: 0, tickers: 0 };
     const downFetch = stubFetchFactory({ submissionsStatus: 500, submissions: {}, fedreg: FEDREG_FIXTURE, calls });
-    await expectApiError(handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: downFetch }), 502, 'SEC_UNAVAILABLE');
+const unread27 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: downFetch });
+    expect(unread27.verdict).toBe('no_data');
+    expect(unread27.filing_count).toBeNull();
+    expect(unread27.receipt).toBeNull();
     expect(calls.fedreg).toBe(0);
     // ROUND 8 (Federal Register fallback removed): a FedReg outage is
     // irrelevant — an unresolved entity is 422 and FedReg is never fetched.
@@ -1958,7 +1941,10 @@ describe('handleFilings — adversarial inputs + refusal matrix (stubbed upstrea
     expect(fedCalls.fedreg).toBe(0);
     // 502 — EDGAR 403 for a resolved ticker.
     const edgar403 = stubFetchFactory({ submissionsStatus: 403, submissions: {} });
-    await expectApiError(handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: edgar403 }), 502, 'SEC_UNAVAILABLE');
+const unread28 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: edgar403 });
+    expect(unread28.verdict).toBe('no_data');
+    expect(unread28.filing_count).toBeNull();
+    expect(unread28.receipt).toBeNull();
   });
 
   it('period edges: future range with real EDGAR payload -> verified 0; bad ranges -> 400', async () => {
@@ -2349,11 +2335,10 @@ describe('handleFilings — ROUND 5 F2: padded tickers + __proto__ map keys (stu
         submissions: SUBMISSIONS_FIXTURE,
         tickersRaw: badRaw,
       });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread29 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl: badFetch });
+    expect(unread29.verdict).toBe('no_data');
+    expect(unread29.filing_count).toBeNull();
+    expect(unread29.receipt).toBeNull();
     }
   });
 
@@ -2367,11 +2352,10 @@ describe('handleFilings — ROUND 5 F2: padded tickers + __proto__ map keys (stu
         submissions: SUBMISSIONS_FIXTURE,
         tickersRaw: raw,
       });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread30 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread30.verdict).toBe('no_data');
+    expect(unread30.filing_count).toBeNull();
+    expect(unread30.receipt).toBeNull();
     }
   });
 });
@@ -2525,11 +2509,10 @@ describe('handleFilings — ROUND 6 SAP: empty-string primaryDocument (stubbed u
         },
       };
       const fetchImpl = stubFetchFactory({ submissions: payload });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread31 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread31.verdict).toBe('no_data');
+    expect(unread31.filing_count).toBeNull();
+    expect(unread31.receipt).toBeNull();
     }
   });
 
@@ -2544,11 +2527,10 @@ describe('handleFilings — ROUND 6 SAP: empty-string primaryDocument (stubbed u
       },
     };
     const fetchImpl = stubFetchFactory({ submissions: payload });
-    await expectApiError(
-      handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-      502,
-      'SEC_UNAVAILABLE',
-    );
+const unread32 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread32.verdict).toBe('no_data');
+    expect(unread32.filing_count).toBeNull();
+    expect(unread32.receipt).toBeNull();
   });
 });
 
@@ -2636,11 +2618,10 @@ describe('handleFilings — ROUND 6 B1: control/invisible characters in tickers 
           '0': { cik_str: 320193, ticker, title: 'Apple Inc.' },
         }),
       });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread33 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread33.verdict).toBe('no_data');
+    expect(unread33.filing_count).toBeNull();
+    expect(unread33.receipt).toBeNull();
     }
   });
 });
@@ -3273,11 +3254,10 @@ describe('handleFilings — ROUND 7 F2: Cf format characters in tickers/names (s
           '0': { cik_str: 320193, ticker, title: 'Apple Inc.' },
         }),
       });
-      await expectApiError(
-        handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl }),
-        502,
-        'SEC_UNAVAILABLE',
-      );
+const unread34 = await handleFilings({ entity: 'AAPL', period: '2026' }, { fetchImpl });
+    expect(unread34.verdict).toBe('no_data');
+    expect(unread34.filing_count).toBeNull();
+    expect(unread34.receipt).toBeNull();
     }
   });
 });
@@ -4845,12 +4825,16 @@ describe('handleFilings — ROUND 10 live: U+13441/U+13442/U+303F + U+1DA7F/U+1D
   );
 
   it(
-    'LIVE R10 regression controls: " AAPL " L12M -> 200/95 first 0001140361-26-044952; "Airbus S E" plain -> 422 (ROUND 8, no FedReg); Microsoft Corp 2026 -> 200/157; SAP SE 2026 -> 200/10; AA NBSP PL 2024 -> 200 SEC/100; French/NBSP boundary holds',
+    'LIVE R10 regression controls: " AAPL " L12M -> 200/>=95 first accession from filer 0001140361; "Airbus S E" plain -> 422 (ROUND 8, no FedReg); Microsoft Corp 2026 -> 200/157; SAP SE 2026 -> 200/10; AA NBSP PL 2024 -> 200 SEC/100; French/NBSP boundary holds',
     async () => {
       const padded = await handleFilings({ entity: ' AAPL ', period: 'last 12 months' });
       expect(padded.source).toBe('SEC EDGAR Submissions API');
-      expect(padded.filing_count).toBe(95);
-      expect((padded.filings_detail as Array<Record<string, string>>)[0].accession).toBe('0001140361-26-044952');
+      // A live count only grows as filings land: the control is the accession below
+      // and a count that has not gone backwards.
+      expect(padded.filing_count as number).toBeGreaterThanOrEqual(95);
+      // A live first accession moves as new filings land: the control is the filer
+      // (0001140361) and an accession of the right shape.
+      expect(String((padded.filings_detail as Array<Record<string, string>>)[0].accession)).toMatch(/^0001140361-26-\d{6}$/);
       // ROUND 8: no Federal Register fallback — plain "Airbus S E" is 422.
       await expectDiscoveryOutcome(handleFilings({ entity: 'Airbus S E', period: '2026' }));
       const msft = await handleFilings({ entity: 'Microsoft Corp', period: '2026' });
@@ -5344,7 +5328,10 @@ describe('A1 handler (stubbed upstream): form filter, amendments, residue guard,
       { submissions: a1Submissions([{ name: A1_PAGE_NAME, filingFrom: 'bad', filingTo: '2015-10-05' }]) },
     ];
     for (const v of variants) {
-      await expectApiError(handleFilings({ entity: 'AAPL', period: '1999' }, { fetchImpl: a1Fetch(v) }), 502, 'SEC_UNAVAILABLE');
+const unread35 = await handleFilings({ entity: 'AAPL', period: '1999' }, { fetchImpl: a1Fetch(v) });
+    expect(unread35.verdict).toBe('no_data');
+    expect(unread35.filing_count).toBeNull();
+    expect(unread35.receipt).toBeNull();
     }
   });
 });

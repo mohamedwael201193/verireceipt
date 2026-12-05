@@ -1889,7 +1889,7 @@ const FILINGS_QUERY_KEYS = new Set(['entity', 'period', 'form_type', 'form', 'ci
  * (the CIK does not exist); for an older page listed in the index a 404
  * is an upstream inconsistency and therefore a 502.
  */
-async function fetchEdgarJsonText(
+export async function fetchEdgarJsonText(
   url: string,
   userAgent: string,
   fetchImpl: typeof fetch,
@@ -2124,14 +2124,35 @@ export async function handleFilings(
     // where a 200 that says what could not be read at least has a chance.
     const status = error instanceof ApiError ? error.status : 0;
     if (status < 500) throw error;
+    // An operator error is not a caller shape. A missing SEC_USER_AGENT is this deployment's fault,
+    // not the request's, and answering "no filing count was measured" would hide a misconfigured
+    // box behind a plausible answer, so the 502 stays the honest signal for it.
+    if (error instanceof ApiError && error.code === 'SEC_USER_AGENT_MISSING') throw error;
     const code = error instanceof ApiError && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'UPSTREAM_FAILED';
-    return filingsUnreadAnswer(kept, code, ignored);
+    return filingsUnreadAnswer(kept, code, ignored, error instanceof ApiError ? error.message : '');
   }
 }
 
+/** The class of an upstream failure, read off our own thrown message: the HTTP status when the source
+ *  answered, otherwise a fixed label. Never upstream body text, so nothing the source sent can reach
+ *  the answer through this. */
+function upstreamFailureClass(detail: string): string {
+  const status = /\bHTTP (\d{3})\b/.exec(detail);
+  if (status) return status[1];
+  if (/fetch failed|network|socket|ECONN|ENOTFOUND|EAI_AGAIN|aborted|timed? ?out/i.test(detail)) return 'no response';
+  if (/malformed|not JSON|empty body|payload|not match/i.test(detail)) return 'a body that could not be read';
+  return 'an error';
+}
+
 /** A filing count we could not measure: the count stays null, nothing is claimed, and no receipt is
- *  written for it. Caller text is echoed only when it is short and plain. */
-function filingsUnreadAnswer(query: Record<string, string | undefined>, code: string, ignored: readonly string[]): Record<string, unknown> {
+ *  written for it. Caller text is echoed only when it is short and plain, and the limitation sentence
+ *  names the upstream status class so a reader can tell a 429 from a dead host. */
+function filingsUnreadAnswer(
+  query: Record<string, string | undefined>,
+  code: string,
+  ignored: readonly string[],
+  detail = '',
+): Record<string, unknown> {
   const rawEntity = typeof query.entity === 'string' ? query.entity.trim() : '';
   const entity = /^[A-Za-z0-9 .,&'()/\-]{1,128}$/.test(rawEntity) ? rawEntity : 'the supplied entity';
   const rawPeriod = typeof query.period === 'string' ? query.period.trim() : '';
@@ -2139,7 +2160,7 @@ function filingsUnreadAnswer(query: Record<string, string | undefined>, code: st
   const why =
     code === 'ESEF_UNAVAILABLE'
       ? 'the XBRL International ESEF index could not be read'
-      : `the SEC EDGAR read failed (${code})`;
+      : `the SEC EDGAR read failed (SEC returned ${upstreamFailureClass(detail)})`;
   return withIgnoredKeys(
     {
       answer: `No filing count was measured for ${entity} over ${period}: ${why}. No filing count is asserted, and no receipt was written for this answer.`,
