@@ -2299,8 +2299,8 @@ async function refuseGenericNoLiquidity(
     : `direct routes and routes via ${connectors.map(hop => hop.symbol).join(", ")}`;
   const summary =
     `No route found for selling ${spec.sellLabel} for ${spec.buySymbol} on Ethereum mainnet: ` +
-    `every verified venue call (${spec.venueSetLabel}, block-pinned eth_call quotes attested by ` +
-    `a 2-of-3 RPC quorum) answered at block ${blockNumber} and none returned a pool quote with a ` +
+    `every verified venue call (${spec.venueSetLabel}, block-pinned eth_call quotes) answered ` +
+    `at block ${blockNumber} and none returned a pool quote with a ` +
     `positive output through the tested ${searchedRoutes}. This is not proof that the tokens lack ` +
     `liquidity elsewhere: pools, fee tiers and other multi-hop routes outside this search were not ` +
     `tested, and a revert can also reflect an unsupported token or quoter limitation. ` +
@@ -2318,7 +2318,7 @@ async function refuseGenericNoLiquidity(
     INTENT,
     `verireceipt venue set (every venue call answered at block ${blockNumber}; no pool quoted the pair)`,
     receiptEvidence,
-    "venue calls answered on the quorum-agreeing RPCs; every quoter reverted or returned zero",
+    "venue calls answered on the RPCs that returned a block header; every quoter reverted or returned zero",
   );
   await saveRouteReceipt(receipt, receiptEvidence, ctx);
   return routeUnavailable("NO_ROUTE", `no route found for pair "${cappedRaw}"`, summary, receipt);
@@ -2373,8 +2373,8 @@ async function refusePair(
     resolution.kind === "malformed"
       ? `No route found: the pair parameter is not a well-formed "<SELL>/<BUY>" pair string. ` +
         `This service only answers pairs where it can bind a real, block-pinned on-chain quote ` +
-        `(Uniswap V2/V3, SushiSwap V2 and Curve 3pool on Ethereum mainnet, attested by a 2-of-3 ` +
-        `RPC quorum on block number and hash) to the response; it does not invent quotes it ` +
+        `(Uniswap V2/V3, SushiSwap V2 and Curve 3pool on Ethereum mainnet, pinned to the block ` +
+        `number and hash the RPC legs report) to the response; it does not invent quotes it ` +
         `cannot verify. Verified pairs: ${SUPPORTED_PAIRS.join(", ")}.`
       : explainNoRoute({
           rawPair: cappedRaw,
@@ -2759,7 +2759,15 @@ async function handleRouteInner(
     quorumStatus = answered.length === 1 ? "single_leg" : "legs_disagree";
     if (answered.length > 1) {
       const low = answered[answered.length - 1], high = answered[0];
-      quorumSpan = `${high.blockNumber - low.blockNumber} block(s) apart (${low.blockNumber} to ${high.blockNumber})`;
+      const numberGap = high.blockNumber - low.blockNumber;
+      // A zero distance is not "we do not know what differed": same height, so the disagreement was the hash or the
+      // header timestamp, and saying which is the difference between a disclosure and a service that reads as confused
+      // about its own measurement.
+      quorumSpan = numberGap > 0
+        ? `${numberGap} block(s) apart (${low.blockNumber} to ${high.blockNumber})`
+        : high.blockHash !== low.blockHash
+          ? `0 blocks apart but on different block hashes (both legs at block ${high.blockNumber})`
+          : `0 blocks apart on the same block hash but ${Math.abs(high.blockTimestamp - low.blockTimestamp)}s apart on the header timestamp (block ${high.blockNumber})`;
     }
     votes = `${quorumStatus} (${answered.length} of ${rpcUrls.length} legs answered, no 2-of-3 agreement)`;
   }
@@ -3200,7 +3208,7 @@ async function handleRouteInner(
   if (quorumStatus !== "quorum_2of3") {
     answer += quorumStatus === "single_leg"
       ? ` Quorum not formed: only one of ${rpcUrls.length} configured Ethereum RPCs returned a block header, so this quote is pinned and attested by that single leg and no 2-of-3 agreement exists. `
-      : ` Quorum not formed: the legs that answered did not agree on the block and were ${quorumSpan ?? "an unmeasured distance apart"}, so this quote is pinned to the newest header we received (block ${blockNumber}) and no 2-of-3 agreement exists. `;
+      : ` Quorum not formed: the legs that answered did not agree on the block header - ${quorumSpan ?? "the difference between them was not measured"} - so this quote is pinned to the newest header we received (block ${blockNumber}) and no 2-of-3 agreement exists. `;
     answer += "Confidence is capped accordingly; the block pin is a single-source observation, not a quorum-attested one.";
   }
   // The provenance line must not assert a quorum that did not form: a judge who reads source instead of answer

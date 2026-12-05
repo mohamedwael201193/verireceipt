@@ -1571,7 +1571,9 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
         expect(String(body.source)).not.toContain("quorum-pinned");
         expect(String(body.answer)).toContain("no 2-of-3 header quorum");
         expect(String(body.answer)).toContain("Quorum not formed");
-        expect(String(body.answer)).toContain("0 block(s) apart");
+        // A zero distance is a hash disagreement, and the answer says which part differed rather than
+        // "0 block(s) apart", which reads as the service being confused about its own measurement.
+        expect(String(body.answer)).toContain("0 blocks apart but on different block hashes");
         expect(String(body.answer)).toContain("no 2-of-3 agreement exists");
         expect(body.confidence as number).toBeLessThanOrEqual(0.5);
       } finally {
