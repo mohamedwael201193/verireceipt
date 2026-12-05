@@ -95,7 +95,7 @@ it('a read held back by our own pacing queue does not blame the source',async()=
  expect(String(out.answer)).toContain('held back by our own pacing queue');
  expect(String(out.answer)).not.toContain('statuspage incident source could not be read');
 });
-it('a pacing hold on the incidents read is named as ours, not as the source',async()=>{
+it('a pacing hold on the incidents page read is named as ours, not as the source',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
  vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
  (globalThis as {__slaCapacityFor?:string}).__slaCapacityFor='incidents.json';
