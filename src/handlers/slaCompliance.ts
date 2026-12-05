@@ -29,7 +29,7 @@ import {withAnswerClass,answerDiagnostics} from '../core/answerClass';
 // FAIL CLOSED: unreachable/malformed/non-200 statuspage, an incident
 // log too short to cover a resolved rolling window is an error. An
 // unsupported period returns disclosed unknown nulls, never guessed uptime.
-import { badRequest, upstreamUnavailable } from "../core/errors";
+import { badRequest } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { missingParamAnswer, param } from "../core/params";
 import { saveReceipt } from "../core/storage";
@@ -176,7 +176,9 @@ export function slaCalendarDays(raw:string|undefined):number|null {
 
 async function fetchPage(host: string, page: number): Promise<{ body: string; fetchedAt:string; incidents: Incident[] }> {
   const url = `https://${host}/api/v2/incidents.json?per_page=100&page=${page}`;
-  let got;try{got=await readSlaBody(url,host,UA,SOURCE_TIMEOUT_MS);}catch{throw new SlaLimitation('STATUSPAGE_UNREACHABLE','the statuspage incident source could not be read, so no uptime is measured for this window');}
+  let got;try{got=await readSlaBody(url,host,UA,SOURCE_TIMEOUT_MS);}catch(error){
+    if((error as {code?:unknown})?.code==='STATUSPAGE_CAPACITY')throw new SlaLimitation('STATUSPAGE_CAPACITY','this read was held back by our own pacing queue and did not complete, so no uptime is measured for this window');
+    throw new SlaLimitation('STATUSPAGE_UNREACHABLE','the statuspage incident source could not be read, so no uptime is measured for this window');}
   const body=got.raw;
   let parsed: { incidents?: Incident[] };
   try {
@@ -305,7 +307,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     const period=days===undefined?periodRaw.trim():`${days}d`;
     const evidence=JSON.stringify({service,period,period_days:periodDays??null,status,source_resolution:reason,checked_at:at});
     const receipt=makeReceipt(INTENT,'local:verified-statuspage-bindings',evidence,'No supported observation window; no uptime observation');receipt.fetched_at=at;
-    try{await saveReceipt(receipt,evidence);}catch{throw new SlaLimitation('RECEIPT_PERSIST_FAILED','the measurement could not be stored as evidence, so no value is claimed for it');}
+    try{await saveReceipt(receipt,evidence);}catch{throw new SlaLimitation('RECEIPT_PERSIST_FAILED','the binding-check evidence could not be stored, so no value is claimed for it');}
     // The finding first, in one plain declarative sentence: uptime over the
     // requested window is not measured here, and the reason follows. Unknown is
     // stated as unknown, never as zero and never as fully operational.
@@ -320,7 +322,9 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     const declared=new URL(summary.page.url);if(!['https:','http:'].includes(declared.protocol)||declared.hostname!==host||declared.username||declared.password||declared.port)throw new Error('wrong statuspage identity');
     // Some provider metadata declares http while the actual fetch uses HTTPS.
     declared.protocol='https:';summary.page.url=declared.toString();
-  }catch {throw new SlaLimitation('STATUSPAGE_MALFORMED','the verified statuspage summary could not be read or had an inconsistent identity, so no uptime is measured');}
+  }catch (error) {
+    if((error as {code?:unknown})?.code==='STATUSPAGE_CAPACITY')throw new SlaLimitation('STATUSPAGE_CAPACITY','this read was held back by our own pacing queue and did not complete, so no uptime is measured');
+    throw new SlaLimitation('STATUSPAGE_MALFORMED','the verified statuspage summary could not be read or had an inconsistent identity, so no uptime is measured');}
   const now = Date.now();
   const asOf = new Date(now).toISOString();
   const winStart = now - days * 86400_000;
