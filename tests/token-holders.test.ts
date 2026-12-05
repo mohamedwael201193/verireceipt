@@ -298,3 +298,26 @@ describe("native coin wrapped-token pointer", () => {
     expect(wrappedTokenFor("")).toBe("the wrapped token");
   });
 });
+
+describe("a token that is not short and plain is described, not echoed", () => {
+  it("a 200-character token is not repeated in the answer", async () => {
+    const long = "A".repeat(200);
+    const out: any = await handleTokenHolders({ token: long, chain: "ethereum" });
+    expect(out.answer).toContain("No value was measured");
+    expect(out.answer).not.toContain(long);
+    expect(out.answer).toContain("the supplied token");
+    expect(out).toMatchObject({ reason_code: "UNSUPPORTED_TOKEN", token_read: "the supplied token", holders_count: null, measured: false, verdict: "unverified" });
+  });
+
+  it("a token carrying a control character is not repeated", async () => {
+    const out: any = await handleTokenHolders({ token: "US\nDC", chain: "ethereum" });
+    expect(String(out.answer)).not.toContain("US\nDC");
+    expect(out).toMatchObject({ token_read: "the supplied token", reason_code: "UNSUPPORTED_TOKEN" });
+  });
+
+  it("a plain short symbol is still echoed", async () => {
+    const out: any = await handleTokenHolders({ token: "NOPE", chain: "ethereum" });
+    expect(out.answer).toContain("NOPE");
+    expect(out.token_read).toBe("NOPE");
+  });
+});

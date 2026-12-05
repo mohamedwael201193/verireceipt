@@ -227,6 +227,13 @@ function parseGecko(rawBody: string, network: string, contract: string): Indexer
   return { holdersCount: count, symbol: a.symbol, rawBody, sourceUpdated: updated };
 }
 
+/** The caller's token echoed back only when it is short and plain. A long or control-laden value is
+ *  described instead of repeated, so a caller cannot bloat the answer or make it read as something
+ *  else; the verified symbols and addresses this route serves are all inside the plain charset. */
+function echoedToken(raw: string): string {
+  return /^[A-Za-z0-9._:+\- ]{1,64}$/.test(raw) ? raw : 'the supplied token';
+}
+
 export async function handleTokenHolders(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   return holderLookup(query);
 }
@@ -299,8 +306,8 @@ async function holderLookup(
       }).join(", ") || "(none verified)";
       return holdersUnmeasured(
         "UNSUPPORTED_TOKEN",
-        `unsupported token: ${tokenRaw} on ${chain} is outside the verified contract map, so no holder count was measured; pass a 0x contract address or one of: ${served}`,
-        { chain, token_read: tokenRaw },
+        `unsupported token: ${echoedToken(tokenRaw)} on ${chain} is outside the verified contract map, so no holder count was measured; pass a 0x contract address or one of: ${served}`,
+        { chain, token_read: echoedToken(tokenRaw) },
       );
     }
     contract = lookedUp;
