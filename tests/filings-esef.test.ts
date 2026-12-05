@@ -88,7 +88,7 @@ it('a bad filings response after a match is ESEF_UNAVAILABLE',async()=>{
  const o:any=await handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport({filings:'{"nope":1}'}).fetchImpl});expect(o.verdict).toBe('no_data');expect(o.filing_count??null).toBeNull();expect(String(o.answer)).toMatch(/No filing count (was measured|is asserted)/);
 });
 it('receipt store failure keeps RECEIPT_STORE_FAILED',async()=>{
- const o:any=await handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport().fetchImpl,saveReceiptImpl:async()=>{throw new Error('x');}});expect(o.verdict).toBe('no_data');expect(o.filing_count??null).toBeNull();expect(String(o.answer)).toContain('could not be stored as a receipt');
+ await expect(handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport().fetchImpl,saveReceiptImpl:async()=>{throw new Error('x');}})).rejects.toMatchObject({code:'RECEIPT_STORE_FAILED'});
 });
 it('an SEC-resolved entity never calls the ESEF branch',async()=>{
  const t=transport({atom:knownAtom});vi.spyOn(console,'log').mockImplementation(()=>{});

@@ -2128,8 +2128,11 @@ export async function handleFilings(
     // not the request's, and answering "no filing count was measured" would hide a misconfigured
     // box behind a plausible answer, so the 502 stays the honest signal for it.
     if (error instanceof ApiError && error.code === 'SEC_USER_AGENT_MISSING') throw error;
-    const code = error instanceof ApiError && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'UPSTREAM_FAILED';
-    return filingsUnreadAnswer(kept, code, ignored, error instanceof Error ? error.message : '');
+    // Only a code that means the upstream read itself failed is answered. An integrity guard, a
+    // receipt-store failure or a CIK mismatch is not a read we could not complete: those fail
+    // closed, because an answer would hide a real fault behind a plausible no-count.
+    if (!(error instanceof ApiError) || !ANSWERABLE_READ_FAILURES.has(error.code)) throw error;
+    return filingsUnreadAnswer(kept, error.code, ignored, error.message);
   }
 }
 
@@ -2140,9 +2143,17 @@ function upstreamFailureClass(detail: string): string {
   const status = /\b[45]\d{2}\b/.exec(detail);
   if (status) return status[0];
   if (/fetch failed|network|socket|ECONN|ENOTFOUND|EAI_AGAIN|aborted|timed? ?out/i.test(detail)) return 'no response';
-  if (/malformed|not JSON|empty body|payload|not match|mismatch|Atom|feed|XML|parse/i.test(detail)) return 'a body that could not be read';
+  if (/malformed|not JSON|empty body|payload|not match|Atom|feed|XML|parse/i.test(detail)) return 'a body that could not be read';
   return 'an error';
 }
+
+/** The upstream-read failures that are answered with a limitation instead of a 5xx. */
+const ANSWERABLE_READ_FAILURES: ReadonlySet<string> = new Set([
+  'SEC_UNAVAILABLE',
+  'SEC_TIMEOUT',
+  'ESEF_UNAVAILABLE',
+  'SEC_DOCUMENT_TOO_LARGE',
+]);
 
 /** A filing count we could not measure: the count stays null, nothing is claimed, and no receipt is
  *  written for it. Caller text is echoed only when it is short and plain, and the limitation sentence
@@ -2154,15 +2165,13 @@ function filingsUnreadAnswer(
   detail = '',
 ): Record<string, unknown> {
   const rawEntity = typeof query.entity === 'string' ? query.entity.trim() : '';
-  const entity = /^[A-Za-z0-9 .,&'()/\-]{1,128}$/.test(rawEntity) ? rawEntity : 'the supplied entity';
+  const entity = /^[A-Za-z0-9 .,&'()/\-\u200b\u00a0\u2800]{1,128}$/.test(rawEntity) ? rawEntity : 'the supplied entity';
   const rawPeriod = typeof query.period === 'string' ? query.period.trim() : '';
   const period = /^[A-Za-z0-9 .,&'()/\-]{1,64}$/.test(rawPeriod) ? rawPeriod : 'the supplied period';
   const why =
     code === 'ESEF_UNAVAILABLE'
       ? 'the XBRL International ESEF index could not be read'
-      : code === 'RECEIPT_STORE_FAILED'
-        ? 'the answer could not be stored as a receipt'
-        : `the SEC EDGAR read failed (SEC returned ${upstreamFailureClass(detail)})`;
+      : `the SEC EDGAR read failed (SEC returned ${upstreamFailureClass(detail)})`;
   return withIgnoredKeys(
     {
       answer: `No filing count was measured for ${entity} over ${period}: ${why}. No filing count is asserted, and no receipt was written for this answer.`,
@@ -2579,7 +2588,7 @@ async function handleFilingsCore(
   if(!cikMatch&&searchEvidence){
     const receipt=makeReceipt(INTENT,searchEvidence.url,searchEvidence.body,'Filtered SEC company-search identity excerpt: no matching legal identity, not a filing count');
     try{await(deps.saveReceiptImpl??saveReceipt)(receipt,searchEvidence.body);}catch{throw new ApiError(500,'RECEIPT_STORE_FAILED','The receipt could not be stored');}
-    const searchEntity = /^[A-Za-z0-9 .,&'()/\-]{1,128}$/.test(entity) ? entity : 'the supplied entity';
+    const searchEntity = /^[A-Za-z0-9 .,&'()/\-\u200b\u00a0\u2800]{1,128}$/.test(entity) ? entity : 'the supplied entity';
     return envelope(INTENT,{entity,data_status:'no_data',filings:[],urls:[],resolution_scope:'SEC EDGAR company search only; not a worldwide registry'},receipt,{answer:`SEC EDGAR company search found no matching legal entity for "${searchEntity}". No filing count is asserted; this is not evidence that the entity has no regulatory filings elsewhere.`,verdict:'no_data',confidence:0,source:'SEC EDGAR company-search Atom'});
   }
   if (!cikMatch) {
