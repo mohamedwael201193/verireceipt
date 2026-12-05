@@ -78,7 +78,11 @@ export async function handleServerUptime(query: Record<string, string | undefine
   } catch {
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
-  const answer=`${target.hostname} (port ${target.port}): ${sample.probe_successes} successes of 3 spaced probes in a short-window sample from ${sample.sample_started_at} through ${sample.sample_ended_at}. Success means an HTTP response, including error statuses; median successful-probe header latency ${median===null?'unknown':median+' ms'}. Last probe ${reachableNow?`is reachable now, HTTP ${status} in ${latency} ms`:`did not answer within ${TIMEOUT_MS/1000}s (${errorClass}); the host may be up and reachable from elsewhere`}. This is not an uptime percentage or history, and not an SLA. One server vantage, no historical availability claim.`;
+  // The intent asks whether the host is up. Lead with that word and the observation behind it,
+  // then the probe detail: the same claims, in the order a reader asks for them.
+  const statusWord=sample.probe_successes===0?'DOWN':sample.probe_successes===3?'UP':'PARTIALLY UP';
+  const healthNote=reachableNow&&status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
+  const answer=`${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms on the last probe that answered, ${sample.probe_successes} of 3 spaced probes, sampled ${sample.sample_started_at} through ${sample.sample_ended_at}`:`the last probe did not answer within ${TIMEOUT_MS/1000}s (${errorClass}); the host may be up and reachable from elsewhere`}.${healthNote} Success means an HTTP response, including error statuses; median successful-probe header latency ${median===null?'unknown':median+' ms'}. This is not an uptime percentage or history, and not an SLA. One server vantage, no historical availability claim.`;
   return envelope(INTENT, {
     host: target.hostname,
     ...sample,
