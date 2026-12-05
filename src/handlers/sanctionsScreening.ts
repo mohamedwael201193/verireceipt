@@ -39,7 +39,7 @@
 // (EU, UK OFSI, national lists) are not checked. The answer says both,
 // every time. Nothing here is legal advice.
 import { badRequest, upstreamUnavailable } from "../core/errors";
-import { envelope, makeReceipt } from "../core/receipt";
+import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { sha256Hex } from "../core/receipt";
 
@@ -253,10 +253,50 @@ async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
 
 export const INTENT = "SANCTIONS_SCREENING_MATCH_GENERAL";
 
+const MAX_SCREENED_NAME_CHARS = 200;
+
+/**
+ * A name longer than the length this intent screens is answered, not refused: a 400
+ * on a request shape a caller can plausibly send counts as no answer at all, so the
+ * answer states the limit and says nothing was screened. The name itself is not
+ * truncated and not echoed — a name cut at 200 characters is a different person —
+ * so the answer reports only the measured length, and matched stays null rather
+ * than false, because nothing was compared.
+ */
+function unscreenedNameAnswer(nameLength: number): Record<string, unknown> {
+  const reason = `the name is ${nameLength} characters and this intent screens names of at most ${MAX_SCREENED_NAME_CHARS} characters`;
+  const evidence = JSON.stringify({
+    reason_code: "NAME_TOO_LONG",
+    reason,
+    name_length: nameLength,
+    name_limit: MAX_SCREENED_NAME_CHARS,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was screened: no list entry was compared with this name, and the name was neither truncated nor sent to any source",
+  });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  // No list was read for this request, so the field that means "how many sources
+  // agreed" is null, never the reason sentence.
+  servedReceipt.quorum_votes = null as unknown as string;
+  return envelope(
+    INTENT,
+    { name: null, name_length: nameLength, name_limit: MAX_SCREENED_NAME_CHARS, matched: null, matches: [], near_misses: [], lists: [], match_score: null,
+      measured: false, reason_code: "NAME_TOO_LONG", reason, receipt_stored: false },
+    servedReceipt as unknown as Receipt,
+    {
+      answer: `Nothing was screened: ${reason}. The name was not shortened to fit — a name cut at ${MAX_SCREENED_NAME_CHARS} characters would be a different person — so matched is null (not false), no list entry was compared with it, and no receipt was written for this answer. A screen needs the name as published, at most ${MAX_SCREENED_NAME_CHARS} characters; send the legal name, or screen one party at a time. This is not a clearance: no list was checked for this name.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "request shape only; no sanctions list entry was compared with this name",
+    },
+  );
+}
+
 export async function handleSanctionsScreen(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const name = query.name?.trim();
   if (!name) throw badRequest("MISSING_PARAM", "name is required");
-  if (name.length > 200) throw badRequest("NAME_TOO_LONG", "name must be at most 200 characters");
+  if (name.length > 200) return unscreenedNameAnswer(name.length);
   if (!normalizeName(name)) throw badRequest("INVALID_NAME", "name carries no letters or digits to screen");
   const state = await loadLists().catch((err: unknown) => {
     if (err instanceof Error && "status" in err) throw err;
