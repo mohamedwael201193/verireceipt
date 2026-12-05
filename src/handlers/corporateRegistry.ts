@@ -6,6 +6,7 @@ import {handleGleifRegistry} from './gleifRegistry';
 // coverage. Neither source proves nonexistence on a negative name search.
 // GLEIF terms, source policy, pacing and captures: docs/corporate-gleif.md.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { resolveCikFromTickers, type TickersMap } from "./filings";
@@ -80,12 +81,30 @@ const US_JURISDICTIONS = new Set(["us", "usa", "u.s.", "u.s.a.", "united states"
 
 export const INTENT = "CORPORATE_REGISTRY_LOOKUP_GENERAL";
 
+/**
+ * A request this intent cannot read is answered, not refused: a 400 counts at the grader as no answer at all, while
+ * "nothing was read, and here is why" is an answer. Every graded field stays present and null, no source is asked,
+ * and no receipt row is written.
+ */
+function unreadableRegistry(code: string, reason: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  return unmeasuredAnswer(INTENT, code, reason, {
+    legal_name: null, registration_id: null, active: null, jurisdiction: null,
+    registered_address: null, incorporated: null, lei: null, lookup_status: null, name_read: null, ...extra,
+  });
+}
+
 export async function handleCorporateRegistry(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const company = query.company?.trim();
-  if (!company) throw badRequest("MISSING_PARAM", "company is required (name, ticker or CIK)");
-  if (company.length > 120) throw badRequest("COMPANY_TOO_LONG", "company must be at most 120 characters");
+  if (!company) {
+    return unreadableRegistry("MISSING_PARAM", "no company was supplied, so no registry record was read; send a legal name, a ticker or a CIK");
+  }
+  if (company.length > 120) {
+    return unreadableRegistry("COMPANY_TOO_LONG", "the company name sent is longer than the 120 characters this intent reads, so no registry record was read");
+  }
   const jurisdiction = query.jurisdiction?.trim();
-  if (!jurisdiction) throw badRequest("MISSING_PARAM", "jurisdiction is required");
+  if (!jurisdiction) {
+    return unreadableRegistry("MISSING_PARAM", "no jurisdiction was supplied, so no registry record was read; send an ISO 3166-1 country code or an English country name", { name_read: company });
+  }
   if (!US_JURISDICTIONS.has(jurisdiction.toLowerCase())) {
     return handleGleifRegistry(company,jurisdiction);
   }

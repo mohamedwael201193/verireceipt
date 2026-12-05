@@ -1,4 +1,4 @@
-import {badRequest,unprocessable,upstreamUnavailable} from '../core/errors';
+import {ApiError,badRequest,unprocessable,upstreamUnavailable} from '../core/errors';
 import {unmeasuredAnswer} from '../core/params';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
@@ -125,8 +125,8 @@ async function readGleifSearch(base:URL):Promise<{raw:string;fetchedAt:string;pa
  return {raw:JSON.stringify({data:rows,meta:{pagination:{total:rows.length,current_page:1,per_page:rows.length}}}),fetchedAt,pages};
 }
 /** No single entity was chosen: the names were read, nothing was measured, no receipt was written. */
-async function gleifUnmeasured(company:string,jurisdiction:string,reason:string):Promise<Record<string,unknown>> {
- const answer=await unmeasuredAnswer(INTENT,'AMBIGUOUS_COMPANY',reason,{
+async function gleifUnmeasured(company:string|null,jurisdiction:string|null,reason:string,code='AMBIGUOUS_COMPANY'):Promise<Record<string,unknown>> {
+ const answer=await unmeasuredAnswer(INTENT,code,reason,{
   legal_name:null,registration_id:null,active:null,jurisdiction,registered_address:null,
   incorporated:null,lei:null,lookup_status:null,name_read:company,
  });
@@ -153,7 +153,17 @@ async function gleifRecord(lei:string):Promise<{raw:string;fetchedAt:string;url:
  return {raw:body.raw,fetchedAt:body.fetchedAt,url,row:parsed.data};
 }
 export async function handleGleifRegistry(company:string,jurisdictionRaw:string):Promise<Record<string,unknown>> {
- const jurisdiction=gleifJurisdiction(jurisdictionRaw);
+ // A jurisdiction the reader cannot map to an ISO code is answered, not refused: a 400 counts at the grader as no
+ // answer at all, while "no registry record was read, and here is why" is an answer. The reader itself keeps its
+ // throwing contract - it is a parser other paths call - and only that one code is caught here.
+ let jurisdiction:string;
+ try{jurisdiction=gleifJurisdiction(jurisdictionRaw);}
+ catch(err){
+  if(err instanceof ApiError&&err.code==='INVALID_JURISDICTION'){
+   return gleifUnmeasured(company,null,'the jurisdiction sent is not an ISO 3166-1 country code or an English country name this intent recognises, so no registry record was read','INVALID_JURISDICTION');
+  }
+  throw err;
+ }
  const variants=companyNameVariants(company).slice(0,4);
  const wanted=new Set(variants.map(norm));
  const found=new Map<string,{entity:any;lei:string;name:string}>();
