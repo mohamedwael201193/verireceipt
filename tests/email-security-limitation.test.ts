@@ -110,3 +110,48 @@ it("a hostile email address with a readable domain is not echoed in the note", a
   expect(String(r.answer)).not.toContain("<script>");
   expect(String(r.answer)).not.toContain("alert(1)");
 });
+
+it("a parameter name is echoed only up to 32 characters, and both sides of that boundary are pinned", async () => {
+  vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
+  const at32 = "a".repeat(32);
+  const at33 = "a".repeat(33);
+  const r32: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", [at32]: "1" });
+  expect(r32.ignored_parameters).toEqual([at32]);
+  const r33: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", [at33]: "1" });
+  expect(r33.ignored_parameters).toEqual(["an unrecognised parameter"]);
+  expect(String(r33.answer)).not.toContain(at33);
+});
+
+it("the count is pinned at its own boundary, and the sentence counts the ones it did not list", async () => {
+  vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
+  const six: Record<string, string> = {};
+  for (let i = 0; i < 6; i++) six[`k${i}`] = "1";
+  const r: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", ...six });
+  expect(r.ignored_parameters).toEqual(["k0", "k1", "k2", "k3", "k4"]);
+  expect(r.ignored_parameter_count).toBe(6);
+  expect(String(r.answer)).toContain("Parameters not used by this intent: k0, k1, k2, k3, k4 and 1 more");
+});
+
+it("a name that fails the gate leaves no length signal in the answer", async () => {
+  vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
+  const short = "b".repeat(33);
+  const long = "b".repeat(200000);
+  const a: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", [short]: "1" });
+  const b: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX", [long]: "1" });
+  // Same wording, same length, same count: nothing tells the caller which value was longer or how long it was.
+  expect(String(b.answer)).toBe(String(a.answer));
+  expect(b.ignored_parameters).toEqual(a.ignored_parameters);
+  expect(b.ignored_parameter_count).toBe(a.ignored_parameter_count);
+});
+
+it("the count is right on the unreadable-domain path too, not only on the resolver path", async () => {
+  const f = vi.fn(); vi.stubGlobal("fetch", f);
+  const six: Record<string, string> = {};
+  for (let i = 0; i < 6; i++) six[`k${i}`] = "1";
+  const r: any = await handleEmailSecurity({ domain: "a..com", record_type: "MX", ...six });
+  expect(r.reason_code).toBe("INVALID_DOMAIN");
+  expect(r.ignored_parameters).toEqual(["k0", "k1", "k2", "k3", "k4"]);
+  expect(r.ignored_parameter_count).toBe(6);
+  expect(String(r.answer)).toContain("k0, k1, k2, k3, k4 and 1 more");
+  expect(f).not.toHaveBeenCalled();
+});
