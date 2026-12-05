@@ -1,0 +1,61 @@
+// EMAIL_SECURITY_GENERAL limitations: what the caller sent is never echoed back raw, and the
+// "no receipt was written" claim in the sentence is pinned against the storage module itself,
+// so a limitation that starts writing a receipt turns red here.
+import { afterEach, expect, it, vi } from "vitest";
+vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => {}) }));
+import { saveReceipt } from "../src/core/storage";
+import { handleEmailSecurity } from "../src/handlers/emailSecurity";
+
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); vi.restoreAllMocks(); });
+
+const TAIL = "nothing was inferred about the domain, and no receipt was written for this answer";
+const HOSTILE = `<script>alert(1)</script>\n${"a".repeat(280)}`;
+
+it("an unreadable domain is answered without echoing it, and the answer says no receipt was written", async () => {
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  const r: any = await handleEmailSecurity({ domain: HOSTILE, record_type: "MX" });
+  expect(f).not.toHaveBeenCalled();
+  expect(r).toMatchObject({ reason_code: "INVALID_DOMAIN", lookup_ok: null, receipt_stored: false, verdict: "unverified", confidence: 0 });
+  // Nothing of the hostile value survives: not the script text, not the newline, not the padding.
+  const answer = String(r.answer);
+  expect(r.domain_input).toBeNull();
+  expect(answer).not.toContain("<script>");
+  expect(answer).not.toContain("alert(1)");
+  expect(answer).not.toContain("\n");
+  expect(answer).not.toContain("aaaaaaaaaa");
+  expect(answer.length).toBeLessThan(400);
+  expect(answer).toContain(TAIL);
+  // The claim is true: no receipt row was written and the served receipt carries no audit link.
+  expect(r.receipt.audit_url).toBeUndefined();
+  expect(saveReceipt).not.toHaveBeenCalled();
+});
+
+it("a short unreadable value is still named, because it fits the fixed set", async () => {
+  const r: any = await handleEmailSecurity({ domain: "a..com", record_type: "MX" });
+  expect(r.reason_code).toBe("INVALID_DOMAIN");
+  expect(r.domain_input).toBe("a..com");
+  expect(String(r.answer)).toContain(TAIL);
+});
+
+it("a hostile value on the readable path is not echoed either, and the answer is still measured", async () => {
+  const body = JSON.stringify({ Status: 0, TC: false, Question: [{ name: "google.com", type: 16 }], Answer: [] });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+  const hostileUrl = `https://google.com/<script>alert(1)</script>${"a".repeat(280)}`;
+  const r: any = await handleEmailSecurity({ domain: hostileUrl, record_type: "TXT" });
+  expect(r.domain).toBe("google.com");
+  expect(r.lookup_ok).toBe(true);
+  expect(r.domain_input).toBeNull();
+  expect(String(r.answer)).not.toContain("<script>");
+  expect(String(r.domain_note)).toContain("the domain was read from the URL");
+  expect(String(r.domain_note)).not.toContain("alert(1)");
+});
+
+it("every limitation carries the same claim, and none of them writes a receipt", async () => {
+  vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
+  const down: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
+  expect(String(down.answer)).toContain(TAIL);
+  expect(down.receipt_stored).toBe(false);
+  expect(down.receipt.audit_url).toBeUndefined();
+  expect(saveReceipt).not.toHaveBeenCalled();
+});

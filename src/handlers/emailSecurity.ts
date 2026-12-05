@@ -89,8 +89,9 @@ const CALLER_TYPE_NAMES: Readonly<Record<string, string>> = Object.freeze({
  */
 export function readEmailDomain(raw: string): { domain: string; note: string } {
   const value = raw.trim();
+  const shown = boundedDomainInput(value);
   const email = /^[^\s@]+@([^\s@]+)$/u.exec(value);
-  if (email) return { domain: normalizeEmailDnsName(email[1]), note: `the domain was read from the email address "${value}"` };
+  if (email) return { domain: normalizeEmailDnsName(email[1]), note: shown === null ? "the domain was read from the email address, which is not repeated here" : `the domain was read from the email address "${shown}"` };
   if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(value) || value.includes("/")) {
     let host = "";
     try {
@@ -98,7 +99,7 @@ export function readEmailDomain(raw: string): { domain: string; note: string } {
     } catch {
       host = "";
     }
-    if (host) return { domain: normalizeEmailDnsName(host), note: `the domain was read from the URL "${value}"` };
+    if (host) return { domain: normalizeEmailDnsName(host), note: shown === null ? "the domain was read from the URL, which is not repeated here" : `the domain was read from the URL "${shown}"` };
   }
   return { domain: normalizeEmailDnsName(value), note: "" };
 }
@@ -173,6 +174,17 @@ function unmeasuredEmailAnswer(
   );
 }
 
+/**
+ * The caller's own text is repeated back only when it is short and written in the
+ * fixed set a DNS name, email address or URL can use. Anything else (script text,
+ * a newline, a 300-character string) is dropped rather than echoed.
+ */
+function boundedDomainInput(raw: string | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  return /^[a-z0-9._:@/?#=&%+~-]{1,128}$/i.test(value) ? value : null;
+}
+
 export async function handleEmailSecurity(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"domain",firstHostname);
   query=queryFallback(query,"record_type",text=>text.match(/\b(SPF|DKIM|DMARC|MX)\b/i)?.[0].toUpperCase());
@@ -202,7 +214,9 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
       "INVALID_DOMAIN",
       "the supplied domain could not be read as a DNS owner name; a plain DNS owner name (IDNs converted to ASCII), an email address or a URL is accepted",
       {
-        domain_input: query.domain,
+        // The value is echoed only when it is a short token of the fixed set a DNS owner name can be written in;
+        // anything else (script text, newlines, a 300-character string) is dropped rather than repeated back.
+        domain_input: boundedDomainInput(query.domain),
         record_type: query.record_type ?? null,
         ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}),
       },
@@ -227,7 +241,7 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
     record_type: type,
     queried_name: name,
     mapping,
-    ...(domainNote ? { domain_input: query.domain, domain_note: domainNote } : {}),
+    ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}),
     ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}),
   };
   if (!observations.length) {
@@ -258,7 +272,7 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   receipt.fetched_at = observations[0].fetched_at;
   await saveReceipt(receipt, evidence);
   const details = observations.map((row) => `${row.resolver}: DNS Status ${row.status}${row.truncated ? " (truncated response)" : ""}`).join("; ");
-  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: query.domain, domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
+  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
     answer: `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}.` : ""} Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
     confidence: unavailable.length ? 0.9 : 1,
