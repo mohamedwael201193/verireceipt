@@ -327,6 +327,10 @@ describe("stable pairs: DAI/USDC end-to-end (stubbed RPCs)", () => {
       expect(answer).toContain("Uniswap V3 (fee 100) 0.999870 USDC");
       expect(answer).toContain("Uniswap V2 0.999800 USDC");
       expect(answer).toContain("SushiSwap V2 0.999750 USDC");
+      // Positive control for the conditional provenance clause: a healthy 2-of-3 pin still says so.
+      expect(String(result.source)).toContain("via 2-of-3 Ethereum RPC (quorum-pinned)");
+      expect(String(result.source)).toContain("quorum attests block number+hash agreement only");
+      expect(String(result.source)).not.toContain("single-source observation");
       const receipt = result.receipt as Record<string, unknown>;
       expect(receipt.intent).toBe("OPTIMAL_EXECUTION_ROUTE_GENERAL");
       expect(typeof receipt.audit_url).toBe("string");
@@ -1562,6 +1566,10 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
         // A quorum that does not form is answered, not thrown: the pin is single-source and the answer says so.
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url]) as any;
         expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.source)).toContain("which did not agree on the block header");
+        expect(String(body.source)).toContain("no 2-of-3 agreement formed");
+        expect(String(body.source)).not.toContain("quorum-pinned");
+        expect(String(body.answer)).toContain("no 2-of-3 header quorum");
         expect(String(body.answer)).toContain("Quorum not formed");
         expect(String(body.answer)).toContain("0 block(s) apart");
         expect(String(body.answer)).toContain("no 2-of-3 agreement exists");
@@ -1595,6 +1603,10 @@ describe("stubbed RPCs: failover provenance + block-hash quorum", () => {
       try {
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url]) as any;
         expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.source)).toContain("which did not agree on the block header");
+        expect(String(body.source)).toContain("no 2-of-3 agreement formed");
+        expect(String(body.source)).not.toContain("quorum-pinned");
+        expect(String(body.answer)).toContain("no 2-of-3 header quorum");
         expect(String(body.answer)).toContain("1 block(s) apart");
       } finally {
         await stubA.close();
@@ -2581,6 +2593,12 @@ describe("round 6: quorum-block freshness bound (J2 B1)", () => {
           ss.map((s) => s.url),
         ) as any;
         expect(body.quorum_status).toBe("no_source");
+        // Declared fields stay present on the nothing-measured path: absent and null read differently to careless
+        // code, and careless code is what a public endpoint meets.
+        expect(Object.prototype.hasOwnProperty.call(body, "best_route")).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(body, "best_amount_out_base_units")).toBe(true);
+        expect(body.best_route).toBeNull();
+        expect(body.best_amount_out_base_units).toBeNull();
         expect(body.amount_out).toBeNull();
         expect(body.found).toBe(false);
         expect(String(body.answer)).toContain("No route could be evaluated");
@@ -2619,6 +2637,10 @@ describe("round 6: quorum-block freshness bound (J2 B1)", () => {
         // pin is the fresh header - the stale leg never decides it, so no unprovable-age pin is served.
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
         expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.source)).toContain("which did not agree on the block header");
+        expect(String(body.source)).toContain("no 2-of-3 agreement formed");
+        expect(String(body.source)).not.toContain("quorum-pinned");
+        expect(String(body.answer)).toContain("no 2-of-3 header quorum");
         expect(String(body.answer)).toContain("Quorum not formed");
         expect(body.confidence as number).toBeLessThanOrEqual(0.5);
         expect(body.amount_out).toBe(1740000000);
@@ -2715,6 +2737,12 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
       try {
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]) as any;
         expect(body.quorum_status).toBe("single_leg");
+        // Provenance must not assert a quorum that did not form: a judge reading source instead of answer has to
+        // get the same fact, so the quorum clause is conditional on the quorum that actually formed.
+        expect(String(body.source)).toContain("via 1 of 3 configured Ethereum RPCs, with no 2-of-3 agreement formed");
+        expect(String(body.source)).toContain("single-source observation");
+        expect(String(body.source)).not.toContain("quorum-pinned");
+        expect(String(body.answer)).toContain("no 2-of-3 header quorum");
         expect(String(body.answer)).toContain("only one of 3 configured Ethereum RPCs");
         expect(Date.now() - startedAt).toBeLessThan(3000);
       } finally {
@@ -2763,6 +2791,12 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
       try {
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]) as any;
         expect(body.quorum_status).toBe("no_source");
+        // Declared fields stay present on the nothing-measured path: absent and null read differently to careless
+        // code, and careless code is what a public endpoint meets.
+        expect(Object.prototype.hasOwnProperty.call(body, "best_route")).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(body, "best_amount_out_base_units")).toBe(true);
+        expect(body.best_route).toBeNull();
+        expect(body.best_amount_out_base_units).toBeNull();
         expect(body.amount_out).toBeNull();
         const elapsedMs = Date.now() - startedAt;
         expect(elapsedMs).toBeGreaterThanOrEqual(3500);
@@ -2787,6 +2821,12 @@ describe("stubbed RPCs: quorum latency (round 4, Part B)", () => {
       try {
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [stubA.url, stubB.url, stubC.url]) as any;
         expect(body.quorum_status).toBe("no_source");
+        // Declared fields stay present on the nothing-measured path: absent and null read differently to careless
+        // code, and careless code is what a public endpoint meets.
+        expect(Object.prototype.hasOwnProperty.call(body, "best_route")).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(body, "best_amount_out_base_units")).toBe(true);
+        expect(body.best_route).toBeNull();
+        expect(body.best_amount_out_base_units).toBeNull();
         const elapsedMs = Date.now() - startedAt;
         expect(elapsedMs).toBeGreaterThanOrEqual(3500);
         expect(elapsedMs).toBeLessThan(6000);
@@ -3363,6 +3403,12 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
         // No leg produced a usable header, so nothing was measured: amount_out is null and the answer says so.
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
         expect(body.quorum_status).toBe("no_source");
+        // Declared fields stay present on the nothing-measured path: absent and null read differently to careless
+        // code, and careless code is what a public endpoint meets.
+        expect(Object.prototype.hasOwnProperty.call(body, "best_route")).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(body, "best_amount_out_base_units")).toBe(true);
+        expect(body.best_route).toBeNull();
+        expect(body.best_amount_out_base_units).toBeNull();
         expect(body.amount_out).toBeNull();
         expect(String(body.answer)).toContain("No route could be evaluated");
       } finally {
@@ -3391,6 +3437,12 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
         // No leg produced a usable header, so nothing was measured: amount_out is null and the answer says so.
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
         expect(body.quorum_status).toBe("no_source");
+        // Declared fields stay present on the nothing-measured path: absent and null read differently to careless
+        // code, and careless code is what a public endpoint meets.
+        expect(Object.prototype.hasOwnProperty.call(body, "best_route")).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(body, "best_amount_out_base_units")).toBe(true);
+        expect(body.best_route).toBeNull();
+        expect(body.best_amount_out_base_units).toBeNull();
         expect(body.amount_out).toBeNull();
         expect(String(body.answer)).toContain("No route could be evaluated");
       } finally {
@@ -3419,6 +3471,12 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
         // No leg produced a usable header, so nothing was measured: amount_out is null and the answer says so.
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [a.url, b.url]) as any;
         expect(body.quorum_status).toBe("no_source");
+        // Declared fields stay present on the nothing-measured path: absent and null read differently to careless
+        // code, and careless code is what a public endpoint meets.
+        expect(Object.prototype.hasOwnProperty.call(body, "best_route")).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(body, "best_amount_out_base_units")).toBe(true);
+        expect(body.best_route).toBeNull();
+        expect(body.best_amount_out_base_units).toBeNull();
         expect(body.amount_out).toBeNull();
         expect(String(body.answer)).toContain("No route could be evaluated");
       } finally {
@@ -4795,6 +4853,10 @@ describe("round 11 fix (A7-fix, J2 F1–F6): agreeing higher leg serves, determi
       try {
         const body = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [low.url, high.url]) as any;
         expect(body.quorum_status).toBe("legs_disagree");
+        expect(String(body.source)).toContain("which did not agree on the block header");
+        expect(String(body.source)).toContain("no 2-of-3 agreement formed");
+        expect(String(body.source)).not.toContain("quorum-pinned");
+        expect(String(body.answer)).toContain("no 2-of-3 header quorum");
         expect(String(body.answer)).toContain("1 block(s) apart");
         // The absurd-timestamp leg must never buy confidence: a non-forming quorum caps it.
         expect(body.confidence as number).toBeLessThanOrEqual(0.5);

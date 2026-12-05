@@ -2712,9 +2712,13 @@ async function handleRouteInner(
     if (!(quorumErr instanceof ApiError && quorumErr.code === "QUORUM_UNREACHABLE")) throw quorumErr;
     logQuorumFailure(legClassByIndex, legOkByIndex, rpcUrls.length, Date.now() - quorumStartedAtMs, blockByRpc.size);
     // The quorum rejects the moment it is decided, which can be before a still-in-flight leg has reported its
-    // header. Before concluding that nothing answered, give the outstanding legs the same bounded grace the pin
-    // uses - otherwise a healthy leg that is 20 ms late is reported as no source at all.
-    await waitForStragglerHeaders(legSettled, Math.min(stragglerGraceMs(ctx), 750), ctx.signal);
+    // header. Before concluding that nothing answered, give the outstanding legs exactly the bounded grace the pin
+    // uses - otherwise a healthy leg that is 20 ms late is reported as no source at all. The cap is NOT tightened
+    // here: a second, smaller cap of its own would wait less than the constant it claims to mirror, so a healthy
+    // leg answering at 800-1000 ms (inside stragglerGraceMs) would still be reported as no source, and it would buy
+    // nothing, because no_source returns immediately and the budget arithmetic already covers every path that
+    // continues past this point.
+    await waitForStragglerHeaders(legSettled, stragglerGraceMs(ctx), ctx.signal);
     // Newest first by number, then by the header's own timestamp: a leg reporting a fresh timestamp for an old
     // block must never be the one served, so the pin is never an unprovable-age header chosen by arrival order.
     const answered = [...blockByRpc.values()].sort((a, b) => b.blockNumber - a.blockNumber || b.blockTimestamp - a.blockTimestamp);
@@ -2734,6 +2738,11 @@ async function handleRouteInner(
         pair: spec?.pair ?? pair,
         found: false,
         quotes: [],
+        // Declared fields, present on every path: with nothing measured there is no best route and no amount to
+        // name, and null says that outright. Absent and null read the same to a careful reader and differently to
+        // careless code, and careless code is what a public endpoint meets.
+        best_route: null,
+        best_amount_out_base_units: null,
         quorum_status: "no_source",
         reason: `no block header from any of ${rpcUrls.length} configured Ethereum RPCs; the route could not be evaluated`,
         ...(spec ? { amount_in_base_units: spec.amountIn.toString() } : {}),
@@ -3119,6 +3128,13 @@ async function handleRouteInner(
   // A lone surviving quote therefore always scores 0.9, never 1.0.
   const servingRpcs = new Set(plausibleQuotes.map((q) => q.rpcUrl));
   const degradedReasons: string[] = [];
+  if (quorumStatus !== "quorum_2of3") {
+    degradedReasons.push(
+      quorumStatus === "single_leg"
+        ? `no 2-of-3 header quorum: only 1 of ${rpcUrls.length} configured RPCs returned a block header, so the block pin is a single-source observation`
+        : `no 2-of-3 header quorum: the ${rpcUrls.length} configured RPCs did not agree on the block header${quorumSpan === null ? "" : ` (${quorumSpan})`}, so the block pin is a single-source observation`,
+    );
+  }
   if (servingRpcs.size < 2) {
     degradedReasons.push("fewer than two RPCs served quote calls");
   }
@@ -3187,6 +3203,23 @@ async function handleRouteInner(
       : ` Quorum not formed: the legs that answered did not agree on the block and were ${quorumSpan ?? "an unmeasured distance apart"}, so this quote is pinned to the newest header we received (block ${blockNumber}) and no 2-of-3 agreement exists. `;
     answer += "Confidence is capped accordingly; the block pin is a single-source observation, not a quorum-attested one.";
   }
+  // The provenance line must not assert a quorum that did not form: a judge who reads source instead of answer
+  // must get the same fact the answer states. On a degraded pin the clause says what actually happened - one leg,
+  // or legs that disagreed - and calls the pin a single-source observation.
+  const quorumSourceClause =
+    quorumStatus === "quorum_2of3"
+      ? `Block-pinned ${spec.venueSetLabel} quotes via 2-of-3 Ethereum RPC ` +
+        "(quorum-pinned); each venue quote comes from a single RPC — quorum attests " +
+        "block number+hash agreement only"
+      : quorumStatus === "single_leg"
+        ? `Block-pinned ${spec.venueSetLabel} quotes via 1 of ${rpcUrls.length} configured Ethereum RPCs, with no ` +
+          "2-of-3 agreement formed — the block pin is a single-source observation, not a quorum-attested one, and " +
+          "each venue quote comes from a single RPC"
+        : `Block-pinned ${spec.venueSetLabel} quotes via the newest of ${rpcUrls.length} configured Ethereum RPCs, ` +
+          `which did not agree on the block header${quorumSpan === null ? "" : ` (${quorumSpan})`} — no 2-of-3 ` +
+          "agreement formed, so the block pin is a single-source observation, not a quorum-attested one, and each " +
+          "venue quote comes from a single RPC";
+
   // 4. Receipt over the exact winning quoter call, pinned to the block.
   const receiptEvidence = JSON.stringify({
     block_number: blockNumber,
@@ -3272,9 +3305,8 @@ async function handleRouteInner(
         ? (aggregator ? Math.min(confidence, 0.9) : confidence)
         : Math.min(confidence, 0.5),
       source:
-        `Block-pinned ${spec.venueSetLabel} quotes via 2-of-3 Ethereum RPC ` +
-        "(quorum-pinned); each venue quote comes from a single RPC — quorum attests " +
-        "block number+hash agreement only; the winner is the max quote within ±5% " +
+        quorumSourceClause +
+        "; the winner is the max quote within ±5% " +
         `of the cross-venue median after this pair's plausibility band ` +
         `[${spec.plausibleMinOut}, ${spec.plausibleMaxOut}] ${spec.buySymbol} base units` +
         (spec.generic === true
