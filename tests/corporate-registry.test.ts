@@ -31,7 +31,9 @@ describe("CORPORATE_REGISTRY_LOOKUP_GENERAL", () => {
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
     const out: any = await handleCorporateRegistry({ company: "Apple" });
-    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_PARAM", receipt_stored: false, legal_name: null, jurisdiction: null, name_read: "Apple" });
+    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_PARAM", receipt_stored: false, legal_name: null, jurisdiction: null, name_read: "Apple",
+      cik: null, ein: null, tickers: null, exchanges: null, last_filing_date: null, entity_type: null, state_of_incorporation: null });
+    expect(String(out.answer)).not.toContain("Apple");
     expect(String(out.answer)).toContain("no jurisdiction was supplied");
     expect(f).not.toHaveBeenCalled();
   });

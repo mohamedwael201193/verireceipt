@@ -87,9 +87,13 @@ export const INTENT = "CORPORATE_REGISTRY_LOOKUP_GENERAL";
  * and no receipt row is written.
  */
 function unreadableRegistry(code: string, reason: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  // Every field the US success path serves stays present and null here, so a limitation reads as
+  // "this field has no value" rather than as a field the shape does not carry.
   return unmeasuredAnswer(INTENT, code, reason, {
     legal_name: null, registration_id: null, active: null, jurisdiction: null,
-    registered_address: null, incorporated: null, lei: null, lookup_status: null, name_read: null, ...extra,
+    registered_address: null, incorporated: null, lei: null, lookup_status: null, name_read: null,
+    cik: null, ein: null, tickers: null, exchanges: null, last_filing_date: null,
+    entity_type: null, state_of_incorporation: null, ...extra,
   });
 }
 
@@ -103,6 +107,9 @@ export async function handleCorporateRegistry(query: Record<string, string | und
   }
   const jurisdiction = query.jurisdiction?.trim();
   if (!jurisdiction) {
+    // name_read is the one place a caller's own string is carried back: it is a company name we were
+    // asked to look up, not free-form text, and it says which name the answer is about. The prose
+    // still does not echo it, and no source was asked, so nothing is asserted about the entity.
     return unreadableRegistry("MISSING_PARAM", "no jurisdiction was supplied, so no registry record was read; send an ISO 3166-1 country code or an English country name", { name_read: company });
   }
   if (!US_JURISDICTIONS.has(jurisdiction.toLowerCase())) {
