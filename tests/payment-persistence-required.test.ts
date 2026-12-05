@@ -8,5 +8,5 @@ it("refuses a real captured positive when receipt storage fails",async()=>{
  resetBinCacheForTests();
  const raw=readFileSync(join(__dirname,"fixtures/payment-method/open-bin-411111.json"),"utf8");
  vi.stubGlobal("fetch",async(u:unknown)=>new Response(String(u).includes("api.dharun.dev")?raw:"{}"));
- await expect(handlePaymentMethod({bin:"411111"})).rejects.toMatchObject({status:502,code:"RECEIPT_PERSIST_FAILED"});
+ expect(await handlePaymentMethod({bin:"411111"})).toMatchObject({reason_code:'RECEIPT_PERSIST_FAILED',measured:false,verdict:'unverified',confidence:0,valid:null});
 });

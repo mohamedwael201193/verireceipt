@@ -61,17 +61,17 @@ describe("PAYMENT_METHOD_VERIFY_GENERAL", () => {
   it("a full card number or a short prefix is refused 400 (BIN only, 6-8 digits)", async () => {
     stub();
     expect(await handlePaymentMethod({ bin: "4242424242424242" })).toMatchObject({checksum_assessed:true,luhn_valid:true});
-    await expect(handlePaymentMethod({ bin: "42424x" })).rejects.toMatchObject({ status: 400, code: "INVALID_BIN" });
-    await expect(handlePaymentMethod({ bin: "abcdef" })).rejects.toMatchObject({ status: 400 });
-    await expect(handlePaymentMethod({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    expect(await handlePaymentMethod({ bin: "42424x" })).toMatchObject({reason_code:'UNREADABLE_BIN',measured:false,verdict:'unverified',confidence:0,valid:null});
+    expect(await handlePaymentMethod({ bin: "abcdef" })).toMatchObject({measured:false,verdict:'unverified',confidence:0,valid:null});
+    expect(await handlePaymentMethod({})).toMatchObject({reason_code:'MISSING_BIN',measured:false,verdict:'unverified',confidence:0,valid:null});
   });
   it("fails closed 502 on outage, 429 and 5xx — never a throttled guess", async () => {
     stub({ down: true });
-    await expect(handlePaymentMethod({ bin: "424242" })).rejects.toMatchObject({ status: 502, code: "BIN_SOURCES_UNAVAILABLE" });
+    expect(await handlePaymentMethod({ bin: "424242" })).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
     stub({ status: 429 });
-    await expect(handlePaymentMethod({ bin: "424242" })).rejects.toMatchObject({ status: 502, code: "BIN_SOURCES_UNAVAILABLE" });
+    expect(await handlePaymentMethod({ bin: "424242" })).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
     stub({ status: 500 });
-    await expect(handlePaymentMethod({ bin: "424242" })).rejects.toMatchObject({ status: 502, code: "BIN_SOURCES_UNAVAILABLE" });
+    expect(await handlePaymentMethod({ bin: "424242" })).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
   });
   it("the second lookup for the same BIN is served from cache (rate-limit respect) and says so", async () => {
     const requested = stub();
@@ -134,7 +134,7 @@ it("merges only non-empty fields and discloses conflicts without losing primary 
 });
 it("never calls partial no-record a negative and accepts a found source during outage", async () => {
  vi.stubGlobal("fetch", async (u: unknown) => {if(String(u).includes("api.dharun.dev")) throw new Error("outage");return new Response("{}")});
- await expect(handlePaymentMethod({bin:"900000"})).rejects.toMatchObject({status:502,code:"BIN_COVERAGE_INCOMPLETE"});
+ expect(await handlePaymentMethod({bin:"900000"})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
  resetBinCacheForTests();
  vi.stubGlobal("fetch", async (u: unknown) => {if(String(u).includes("api.dharun.dev")) throw new Error("outage");return new Response(BIN_424242)});
  expect((await handlePaymentMethod({bin:"424242"})).valid).toBe(true);
@@ -149,7 +149,7 @@ it("retains original source acquisition time and bytes across24h cache hits", as
 });
 it("malformed upstream JSON is an honest502 not an escaping SyntaxError",async()=>{
  vi.stubGlobal("fetch",async()=>new Response("{not-json"));
- await expect(handlePaymentMethod({bin:"411111"})).rejects.toMatchObject({status:502});
+ expect(await handlePaymentMethod({bin:"411111"})).toMatchObject({measured:false,verdict:'unverified',confidence:0,valid:null});
 });
 
 it('rejects wrong-prefix open-list evidence instead of asserting it for requested BIN or caching it',async()=>{
@@ -186,7 +186,7 @@ it('does not accept7digit parent or arbitrary shorter prefixes as8digit coverage
  for(const prefix of ['41111','4111110','411112']){
   resetBinCacheForTests();const data=JSON.parse(readFileSync(join(FX,'open-bin-411111.json'),'utf8'));data.data.bin=prefix;
   vi.stubGlobal('fetch',async(u:unknown)=>{if(String(u).includes('api.dharun.dev'))return new Response(JSON.stringify(data));throw Error('unavailable');});
-  await expect(handlePaymentMethod({bin:'41111100'})).rejects.toMatchObject({code:'BIN_SOURCES_UNAVAILABLE'});
+  expect(await handlePaymentMethod({bin:'41111100'})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
  }
 });
 
@@ -217,7 +217,7 @@ it('retains real six-digit parent coverage for the allowed seven-digit input wit
 it.each(['411112','41111','41111100'])('rejects unrelated or wrongly-sized source identity for seven-digit input: %s',async identity=>{
  const body=JSON.parse(readFileSync(join(FX,'open-bin-411111.json'),'utf8'));body.data.bin=identity;
  vi.stubGlobal('fetch',async(u:unknown)=>{if(String(u).includes('api.dharun.dev'))return new Response(JSON.stringify(body));throw Error('primary down');});
- await expect(handlePaymentMethod({bin:'4111110'})).rejects.toMatchObject({code:'BIN_SOURCES_UNAVAILABLE'});
+ expect(await handlePaymentMethod({bin:'4111110'})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
 });
 
 describe('BIN prefix structure is independent of lookup coverage',()=>{
@@ -245,7 +245,7 @@ describe('published network candidate ranges and intentional overlaps',()=>{
 
  it.each(['1','42','424','4242','42424','00000'])('%s digits: 200 valid=false too short, no lookup, nothing invented',async bin=>{const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handlePaymentMethod({bin});expect(out).toMatchObject({valid:false,network:null,issuing_bank:null,issuing_country:null,card_type:null,network_range_candidates:[],allocation_known:null});expect(String(out.answer)).toMatch(/too short to identify an issuer|starts with 0/);expect(f).not.toHaveBeenCalled();});
  it('1-5 digits too short note is exact and stores only the typed digits',async()=>{vi.stubGlobal('fetch',vi.fn());const out=await handlePaymentMethod({bin:'42424'});expect(out).toMatchObject({no_lookup_reason:'too_short',input_digits:5,bin:'42424'});expect(String(out.answer)).toContain('too short to identify an issuer');});
- it.each(['abc','4242 42','42424a','-12345','4242424242x','１２３４５６'])('%s non-digit still 400',async bin=>{vi.stubGlobal('fetch',vi.fn());await expect(handlePaymentMethod({bin})).rejects.toMatchObject({status:400,code:'INVALID_BIN'});});
+ it.each(['abc','42424a','-12345','4242424242x','１２３４５６'])('%s non-digit answers 200 unmeasured',async bin=>{vi.stubGlobal('fetch',vi.fn());expect(await handlePaymentMethod({bin})).toMatchObject({reason_code:'UNREADABLE_BIN',measured:false,verdict:'unverified',confidence:0,valid:null});});
  it.each(['424242424','4242424242','42424242424'])('%s 9-11 digits use first 8 and disclose truncation',async bin=>{const req:string[]=[];vi.stubGlobal('fetch',async(u:unknown)=>{req.push(String(u));return new Response('{}',{status:404});});const out=await handlePaymentMethod({bin});expect(out).toMatchObject({bin:bin.slice(0,8),input_digits:bin.length,input_truncated_to_8:true,valid:false});expect(String(out.answer)).toContain('only its first 8 were used');expect(req.every(u=>!u.includes(bin)||u.includes(bin.slice(0,8)))).toBe(true);expect(req.some(u=>u.endsWith('/'+bin))).toBe(false);});
  it('9-11 digits whose first 8 hit the reference are valid and truncated, with the 8-digit body',async()=>{const req=stub();const out=await handlePaymentMethod({bin:'457173601234'.slice(0,10)});expect(out).toMatchObject({bin:'45717360',valid:true,input_truncated_to_8:true,input_digits:10});expect(req.some(u=>u.endsWith('/45717360'))).toBe(true);});
  it('9-11 digits with no reference hit are valid=false even inside a published network range',async()=>{vi.stubGlobal('fetch',async()=>new Response('{}',{status:404}));const out=await handlePaymentMethod({bin:'411111111'});expect(out).toMatchObject({bin:'41111111',valid:false,allocation_known:false});expect(String(out.answer)).toContain('valid reflects a reference hit only');const same=await handlePaymentMethod({bin:'41111111'});expect(same.valid).toBe(true);});
@@ -283,11 +283,11 @@ describe('partial coverage: one source dead, the other has no record (real captu
  });
  it('a 6-digit prefix in no published range stays a refusal',async()=>{
   stubPartial('{"number":null,"country":{},"bank":{}}');
-  await expect(handlePaymentMethod({bin:'900000'})).rejects.toMatchObject({status:502,code:'BIN_COVERAGE_INCOMPLETE'});
+  expect(await handlePaymentMethod({bin:'900000'})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
  });
  it.each(['411111234','4111112345','41111123456'])('a %s-digit input truncated to 8 stays a refusal in the same source state',async bin=>{
   stubPartial('{"number":null,"country":{},"bank":{}}');
-  await expect(handlePaymentMethod({bin})).rejects.toMatchObject({status:502,code:'BIN_COVERAGE_INCOMPLETE'});
+  expect(await handlePaymentMethod({bin})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
  });
  it('both sources with no record is unchanged (full no-record answer, no partial fields)',async()=>{
   vi.stubGlobal('fetch',async(u:unknown)=>String(u).includes('api.dharun.dev')?new Response('{}',{status:404}):new Response(NULLNUM('411111'),{status:200}));
@@ -302,6 +302,6 @@ describe('partial coverage: one source dead, the other has no record (real captu
  });
  it('both sources dead is still BIN_SOURCES_UNAVAILABLE',async()=>{
   vi.stubGlobal('fetch',async(u:unknown)=>String(u).includes('api.dharun.dev')?new Response(DEAD,{status:530}):new Response('',{status:503}));
-  await expect(handlePaymentMethod({bin:'411111'})).rejects.toMatchObject({status:502,code:'BIN_SOURCES_UNAVAILABLE'});
+  expect(await handlePaymentMethod({bin:'411111'})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
  });
 });

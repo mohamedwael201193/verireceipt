@@ -14,7 +14,8 @@
 // SOURCES: binlist.net plus api.dharun.dev's CC BY4.0 open BIN list.
 // Results cached up to24h with original acquisition time and raw bytes.
 // Allocation references only; disagreement and source failures are disclosed.
-import { badRequest, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -130,8 +131,32 @@ async function noLookup(prefix:string,reason:'too_short'|'leading_zero',inputDig
  return envelope(INTENT,{valid:false,bin:prefix,allocation_known:null,network_range_candidates:[],checksum_assessed:false,luhn_valid:null,validity_scope:scope,network:null,issuing_bank:null,issuing_country:null,card_type:null,no_lookup_reason:reason,input_digits:inputDigits},receipt,{answer:`${note} valid=false: no issuer, network, bank, country or card type is reported, and nothing was looked up. ${scope}`,verdict:'verified',confidence:0.9,source:'local digit-count and first-digit check; no external source queried'});
 }
 
+const BIN_EMPTY = { valid: null, bin: null, allocation_known: null, network_range_candidates: null, checksum_assessed: null, luhn_valid: null, network: null, issuing_bank: null, issuing_country: null, card_type: null };
+const binReason = (code: string): [string, string] => {
+  switch (code) {
+    case "MISSING_PARAM": return ["MISSING_BIN", "no bin was supplied, so no card prefix was looked up; send the leading 6 to 8 digits of the card number"];
+    case "INVALID_BIN": return ["UNREADABLE_BIN", "the bin could not be read as digits, so no card prefix was looked up"];
+    case "BIN_SOURCES_UNAVAILABLE": case "BIN_COVERAGE_INCOMPLETE": return ["BIN_SOURCES_UNAVAILABLE", "the BIN reference sources could not both be read, so no issuer, network or country was measured"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the lookup could not be evidenced because the receipt could not be stored, so no result is claimed"];
+    default: return ["BIN_UNAVAILABLE", "the BIN lookup could not be completed, so no issuer, network or country was measured"];
+  }
+};
+/** Digits sent as typed text, a number with a trailing .0, or digit groups split by spaces or hyphens ("4571 7360") are the same prefix. */
+export function normalizeBin(raw: string | undefined): string | undefined {
+  const t = raw?.trim();
+  if (!t) return t;
+  const noFloat = t.replace(/^(\d+)\.0+$/, "$1");
+  return /^\d+(?:[ -]\d+)+$/.test(noFloat) ? noFloat.replace(/[ -]/g, "") : noFloat;
+}
 export async function handlePaymentMethod(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const input = query.bin?.trim();
+  try { return await paymentMethod(query ?? {}); }
+  catch (error) {
+    const [code, reason] = binReason(error instanceof ApiError ? error.code : "");
+    return unmeasuredAnswer(INTENT, code, reason, BIN_EMPTY);
+  }
+}
+async function paymentMethod(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  const input = normalizeBin(query.bin);
   if (!input) throw badRequest("MISSING_PARAM", "bin is required: digits of a card prefix, or 12 or more digits for local checksum only");
   if(/^\d{12,256}$/.test(input))return checksumOnly(input);
   if (!/^\d{1,11}$/.test(input)) throw badRequest("INVALID_BIN", "bin must be digits only: 6 to 8 prefix digits, or 12 to 256 digits for local checksum only");
