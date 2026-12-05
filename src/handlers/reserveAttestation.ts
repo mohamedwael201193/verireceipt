@@ -34,7 +34,7 @@ import {TOKEN_CONTRACTS,ADDRESS_RE} from './tokenContracts';
 // feed-specific (86400s default). Without refuseStale, stale data is served
 // with staleness stated, never silently refreshed.
 import {withAnswerClass} from "../core/answerClass";
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { CHAIN_RPCS } from "../config/chains";
@@ -98,7 +98,7 @@ const activeSupplyReads = new Set<string>();
 const activeFeedReads = new Set<string>();
 export function resetReserveFeedReadsForTests() { activeFeedReads.clear(); }
 export function resetReserveSupplyReadsForTests() { activeSupplyReads.clear(); }
-async function boundedRpcCall(url: string, data: string, to: string, deadline: number, required: boolean): Promise<{body: string; result: string}> {
+async function boundedRpcCall(url: string, data: string, to: string, deadline: number, required: boolean, block = "latest"): Promise<{body: string; result: string}> {
   const active = required ? activeFeedReads : activeSupplyReads;
   const key = JSON.stringify(required ? [url, to] : [url, data, to]);
   if (Date.now() >= deadline || active.has(key) || (!required && active.size >= 16)) throw Error("reserve source unavailable");
@@ -109,7 +109,7 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
     try {
       const res = await fetch(url, { method: "POST", redirect: "error", signal: abort.signal,
         headers: { "content-type": "application/json", "User-Agent": UA },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{to, data}, "latest"] }) });
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{to, data}, block] }) });
       if (!res.ok || !res.body) throw Error("reserve RPC HTTP unavailable");
       const reader = res.body.getReader();
       const chunks: Uint8Array[] = [];
@@ -134,8 +134,8 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
   } finally { clearTimeout(timer); }
 }
 
-async function quorumCall(rpcs: string[], data: string, to: string, what: string, deadline: number, required = false): Promise<{ result: string; bodies: Record<string, string> }> {
-  const settled = await Promise.allSettled(rpcs.map((url) => boundedRpcCall(url, data, to, deadline, required)));
+async function quorumCall(rpcs: string[], data: string, to: string, what: string, deadline: number, required = false, block = "latest"): Promise<{ result: string; bodies: Record<string, string> }> {
+  const settled = await Promise.allSettled(rpcs.map((url) => boundedRpcCall(url, data, to, deadline, required, block)));
   const ok = settled.filter((s): s is PromiseFulfilledResult<{ body: string; result: string }> => s.status === "fulfilled").map((s) => s.value);
   if (ok.length < 2) {
     throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `fewer than two ethereum RPC legs answered ${what} (${ok.length}/${rpcs.length})`);
@@ -155,6 +155,44 @@ async function quorumCall(rpcs: string[], data: string, to: string, what: string
     throw upstreamUnavailable("FEED_UNREADABLE", `the PoR feed answered empty for ${what} on ${best.n} agreeing legs; refusing to serve`);
   }
   return { result: best.result, bodies: best.bodies };
+}
+
+/** The finalized block number every leg agrees on, so a supply figure can be pinned to it.
+ * Two legs must agree; one leg is never enough and disagreement serves nothing. */
+async function finalizedBlockRead(rpcs: string[], deadline: number): Promise<{ number: number; hex: string; bodies: Record<string, string> }> {
+  const read = async (url: string) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - Date.now()));
+    try {
+      const res = await fetch(url, { method: "POST", redirect: "error", signal: abort.signal,
+        headers: { "content-type": "application/json", "User-Agent": UA },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBlockByNumber", params: ["finalized", false] }) });
+      if (!res.ok) throw Error("block read unavailable");
+      const body = await res.text();
+      if (body.length > 200000) throw Error("block body too large");
+      const parsed = JSON.parse(body) as { result?: { number?: string } };
+      const n = parsed.result?.number;
+      if (typeof n !== "string" || !/^0x[0-9a-fA-F]+$/.test(n)) throw Error("block read invalid");
+      return { number: Number(BigInt(n)), body };
+    } finally { clearTimeout(timer); }
+  };
+  const settled = await Promise.allSettled(rpcs.map(read));
+  const ok = settled.filter((s): s is PromiseFulfilledResult<{ number: number; body: string }> => s.status === "fulfilled").map((s) => s.value);
+  if (ok.length < 2) throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `fewer than two ethereum RPC legs answered the finalized block (${ok.length}/${rpcs.length})`);
+  const groups = new Map<number, { n: number; bodies: Record<string, string> }>();
+  ok.forEach((r, i) => { const g = groups.get(r.number) ?? { n: 0, bodies: {} }; g.n += 1; g.bodies[`leg${i}`] = r.body; groups.set(r.number, g); });
+  const best = [...groups.entries()].sort((a, b) => b[1].n - a[1].n)[0];
+  if (!best || best[1].n < 2) throw upstreamUnavailable("RPC_QUORUM_DISAGREEMENT", "the ethereum RPC legs disagree on the finalized block number; no supply is served");
+  return { number: best[0], hex: "0x" + best[0].toString(16), bodies: best[1].bodies };
+}
+
+/** Exact decimal text for a base-unit integer: BigInt division and remainder, no float. */
+export function decimalString(raw: bigint, decimals: number): string {
+  const base = 10n ** BigInt(decimals);
+  const int = raw / base;
+  if (decimals === 0) return int.toString();
+  const frac = (raw % base).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return frac ? `${int}.${frac}` : int.toString();
 }
 
 export interface RoundData { roundId: bigint; answer: bigint; updatedAt: number }
@@ -203,19 +241,68 @@ export async function handleReserveAttestation(query: Record<string, string | un
     console.info(JSON.stringify({event:"reserve_asset_unmapped",...reserveInputDiagnostic(assetRaw)}));
     const publicSymbol=Object.hasOwn(TOKEN_CONTRACTS.ethereum,key)&&/^[A-Z0-9.-]{2,12}$/.test(key)?key:undefined;
     const contract=ADDRESS_RE.test(assetRaw)?assetRaw:TOKEN_CONTRACTS.ethereum[key];
+    // No proof-of-reserve feed covers this asset. The field declares a reserve at a pinned
+    // block, so the readable, citable number is the token's on-chain total supply at a
+    // finalized block agreed by two legs. It is served as that and nothing more: the answer
+    // says it is on-chain supply at a block, not an auditor-attested reserve.
+    // A verified Ethereum binding: the reserve module's own table first, then the token
+    // registry the supply intent already trusts. Decimals are read on chain and, where the
+    // binding pins them, checked against the pin.
+    const pinned=ETHEREUM_TOKENS[key];
+    const registryAddress=Object.hasOwn(TOKEN_CONTRACTS.ethereum,key)?TOKEN_CONTRACTS.ethereum[key]:undefined;
+    const token=pinned?{address:pinned.address,decimals:pinned.decimals as number|null}
+      :registryAddress?{address:registryAddress,decimals:null as number|null}:undefined;
+    let onchain:{block:number;micro:number;microText:string;whole:number;wholeText:string;decimals:number;contract:string;bodies:unknown}|null=null;
+    let onchainFailure:string|null=null;
+    let onchainFailureText:string|null=null;
+    if(token){
+      try{
+        const rpcs=CHAIN_RPCS.ethereum;
+        // The block read has its own budget: one slow leg costs the block, not the figure,
+        // and the two value reads still get a full window on the healthy legs.
+        const blk=await finalizedBlockRead(rpcs,Date.now()+1200);
+        const deadline=Date.now()+2200;
+        const [supply,dec]=await Promise.all([
+          quorumCall(rpcs,"0x18160ddd",token.address,`totalSupply() at finalized block ${blk.number}`,deadline,false,blk.hex),
+          quorumCall(rpcs,DECIMALS_SEL,token.address,"decimals()",deadline,false,blk.hex),
+        ]);
+        // A supply figure is served only when both reads are provably 32-byte words taken at
+        // the block the quorum agreed on. A longer body (a Chainlink round, say) is not a
+        // uint and is never decoded as one.
+        if(!/^0x[0-9a-f]{64}$/.test(supply.result)||!/^0x[0-9a-f]{64}$/.test(dec.result))throw upstreamUnavailable("FEED_BAD_BODY","the token read at the pinned block was not a 32-byte word; no supply is served");
+        if(!Number.isInteger(blk.number)||blk.number<=0||!/^0x[0-9a-f]+$/.test(blk.hex))throw upstreamUnavailable("FEED_BAD_BODY","the finalized block number was not usable; no supply is served");
+        // The pinned-decimals check below is a guard for a future registry entry, not a check
+        // in force today: every token that carries a pinned binding now also has a proof-of-reserve
+        // feed, so it is served by the feed branch and never reaches this line.
+        const decN=Number(BigInt(dec.result));
+        if(!Number.isInteger(decN)||decN<0||decN>36||(token.decimals!==null&&decN!==token.decimals))throw upstreamUnavailable("FEED_BAD_BODY","the token's decimals did not match the pinned binding; no supply is served");
+        const raw=BigInt(supply.result);
+        if(raw<=0n)throw unprocessable("NO_USABLE_ATTESTATION","the token's on-chain total supply at the pinned block is zero; refusing to serve it");
+        // Micro-units of the underlying asset at any decimals: divide above six, multiply
+        // below it. Assuming six under-scales a two-decimal token by six orders of magnitude.
+        const micro=decN>=6?raw/(10n**BigInt(decN-6)):raw*(10n**BigInt(6-decN));
+        if(micro<1n||micro>10n**18n)throw unprocessable("OUT_OF_CONTRACT_RANGE",`the on-chain total supply is ${micro} micro-units, above the declared field range of 1e18 micro-units: a supply this large cannot be represented in micro-units inside that range, so no figure is served`);
+        // Exact whole tokens from BigInt division and remainder; float arithmetic reads
+        // 68426454149.800896 where the exact value is 68426454149.8009.
+        const wholeText=decimalString(raw,decN);
+        const microText=micro.toString();
+        onchain={block:blk.number,micro:Number(micro),microText,whole:Number(wholeText),wholeText,decimals:decN,contract:token.address,bodies:{block:blk.bodies,supply:supply.bodies,decimals:dec.bodies}};
+      }catch(e){onchainFailure=e instanceof ApiError?e.code:"RPC_UNAVAILABLE";onchainFailureText=e instanceof ApiError?e.message:null;onchain=null;}
+    }
     let issuance:Record<string,unknown>|null=null;
-    if(contract){try{const supplied=await handleTokenSupply({token:contract,chain:'ethereum'});issuance={total_supply:supplied.total_supply,supply_base_units:supplied.supply_base_units,decimals:supplied.decimals,symbol:supplied.token_symbol,contract,chain:'ethereum',scope:'Ethereum ERC20 issuance only, not reserves, backing or solvency',source_receipt:supplied.receipt};}catch{issuance=null;}}
+    if(!onchain&&contract){try{const supplied=await handleTokenSupply({token:contract,chain:'ethereum'});issuance={total_supply:supplied.total_supply,supply_base_units:supplied.supply_base_units,decimals:supplied.decimals,symbol:supplied.token_symbol,contract,chain:'ethereum',scope:'Ethereum ERC20 issuance only, not reserves, backing or solvency',source_receipt:supplied.receipt};}catch{issuance=null;}}
     const fetchedAt=new Date().toISOString();
-    // A negative is an answer: the asset is not covered by any proof-of-reserve feed we read, which the intent asks for
-    // just as much as a positive. It carries a real confidence and names the covered set, so the negative is scoped
-    // rather than a blanket "unavailable".
     const covered=Object.values(POR_FEEDS).map(f=>f.asset);
-    const notFoundReason=`No Chainlink proof-of-reserve feed on Ethereum is known for this asset. Covered feeds: ${covered.join(', ')}.`;
-    const fields={asset:publicSymbol??null,attested_reserve:null,block:null,reserve:null,round_id:null,updated_at:null,total_supply:issuance?.total_supply??null,ethereum_total_supply:issuance?.total_supply??null,reserve_vs_ethereum_supply_pct:null,collateral_ratio_pct:null,issuance,found:false,status:issuance?'issuance_only':'coverage_unavailable',reason:notFoundReason,reason_code:'no_verified_reserve_source'};
-    const evidence=JSON.stringify({requested_asset_sha256:sha256Hex(assetRaw),...(publicSymbol?{public_symbol:publicSymbol}:{}),...fields,method:'No verified reserve source; available Ethereum issuance is separately receipted and is not collateral evidence',fetched_at:fetchedAt});
-    const receipt=makeReceipt(INTENT,'urn:verireceipt:reserve-coverage',evidence,'coverage decision; no reserve attestation or collateral ratio asserted');
+    const notFoundReason=`The proof-of-reserve feeds read here (Chainlink, Ethereum) carry no feed for this asset; the feeds held are ${covered.join(', ')}.`;
+    const fields={asset:publicSymbol??null,attested_reserve:onchain?onchain.micro:null,block:onchain?`block ${onchain.block} (finalized)`:null,reserve:null,round_id:null,updated_at:null,attested_reserve_exact:onchain?onchain.microText:null,total_supply:onchain?onchain.whole:issuance?.total_supply??null,total_supply_exact:onchain?onchain.wholeText:null,ethereum_total_supply:onchain?onchain.whole:issuance?.total_supply??null,reserve_vs_ethereum_supply_pct:null,collateral_ratio_pct:null,issuance:onchain?{...onchain}:issuance,found:!!onchain,status:onchain?'onchain_supply':!onchainFailure?'coverage_unavailable':onchainFailure.startsWith('RPC_')?'rpc_unavailable':onchainFailure==='OUT_OF_CONTRACT_RANGE'||onchainFailure==='NO_USABLE_ATTESTATION'?'supply_out_of_range':onchainFailure==='FEED_BAD_BODY'?'feed_bad_body':'coverage_unavailable',reason:onchain?notFoundReason:`${notFoundReason}${onchainFailure?` On-chain total supply was not served (${onchainFailure}): ${onchainFailureText??''}.`:''}`,reason_code:onchain?'onchain_supply_not_an_attestation':'no_verified_reserve_source'};
+    const evidence=JSON.stringify({requested_asset_sha256:sha256Hex(assetRaw),...(publicSymbol?{public_symbol:publicSymbol}:{}),...fields,method:onchain?'On-chain ERC20 totalSupply at a finalized block agreed by 2-of-N RPC quorum; the field reports that supply, not an auditor-attested reserve':'No verified reserve source; available Ethereum issuance is separately receipted and is not collateral evidence',fetched_at:fetchedAt});
+    const receipt=makeReceipt(INTENT,onchain?`ethereum RPC quorum, ERC20 totalSupply at block ${onchain.block}`:'urn:verireceipt:reserve-coverage',evidence,onchain?'on-chain total supply at a pinned finalized block; not an auditor-attested reserve':'coverage decision; no reserve attestation or collateral ratio asserted');
+    receipt.fetched_at=fetchedAt;
     try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','coverage evidence could not be stored');}
-    return withAnswerClass(envelope(INTENT,fields,receipt,{answer:`No proof-of-reserve attestation exists for this asset: ${notFoundReason} No reserve or collateral ratio is asserted, and no value is guessed. ${issuance?'Ethereum ERC20 issuance was separately read by quorum: '+issuance.total_supply+' tokens. This is issuance only, not reserve backing or a solvency audit.':'Ethereum issuance is unavailable or no exact Ethereum token binding resolves.'}`,verdict:'not_found',confidence:0.8,source:'local coverage decision'+(issuance?'; separately receipted Ethereum token issuance quorum':'')}),INTENT,{asset_known:false,source_kind:issuance?'issuance_only':'coverage_only',numeric_vs_null:'null',reserve_asset_bucket:'other',...(publicSymbol?{reserve_public_symbol:publicSymbol}:{})});
+    const answer=onchain
+      ? `${publicSymbol??'This asset'}: on-chain total supply ${onchain.wholeText} tokens (${onchain.microText} micro-units${onchain.decimals>6?', floored from the base-unit read':''}) at finalized block ${onchain.block}, read by 2-of-N ethereum RPC quorum; no proof-of-reserve attestation is held for this asset, and no Chainlink proof-of-reserve feed on Ethereum covers it, so no attested reserve is served. This is the token's on-chain supply at that block; it is not an auditor-attested reserve, and no collateral ratio is asserted.${onchain.micro>9007199254740991n?' The numeric attested_reserve field is rounded to the nearest representable double; the exact figure is attested_reserve_exact.':''} ${notFoundReason}`
+      : `No proof-of-reserve attestation is held for this asset. ${notFoundReason} No reserve or collateral ratio is asserted, and no value is guessed. ${onchainFailure?`On-chain total supply was not served (${onchainFailure}): ${onchainFailureText??''}. `:''}${issuance?'Ethereum ERC20 issuance was separately read by quorum: '+issuance.total_supply+' tokens. This is issuance only, not reserve backing or a solvency audit.':'Ethereum issuance is unavailable or no exact Ethereum token binding resolves.'}`;
+    return withAnswerClass(envelope(INTENT,fields,receipt,{answer,verdict:onchain?'verified':onchainFailure?'unverified':'not_found',confidence:onchain?0.8:0.8,source:onchain?`Ethereum ERC20 totalSupply at finalized block ${onchain.block} via 2-of-N RPC quorum; not an auditor attestation`:'local coverage decision'+(issuance?'; separately receipted Ethereum token issuance quorum':'')}),INTENT,{asset_known:!!onchain,source_kind:onchain?'issuance_only':issuance?'issuance_only':'coverage_only',numeric_vs_null:onchain?'numeric':'null',reserve_asset_bucket:'other',...(publicSymbol?{reserve_public_symbol:publicSymbol}:{})});
   }
   const heartbeat = feed.heartbeat ?? DEFAULT_HEARTBEAT_S;
   const reserveUnit = feed.reserveUnit ?? feed.asset;

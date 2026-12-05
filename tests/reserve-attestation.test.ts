@@ -35,8 +35,9 @@ describe("ASSET_RESERVE_ATTESTATION_GENERAL", () => {
   it("requires an asset and discloses coverage-only unknown responses", async () => {
     await expect(handleReserveAttestation({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
     stub();
-    expect(await handleReserveAttestation({ asset: "ION" })).toMatchObject({ attested_reserve: null, verdict: "unavailable" });
-    expect(await handleReserveAttestation({ asset: "DOGE" })).toMatchObject({ attested_reserve: null, verdict: "unavailable" });
+    // No feed and no Ethereum token binding: the coverage-only branch, unchanged in shape.
+    expect(await handleReserveAttestation({ asset: "ION" })).toMatchObject({ attested_reserve: null, verdict: "not_found", status: "coverage_unavailable" });
+    expect(await handleReserveAttestation({ asset: "DOGE" })).toMatchObject({ attested_reserve: null, verdict: "not_found", status: "coverage_unavailable" });
   });
   it("parses the real round body", () => {
     const d = parseRoundData(JSON.parse(roundBlast).result);
