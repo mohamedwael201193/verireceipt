@@ -98,8 +98,8 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     expect(String(result.answer)).not.toContain("both resolvers agree");
     release(new Response(cloudflare())); await new Promise(setImmediate);
   });
-  it("rejects invalid input before any source access", async () => {
-    const mock=twoBodies(); await expect(handleEmailSecurity({ domain: "https://evil.invalid", record_type: "MX" })).rejects.toMatchObject({ status: 400 }); expect(mock).not.toHaveBeenCalled();
+  it("a domain that is still not an owner name is refused before any source access", async () => {
+    const mock=twoBodies(); await expect(handleEmailSecurity({ domain: "a..com", record_type: "MX" })).rejects.toMatchObject({ status: 400, code: "INVALID_DOMAIN" }); expect(mock).not.toHaveBeenCalled();
   });
 });
 describe("HTTP route and privacy-safe observability", () => {

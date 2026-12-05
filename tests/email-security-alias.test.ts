@@ -18,6 +18,13 @@ describe('email DNS mechanism aliases backed by actual resolver bodies',()=>{
  it('BIMI NXDOMAIN means false, not missing transport evidence',async()=>{stub('BIMI');const r=await handleEmailSecurity({domain:'verireceipt-probe.invalid',record_type:'bImI'});expect(r.lookup_ok).toBe(false);expect(String(r.answer)).toContain('default._bimi.verireceipt-probe.invalid');});
  it.each(['16','junk label','BOGUS_TYPE'])('%s resolves at bare domain with actual TXT fixture',async(label)=>{stub('SPF');const r=await handleEmailSecurity({domain:'google.com',record_type:label});expect(r.lookup_ok).toBe(true);if(label!=='16')expect(String(r.answer)).toContain('defaulted to TXT');});
  it('still refuses mismatched derived DNS question',async()=>{stub('SPF');await expect(handleEmailSecurity({domain:'google.com',record_type:'DMARC'})).rejects.toMatchObject({code:'EMAIL_DNS_SOURCES_DOWN'});});
- it('invalid domain and unknown params remain400 with no fetch',async()=>{vi.stubGlobal('fetch',vi.fn());await expect(handleEmailSecurity({domain:'https://google.com',record_type:'DMARC'})).rejects.toMatchObject({status:400});const app=buildServer();try{expect((await app.inject({method:'GET',url:'/v1/email-security?domain=google.com&record_type=DMARC&extra=1'})).statusCode).toBe(400);}finally{await app.close();}expect(fetch).not.toHaveBeenCalled();});
+ it('a URL domain is read for its host, and an unused parameter is disclosed by the handler',async()=>{
+  stub('DMARC');
+  const r=await handleEmailSecurity({domain:'https://google.com/path',record_type:'DMARC'});
+  expect(r.domain).toBe('google.com');expect(String(r.answer)).toContain('read from the URL');
+  // The HTTP route keeps the shared exact-query policy (400 UNKNOWN_PARAM) for an
+  // undeclared key; the handler itself names the key instead of losing the answer.
+  const app=buildServer();try{const res=await app.inject({method:'GET',url:'/v1/email-security?domain=google.com&record_type=DMARC&extra=1'});expect(res.statusCode).toBe(400);expect(res.json().code).toBe('UNKNOWN_PARAM');}finally{await app.close();}
+ });
  it('logs the requested value bounded and JSON escaped',async()=>{stub('SPF');const spy=vi.spyOn(console,'info').mockImplementation(()=>{});const value='junk\n'+ 'x'.repeat(200);await handleEmailSecurity({domain:'google.com',record_type:value});const entry=JSON.parse(String(spy.mock.calls.find(c=>String(c[0]).includes('email_record_type'))![0]));expect(entry.value).toBe(value.slice(0,80));expect(entry.truncated).toBe(true);expect(String(spy.mock.calls[0][0]).split('\n')).toHaveLength(1);});
 });

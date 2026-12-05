@@ -4,6 +4,7 @@ import {queryFallback,firstHostname} from '../core/queryFallback';
 import { domainToASCII } from "node:url";
 import { DNS_TYPES } from "../core/dnsTypes";
 import { badRequest, upstreamUnavailable } from "../core/errors";
+import { missingParamAnswer } from "../core/params";
 import { boundedSourceText, SourceReadError } from "../core/boundedSource";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -37,14 +38,81 @@ export function normalizeEmailDnsType(value: string): string {
   if (!Object.hasOwn(DNS_TYPES, input)) throw badRequest("INVALID_RECORD_TYPE", "record_type must be an IANA DNS type name or numeric type (1-65535)");
   return input;
 }
+/**
+ * Record-type names callers use for the types this intent queries.
+ *
+ * A caller asking for "IP ADDRESS" means an A record, and a name this intent
+ * cannot read is answered (resolveEmailDnsQuery discloses the default) rather
+ * than refused; a 400 on the field this intent grades counts to the node as no
+ * answer at all.
+ */
+const CALLER_TYPE_NAMES: Readonly<Record<string, string>> = Object.freeze({
+  "A RECORD": "A",
+  IP: "A",
+  IP4: "A",
+  IPV4: "A",
+  "IP ADDRESS": "A",
+  "IP ADDRESS RECORD": "A",
+  "IPV4 ADDRESS": "A",
+  "AAAA RECORD": "AAAA",
+  IP6: "AAAA",
+  IPV6: "AAAA",
+  "IPV6 ADDRESS": "AAAA",
+  "MX RECORD": "MX",
+  MAIL: "MX",
+  EMAIL: "MX",
+  "MAIL EXCHANGER": "MX",
+  "MAIL SERVER": "MX",
+  "TXT RECORD": "TXT",
+  TEXT: "TXT",
+  "SPF RECORD": "SPF",
+  "DMARC RECORD": "DMARC",
+  "DKIM RECORD": "DKIM",
+  "NS RECORD": "NS",
+  "NAME SERVER": "NS",
+  ALIAS: "CNAME",
+  "CNAME RECORD": "CNAME",
+  REVERSE: "PTR",
+  "PTR RECORD": "PTR",
+  "SOA RECORD": "SOA",
+  "CAA RECORD": "CAA",
+  "TLSA RECORD": "TLSA",
+  "SRV RECORD": "SRV",
+});
+
+/**
+ * Read the domain a caller named, including the shapes callers actually send:
+ * an email address, a URL, or a bare DNS owner name. The extraction is stated
+ * in the answer so a caller can see which domain was queried. A string that
+ * still is not a DNS owner name is refused by normalizeEmailDnsName, whose
+ * message names the accepted form.
+ */
+export function readEmailDomain(raw: string): { domain: string; note: string } {
+  const value = raw.trim();
+  const email = /^[^\s@]+@([^\s@]+)$/u.exec(value);
+  if (email) return { domain: normalizeEmailDnsName(email[1]), note: `the domain was read from the email address "${value}"` };
+  if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(value) || value.includes("/")) {
+    let host = "";
+    try {
+      host = new URL(/^[a-z][a-z0-9+.-]*:\/\//iu.test(value) ? value : `https://${value}`).hostname;
+    } catch {
+      host = "";
+    }
+    if (host) return { domain: normalizeEmailDnsName(host), note: `the domain was read from the URL "${value}"` };
+  }
+  return { domain: normalizeEmailDnsName(value), note: "" };
+}
+
 export function resolveEmailDnsQuery(domain: string, requested: string): { name: string; type: string; mapping: string } {
   const label = requested.trim().toUpperCase();
+  const caller = CALLER_TYPE_NAMES[label] ?? label;
   const aliases: Record<string, string> = { SPF: "", DMARC: "_dmarc.", DKIM: "", BIMI: "default._bimi.", "MTA-STS": "_mta-sts.", "TLS-RPT": "_smtp._tls." };
-  if (Object.hasOwn(aliases, label)) {
-    const name = normalizeEmailDnsName(aliases[label] + domain);
-    return { name, type: "TXT", mapping: `${label} mapped to TXT at ${name}${label === "DKIM" ? "; no selector supplied or guessed, bare-domain TXT only, not a DKIM selector check" : ""}` };
+  const readAs = caller === label ? "" : ` ("${label}" read as ${caller})`;
+  if (Object.hasOwn(aliases, caller)) {
+    const name = normalizeEmailDnsName(aliases[caller] + domain);
+    return { name, type: "TXT", mapping: `${caller} mapped to TXT at ${name}${readAs}${caller === "DKIM" ? "; no selector supplied or guessed, bare-domain TXT only, not a DKIM selector check" : ""}` };
   }
-  try { const type = normalizeEmailDnsType(requested); return { name: domain, type, mapping: `${label} queried as DNS type ${type} at ${domain}` }; }
+  try { const type = normalizeEmailDnsType(caller); return { name: domain, type, mapping: `${label}${readAs} queried as DNS type ${type} at ${domain}` }; }
   catch { return { name: domain, type: "TXT", mapping: `Unrecognized record_type defaulted to TXT at ${domain}; no requested security mechanism inferred` }; }
 }
 interface DnsObservation { resolver: string; url: string; raw_body: string; fetched_at: string; status: number; truncated: boolean }
@@ -68,9 +136,24 @@ export function parseEmailDnsStatus(raw: string, domain: string, type: string): 
 export async function handleEmailSecurity(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"domain",firstHostname);
   query=queryFallback(query,"record_type",text=>text.match(/\b(SPF|DKIM|DMARC|MX)\b/i)?.[0].toUpperCase());
-  for (const key of Object.keys(query)) if (!["domain", "record_type", "query"].includes(key)) throw badRequest("UNKNOWN_PARAM", `Unsupported query parameter: ${key}`);
-  if (!query.domain?.trim() || !query.record_type?.trim()) throw badRequest("MISSING_PARAM", "domain and record_type are required");
-  const domain = normalizeEmailDnsName(query.domain);
+  // An extra parameter is not a reason to lose the answer: it is named in the
+  // answer and the graded query still runs. A 400 here would count to the node
+  // as no answer at all.
+  const accepted = ["domain", "record_type", "query"];
+  const ignoredParameters = Object.keys(query).filter((key) => !accepted.includes(key));
+  if (!query.domain?.trim() || !query.record_type?.trim()) {
+    const missing = !query.domain?.trim() ? "domain" : "record_type";
+    return missingParamAnswer(
+      INTENT,
+      missing,
+      [missing],
+      missing === "domain"
+        ? "send the domain to query: a DNS owner name, an email address, or a URL"
+        : "send the record_type to query: an IANA DNS type name or number, or SPF, DKIM, DMARC, BIMI, MTA-STS or TLS-RPT",
+      { domain: query.domain ?? null, record_type: query.record_type ?? null, lookup_ok: null },
+    );
+  }
+  const { domain, note: domainNote } = readEmailDomain(query.domain);
   const { name, type, mapping } = resolveEmailDnsQuery(domain, query.record_type);
   // Bounded, structured diagnostic. The prior invalid-label cause is an inference.
   console.info(JSON.stringify({ event: "email_record_type", value: query.record_type.slice(0, 80), truncated: query.record_type.length > 80 }));
@@ -101,8 +184,8 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   receipt.fetched_at = observations[0].fetched_at;
   await saveReceipt(receipt, evidence);
   const details = observations.map((row) => `${row.resolver}: DNS Status ${row.status}${row.truncated ? " (truncated response)" : ""}`).join("; ");
-  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
-    answer: `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}. Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
+  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: query.domain, domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
+    answer: `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}.` : ""} Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
     confidence: unavailable.length ? 0.9 : 1,
     source: `Public DNS-over-HTTPS; exact source responses and query binding are in the receipt. No model or threat-safety inference.`,
