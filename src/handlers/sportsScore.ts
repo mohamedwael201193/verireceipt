@@ -151,17 +151,43 @@ function candidateMatches(c:Candidate,game:string):boolean{
 }
 
 /** Fixed labels for the answer_class log field: league family, result kind, date mode, input length. Never team names or the input. */
-function sportsAnswerClass(league: string | null | undefined, kind: "final" | "not_final" | "not_found" | "ambiguous", explicit: boolean, game: string): Record<string, unknown> {
+function sportsAnswerClass(league: string | null | undefined, kind: "final" | "not_final" | "not_found" | "ambiguous" | "not_measured", explicit: boolean, game: string): Record<string, unknown> {
   const l = typeof league === "string" ? league : "";
   return { league_class: l === "NHL" ? "nhl" : l === "MLB" ? "mlb" : l ? "football" : "other", result_kind: kind, date_mode: explicit ? "explicit" : "implicit", game_len_bucket: byteLenBucket(game) };
 }
 /** Words that mark a football (soccer) request, for the refusal log label only. The handler has no word test of its own: it matches team names against the openfootball snapshot, which needs a fetch. */
 export const FOOTBALL_WORD_RE = /\b(?:football|soccer|premier league|la liga|bundesliga|serie a|ligue 1|epl)\b/i;
 
+const MAX_GAME_CHARS = 200;
+
+/**
+ * Nothing was read for this request, so no field that would carry a score is filled:
+ * found is null (not false), every score and team field is null, and the answer says
+ * the text was not shortened and that no scoreboard was read.
+ */
+function unmeasuredGameAnswer(gameLength: number): Record<string, unknown> {
+  const reason = `the game text is ${gameLength} characters and this intent reads team names within at most ${MAX_GAME_CHARS} characters`;
+  const evidence = JSON.stringify({ reason_code: "INVALID_GAME", reason, game_length: gameLength, game_limit: MAX_GAME_CHARS, checked_at: new Date().toISOString(), scope: "nothing was measured: no scoreboard or schedule was read, and the text was neither shortened nor sent to any source" });
+  const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  // No scoreboard was read, so the field that means "how many sources agreed" is null.
+  served.quorum_votes = null as unknown as string;
+  const answer = `No score was measured: ${reason}. The text was not shortened to fit - a shortened request names different teams - so found is null (not false), no scoreboard or schedule was read, and no receipt was written for this answer. Send the two team names, e.g. "Hurricanes at Rangers". This is not a result: no game was checked.`;
+  return withAnswerClass(envelope(INTENT, {
+    game_length: gameLength, game_limit: MAX_GAME_CHARS, found: null, home_team: null, away_team: null, home_score: null, away_score: null,
+    status: "not_measured", date: null, league: null, measured: false, reason_code: "INVALID_GAME", reason, receipt_stored: false, summary: answer,
+  }, served as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0, source: "request shape only; no scoreboard or schedule was read" }), INTENT, sportsAnswerClass(null, "not_measured", false, ""));
+}
+
 export async function handleSportsScore(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const game = query.game?.trim();
   if (!game) throw badRequest("MISSING_PARAM", "game is required: free text naming the teams, e.g. 'Hurricanes at Rangers'");
-  if (game.length > 200) throw badRequest("INVALID_GAME", "game is over 200 characters");
+  // A game text past the length this intent reads is answered, not refused: a 400 on a
+  // shape a caller plausibly sends counts as no answer at all. The text is not shortened
+  // - a shortened request names different teams - so the limitation reports the measured
+  // length and claims no score.
+  if (game.length > 200) return unmeasuredGameAnswer(game.length);
   const asOf = new Date().toISOString();
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86400_000);
