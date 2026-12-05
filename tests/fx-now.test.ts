@@ -191,6 +191,25 @@ describe("handleFxNow answers (stubbed sources)", () => {
     expect(conv.rate).toBe(result.rate);
     expect(conv.value_basis).toBe("intraday_primary");
   });
+  it("with open.er-api absent the other intraday source is the fresher candidate, so the fallback is pinned by name", async () => {
+    // The label "fawaz currency-api" in INTRADAY_SOURCES is load-bearing: reword it and the
+    // fresher-observation fallback silently narrows to open.er-api alone. Every other intraday
+    // case has open.er-api winning the sort, so this is the only case that would notice.
+    atPublicationDay("2026-11-21T19:12:00Z");
+    const b = bodies("EUR", 0.91);
+    b.frankfurter = JSON.stringify({ amount: 1.0, base: "USD", date: "2026-11-20", rates: { EUR: 0.90992 } });
+    b.vatcomply = JSON.stringify({ date: "2026-11-20", base: "USD", rates: { EUR: 0.909918 } });
+    b.floatrates = JSON.stringify({ eur: { code: "EUR", rate: "0.910744", date: "Fri, 20 Nov 2026 23:59:00 GMT", inverseRate: "1" } });
+    b.openEr = "ERR";
+    b.fawaz = JSON.stringify({ date: "2026-11-21", usd: { eur: 0.91158 } });
+    stubFxSources(b);
+    const result = await handleFxNow({ currency: "EUR" });
+    expect(result.rate).toBe(0.91158);
+    expect(result.value_basis).toBe("intraday_primary");
+    expect(result.sources_used).toEqual(["fawaz currency-api"]);
+    expect(String(result.answer)).toContain("the live intraday observation from fawaz currency-api at 0.91158");
+    expect(result.reference_rate).toBe(0.90992);
+  });
   it("on the publication day itself the fixing stays the served value even when another observation is dated the same day", async () => {
     atPublicationDay("2026-11-21T19:12:00Z");
     const b = bodies("EUR", 0.91);
