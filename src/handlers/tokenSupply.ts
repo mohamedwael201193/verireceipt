@@ -174,8 +174,16 @@ export async function handleTokenSupply(
   catch (error) {
     if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "token_supply_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = supplyReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
-    return unmeasuredAnswer(INTENT, code, reason, SUPPLY_EMPTY);
+    return supplyUnmeasured(code, reason);
   }
+}
+// The limitation answer reports its reason once, in `reason`. The receipt's vote slot carries no
+// counted vote on that path, so it stays empty like the other unmeasured fields instead of echoing prose.
+async function supplyUnmeasured(code: string, reason: string): Promise<Record<string, unknown>> {
+  const answer = await unmeasuredAnswer(INTENT, code, reason, SUPPLY_EMPTY);
+  const receipt = answer.receipt as Record<string, unknown> | undefined;
+  if (receipt) receipt.quorum_votes = null;
+  return answer;
 }
 async function tokenSupply(
   query: Record<string, string | undefined>,
