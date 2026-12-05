@@ -356,26 +356,37 @@ async function holderLookup(
         info=parseGecko(observation.body,'eth',contract);bodyFetchedAt=observation.fetchedAt;staleReason=observation.staleReason;
         url=fallbackUrl;sourceName='GeckoTerminal (Ethereum fallback after Blockscout unavailable)';
       }catch(fallbackError){
-        // An indexer outage is answered, not refused: a 5xx carries no answer field and scores
-        // zero, where the limitation at least states what could not be read. The count stays null.
-        if (failureKind(fallbackError) === 'bad_payload') throw withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
-        return holdersUnmeasured('INDEXER_UNREACHABLE', `the Blockscout and GeckoTerminal Ethereum holder indexes could not be read (${indexerFailureClass(fallbackError)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+        const bothIndexesRefused = withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        // A body that answered but could not be read is carried through as an integrity refusal,
+        // so the outage answer below cannot swallow it.
+        if (failureKind(fallbackError) === 'bad_payload') markFailure(bothIndexesRefused, 'bad_payload');
+        throw bothIndexesRefused;
       }
     }else{
-      if (failureKind(err) === 'bad_payload') throw withAnswerClass(upstreamUnavailable(
+      const refused = withAnswerClass(upstreamUnavailable(
         "INDEXER_UNREACHABLE",
         `${sourceName} holder-count indexer failed for ${chain}: ${err instanceof Error ? err.message : String(err)}`,
       ),INTENT,{upstream_name:network?'geckoterminal':'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
-      return holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(err)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+      if (failureKind(err) === 'bad_payload') markFailure(refused, 'bad_payload');
+      throw refused;
     }
   }
 
   }
   } catch(error) {
-    if(!prior || age<0 || Date.now()-Date.parse(prior.fetchedAt)>=RESULT_MAX_STALE_MS) throw error;
-    info=prior.info;url=prior.url;sourceName=prior.sourceName;bodyFetchedAt=prior.fetchedAt;
-    staleReason='upstream request failed; last validated holder observation, not a current count';
-
+    if(prior && age>=0 && Date.now()-Date.parse(prior.fetchedAt)<RESULT_MAX_STALE_MS) {
+      // The last real measured value, disclosed as stale: never invented, never updated.
+      info=prior.info;url=prior.url;sourceName=prior.sourceName;bodyFetchedAt=prior.fetchedAt;
+      staleReason='upstream request failed; last validated holder observation, not a current count';
+    } else {
+      // No last real value. An indexer outage is answered with the limitation envelope, because a
+      // 5xx body carries no answer field and scores zero; a body that answered but cannot be read,
+      // or a caller-shaped 4xx, is still an integrity refusal and is re-thrown.
+      let status: unknown;
+      try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
+      if (failureKind(error) === 'bad_payload' || (typeof status === 'number' && status >= 400 && status < 500)) throw error;
+      return holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+    }
   }
 
   // A symbol request must match the indexer's own symbol for the
@@ -407,7 +418,7 @@ async function holderLookup(
 
   const receiptDoc: Receipt = makeReceipt(INTENT, url, info.rawBody, `1/1 indexer of record (${sourceName})${staleReason ? "; STALE DISCLOSED: source failure fallback; source observation " + asOf : ""}`);
   receiptDoc.fetched_at = bodyFetchedAt;
-  if (Date.now() >= deadlineAt) throw upstreamUnavailable("HOLDER_DEADLINE", "holder lookup exceeded its 7.5s observation budget; no answer served");
+  if (Date.now() >= deadlineAt) return holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its observation budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
   try {
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -420,7 +431,7 @@ async function holderLookup(
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
 
-  if (Date.now() >= startedAt + 8_000) throw upstreamUnavailable("HOLDER_DEADLINE", "holder lookup exceeded its 8s total budget; no answer served");
+  if (Date.now() >= startedAt + 8_000) return holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its total budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
   return envelope(INTENT, fields, receiptDoc, {
     answer: `${staleReason ? `STALE cached holder count acquired ${bodyFetchedAt}, cache age ${Math.floor((Date.now()-Date.parse(bodyFetchedAt))/1000)} seconds, upstream unavailable; not a fresh query. Not a current count. ` : ""}${symbol} (${contract}) on ${chain} has ${info.holdersCount} distinct holder addresses (${sourceName} indexer, as of ${asOf}).${staleReason ? " Upstream lookup failed (" + staleReason + "). This is the last real cached value observed at " + asOf + "; no count has been estimated or updated." : ""}`,
     verdict: staleReason ? "stale" : "verified",
