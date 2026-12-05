@@ -34,6 +34,20 @@ export async function handleApiHealth(query: Record<string, string | undefined>)
   try {target=await guardPublicHttpUrl(query.url,"url",true,true);}
   catch(error){
     dnsFailure=dnsProbeFailure(error);
+    // A target longer than the length this check reads is a limitation of the answer, not
+    // a refusal: no DNS resolution and no HTTP request happen, nothing is claimed, and the
+    // target is not shortened or echoed back.
+    const guardCode=error&&typeof error==='object'&&'code'in error?String((error as {code:unknown}).code):'';
+    if(guardCode==='URL_TOO_LONG'){
+      const raw=query.url??'';
+      const reason=`the target is ${raw.length} characters and this check reads targets of at most 300 characters`;
+      const evidence=JSON.stringify({reason_code:'URL_TOO_LONG',reason,target_length:raw.length,target_limit:300,checked_at:checkedAt,scope:'nothing was measured: no DNS resolution and no HTTP request, and the target was neither shortened nor echoed'});
+      const receipt=makeReceipt(INTENT,'local:unmeasurable-request',evidence,reason);
+      const served:Record<string,unknown>={...receipt};delete served.audit_url;
+      // No source was read, so the field that means "how many sources agreed" is null.
+      served.quorum_votes=null as unknown as string;
+      return envelope(INTENT,{url:null,url_length:raw.length,url_limit:300,healthy:null,reachable:null,http_status:null,latency_ms:null,http_attempted:false,measured:false,reason_code:'URL_TOO_LONG',reason,receipt_stored:false},served as unknown as typeof receipt,{answer:`Nothing was measured: ${reason}. The target was not shortened, because a shortened target is a different service, so no DNS resolution or HTTP request was made, healthy and reachable are null (not false), and no receipt was written for this answer. This is not a health result.`,verdict:'unverified',confidence:0,source:'request shape only; no DNS resolution and no HTTP request'});
+    }
     if(!dnsFailure){let host:string|null=null;try{host=new URL(/^https?:\/\//i.test(query.url??'')?query.url!:'https://'+query.url).hostname;}catch{}
       console.info(JSON.stringify({event:'api_health_refused',host,code:error&&typeof error==='object'&&'code'in error?diagnosticErrorCode(error.code):'OTHER_ERROR'}));throw error;}
     target={url:dnsFailure.url,hostname:dnsFailure.hostname,port:dnsFailure.port,addresses:[]};
