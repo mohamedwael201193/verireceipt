@@ -24,7 +24,7 @@ import { saveReceipt } from "../core/storage";
 import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, normalizeUrlInput, type IndicatorMatch } from "./threatIntel";
 import { structureReasons } from "./urlStructure";
 import { withAnswerClass } from "../core/answerClass";
-import { missingParamAnswer, param } from "../core/params";
+import { missingParamAnswer, param, unmeasuredAnswer } from "../core/params";
 
 export const INTENT = "URL_SAFE_GENERAL";
 
@@ -48,6 +48,14 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
   }
   const host = canonicalScreeningHost(raw);
   if (!host) throw badRequest("INVALID_URL", "url has no host");
+  // A single-label host ("x", "http://x") is not a domain and not an IPv4 address: the blocklist match cannot be read
+  // as an answer about it, and the feed loader refuses it. Answer the limitation - no verdict, detections null, no
+  // receipt - instead of refusing a shape a caller plausibly sends. The caller's string is not echoed.
+  if (!host.includes(".") && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return unmeasuredAnswer(INTENT, "UNSUPPORTED_INDICATOR_TYPE",
+      "the url's host is a single label with no dot, so it is neither a DNS domain nor an IPv4 address and no blocklist verdict can be read for it",
+      { url: null, url_check: { verdict: "Unknown" }, detections: null, structure_signals: [] });
+  }
 
   const view = await loadFeedView();
   const { states } = view;

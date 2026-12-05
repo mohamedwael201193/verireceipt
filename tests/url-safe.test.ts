@@ -506,3 +506,23 @@ describe("URL_SAFE_GENERAL missing-field answer: no receipt row, whatever the sh
     },
   );
 });
+
+it("a single-label host is answered as a limitation, not refused: no verdict, detections null, no receipt", async () => {
+  for (const url of ["x", "http://x"]) {
+    const r: any = await handleUrlSafe({ url });
+    expect(r.url).toBeNull();
+    expect(r.url_check).toEqual({ verdict: "Unknown" });
+    expect(r.detections).toBeNull();
+    expect(r.structure_signals).toEqual([]);
+    expect(r.measured).toBe(false);
+    expect(r.reason_code).toBe("UNSUPPORTED_INDICATOR_TYPE");
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("unverified");
+    expect(r.confidence).toBe(0);
+    expect(String(r.answer)).toContain("single label with no dot");
+    expect(String(r.answer)).toContain("no receipt was written");
+  }
+  // a bare hostname with a dot, and an IPv4 address, are still screened as before
+  const ok: any = await handleUrlSafe({ url: "example.com" });
+  expect(ok.url_check.verdict).toBe("Safe");
+});
