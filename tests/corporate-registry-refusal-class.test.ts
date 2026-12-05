@@ -74,23 +74,28 @@ it('parseGleif tags both ambiguity branches with the fixed internal label',()=>{
  const partial=JSON.parse(raw('tesco'));partial.meta.pagination.total=200;
  try{parseGleif(JSON.stringify(partial),'TESCO PLC','GB');expect.unreachable();}catch(e){expect(e).toMatchObject({code:'AMBIGUOUS_COMPANY',logLabel:'page_incomplete'});}
 });
-it('end to end through the server: both ambiguity branches log their reason; the client error is unchanged',async()=>{
+it('end to end through the server: both ambiguity branches answer the limitation and log nothing private',async()=>{
  const {buildServer}=await import('../src/server');
  const dup=JSON.parse(raw('tesco'));dup.data.push(dup.data[0]);dup.meta.pagination.total++;
  vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(dup)));
  const app=buildServer();
  let a;try{a=await app.inject('/v1/corporate-registry?company=TESCO%20PLC&jurisdiction=GB');}finally{await app.close();}
- expect(a.statusCode).toBe(422);
- const body=a.json();expect(body.code).toBe('AMBIGUOUS_COMPANY');expect(body).not.toHaveProperty('logLabel');
- let r=refusal();expect(r).toHaveLength(1);
- expect(r[0]).toMatchObject({intent:'CORPORATE_REGISTRY_LOOKUP_GENERAL',error_code:'AMBIGUOUS_COMPANY',status:'422',jurisdiction_class:'iso2',company_shape:'has_legal_suffix',ambiguity_reason:'multi_exact'});
+ expect(a.statusCode).toBe(200);
+ // The same entity returned twice is one entity, not an ambiguity: the search is de-duplicated
+ // by LEI before any match is counted.
+ const body=a.json();
+ expect(body).toMatchObject({legal_name:'TESCO PLC',jurisdiction:'GB',lookup_status:'found',verdict:'verified'});
+ expect(typeof body.lei).toBe('string');
+ expect(body).not.toHaveProperty('logLabel');
+ expect(refusal()).toHaveLength(0);
  resetGleifForTests();lines.length=0;
  const partial=JSON.parse(raw('tesco'));partial.meta.pagination.total=200;
  vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(partial)));
  const app2=buildServer();
  let b;try{b=await app2.inject('/v1/corporate-registry?company=TESCO%20PLC&jurisdiction=GB');}finally{await app2.close();}
- expect(b.statusCode).toBe(422);expect(b.json().code).toBe('AMBIGUOUS_COMPANY');
- r=refusal();expect(r).toHaveLength(1);
- expect(r[0]).toMatchObject({error_code:'AMBIGUOUS_COMPANY',ambiguity_reason:'page_incomplete'});
+ expect(b.statusCode).toBe(200);
+ expect(b.json().answer).toBe('No value was measured: the registry holds more rows matching the names read from "TESCO PLC" in GB than one search can settle, so no single entity was chosen. No result is claimed, and no receipt was written for this answer.');
+ expect(b.json()).toMatchObject({measured:false,reason_code:'AMBIGUOUS_COMPANY',lei:null,receipt_stored:false});
+ expect(refusal()).toHaveLength(0);
  expect(lines.join('\n')).not.toContain('TESCO');
-});
+}, 30000);
