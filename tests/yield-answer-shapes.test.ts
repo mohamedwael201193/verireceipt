@@ -8,7 +8,8 @@ vi.mock('../src/core/storage', () => ({ saveReceipt: vi.fn(async () => { }) }));
 import { saveReceipt } from '../src/core/storage';
 import { createWiredFinanceHandlers, AAVE_V3_RESERVES, AAVE_V3_APPROVAL, ethereumPinnedLegs } from '../src/handlers/financeWired';
 import { aaveYieldSource } from '../src/handlers/aaveYieldSource';
-import { createFinanceObservationHandlers, type ObservationSource } from '../src/handlers/financeObservations';
+import { createFinanceObservationHandlers } from '../src/handlers/financeObservations';
+import type { ObservationSource } from '../src/core/observedSources';
 const capture = JSON.parse(readFileSync(join(__dirname, 'fixtures/aave-yield/usdc-finalized-20261123.json'), 'utf8'));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 /** The real captured Aave reads, replayed, so a reviewed reading really answers. */
