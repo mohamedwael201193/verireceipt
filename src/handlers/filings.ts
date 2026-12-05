@@ -2138,7 +2138,7 @@ function filingsUnreadAnswer(query: Record<string, string | undefined>, code: st
   const period = /^[A-Za-z0-9 .,&'()/\-]{1,64}$/.test(rawPeriod) ? rawPeriod : 'the supplied period';
   const why =
     code === 'ESEF_UNAVAILABLE'
-      ? 'the XBRL International ESEF index could not be read and SEC EDGAR held no matching filer for this entity'
+      ? 'the XBRL International ESEF index could not be read'
       : `the SEC EDGAR read failed (${code})`;
   return withIgnoredKeys(
     {
@@ -2532,10 +2532,20 @@ async function handleFilingsCore(
   }
   // ESEF fallback: only after SEC found no match, for a plain company name with no form named anywhere. SEC-resolved entities never reach it.
   if(!cikMatch&&namedCik===undefined&&entity!==''&&formSpec.kind==='none'&&!phraseForm&&entityForms.length===0&&ent.forms.length===0&&per.forms.length===0&&formParams.every(p=>p.forms.length===0)){
-    // A failed ESEF read is not the answer: the SEC EDGAR path below may still hold a real count for
-    // this filer, and a real count beats a limitation. Only when both are unread does the answer say so.
+    // A failed ESEF read is not the answer on its own. No CIK is set on this path, so the EDGAR
+    // submissions read below is not reached; the measured SEC company-search no-match answer is
+    // served instead of a 5xx, and the unread answer is served only when nothing was measured.
     let esef: Awaited<ReturnType<typeof resolveEsef>> = null;
-    try { esef = await resolveEsef(fetchImpl,entity,period.start,period.end); } catch { esef = null; }
+    try { esef = await resolveEsef(fetchImpl,entity,period.start,period.end); }
+    catch(error){
+      // A caller-fixable ESEF answer is the answer. Swallowing an ambiguous legal name here would
+      // report "no such entity" when several matched and drop the one instruction that fixes the query.
+      if(error instanceof ApiError&&error.status<500) throw error;
+      // A transport or shape failure on this read is a limitation, not a 5xx, so it is routed to the
+      // unread answer. Scoped to this read: a programming error elsewhere still fails loudly.
+      if(!(error instanceof ApiError)) throw upstreamUnavailable('ESEF_UNAVAILABLE','the XBRL International ESEF index could not be read');
+      esef = null;
+    }
     if(esef){
       const receipt=makeReceipt(INTENT,esef.filingsUrl,esef.filingsBody,'XBRL International ESEF index; exact raw filings response; entity resolved by exact name');receipt.fetched_at=esef.filingsFetchedAt;
       try{await(deps.saveReceiptImpl??saveReceipt)(receipt,esef.filingsBody,[{url:esef.entitiesUrl,raw_response_sha256:sha256Hex(esef.entitiesBody),body:esef.entitiesBody}]);}catch{throw new ApiError(500,'RECEIPT_STORE_FAILED','The receipt could not be stored');}
@@ -2546,7 +2556,8 @@ async function handleFilingsCore(
   if(!cikMatch&&searchEvidence){
     const receipt=makeReceipt(INTENT,searchEvidence.url,searchEvidence.body,'Filtered SEC company-search identity excerpt: no matching legal identity, not a filing count');
     try{await(deps.saveReceiptImpl??saveReceipt)(receipt,searchEvidence.body);}catch{throw new ApiError(500,'RECEIPT_STORE_FAILED','The receipt could not be stored');}
-    return envelope(INTENT,{entity,data_status:'no_data',filings:[],urls:[],resolution_scope:'SEC EDGAR company search only; not a worldwide registry'},receipt,{answer:`SEC EDGAR company search found no matching legal entity for "${entity}". No filing count is asserted; this is not evidence that the entity has no regulatory filings elsewhere.`,verdict:'no_data',confidence:0,source:'SEC EDGAR company-search Atom'});
+    const searchEntity = /^[A-Za-z0-9 .,&'()/\-]{1,128}$/.test(entity) ? entity : 'the supplied entity';
+    return envelope(INTENT,{entity,data_status:'no_data',filings:[],urls:[],resolution_scope:'SEC EDGAR company search only; not a worldwide registry'},receipt,{answer:`SEC EDGAR company search found no matching legal entity for "${searchEntity}". No filing count is asserted; this is not evidence that the entity has no regulatory filings elsewhere.`,verdict:'no_data',confidence:0,source:'SEC EDGAR company-search Atom'});
   }
   if (!cikMatch) {
     throw unprocessable('ENTITY_NOT_FOUND', `No SEC EDGAR entry found for entity "${entityNfc}"`);
