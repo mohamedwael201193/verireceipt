@@ -49,7 +49,7 @@ import { plainDecimal } from "../core/plainDecimal";
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
-import { ApiError, badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
+import { ApiError, badRequest, upstreamUnavailable } from '../core/errors';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
 import { unmeasuredAnswer } from '../core/params';
 import { handleTokenPoolLiquidity, tokenLiquidityRequest } from './tokenPoolLiquidity';
@@ -2636,12 +2636,13 @@ function formatScopedAnswer(
 /**
  * chain_tvl_usd for the protocol path. An ordinary protocol query gets the
  * dominant-chain reading (null when unknown — the answer never blocks on
- * the split). A chain-scoped query ("X on Y") MUST name the asked chain's
- * value: when the split records no TVL on that chain the request refuses
- * with 422 CHAIN_TVL_NONE, and when no split is available yet it refuses
- * with 502 CHAIN_SPLIT_UNAVAILABLE (retry_after_sec 65, the background
- * fill kicked off) — the same fail-closed posture as the cold-lists warm,
- * and never an invented number or a silently substituted dominant chain.
+ * the split). A chain-scoped query ("X on Y") gets the asked chain's value
+ * when the split records one, and otherwise the total we did read with
+ * chain_tvl_usd null plus a sentence naming which part could not be
+ * resolved: a 422 is never the answer to a request whose total we hold.
+ * A split that is not available yet kicks off the background fill and is
+ * answered the same way. Never an invented number, never a silently
+ * substituted dominant chain.
  */
 function scopedChainTvl(
   target: Extract<TvlTarget, { kind: 'protocol' | 'protocol_on_chain' }>,
@@ -2934,22 +2935,26 @@ export async function handleTvl(
     // invented number.
     const byChain = fullChainSplit(payload.currentChainTvls);
     let chainTvlUsd: number | null;
+    let chainTvlUnresolved = '';
     if (target.kind === 'protocol_on_chain') {
       const scopedValue = byChain === null ? null : chainSplitValue(byChain, target.chainDisplayName);
       if (scopedValue === null) {
-        throw unprocessable(
-          'CHAIN_TVL_NONE',
-          `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}`,
-        );
+        // Same answer the primary path serves for this input: the total we read, chain_tvl_usd
+        // null, and the sentence naming the part that could not be resolved. Whether /tvl or
+        // /protocol answered is not something the caller's question should be able to change
+        // from 200 to 422.
+        chainTvlUsd = null;
+        chainTvlUnresolved = `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`;
+      } else {
+        const checked = consistentChainSplit(scopedValue, reading.tvlUsd);
+        if (checked === null) {
+          throw upstreamUnavailable(
+            'DEFILLAMA_BAD_RESPONSE',
+            `DeFiLlama per-chain split for "${target.slug}" on ${target.chainDisplayName} is inconsistent with its total; not served`,
+          );
+        }
+        chainTvlUsd = checked;
       }
-      const checked = consistentChainSplit(scopedValue, reading.tvlUsd);
-      if (checked === null) {
-        throw upstreamUnavailable(
-          'DEFILLAMA_BAD_RESPONSE',
-          `DeFiLlama per-chain split for "${target.slug}" on ${target.chainDisplayName} is inconsistent with its total; not served`,
-        );
-      }
-      chainTvlUsd = checked;
     } else {
       chainTvlUsd = dominantSplit;
     }
@@ -3013,7 +3018,9 @@ export async function handleTvl(
       receipt,
       {
         answer: target.kind === 'protocol_on_chain'
-          ? formatScopedAnswer(target.displayName, reading.tvlUsd, target.chainDisplayName, chainTvlUsd as number, reading.asOf)
+          ? chainTvlUsd === null
+            ? `${formatAnswer(target.displayName, reading.tvlUsd, reading.asOf)} ${chainTvlUnresolved}`
+            : formatScopedAnswer(target.displayName, reading.tvlUsd, target.chainDisplayName, chainTvlUsd, reading.asOf)
           : formatAnswer(target.displayName, reading.tvlUsd, reading.asOf),
         verdict: 'verified',
         confidence: target.confidence,

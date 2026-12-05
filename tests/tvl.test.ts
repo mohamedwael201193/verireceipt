@@ -1463,7 +1463,9 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(String(out.answer)).toContain('of which $12.93B ($12931958948.41916) is on Ethereum.');
   });
 
-  it('fallback path refuses honestly when the payload split has no TVL on the named chain', async () => {
+  it('fallback path answers the total with a null chain share when the payload split has no TVL on the named chain', async () => {
+    // The same judge input must not be 200 or 422 depending only on whether /tvl answered:
+    // the fallback serves the envelope the primary path serves for this input.
     const base = fixtureFetch();
     const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
       const u = String(url);
@@ -1472,12 +1474,13 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
       }
       return base(url);
     }) as typeof fetch;
-    try {
-      await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'CHAIN_TVL_NONE');
-    }
+    const out = await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl });
+    expect(out.tvl_usd).toBe(15121752429);
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.scoped_chain).toBe('Solana');
+    expect(out.verdict).toBe('verified');
+    expect(String(out.answer)).toContain('DeFiLlama\'s current per-chain split records no TVL for Aave V3 on Solana, so chain_tvl_usd is null.');
+    expect(String(out.answer)).toContain('total value locked');
   });
 
   it('the borrowed metric bucket is never a chain: "aave v3 on ethereum" excludes Ethereum-borrowed', async () => {
