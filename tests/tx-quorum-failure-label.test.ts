@@ -43,16 +43,17 @@ function install(rounds: Mode[] | Mode[][], chain = "ethereum"): void {
 const lines = (): Array<Record<string, unknown>> => vi.mocked(console.warn).mock.calls
   .map((c) => { try { return JSON.parse(String(c[0])); } catch { return undefined; } })
   .filter((l): l is Record<string, unknown> => l?.event === "tx_quorum_failed");
-const call = (chain = "ethereum"): Promise<unknown> => handleTx({ tx_hash: TX, chain }).then(() => undefined, (e) => e);
+// The handler answers a quorum it cannot settle, so a call resolves with the answer body.
+const call = (chain = "ethereum"): Promise<Record<string, unknown>> => handleTx({ tx_hash: TX, chain });
 
 beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("tx_quorum_failed label", () => {
-  it("all 3 legs 429: no_answer, three http_429, same QUORUM_UNREACHABLE", async () => {
+  it("all 3 legs 429: no_answer, three http_429, answered as QUORUM_UNREACHABLE", async () => {
     install(["http429", "http429", "http429"]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     const found = lines();
     expect(found).toHaveLength(1);
     expect(found[0]).toEqual({
@@ -64,22 +65,22 @@ describe("tx_quorum_failed label", () => {
   }, 30000);
   it("2 empty legs plus 1 timeout: all_empty_with_errors with one timeout", async () => {
     install(["null", "null", "timeout"]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     const found = lines();
     expect(found).toHaveLength(1);
     expect(found[0]).toMatchObject({ reason: "all_empty_with_errors", leg_count: 3, answered_count: 2, leg_classes: { timeout: 1 } });
   }, 30000);
   it("1 garbage leg plus 2 empty legs: garbage counted", async () => {
     install(["garbage", "null", "null"]);
-    const err = await call();
-    expect(err).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(lines()[0]).toMatchObject({ reason: "all_empty_with_errors", answered_count: 2, leg_classes: { garbage: 1 } });
   }, 30000);
   it("only one leg answers (below quorum): below_quorum with the other classes", async () => {
     install(["ok", "http403", "http503"]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(lines()[0]).toMatchObject({ reason: "below_quorum", leg_count: 3, answered_count: 1, leg_classes: { http_403: 1, http_5xx: 1 } });
   }, 30000);
   it("transport and JSON-RPC error legs are labelled apart", async () => {
@@ -90,8 +91,8 @@ describe("tx_quorum_failed label", () => {
   it("re-polled leg recovers empty, another stays errored: all_empty_with_errors from the first path", async () => {
     // round 0: one empty leg, two errored; re-poll: the second leg recovers empty, the third still fails
     install([["null", "http429", "http403"], ["null", "null", "http403"]]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toMatchObject({ reason: "all_empty_with_errors", answered_count: 2, leg_classes: { http_403: 1 } });
   }, 30000);
@@ -102,30 +103,30 @@ describe("tx_quorum_failed label", () => {
   }, 30000);
   it("an empty leg that errors on re-poll is labelled with its re-poll failure", async () => {
     install([["null", "null", "http429"], ["null", "http403", "http429"]]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(lines()[0]).toMatchObject({ reason: "all_empty_with_errors", answered_count: 1, leg_classes: { http_403: 1, http_429: 1 } });
   }, 30000);
   it("empty legs that all fail the re-poll: pickQuorum no_answer is logged (zero answered)", async () => {
     install([["null", "null", "http429"], ["http403", "http503", "http429"]]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
-    expect((err as Error).message).toContain("no source answered");
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
+    expect(out.quorum_votes).toBe("no source answered");
     expect(lines()).toHaveLength(1);
     expect(lines()[0]).toMatchObject({ reason: "no_answer", leg_count: 3, answered_count: 0, leg_classes: { http_403: 1, http_5xx: 1, http_429: 1 } });
   }, 30000);
   it("leg_count follows the chain (a 2-leg chain)", async () => {
     install(["http429", "http429"], "polygon");
-    const err = await call("polygon");
-    expect(err).toMatchObject({ code: "QUORUM_UNREACHABLE" });
+    const out = await call("polygon");
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(lines()[0]).toMatchObject({ reason: "no_answer", leg_count: 2, answered_count: 0, leg_classes: { http_429: 2 } });
   }, 30000);
-  it("a leg error whose message getter throws still produces a line and the same error", async () => {
+  it("a leg error whose message getter throws still produces a line and the same limitation", async () => {
     vi.stubGlobal("fetch", async () => {
       throw Object.create(Error.prototype, { message: { get() { throw new Error("hostile"); } }, name: { get() { throw new Error("hostile"); } } });
     });
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(lines()[0]).toMatchObject({ reason: "no_answer", leg_classes: { other: 3 } });
   }, 30000);
   it("the line carries no url, host, hash, chain or text", async () => {
@@ -153,10 +154,10 @@ describe("tx_quorum_failed label", () => {
     expect(out.status).toBe("not_found");
     expect(lines()).toHaveLength(0);
   }, 30000);
-  it("a throwing logger cannot change the thrown error", async () => {
+  it("a throwing logger cannot change the answered limitation", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("sink down"); });
     install(["http429", "http429", "http429"]);
-    expect(await call()).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(await call()).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
   }, 30000);
   it("classifier edges (injected error objects, labelled)", () => {
     expect(classifyTxLegFailure(new Error("RPC HTTP 429 from http://h"))).toBe("http_429");

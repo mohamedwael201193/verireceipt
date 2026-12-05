@@ -43,17 +43,18 @@ function install(rounds: Mode[] | Mode[][], chain = "ethereum"): void {
 const lines = (): Array<Record<string, unknown>> => vi.mocked(console.warn).mock.calls
   .map((c) => { try { return JSON.parse(String(c[0])); } catch { return undefined; } })
   .filter((l): l is Record<string, unknown> => l?.event === "tx_quorum_failed");
-const call = (chain = "ethereum"): Promise<unknown> => handleTx({ tx_hash: TX, chain }).then(() => undefined, (e) => e);
+// The handler answers a quorum it cannot settle, so a call resolves with the answer body.
+const call = (chain = "ethereum"): Promise<Record<string, unknown>> => handleTx({ tx_hash: TX, chain });
 
 beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const only = (): Record<string, unknown> => { const f = lines(); expect(f).toHaveLength(1); return f[0]; };
 describe("tx_quorum_failed brief 8 fields", () => {
-  it("(a) 2 empty + 1 timeout: all_empty_with_errors, counts, retry_used, positions, error unchanged", async () => {
+  it("(a) 2 empty + 1 timeout: all_empty_with_errors, counts, retry_used, positions, same reason code", async () => {
     install(["null", "null", "timeout"]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(only()).toMatchObject({
       reason: "all_empty_with_errors", chain_class: "ethereum", answered_empty_count: 2, answered_nonempty_count: 0,
       errored_count: 1, retry_used: true, total_ms_bucket: "le_4000", leg_failure_by_position: ["ok_empty", "ok_empty", "timeout"],
@@ -61,8 +62,8 @@ describe("tx_quorum_failed brief 8 fields", () => {
   }, 30000);
   it("(b) 0 answered: no_answer, zero answered counts, three errored, positions other_error", async () => {
     install(["http503", "garbage", "transport"]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(only()).toMatchObject({
       reason: "no_answer", answered_empty_count: 0, answered_nonempty_count: 0, errored_count: 3, retry_used: true,
       leg_failure_by_position: ["other_error", "other_error", "other_error"],
@@ -70,8 +71,8 @@ describe("tx_quorum_failed brief 8 fields", () => {
   }, 30000);
   it("below_quorum: 1 non-empty answer, positions follow rpcs order", async () => {
     install(["timeout", "ok", "http429"]);
-    const err = await call();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    const out = await call();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
     expect(only()).toMatchObject({
       reason: "below_quorum", answered_empty_count: 0, answered_nonempty_count: 1, errored_count: 2, retry_used: true,
       leg_failure_by_position: ["timeout", "ok_nonempty", "other_error"],
@@ -106,9 +107,9 @@ describe("tx_quorum_failed brief 8 fields", () => {
   it("txElapsedBucket edges", () => {
     expect([0, 4000, 4001, 10000, 10001, 20000, 20001].map(txElapsedBucket)).toEqual(["le_4000", "le_4000", "le_10000", "le_10000", "le_20000", "le_20000", "gt_20000"]);
   });
-  it("a throwing logger leaves the 502 untouched", async () => {
+  it("a throwing logger cannot change the answered limitation", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("x"); });
     install(["null", "null", "timeout"]);
-    expect(await call()).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(await call()).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, status: null, verdict: "unverified" });
   }, 30000);
 });
