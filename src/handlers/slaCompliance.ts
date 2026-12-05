@@ -283,7 +283,11 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
   // The limit measures what is echoed, not the raw input: a pasted browser URL is
   // long by nature and must not turn an accepted shape into a refusal.
   const service = echoableService(serviceInput);
-  if (service.length > 64) throw badRequest("INVALID_SERVICE", "service is over 64 characters");
+  // A service name past the length this intent binds is answered, not refused: a
+  // 400 on a shape a caller plausibly sends counts as no answer at all. The name is
+  // not shortened - a shortened name is a different service - so the limitation
+  // reports the measured length and echoes nothing of the name.
+  if (service.length > 64) throw new SlaLimitation("INVALID_SERVICE", `the service name is ${service.length} characters and this intent binds a service name of at most 64 characters; the name was not shortened, because a shortened name is a different service, and no status page was read for it`);
   const periodRaw = param(query, "period", "window", "days");
   if (periodRaw === undefined || periodRaw.trim() === "") {
     return missingParamAnswer(INTENT, "period", ["period", "window", "days"],
@@ -421,6 +425,8 @@ export async function handleSlaCompliance(q:Record<string,string|undefined>):Pro
  const cls={sla_service_input_class:serviceClass,sla_period_input_class:periodClass};
  try{const out=await handleSlaComplianceInternal(q);return withAnswerClass(out,INTENT,{...answerDiagnostics(INTENT,out).answerClass,...cls});}
  catch(error){
-  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(service||null,period||null,error),INTENT,{...cls});
+  // The limitation sentence echoes the service only when it is within the length this
+  // intent binds: a name past the limit is disclosed by its measured length, not repeated.
+  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(service&&service.length<=64?service:null,period||null,error),INTENT,{...cls});
   if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,{...answerDiagnostics(INTENT,error).answerClass,...cls});throw error;}
 }
