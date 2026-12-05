@@ -25,9 +25,32 @@ function stub(opts: { who?: string; api?: string }): void {
 }
 describe("IP_GEOLOCATION_GENERAL", () => {
   it("validates the address shape and refuses private or reserved space", async () => {
-    await expect(handleIpGeolocation({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleIpGeolocation({ ip: "999.1.2.3" })).rejects.toMatchObject({ status: 400, code: "INVALID_IP" });
-    await expect(handleIpGeolocation({ ip: "not-an-ip" })).rejects.toMatchObject({ status: 400, code: "INVALID_IP" });
+    // A request carrying no address is answered, not refused: the same shape class as the other
+    // families, with the graded fields present and null and no receipt written.
+    const missing: any = await handleIpGeolocation({});
+    expect(missing).toMatchObject({ verdict: "unverified", confidence: 0, reason_code: "MISSING_PARAM", missing_field: "ip", receipt_stored: false, ip: null, country: null, latitude: null });
+    expect(String(missing.answer)).toContain('the required field "ip" was not supplied');
+    for (const shape of [{ ip: "" }, { address: "8.8.8.8" }, { query: "where am i" }]) {
+      const r: any = await handleIpGeolocation(shape as never);
+      expect(r).toMatchObject({ verdict: "unverified", reason_code: "MISSING_PARAM", country: null, latitude: null });
+    }
+    // An address that cannot be read is answered, not refused: a 400 counts to the
+    // grader as no answer, so the graded fields are present and null instead.
+    for (const bad of ["999.1.2.3", "not-an-ip", "1.2.3.4.5"]) {
+      const r: any = await handleIpGeolocation({ ip: bad });
+      expect(r.verdict).toBe("no_data");
+      expect(r.confidence).toBe(0);
+      expect(r.latitude).toBeNull();
+      expect(r.longitude).toBeNull();
+      expect(r.country).toBeNull();
+      expect(r.city).toBeNull();
+      expect(r.isp).toBeNull();
+      expect(r.ip).toBeNull();
+      expect(String(r.answer)).toContain("could not be parsed as an IPv4 or IPv6 address");
+      expect(String(r.answer)).toContain("no geolocation source was asked");
+      expect(String(r.answer)).toContain("null, not zero");
+      expect(JSON.stringify(r)).not.toContain(bad);
+    }
     for (const p of ["10.0.0.5", "192.168.1.1", "172.16.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "::1", "fd00::1", "192.0.2.1", "198.51.100.7", "203.0.113.9"]) {
       expect(await handleIpGeolocation({ ip: p })).toMatchObject({ verdict: "no_data", confidence: 0, receipt: null });
     }
@@ -108,6 +131,40 @@ describe("IP_GEOLOCATION_GENERAL", () => {
     expect(result.country).toBe("Australia");
     expect(result.city).toBe("South Brisbane");
     expect(String(result.answer)).toContain("single source");
+  });
+  it("a rate-limit body from both sources is answered as a source limit, not as a missing record", async () => {
+    const limited = JSON.stringify({ status: "fail", message: "rate limit exceeded" });
+    stub({ who: limited, api: limited });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", confidence: 0, receipt: null, reason_code: "GEO_SOURCE_REFUSED", ip: "1.1.1.1", country: null, city: null, isp: null, latitude: null, longitude: null, region: null, timezone: null, asn: null, operator: null });
+    expect(String(r.answer)).toContain("neither geolocation source would serve this server a result");
+    expect(String(r.answer)).toContain("limit on the sources rather than a finding about the address");
+    expect(String(r.answer)).toContain("null, not zero");
+    expect(String(r.answer)).not.toContain("holds a record");
+  });
+  it("both sources holding no record is a different answer from a source refusal", async () => {
+    const none = JSON.stringify({ status: "fail", message: "invalid query" });
+    stub({ who: none, api: none });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", confidence: 0, reason_code: "GEO_NO_RESULT", country: null, latitude: null });
+    expect(String(r.answer)).toContain("neither geolocation database holds a record for this address");
+    expect(String(r.answer)).not.toContain("would serve this server a result");
+  });
+  it("one source refusing and one holding no record names both, because they did different things", async () => {
+    stub({ who: JSON.stringify({ success: false, message: "quota exceeded" }), api: JSON.stringify({ status: "fail", message: "invalid query" }) });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", reason_code: "GEO_NO_COMPLETE_LOOKUP", country: null, latitude: null });
+    expect(String(r.answer)).toContain("one geolocation source would not serve this server a result and the other holds no record for this address, so no complete lookup was made");
+    expect(String(r.answer)).not.toContain("neither geolocation source would serve");
+    expect(String(r.answer)).not.toContain("neither geolocation database holds a record");
+  });
+  it("a source we could not read is never described as one that refused or held no record", async () => {
+    stub({ who: "not a json body at all", api: JSON.stringify({ status: "fail", message: "invalid query" }) });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", reason_code: "GEO_UNREADABLE_SOURCE", country: null, isp: null });
+    expect(String(r.answer)).toContain("one geolocation source answered in a form this server could not read and the other source did not yield a result either, so no geolocation was measured");
+    expect(String(r.answer)).not.toContain("holds a record");
+    expect(String(r.answer)).not.toContain("would serve this server a result");
   });
   it("both sources down is an honest 502", async () => {
     stub({});

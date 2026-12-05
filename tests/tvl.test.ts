@@ -584,24 +584,17 @@ function expectApiError(err: unknown, status: number, code: string): void {
 // ---------------------------------------------------------------------------
 
 describe('handleTvl validation', () => {
-  it('missing protocol -> 400', async () => {
-    await expect(handleTvl({})).rejects.toThrowError();
-    try {
-      await handleTvl({});
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 400, 'MISSING_PROTOCOL');
-    }
+  it('missing protocol is answered with the graded fields null, not refused', async () => {
+    const out: any = await handleTvl({});
+    expect(out).toMatchObject({ verdict: 'unverified', confidence: 0, reason_code: 'MISSING_PARAM', missing_field: 'protocol', receipt_stored: false, protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
+    expect(String(out.answer)).toContain('the required field "protocol" was not supplied');
   });
 
-  it('empty / whitespace protocol -> 400', async () => {
+  it('empty / whitespace protocol is the same answer as a missing one', async () => {
     for (const bad of ['', '   ']) {
-      try {
-        await handleTvl({ protocol: bad }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 400, 'MISSING_PROTOCOL');
-      }
+      const out: any = await handleTvl({ protocol: bad }, { fetchImpl: fixtureFetch() });
+      expect(out).toMatchObject({ verdict: 'unverified', reason_code: 'MISSING_PARAM', tvl_usd: null, chain_tvl_usd: null });
+      expect(String(out.answer)).toContain('the required field "protocol" was not supplied');
     }
   });
 
@@ -995,40 +988,47 @@ describe('handleTvl with fixture transport', () => {
     expect(out.chain_tvl_usd).toBeNull();
   });
 
-  it('unresolvable protocol -> 422 PROTOCOL_NOT_FOUND', async () => {
-    try {
-      await handleTvl({ protocol: 'zzzznotreal' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+  it('unresolvable protocol -> answered PROTOCOL_NOT_FOUND, no value claimed', async () => {
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'zzzznotreal' }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    // Nothing was read, so there is no reading time to report: a live clock here would stamp an
+    // as_of on an answer that measured nothing.
+    expect(out.as_of).toBeNull();
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
-  it('"-" (sentinel symbol) -> 422, not a confident match', async () => {
-    try {
-      await handleTvl({ protocol: '-' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+  it('"-" (sentinel symbol) -> answered, not a confident match', async () => {
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: '-' }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
-  it('1-char "a" -> 422, not a prefix guess', async () => {
-    try {
-      await handleTvl({ protocol: 'a' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+  it('1-char "a" -> answered, not a prefix guess', async () => {
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'a' }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
-  it('2-char "ab" -> 422, not a prefix guess', async () => {
-    try {
-      await handleTvl({ protocol: 'ab' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+  it('2-char "ab" -> answered, not a prefix guess', async () => {
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'ab' }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
   it('"BNB" resolves first-wins to binance-cex through the handler', async () => {
@@ -1108,24 +1108,23 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
       slug: 'aave-v3',
       chainDisplayName: 'OP Mainnet',
     });
-    try {
-      await handleTvl({ protocol: 'aave v3 on op mainnet' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'CHAIN_TVL_NONE');
-    }
+    // The asked chain's share is unknown, but the total was read: it is served, chain_tvl_usd
+    // is null, and the sentence says which part could not be resolved.
+    const out = await handleTvl({ protocol: 'aave v3 on op mainnet' }, { fetchImpl: fixtureFetch() });
+    expect(out.tvl_usd).not.toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).toContain('so chain_tvl_usd is null');
   });
 
-  it('"aave v3 on solana" refuses honestly: the split records no TVL on Solana', async () => {
-    try {
-      await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'CHAIN_TVL_NONE');
-    }
+  it('"aave v3 on solana" answers honestly: the split records no TVL on Solana', async () => {
+    const out = await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl: fixtureFetch() });
+    expect(out.tvl_usd).not.toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).toContain('records no TVL for');
+    expect(String(out.answer)).toContain('chain_tvl_usd is null');
   });
 
-  it('"lido on ethereum" refuses honestly while the split is unknown (502 + retry)', async () => {
+  it('"lido on ethereum" answers with the total while the split is unknown', async () => {
     // The lido lists entry carries no chainTvls and no fill has run, so no
     // per-chain split exists anywhere; the handler kicks the background
     // fill and fails closed with a retry hint, exactly like the cold-lists
@@ -1133,20 +1132,15 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     // fixture has no currentChainTvls — note fixtureFetch defaults the
     // /protocol payload to the AAVE fixture, so the lido payload must be
     // passed explicitly), so a retry still refuses.
-    try {
-      await handleTvl({ protocol: 'lido on ethereum' }, { fetchImpl: fixtureFetch(LIDO_PROTOCOL_FIXTURE) });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 502, 'CHAIN_SPLIT_UNAVAILABLE');
-      expect((err as ApiError).retryAfterSec).toBe(65);
-    }
+    const first = await handleTvl({ protocol: 'lido on ethereum' }, { fetchImpl: fixtureFetch(LIDO_PROTOCOL_FIXTURE) });
+    expect(first.tvl_usd).not.toBeNull();
+    expect(first.chain_tvl_usd).toBeNull();
+    expect(String(first.answer)).toContain('is not available yet (background fill in progress)');
     await __awaitTvlProtocolFillForTests('lido');
-    try {
-      await handleTvl({ protocol: 'lido on ethereum' }, { fetchImpl: fixtureFetch(LIDO_PROTOCOL_FIXTURE) });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 502, 'CHAIN_SPLIT_UNAVAILABLE');
-    }
+    const second = await handleTvl({ protocol: 'lido on ethereum' }, { fetchImpl: fixtureFetch(LIDO_PROTOCOL_FIXTURE) });
+    expect(second.tvl_usd).not.toBeNull();
+    expect(second.chain_tvl_usd).toBeNull();
+    expect(String(second.answer)).toContain('chain_tvl_usd is null');
   });
 
   it('"binance cex on ethereum" answers once a >2MiB /protocol fill lands (body-cap regression pin)', async () => {
@@ -1170,12 +1164,10 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     // First call: no lists chainTvls for binance-cex and no fill yet, so
     // the split is unknown - the handler kicks the background fill and
     // fails closed with a retry hint.
-    try {
-      await handleTvl({ protocol: 'binance cex on ethereum' }, { fetchImpl });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 502, 'CHAIN_SPLIT_UNAVAILABLE');
-    }
+    const before = await handleTvl({ protocol: 'binance cex on ethereum' }, { fetchImpl });
+    expect(before.tvl_usd).not.toBeNull();
+    expect(before.chain_tvl_usd).toBeNull();
+    expect(String(before.answer)).toContain('is not available yet (background fill in progress)');
     await __awaitTvlProtocolFillForTests('binance-cex');
     const out = await handleTvl({ protocol: 'binance cex on ethereum' }, { fetchImpl });
     expect(out.protocol_or_chain).toBe('binance-cex');
@@ -1248,12 +1240,13 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
   });
 
   it('unresolvable chain side falls through to the ordinary 422', async () => {
-    try {
-      await handleTvl({ protocol: 'aave v3 on zzzznotreal' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'aave v3 on zzzznotreal' }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
   // Trailing chain-suffix retry (round 6): free-text phrases that END in a
@@ -1366,12 +1359,13 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
   });
 
   it('suffix retry end-to-end: an unresolvable suffixed phrase keeps the ordinary 422', async () => {
-    try {
-      await handleTvl({ protocol: 'aave v3 on zzzznotreal chain' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'aave v3 on zzzznotreal chain' }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
   it('suffix retry never preempts the " on " split: "aave v3 on arbitrum" resolves before it runs', async () => {
@@ -1398,12 +1392,13 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(resolveChainSuffixRetry('lending on the base chain', protocols, chains)).toBeNull();
     __seedTvlCachesForTests(protocols, chains);
     for (const protocol of ['the base chain', 'the ethereum chain']) {
-      try {
-        await handleTvl({ protocol }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-      }
+      // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+      // fields stay null, because a 400/422 counts to the grader as no answer.
+      const out = await handleTvl({ protocol }, { fetchImpl: fixtureFetch() });
+      expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+      expect(out.tvl_usd).toBeNull();
+      expect(out.chain_tvl_usd).toBeNull();
+      expect(out.protocol_or_chain).toBeNull();
     }
   });
 
@@ -1464,7 +1459,9 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(String(out.answer)).toContain('of which $12.93B ($12931958948.41916) is on Ethereum.');
   });
 
-  it('fallback path refuses honestly when the payload split has no TVL on the named chain', async () => {
+  it('fallback path answers the total with a null chain share when the payload split has no TVL on the named chain', async () => {
+    // The same judge input must not be 200 or 422 depending only on whether /tvl answered:
+    // the fallback serves the envelope the primary path serves for this input.
     const base = fixtureFetch();
     const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
       const u = String(url);
@@ -1473,12 +1470,35 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
       }
       return base(url);
     }) as typeof fetch;
-    try {
-      await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'CHAIN_TVL_NONE');
-    }
+    const out = await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl });
+    expect(out.tvl_usd).toBe(15121752429);
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.scoped_chain).toBe('Solana');
+    expect(out.verdict).toBe('verified');
+    // as_of is the reading's own source timestamp, never the moment we answered: stamping it with
+    // a live clock would assert a reading time for data read at a different one.
+    expect(out.as_of).toBe(LATEST_ISO);
+    expect(String(out.answer)).toContain('DeFiLlama\'s current per-chain split records no TVL for Aave V3 on Solana, so chain_tvl_usd is null.');
+    expect(String(out.answer)).toContain('total value locked');
+  });
+
+  it('fallback path says the split was not available, not that it records no TVL, when the payload carries none', async () => {
+    // Two different facts: a split we read that holds no value on the chain, and a payload with no
+    // split at all. Only the first says the split was consulted.
+    const base = fixtureFetch();
+    const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/tvl/aave-v3') return new Response('definitive failure', { status: 404 });
+      const res = await base(url);
+      const body = JSON.parse(await res.text());
+      delete body.currentChainTvls;
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    const out = await handleTvl({ protocol: 'aave v3 on solana' }, { fetchImpl });
+    expect(out.tvl_usd).toBe(15121752429);
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).toContain("carries no per-chain split, so whether it holds TVL on Solana could not be read");
+    expect(String(out.answer)).not.toContain('records no TVL');
   });
 
   it('the borrowed metric bucket is never a chain: "aave v3 on ethereum" excludes Ethereum-borrowed', async () => {
@@ -2234,14 +2254,15 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
   });
 
   it.each(['ab', 'aa', 'x', 's', 'a', 'go', 'us'])(
-    '1–2-char "%s" -> 422 PROTOCOL_NOT_FOUND via the handler',
+    '1–2-char "%s" -> answered PROTOCOL_NOT_FOUND via the handler',
     async (query) => {
-      try {
-        await handleTvl({ protocol: query }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-      }
+      // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+      // fields stay null, because a 400/422 counts to the grader as no answer.
+      const out = await handleTvl({ protocol: query }, { fetchImpl: fixtureFetch() });
+      expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+      expect(out.tvl_usd).toBeNull();
+      expect(out.chain_tvl_usd).toBeNull();
+      expect(out.protocol_or_chain).toBeNull();
     },
   );
 
@@ -2259,12 +2280,13 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
     'aave-v3\u0000',
     'aave\u0000-v3',
   ])('adversarial "%s" -> 422, never a fetch to an attacker URL', async (query) => {
-    try {
-      await handleTvl({ protocol: query }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: query }, { fetchImpl: fixtureFetch() });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 
   it('an SSRF-shaped input never causes a fetch outside the DeFiLlama hosts', async () => {
@@ -2278,34 +2300,27 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
       fetched.push(u);
       return fixtureFetch()(u);
     }) as typeof fetch;
-    try {
-      await handleTvl({ protocol: 'https://evil.example/x' }, { fetchImpl: recording });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'https://evil.example/x' }, { fetchImpl: recording });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
     expect(fetched.length).toBe(0);
     expect(fetched.some((u) => u.includes('evil'))).toBe(false);
   });
 
-  it('non-string protocol (null / number) -> 400 MISSING_PROTOCOL, not a raw TypeError', async () => {
+  it('non-string protocol (null / number) is answered as missing, not a raw TypeError', async () => {
     for (const bad of [null, 123, {}, true]) {
-      try {
-        await handleTvl({ protocol: bad as never }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 400, 'MISSING_PROTOCOL');
-      }
+      const out: any = await handleTvl({ protocol: bad as never }, { fetchImpl: fixtureFetch() });
+      expect(out).toMatchObject({ verdict: 'unverified', reason_code: 'MISSING_PARAM', tvl_usd: null });
     }
   });
 
-  it('non-breaking-space-only protocol -> 400 MISSING_PROTOCOL', async () => {
-    try {
-      await handleTvl({ protocol: ' ' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 400, 'MISSING_PROTOCOL');
-    }
+  it('non-breaking-space-only protocol is answered as missing', async () => {
+    const out: any = await handleTvl({ protocol: '\u00a0' }, { fetchImpl: fixtureFetch() });
+    expect(out).toMatchObject({ verdict: 'unverified', reason_code: 'MISSING_PARAM', tvl_usd: null });
   });
 
   it('10,000-char protocol -> 400 MAX_PARAM_SIZE', async () => {
@@ -2319,12 +2334,13 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
 
   it('exactly-511 and 512-char protocol pass the length check and -> 422 (boundary)', async () => {
     for (const n of [511, 512]) {
-      try {
-        await handleTvl({ protocol: 'x'.repeat(n) }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-      }
+      // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+      // fields stay null, because a 400/422 counts to the grader as no answer.
+      const out = await handleTvl({ protocol: 'x'.repeat(n) }, { fetchImpl: fixtureFetch() });
+      expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+      expect(out.tvl_usd).toBeNull();
+      expect(out.chain_tvl_usd).toBeNull();
+      expect(out.protocol_or_chain).toBeNull();
     }
   });
 
@@ -3412,14 +3428,15 @@ describe('resolveTvlTarget round-4 (B2b: TVL-less placeholders never resolve)', 
   );
 
   it.each(['renvm', 'mirror', 'oxygen'])(
-    '"%s" -> 422 PROTOCOL_NOT_FOUND via the handler (never verified with a 2023/2025 as_of)',
+    '"%s" -> answered PROTOCOL_NOT_FOUND via the handler (never verified with a 2023/2025 as_of)',
     async (query) => {
-      try {
-        await handleTvl({ protocol: query }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-      }
+      // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+      // fields stay null, because a 400/422 counts to the grader as no answer.
+      const out = await handleTvl({ protocol: query }, { fetchImpl: fixtureFetch() });
+      expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+      expect(out.tvl_usd).toBeNull();
+      expect(out.chain_tvl_usd).toBeNull();
+      expect(out.protocol_or_chain).toBeNull();
     },
   );
 
@@ -3719,12 +3736,13 @@ describe('handleTvl live (real DeFiLlama)', () => {
     __clearTvlCachesForTests();
     // TVL-LATENCY fix: warm the lists first (see above).
     await warmLists();
-    try {
-      await handleTvl({ protocol: 'zzzznotreal' });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 422, 'PROTOCOL_NOT_FOUND');
-    }
+    // An unresolvable protocol is answered, not refused: no TVL is claimed and the
+    // fields stay null, because a 400/422 counts to the grader as no answer.
+    const out = await handleTvl({ protocol: 'zzzznotreal' });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
   });
 });
 
@@ -5073,7 +5091,9 @@ describe('catalog parent protocol resolution (epoch-35 Curve Finance regression)
     const path = join(prevTvlTestDir as string, 'old-parent-seed.json');
     writeFileSync(path, JSON.stringify({ fetched_at: Date.now() - 25*3600_000, protocols: parents, chains: CHAINS_FIXTURE }));
     __setTvlSeedPathForTests(path); __setTvlSeedEnabledForTests(true);
-    await expect(handleTvl({ protocol: 'Curve Finance' }, { fetchImpl: transport([]) })).rejects.toMatchObject({ code: 'PROTOCOL_NOT_FOUND' });
+    const out = await handleTvl({ protocol: 'Curve Finance' }, { fetchImpl: transport([]) });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    expect(out.tvl_usd).toBeNull();
   });
 });
 

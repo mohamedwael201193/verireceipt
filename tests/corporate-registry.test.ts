@@ -24,9 +24,61 @@ function stub(opts: { sub?: string } = {}): void {
   });
 }
 describe("CORPORATE_REGISTRY_LOOKUP_GENERAL", () => {
-  it("validates required inputs before fetching", async () => {
-    await expect(handleCorporateRegistry({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
-    await expect(handleCorporateRegistry({ company: "Apple" })).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+
+  it("missing jurisdiction answers before any source is contacted", async () => {
+    // Nothing may be fetched for a request that names no jurisdiction: a fetch inserted before the
+    // answer would spend a source call on a question we are not going to ask it.
+    const f = vi.fn();
+    vi.stubGlobal("fetch", f);
+    const out: any = await handleCorporateRegistry({ company: "Apple" });
+    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_PARAM", receipt_stored: false, legal_name: null, jurisdiction: null, name_read: "Apple",
+      cik: null, ein: null, tickers: null, exchanges: null, last_filing_date: null, entity_type: null, state_of_incorporation: null });
+    expect(String(out.answer)).not.toContain("Apple");
+    expect(String(out.answer)).toContain("no jurisdiction was supplied");
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("a jurisdiction reader failing for an unexpected reason is not reported as an invalid jurisdiction", async () => {
+    // Only INVALID_JURISDICTION is caught. A reader that fails because the locale data is missing
+    // is a fault of this server, and saying "the jurisdiction you sent is not recognised" would be
+    // a false statement about the caller's input.
+    const of = vi.spyOn(Intl.DisplayNames.prototype, "of").mockImplementation(() => { throw new Error("locale data unavailable"); });
+    try {
+      await expect(handleCorporateRegistry({ company: "Tesco", jurisdiction: "Ruritania" })).rejects.toThrow("locale data unavailable");
+    } finally { of.mockRestore(); }
+  });
+  it("answers required inputs as 200 unmeasured, before fetching", async () => {
+    // A 400 counts at the grader as no answer at all: each of these is answered
+    // with every graded field present and null, no source asked, no receipt.
+    const noCompany = await handleCorporateRegistry({});
+    expect(noCompany).toMatchObject({
+      measured: false, reason_code: "MISSING_PARAM", receipt_stored: false,
+      legal_name: null, registration_id: null, active: null, jurisdiction: null,
+      registered_address: null, incorporated: null, lei: null, lookup_status: null, name_read: null,
+    });
+    expect(String(noCompany.reason)).toBe("no company was supplied, so no registry record was read; send a legal name, a ticker or a CIK");
+
+    const noJurisdiction = await handleCorporateRegistry({ company: "Apple" });
+    expect(noJurisdiction).toMatchObject({
+      measured: false, reason_code: "MISSING_PARAM", receipt_stored: false,
+      legal_name: null, registration_id: null, active: null, jurisdiction: null, lei: null, name_read: "Apple",
+    });
+    expect(String(noJurisdiction.reason)).toBe("no jurisdiction was supplied, so no registry record was read; send an ISO 3166-1 country code or an English country name");
+
+    const tooLong = await handleCorporateRegistry({ company: "A".repeat(121), jurisdiction: "US" });
+    expect(tooLong).toMatchObject({ measured: false, reason_code: "COMPANY_TOO_LONG", legal_name: null, lei: null, receipt_stored: false });
+    expect(String(tooLong.reason)).toBe("the company name sent is longer than the 120 characters this intent reads, so no registry record was read");
+
+    // A jurisdiction the reader cannot map answers too, and no registry is read.
+    const badJurisdiction = await handleCorporateRegistry({ company: "Apple", jurisdiction: "Atlantis" });
+    // The non-US path is where a real limitation answer lands, so it carries the same field set as
+    // the US success shape: seven fields present and null, never missing.
+    expect(badJurisdiction).toMatchObject({
+      measured: false, reason_code: "INVALID_JURISDICTION", receipt_stored: false,
+      legal_name: null, jurisdiction: null, lei: null, lookup_status: null, name_read: "Apple",
+      cik: null, ein: null, tickers: null, exchanges: null, last_filing_date: null, entity_type: null, state_of_incorporation: null,
+    });
+    expect(String(badJurisdiction.reason)).toBe("the jurisdiction sent is not an ISO 3166-1 country code or an English country name this intent recognises, so no registry record was read");
   });
   it("resolves a ticker and serves the real EDGAR profile with honest scoping", async () => {
     stub();

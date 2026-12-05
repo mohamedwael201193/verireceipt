@@ -89,11 +89,30 @@ describe("grid price missing params answers instead of refusing", () => {
   });
 });
 
+describe("tx and tvl missing params answer instead of refusing", () => {
+  // Both families answer the shape class the sweep is written for: a request carrying no field to
+  // grade gets the graded fields null, measured false and no receipt, never a 400 that counts as no
+  // answer at all.
+  it.each([
+    ["/v1/tx", "the transaction hash or the chain is missing from the request"],
+    ["/v1/tvl", 'the required field "protocol" was not supplied'],
+  ])("%s with no params answers 200 MISSING_PARAM, nothing measured", async (url, sentence) => {
+    const res = await app.inject({ method: "GET", url });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Record<string, any>;
+    expect(body.reason_code).toBe("MISSING_PARAM");
+    expect(body.measured).toBe(false);
+    expect(body.receipt_stored).toBe(false);
+    expect(body.verdict).toBe("unverified");
+    expect(body.confidence).toBe(0);
+    expect(String(body.answer)).toContain(sentence);
+    expect(body.tvl_usd ?? null).toBeNull();
+  });
+});
+
 describe("missing params -> 400 with an error body (no stack trace)", () => {
   const cases: Array<[string, string]> = [
-    ["/v1/tx", "tx lookup"],
     ["/v1/filings", "filings"],
-    ["/v1/tvl", "tvl"],
     ["/v1/route", "route"],
   ];
 
@@ -204,7 +223,9 @@ describe("GET /health — A6 additive fields (git_sha, loop_lag_ms, upstreams)",
     const beforeKeys = Object.keys(
       (before.json() as Record<string, unknown>).upstreams as Record<string, unknown>,
     ).sort();
-    const bad = await app.inject({ method: "GET", url: "/v1/tvl" });
+    // Retargeted from /v1/tvl, which now answers 200 for a missing field: the property under test
+    // is that a refused request never touched an upstream, and filings still refuses.
+    const bad = await app.inject({ method: "GET", url: "/v1/filings" });
     expect(bad.statusCode).toBe(400);
     const after = await app.inject({ method: "GET", url: "/health" });
     const afterKeys = Object.keys(

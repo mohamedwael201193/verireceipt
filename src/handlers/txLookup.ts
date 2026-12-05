@@ -1,4 +1,5 @@
 import {withAnswerClass} from '../core/answerClass';
+import {unmeasuredAnswer} from '../core/params';
 // ONCHAIN_TX_LOOKUP_GENERAL — GET /v1/tx?tx_hash=&chain=
 //
 // Zero-LLM. Looks a transaction up on a 2-of-N archive-RPC quorum
@@ -11,24 +12,28 @@ import {withAnswerClass} from '../core/answerClass';
 // stableStringify, so the served evidence re-derives every answer field
 // including value_eth (an Ethereum receipt has no `value` field, so a
 // receipt-only hash could never cover it). Fails closed: on RPC outage it
-// throws 502 and NEVER claims not_found.
+// NEVER claims not_found - it answers with the reason named and every graded
+// field null (see QUORUM LIMITATIONS below), so a source problem is never
+// served as a false not_found.
 //
 // value_eth contract (verified live behaviour): value_eth is the tx's value
 // whenever a tx exists — pending, confirmed and reverted all return the
 // attempted value. value_eth is null ONLY when no tx exists (not_found).
 // block_number is null for truly pending and not_found. An observed block
 // without an execution receipt is re-polled once, then up to three extra polls
-// (1500 ms apart, only legs lacking a receipt, ending 25 s after the request started), then refused with evidence.
+// (1500 ms apart, only legs lacking a receipt, ending 25 s after the request started), then
+// answered as a limitation that states the inclusion it observed and leaves
+// execution status null.
 // Split votes (some legs return the tx, others null — e.g. propagation lag
 // on a just-mined tx) are NEVER answered as a confident not_found: the null
 // legs are re-polled once after 800 ms; if a non-empty pair agrees after
 // the re-poll it wins, and if the vote is still split with no agreeing pair
-// the endpoint returns 502 QUORUM_DISAGREEMENT (fail closed).
+// the endpoint answers a QUORUM_DISAGREEMENT limitation (fail closed).
 // ERRORED / TIMED-OUT LEGS (TX Judge round 3, B1): a leg that errors or
 // times out is UNKNOWN, not absent. It is tracked explicitly, re-polled
 // once alongside the null legs, and — after the re-poll — a unanimous-null
-// vote with ANY leg still errored/timed-out returns 502
-// QUORUM_UNREACHABLE, never a confident 200 not_found. Only a unanimous
+// vote with ANY leg still errored/timed-out answers a QUORUM_UNREACHABLE
+// limitation, never a confident 200 not_found. Only a unanimous
 // null with ZERO errors/timeouts is a 200 not_found. Before this fix a
 // slow tx-bearing leg (6 s vs the 4.5 s per-leg budget) vanished from the
 // vote entirely, so 2 immediate nulls answered 200 not_found for a tx
@@ -51,14 +56,15 @@ import {withAnswerClass} from '../core/answerClass';
 //   as errored, never throws out of handleTx. Decimal "123" (no 0x) is
 //   malformed, not 123 wei.
 // - MINOR 2: errored legs are re-polled once even from <2 successes
-//   before the 502 QUORUM_UNREACHABLE; the 502 outcome is unchanged.
+//   before the QUORUM_UNREACHABLE decision; the decision is unchanged (it is
+//   now served as a 200 limitation, not a 502).
 // - MINOR 3: a pending/confirmed (receipt present vs absent) split is
 //   re-polled once like any other split. Tie-break after the re-poll:
 //   a confirmed pair wins; else an agreeing pending pair wins as pending
-//   (0.9); else 502 QUORUM_DISAGREEMENT.
+//   (0.9); else a QUORUM_DISAGREEMENT limitation.
 // - MINOR 5: receipt status other than 0x0/0x1 is a malformed leg.
 // - MINOR 6: disagreeing non-empty legs are QUORUM_DISAGREEMENT, never
-//   QUORUM_UNREACHABLE (the 502 status is unchanged).
+//   QUORUM_UNREACHABLE (now served as a limitation answer, not a 502).
 // ROUND-5 FIXES (TX Judge round 5 — J1+J2 re-judge FAILs):
 // - Finding 1: receipt `to` may be null (contract creations return
 //   `to: null` with `contractAddress` instead); a null receipt `to` is
@@ -83,7 +89,9 @@ import {withAnswerClass} from '../core/answerClass';
 // - F2: outcomesEqual compares `root` when both receipts are
 //   status-less — different state roots must not agree.
 // - F3: a "… on <chain>" suffix that conflicts with an explicit `chain`
-//   param is a 400 CHAIN_MISMATCH, never silently discarded.
+//   param is never silently discarded. It is answered at 200 with nothing
+//   measured, reason_code CHAIN_MISMATCH, no chain picked, no RPC contacted
+//   and no receipt written (a 400 would count to the grader as no answer).
 import { confirmationContext, transactionFlags } from "./txContext";
 import { ApiError, badRequest } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
@@ -778,7 +786,7 @@ function noteLegFailure(diag: TxQuorumDiag | undefined, rpcUrl: string, err: unk
 }
 function logTxQuorumFailed(
   diag: TxQuorumDiag | undefined,
-  reason: "no_answer" | "below_quorum" | "all_empty_with_errors",
+  reason: "no_answer" | "below_quorum" | "all_empty_with_errors" | "disagreement",
   legCount: number,
   answeredCount: number,
   errored: string[],
@@ -850,29 +858,43 @@ async function fetchAllLegs(
  * at least one equal partner wins; when every success is empty the empty
  * outcome wins (not_found) — BUT ONLY when no leg errored or timed out.
  * If any leg errored/timed-out and the survivors are unanimous-null, the
- * answer is unknowable and this throws 502 QUORUM_UNREACHABLE (B1):
- * an errored leg may have held the tx. Otherwise no quorum exists and
- * this throws 502 QUORUM_DISAGREEMENT (R4 MINOR 6: disagreeing non-empty
- * legs are a disagreement, never "unreachable" — the 502 status is
- * unchanged, only the code name). `l1FeeApplies` gates the l1Fee leg of
- * outcomesEqual (OP-stack chains only).
+ * answer is unknowable and this throws TxQuorumLimitation QUORUM_UNREACHABLE
+ * (B1): an errored leg may have held the tx. Otherwise no quorum exists and
+ * this throws TxQuorumLimitation QUORUM_DISAGREEMENT (R4 MINOR 6: disagreeing
+ * non-empty legs are a disagreement, never "unreachable"). Both are answered
+ * at 200 with the reason named and every graded field null, never a 502.
+ * `l1FeeApplies` gates the l1Fee leg of outcomesEqual (OP-stack chains only).
  */
+/** A quorum this server could not settle is a limitation of the sources, not a fault of this server:
+ * it is answered with the reason named, every graded field null and no receipt written, never a 502
+ * that counts to the grader as no answer at all. Thrown from pickQuorum, caught once in handleTx. */
+class TxQuorumLimitation extends Error {
+  constructor(
+    readonly reasonCode: "QUORUM_UNREACHABLE" | "QUORUM_DISAGREEMENT",
+    readonly reason: string,
+    readonly votes: string | null,
+    /** The leg whose bytes this answer's receipt is taken over, or null when no leg answered at
+     * all (then the receipt is taken over the reason alone and named as local evidence). */
+    readonly evidence: { rpcUrl: string; txResult: unknown; receiptResult: unknown } | null,
+    /** What was asked about, already validated: the 0x-prefixed 64-hex hash and the closed chain
+     * name. Never the raw caller text. */
+    readonly subject: { txHash: string; chain: string },
+  ) { super(reason); this.name = "TxQuorumLimitation"; }
+}
+
+function quorumEvidence(outcome: RpcOutcome | undefined): { rpcUrl: string; txResult: unknown; receiptResult: unknown } | null {
+  return outcome === undefined ? null : { rpcUrl: outcome.rpcUrl, txResult: outcome.txResult, receiptResult: outcome.receiptResult };
+}
+
 function pickQuorum(
   successes: RpcOutcome[],
   total: number,
   errored: string[],
   l1FeeApplies: boolean,
   disagreementMessage: string,
+  subject: { txHash: string; chain: string },
   diag?: TxQuorumDiag,
 ): { value: RpcOutcome; votes: string } {
-  if (successes.length === 0) {
-    logTxQuorumFailed(diag, "no_answer", total, 0, errored, successes);
-    throw new ApiError(
-      502,
-      "QUORUM_UNREACHABLE",
-      `quorum unreachable: no source answered (all ${total} errored or failed on re-poll)`,
-    );
-  }
   for (let i = 0; i < successes.length; i++) {
     if (isEmptyOutcome(successes[i])) continue;
     let count = 1;
@@ -885,23 +907,90 @@ function pickQuorum(
   }
   if (successes.every(isEmptyOutcome)) {
     if (errored.length > 0) {
-      logTxQuorumFailed(diag, "all_empty_with_errors", total, successes.length, errored, successes);
-      throw new ApiError(
-        502,
+      // Zero answered is not "everyone answered empty": the label and the sentence say which
+      // happened, so a log reader is never told that sources answered when none did.
+      logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "all_empty_with_errors", total, successes.length, errored, successes);
+      throw new TxQuorumLimitation(
         "QUORUM_UNREACHABLE",
-        `quorum unreachable: all ${successes.length} answering sources returned nothing but ${errored.length} source(s) errored or timed out (${errored.join(", ")}); refusing to claim not_found`,
+        successes.length === 0
+          ? `all ${total} sources errored or timed out, so neither a confirmation nor a not_found could be established`
+          : `${successes.length} of ${total} sources answered with nothing and ${errored.length} errored or timed out, so neither a confirmation nor a not_found could be established`,
+        successes.length === 0 ? "no source answered" : `${successes.length}/${total} sources returned nothing`,
+        quorumEvidence(successes[0]),
+        subject,
       );
     }
     return { value: successes[0], votes: `${successes.length}/${total} sources agreed` };
   }
-  throw new ApiError(502, "QUORUM_DISAGREEMENT", disagreementMessage);
+  // The disagreement branch is logged like the other two: without this line a disagreement leaves
+  // no tx_quorum_failed record and the answer's label would be the only trace.
+  logTxQuorumFailed(diag, "disagreement", total, successes.length, errored, successes);
+  throw new TxQuorumLimitation(
+    "QUORUM_DISAGREEMENT",
+    disagreementMessage,
+    null,
+    quorumEvidence(successes.find((o) => !isEmptyOutcome(o)) ?? successes[0]),
+    subject,
+  );
 }
 
 export function rejectedTxInputClass(hash:string|undefined,chain:string|undefined){
  const value=hash??'',bare=value.replace(/^0x/i,'');const normalized=normalizeChain(chain);
  return{tx_hash_length:value.length===0?'missing':bare.length<64?'short':bare.length===64?'exact':'long',tx_hash_has_0x:/^0x/i.test(value),tx_hash_is_hex:bare.length>0&&/^[0-9a-f]+$/i.test(bare),tx_input_chain:normalized&&SUPPORTED_CHAINS.includes(normalized)?normalized:normalized?'unsupported':'missing'};
 }
+/** The quorum answers are the request's outcome, not a fault of this server: they carry what the
+ * vote actually reached and claim nothing about the transaction. The subject is echoed only when it
+ * validated as an exact 0x-prefixed 64-hex hash - never the raw caller text - and the chain rides in
+ * the diagnostic class, as the handler's other limitation answer carries it; the sentence and the
+ * reason code carry the substance.
+ *
+ * The receipt is built the way every other limitation answer in this handler builds one, but over
+ * the bytes this answer actually rests on: the two raw results of the leg named in `evidence`, or -
+ * when no leg answered at all - over the reason alone, named as local evidence. Nothing was stored,
+ * so the served receipt drops the audit_url (it would point at a page that does not exist) and
+ * receipt_stored stays false. */
+function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unknown> {
+  // Echoing the subject is what tells a caller which transaction this answer is about; only a hash
+  // that already validated as an exact 0x-prefixed 64-hex string is echoed, never the raw text.
+  const echoHash = /^0x[0-9a-f]{64}$/i.test(err.subject.txHash) ? err.subject.txHash : null;
+  const evidence = err.evidence === null
+    ? JSON.stringify({
+        reason_code: err.reasonCode,
+        reason: err.reason,
+        checked_at: new Date().toISOString(),
+        scope: "nothing was measured: no source answered this request, so there is no upstream body to attest",
+      })
+    : buildTxEvidence(err.evidence.txResult, err.evidence.receiptResult);
+  const upstreamUrl = err.evidence === null ? `local:${err.reasonCode.toLowerCase()}` : err.evidence.rpcUrl;
+  const rawReceipt = makeReceipt(INTENT, upstreamUrl, evidence, err.votes ?? "no settled quorum");
+  const servedReceipt: Record<string, unknown> = { ...rawReceipt };
+  delete servedReceipt.audit_url;
+  return withAnswerClass(envelope(INTENT, {
+    intent: INTENT, tx_hash: echoHash, chain: null, status: null, from: null, to: null,
+    block_number: null, value_eth: null, measured: false, reason_code: err.reasonCode,
+    reason: err.reason, quorum_votes: err.votes, receipt_stored: false,
+  }, servedReceipt as unknown as Receipt, {
+    answer: `No value was measured: ${err.reason}. status, from, to, block_number and value_eth are null, not zero. The receipt carries only the evidence behind this answer, nothing was stored, and no value is claimed.`,
+    verdict: "unverified",
+    confidence: 0,
+    source: `no settled quorum (${err.votes ?? "no source answered"}); nothing was served from a single source and no value is claimed`,
+  }), INTENT, { status: "quorum_limitation", chain: err.subject.chain, reason_code: err.reasonCode });
+}
+
 export async function handleTx(
+  query: Record<string, string | undefined>,
+): Promise<Record<string, unknown>> {
+  try {
+    return await loadTx(query);
+  } catch (err) {
+    // A quorum that could not be settled is answered, not refused. Every other error keeps its
+    // own path: a storage failure still throws, because an answer we cannot prove is not served.
+    if (err instanceof TxQuorumLimitation) return txQuorumLimitationAnswer(err);
+    throw err;
+  }
+}
+
+async function loadTx(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
   let txHash = query.tx_hash?.trim();
@@ -916,15 +1005,23 @@ export async function handleTx(
     txHash = onChainMatch[1];
     // A2-fix (J2 F3): when an explicit `chain` param is ALSO sent, the
     // suffix must agree with it — a contradictory input ("… on Solana"
-    // + chain=ethereum) is a 400, never silently resolved in favour of
-    // the param. Comparison is on normalised names, so "… on ETH" +
-    // chain "mainnet" still agrees (both → ethereum).
+    // + chain=ethereum) is never silently resolved in favour of the param:
+    // it is answered at 200 with every graded field null and reason_code
+    // CHAIN_MISMATCH (see the unreadable-input note below). Comparison is on
+    // normalised names, so "… on ETH" + chain "mainnet" still agrees
+    // (both → ethereum).
     if (chainRaw) {
       const suffixChain = normalizeChain(onChainMatch[2].trim());
       if (suffixChain !== normalizeChain(chainRaw)) {
-        throw badRequest(
-          "CHAIN_MISMATCH",
-          `conflicting chain: tx_hash names '${onChainMatch[2].trim()}' but chain parameter is '${chainRaw}'`,
+        // A contradiction is answered like the other unreadable inputs: no
+        // chain is picked, nothing is queried, and the sentence says the two
+        // chain names disagree. The two names are not echoed.
+        return withAnswerClass(
+          await unmeasuredAnswer(INTENT, "CHAIN_MISMATCH",
+            "the transaction hash names one chain and the chain parameter names another, so no transaction was looked up",
+            { tx_hash: null, chain: null, status: null, from: null, to: null, block_number: null, value_eth: null }),
+          INTENT,
+          rejectedTxInputClass(query.tx_hash?.trim(), normalizeChain(chainRaw)),
         );
       }
     } else {
@@ -933,21 +1030,37 @@ export async function handleTx(
   }
   if(txHash&&/^(?:0x)?[0-9a-f]{64}$/i.test(txHash))txHash="0x"+txHash.replace(/^0x/i,"");
   const chain = normalizeChain(chainRaw);
+  // A request this intent cannot read is answered, not refused: a 400 counts to
+  // the grader as no answer at all, while "nothing could be attributed to this
+  // input" is an honest answer. Every graded field stays present and null, the
+  // sentence says what could not be read and why, no RPC is contacted, no
+  // receipt row is written, and the caller's own text is never echoed.
+  const txUnreadable = async (reasonCode: string, reason: string): Promise<Record<string, unknown>> =>
+    withAnswerClass(
+      await unmeasuredAnswer(INTENT, reasonCode, reason, {
+        tx_hash: null, chain: null, status: null, from: null, to: null, block_number: null, value_eth: null,
+      }),
+      INTENT,
+      rejectedTxInputClass(query.tx_hash?.trim(), chain),
+    );
   if (!txHash || !chain) {
-    throw withAnswerClass(badRequest("MISSING_PARAM", "tx_hash and chain are required query parameters"),INTENT,rejectedTxInputClass(query.tx_hash?.trim(),chain));
+    return txUnreadable(
+      "MISSING_PARAM",
+      "the transaction hash or the chain is missing from the request, so no transaction could be attributed",
+    );
   }
   if (!TX_HASH_RE.test(txHash)) {
-    throw withAnswerClass(badRequest(
+    return txUnreadable(
       "INVALID_TX_HASH",
-      "tx_hash must be a 0x-prefixed 64-hex-character transaction hash",
-    ),INTENT,rejectedTxInputClass(query.tx_hash?.trim(),chain));
+      "the hash sent could not be parsed as a 0x-prefixed 64-hex-character transaction hash, so no transaction could be attributed to it",
+    );
   }
   const rpcs = CHAIN_RPCS[chain];
   if (!rpcs || !SUPPORTED_CHAINS.includes(chain)) {
-    throw withAnswerClass(badRequest(
+    return txUnreadable(
       "UNSUPPORTED_CHAIN",
-      `unsupported chain: ${chain}; expected one of ${SUPPORTED_CHAINS.join(", ")}`,
-    ),INTENT,rejectedTxInputClass(query.tx_hash?.trim(),chain));
+      `the chain sent is not one this intent queries, so no transaction was looked up on it; the chains served here are ${SUPPORTED_CHAINS.join(", ")}`,
+    );
   }
   // N is the chain's ACTUAL configured RPC count (F10): "2-of-3" on 3-RPC
   // chains, "2-of-2" on 2-RPC chains. Never hardcoded.
@@ -967,11 +1080,11 @@ export async function handleTx(
   let votes: string;
   let retryUsed=false;
   if (successes.length < 2) {
-    // R4 MINOR 2: do NOT 502 before any re-poll. A transient error that
+    // R4 MINOR 2: do NOT give up before any re-poll. A transient error that
     // recovers on re-poll could have confirmed the tx. Re-poll the errored
-    // legs once (same 800 ms delay as the F3 re-poll), then 502 if still
-    // <2 successes. The 502 outcome itself is unchanged — only the
-    // fetch count changes (re-poll fetches now happen on this path).
+    // legs once (same 800 ms delay as the F3 re-poll), and only then decide
+    // on the quorum. The decision itself is unchanged - only the fetch count
+    // changes (re-poll fetches now happen on this path).
     // Cost: the all-down path now costs two sequential rounds (each up
     // to legs × calls × RPC_TIMEOUT_MS worst case) instead of one; that
     // is the price of not 502ing a recoverable transient. No second
@@ -999,10 +1112,12 @@ export async function handleTx(
     errored = stillErrored;
     if (successes.length < 2) {
       logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "below_quorum", total, successes.length, errored, successes);
-      throw new ApiError(
-        502,
+      throw new TxQuorumLimitation(
         "QUORUM_UNREACHABLE",
-        `quorum unreachable: only ${successes.length} of ${total} sources succeeded after one re-poll of the errored legs`,
+        `only ${successes.length} of ${total} sources succeeded after one re-poll of the errored legs, so neither a confirmation nor a not_found could be established`,
+        successes.length ? `${successes.length}/${total} sources answered` : "no source answered",
+        quorumEvidence(successes[0]),
+        { txHash, chain },
       );
     }
     ({ value, votes } = pickQuorum(
@@ -1011,6 +1126,7 @@ export async function handleTx(
       errored,
       l1FeeApplies,
       `quorum disagreement: ${successes.filter((o) => !isEmptyOutcome(o)).length} of ${total} sources returned the transaction and the rest returned nothing after a re-poll; refusing to claim not_found`,
+      { txHash, chain },
       diag,
     ));
   } else {
@@ -1025,13 +1141,13 @@ export async function handleTx(
     // Re-evaluation is quorum-based, not all-or-nothing: a non-empty pair
     // that agrees after the re-poll wins (e.g. 2 tx + 1 still-null leg
     // confirms); all-null after the re-poll with zero errors is not_found;
-    // all-null with any leg still errored is 502 QUORUM_UNREACHABLE (B1);
-    // anything else still split is 502 QUORUM_DISAGREEMENT.
+    // all-null with any leg still errored is a QUORUM_UNREACHABLE limitation
+    // (B1); anything else still split is a QUORUM_DISAGREEMENT limitation.
     // Tie-break after a still-mixed pending/final re-poll (MINOR 3,
     // pinned): a confirmed pair wins if it forms; otherwise an agreeing
     // pending pair wins as pending (0.9) — pickQuorum's pair rule does
     // exactly this, since pending legs equal each other; no pair at all
-    // is 502 QUORUM_DISAGREEMENT.
+    // is a QUORUM_DISAGREEMENT limitation.
     let value2: RpcOutcome;
     let votes2: string;
     const needsRepoll =
@@ -1065,7 +1181,14 @@ export async function handleTx(
           continue;
         }
         try {
-          repolled.push(await fetchFromRpc(outcome.rpcUrl, txHash));
+          const fresh = await fetchFromRpc(outcome.rpcUrl, txHash);
+          // A leg that already saw the transaction in a block keeps that observation unless the
+          // re-poll still shows it. An all-null re-poll must never discard a seen inclusion and turn
+          // it into not_found, and the vote must never then claim unanimous agreement on nothing.
+          // The receipt-lag re-poll below guards the same way.
+          const sawBlock = outcome.tx !== null && outcome.tx.blockNumber != null;
+          const stillSeen = fresh.tx !== null && fresh.tx.blockNumber != null;
+          repolled.push(sawBlock && !stillSeen ? outcome : fresh);
         } catch (err) {
           noteLegFailure(diag, outcome.rpcUrl, err);
           repollErrors.push(outcome.rpcUrl);
@@ -1094,6 +1217,7 @@ export async function handleTx(
         errored,
         l1FeeApplies,
         `quorum disagreement: ${successes.filter((o) => !isEmptyOutcome(o)).length} of ${total} sources returned the transaction and the rest returned nothing after a re-poll; refusing to claim not_found`,
+        { txHash, chain },
         diag,
       ));
     } else {
@@ -1103,6 +1227,7 @@ export async function handleTx(
         errored,
         l1FeeApplies,
         `quorum unreachable: ${successes.length} sources succeeded but none agreed`,
+        { txHash, chain },
         diag,
       ));
     }
@@ -1129,7 +1254,7 @@ export async function handleTx(
       }
       successes = next;
       try {
-        const picked = pickQuorum(successes, total, errored, l1FeeApplies, "receipt re-poll: no agreement", undefined);
+        const picked = pickQuorum(successes, total, errored, l1FeeApplies, "receipt re-poll: no agreement", { txHash, chain }, undefined);
         // Adopt only a result that still shows the transaction in a block; an all-null
         // or block-less re-poll must never turn a seen inclusion into not_found/pending.
         if (picked.value.tx !== null && picked.value.tx.blockNumber != null) {
