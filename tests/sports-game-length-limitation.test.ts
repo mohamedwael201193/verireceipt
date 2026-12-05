@@ -34,6 +34,10 @@ describe("SPORTS_SCORE_GENERAL game length", () => {
     expect(String(r.answer)).toContain("at most 200 characters");
     expect(String(r.answer)).toContain("found is null (not false)");
     expect(String(r.answer)).toContain("not shortened to fit");
+    // Both halves of the no-truncation reason, held as served sentences.
+    expect(String(r.answer)).toContain("a shortened request names different teams");
+    // The closing line that blocks the reading "no score found means no game".
+    expect(String(r.answer)).toContain("This is not a result: no game was checked");
     expect(String(r.answer)).toContain("no game was checked");
     expect(JSON.stringify(r)).not.toContain("xxxx");
   });
@@ -55,4 +59,13 @@ it("does not fire the length guard on a 200-character game text: the boundary ha
   expect(out?.reason_code).not.toBe("INVALID_GAME");
   expect(out?.status).not.toBe("not_measured");
   expect(String(err?.code ?? "")).not.toBe("INVALID_GAME");
+});
+
+it("the answer-class log label is not_measured, not a result kind", async () => {
+  const { answerDiagnostics } = await import("../src/core/answerClass");
+  vi.stubGlobal("fetch", vi.fn());
+  const r: any = await handleSportsScore({ game: over });
+  const cls = answerDiagnostics("SPORTS_SCORE_GENERAL", r).answerClass as any;
+  expect(cls?.result_kind).toBe("not_measured");
+  expect(cls?.result_kind).not.toBe("not_found");
 });
