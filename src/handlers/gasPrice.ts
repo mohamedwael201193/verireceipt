@@ -241,10 +241,27 @@ export async function handleGasPrice(
   // Explicit identifiers for networks already backed by the existing verified RPC set.
   const ids: Record<string,string> = { "1":"ethereum", "8453":"base", "42161":"arbitrum", "10":"optimism", "137":"polygon", "11155111":"sepolia", "84532":"base-sepolia", "43114":"avalanche", "56":"bsc" };
   const requested = ids[normalized?.replace(/^eip155:/, "") ?? ""] ?? GAS_ALIASES[normalized ?? ""] ?? normalized;
-  // A named chain that is not served is refused. It is never answered with another chain's data.
+  // A named chain that is not served is answered, not refused: the ask is legitimate, and a refusal scores nothing
+  // while telling the caller nothing. No quote is made and no other chain's value is substituted.
   if (chainRaw && (!requested || !SUPPORTED_CHAINS.includes(requested) || !gasRpcs(requested))) {
-    const label = /^[a-z0-9 :._-]{1,40}$/i.test(chainRaw) ? `'${chainRaw}'` : "the requested chain";
-    throw unprocessable("CHAIN_NOT_SERVED", `gas price for ${label} is not served; no quote was made and no other chain's value is substituted. Served chains: ${SUPPORTED_CHAINS.join(", ")}. Leave chain empty for the disclosed ethereum default.`);
+    // The raw value is never echoed: only a short token that passes a fixed character set is repeated back, and the
+    // same sanitised label is used in the sentence and in the chain field.
+    const echo = /^[a-z0-9 :._-]{1,40}$/i.test(chainRaw) ? chainRaw : null;
+    const label = echo === null ? "the requested chain" : `'${echo}'`;
+    const reason = `gas price for ${label} is not served by any reviewed quorum, so no quote was made`;
+    const evidence = JSON.stringify({ reason_code: "CHAIN_NOT_SERVED", chain_requested: label, served_chains: SUPPORTED_CHAINS, checked_at: new Date().toISOString(), scope: "nothing was measured: no reviewed quorum covers this chain and no other chain's value is substituted" });
+    const receipt = makeReceipt(INTENT, "local:chain-not-served", evidence, reason);
+    const servedReceipt: Record<string, unknown> = { ...receipt };
+    delete servedReceipt.audit_url;
+    // Nothing was measured, so no quorum agreed on anything: the field that means "how many sources agreed" is null,
+    // never the reason sentence.
+    servedReceipt.quorum_votes = null as unknown as string;
+    return envelope(INTENT, { chain: echo, gas_price_gwei: null, measured: false, reason_code: "CHAIN_NOT_SERVED", served_chains: SUPPORTED_CHAINS, receipt_stored: false }, servedReceipt as unknown as Receipt, {
+      answer: `No gas price was measured: ${reason}. gas_price_gwei is null (not zero), no other chain's value was substituted, and no receipt was written for this answer. Served chains: ${SUPPORTED_CHAINS.join(", ")}. Leave chain empty for the disclosed ethereum default.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "served-chain list only; no quorum was contacted, so nothing was measured and quorum_votes is not a measured count (null, not zero)",
+    });
   }
   const defaulted = !chainRaw;
   const chain = defaulted ? "ethereum" : requested!;

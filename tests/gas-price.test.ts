@@ -147,9 +147,11 @@ describe("handleGasPrice validation (stubbed fetch, no network)", () => {
     expect(String(res.answer)).not.toContain("defaulted");
   });
 
-  it("an unserved named chain is refused 422, never answered with Ethereum data", async () => {
+  it("an unserved named chain is answered as a limitation, never with Ethereum data", async () => {
     const calls=stubGasFetch("ethereum", Object.fromEntries(ETH.map(url=>[url,{kind:"ok",value:"0x3b9aca00"}])));
-    await expect(handleGasPrice({chain:"solana"})).rejects.toMatchObject({status:422,code:"CHAIN_NOT_SERVED"});
+    const r:any = await handleGasPrice({chain:"solana"});
+    expect(r).toMatchObject({chain:"solana",gas_price_gwei:null,measured:false,reason_code:"CHAIN_NOT_SERVED",receipt_stored:false,verdict:"unverified",confidence:0});
+    expect(String(r.answer)).toContain("gas_price_gwei is null (not zero), no other chain's value was substituted");
     expect(calls()).toBe(0);
   });
 

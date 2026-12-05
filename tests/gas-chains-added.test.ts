@@ -89,20 +89,25 @@ describe("added gas chains", () => {
     });
     expect((await handleGasPrice({ chain: alias })).chain).toBe(chain);
   });
-  it.each(["celo", "gnosis", "blast", "solana", "Solana", "sui", "bitcoin", "base-goerli", "eip155:42220"])("%s is refused 422 CHAIN_NOT_SERVED with no fetch and no substituted data", async chain => {
+  it.each(["celo", "gnosis", "blast", "solana", "Solana", "sui", "bitcoin", "base-goerli", "eip155:42220"])("%s is answered as a CHAIN_NOT_SERVED limitation with no fetch and no substituted data", async chain => {
     const f = vi.fn(); vi.stubGlobal("fetch", f);
-    const e: any = await handleGasPrice({ chain }).catch(e => e);
-    expect(e).toMatchObject({ status: 422, code: "CHAIN_NOT_SERVED" });
-    expect(String(e.message)).toContain("linea"); expect(String(e.message)).toContain("mantle"); expect(String(e.message)).toContain("not served");
+    const r: any = await handleGasPrice({ chain });
+    expect(r).toMatchObject({ chain, gas_price_gwei: null, measured: false, reason_code: "CHAIN_NOT_SERVED", receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(String(r.answer)).toContain("linea"); expect(String(r.answer)).toContain("mantle"); expect(String(r.answer)).toContain("not served");
     expect(f).not.toHaveBeenCalled();
   });
   it("a hostile chain value is not echoed", async () => {
     vi.stubGlobal("fetch", vi.fn());
-    const e: any = await handleGasPrice({ chain: "x\n<script>" + "y".repeat(100) }).catch(e => e);
-    expect(e.code).toBe("CHAIN_NOT_SERVED"); expect(String(e.message)).not.toContain("script"); expect(String(e.message)).toContain("the requested chain");
+    const r: any = await handleGasPrice({ chain: "x\n<script>" + "y".repeat(100) });
+    expect(r.reason_code).toBe("CHAIN_NOT_SERVED");
+    // neither the answer nor the chain field carries the caller's string: only the fixed phrase
+    expect(r.chain).toBeNull();
+    expect(String(r.answer)).not.toContain("script"); expect(String(r.answer)).not.toContain("yyyy");
+    expect(String(r.answer)).toContain("the requested chain");
+    expect(JSON.stringify(r)).not.toContain("script");
   });
   it("a named unserved chain is never the ethereum default; empty stays the disclosed default", async () => {
-    stub({}); await expect(handleGasPrice({ chain: "solana" })).rejects.toMatchObject({ status: 422 });
+    stub({}); expect(await handleGasPrice({ chain: "solana" })).toMatchObject({ chain: "solana", gas_price_gwei: null, reason_code: "CHAIN_NOT_SERVED" });
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url); if (u.includes("coinbase")) return new Response(JSON.stringify({ data: { amount: "3000" } }));
       const body = JSON.parse(init?.body ?? "{}"); if (body.method !== "eth_gasPrice") throw new Error("x");
