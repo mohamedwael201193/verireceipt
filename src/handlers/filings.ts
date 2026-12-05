@@ -2129,7 +2129,7 @@ export async function handleFilings(
     // box behind a plausible answer, so the 502 stays the honest signal for it.
     if (error instanceof ApiError && error.code === 'SEC_USER_AGENT_MISSING') throw error;
     const code = error instanceof ApiError && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'UPSTREAM_FAILED';
-    return filingsUnreadAnswer(kept, code, ignored, error instanceof ApiError ? error.message : '');
+    return filingsUnreadAnswer(kept, code, ignored, error instanceof Error ? error.message : '');
   }
 }
 
@@ -2137,10 +2137,10 @@ export async function handleFilings(
  *  answered, otherwise a fixed label. Never upstream body text, so nothing the source sent can reach
  *  the answer through this. */
 function upstreamFailureClass(detail: string): string {
-  const status = /\bHTTP (\d{3})\b/.exec(detail);
-  if (status) return status[1];
+  const status = /\b[45]\d{2}\b/.exec(detail);
+  if (status) return status[0];
   if (/fetch failed|network|socket|ECONN|ENOTFOUND|EAI_AGAIN|aborted|timed? ?out/i.test(detail)) return 'no response';
-  if (/malformed|not JSON|empty body|payload|not match|mismatch/i.test(detail)) return 'a body that could not be read';
+  if (/malformed|not JSON|empty body|payload|not match|mismatch|Atom|feed|XML|parse/i.test(detail)) return 'a body that could not be read';
   return 'an error';
 }
 

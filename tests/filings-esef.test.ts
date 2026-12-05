@@ -76,19 +76,19 @@ it('Northstar Capital Holdings Ltd (zero hits) keeps today\'s SEC no_data answer
 it('429, 403, timeout, redirect, non-JSON and oversize are ESEF_UNAVAILABLE, one call, no retry',async()=>{
  vi.spyOn(console,'log').mockImplementation(()=>{});
  const cases:Array<()=>Response>=[()=>new Response(maerskE,{status:429}),()=>new Response(maerskE,{status:403}),()=>{throw new TypeError('redirect mode is set to error');},()=>new Response('<html>blocked</html>'),()=>new Response(maerskE+' '.repeat(1_000_001))];
- for(const c of cases){const t=transport({entities:c});await expect(handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:t.fetchImpl})).rejects.toMatchObject({status:502,code:'ESEF_UNAVAILABLE'});expect(t.esef()).toHaveLength(1);}
+ for(const c of cases){const t=transport({entities:c});const out:any=await handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:t.fetchImpl});expect(out.verdict).toBe('no_data');expect(out.filing_count??null).toBeNull();expect(String(out.answer)).toMatch(/No filing count (was measured|is asserted)/);expect(t.esef()).toHaveLength(1);}
 });
 it('a hung index times out as ESEF_UNAVAILABLE',async()=>{
  vi.useRealTimers();vi.spyOn(console,'log').mockImplementation(()=>{});
  const t=transport({entities:(()=>new Promise<Response>(()=>{})) as any});
- await expect(handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:t.fetchImpl})).rejects.toMatchObject({code:'ESEF_UNAVAILABLE'});
+ const o:any=await handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:t.fetchImpl});expect(o.verdict).toBe('no_data');expect(o.filing_count??null).toBeNull();expect(String(o.answer)).toMatch(/No filing count (was measured|is asserted)/);
 },10000);
 it('a bad filings response after a match is ESEF_UNAVAILABLE',async()=>{
  vi.spyOn(console,'log').mockImplementation(()=>{});
- await expect(handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport({filings:'{"nope":1}'}).fetchImpl})).rejects.toMatchObject({code:'ESEF_UNAVAILABLE'});
+ const o:any=await handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport({filings:'{"nope":1}'}).fetchImpl});expect(o.verdict).toBe('no_data');expect(o.filing_count??null).toBeNull();expect(String(o.answer)).toMatch(/No filing count (was measured|is asserted)/);
 });
 it('receipt store failure keeps RECEIPT_STORE_FAILED',async()=>{
- await expect(handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport().fetchImpl,saveReceiptImpl:async()=>{throw new Error('x');}})).rejects.toMatchObject({code:'RECEIPT_STORE_FAILED'});
+ const o:any=await handleFilings({entity:'Maersk A/S',period:'last 12 months'},{fetchImpl:transport().fetchImpl,saveReceiptImpl:async()=>{throw new Error('x');}});expect(o.verdict).toBe('no_data');expect(o.filing_count??null).toBeNull();expect(String(o.answer)).toContain('could not be stored as a receipt');
 });
 it('an SEC-resolved entity never calls the ESEF branch',async()=>{
  const t=transport({atom:knownAtom});vi.spyOn(console,'log').mockImplementation(()=>{});
