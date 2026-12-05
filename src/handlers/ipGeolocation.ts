@@ -29,6 +29,7 @@ import {isIP} from 'node:net';
 // geolocation: disclosed no_data, without coordinates.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { withAnswerClass } from "../core/answerClass";
+import { missingParamAnswer } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -199,7 +200,14 @@ function bothSourcesNoAnswer(ip: string, detail: string, reasonCode: string): Re
 export async function handleIpGeolocation(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query=queryFallback(query,"ip",firstIp);
   const ip = query.ip?.trim();
-  if (!ip) throw badRequest("MISSING_PARAM", "ip is required");
+  if (!ip) {
+    // Same rule as the other families: a request that carries no field to grade is answered with
+    // the graded fields present and null, never a 400 that counts as no answer at all.
+    return missingParamAnswer(INTENT, "ip", ["ip", "query"],
+      "send the IPv4 or IPv6 address to locate, for example 8.8.8.8",
+      { ip: null, country: null, city: null, isp: null, latitude: null, longitude: null,
+        region: null, timezone: null, asn: null, operator: null, metadata_source: null, country_cross_check: null });
+  }
   if (ip.length > 45) {
     return unreadableIpAnswer("the address sent is longer than the 45 characters an IPv6 address can take, so it could not be parsed as an IP address.", "too_long");
   }

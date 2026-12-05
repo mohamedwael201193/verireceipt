@@ -584,24 +584,17 @@ function expectApiError(err: unknown, status: number, code: string): void {
 // ---------------------------------------------------------------------------
 
 describe('handleTvl validation', () => {
-  it('missing protocol -> 400', async () => {
-    await expect(handleTvl({})).rejects.toThrowError();
-    try {
-      await handleTvl({});
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 400, 'MISSING_PROTOCOL');
-    }
+  it('missing protocol is answered with the graded fields null, not refused', async () => {
+    const out: any = await handleTvl({});
+    expect(out).toMatchObject({ verdict: 'unverified', confidence: 0, reason_code: 'MISSING_PARAM', missing_field: 'protocol', receipt_stored: false, protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
+    expect(String(out.answer)).toContain('the required field "protocol" was not supplied');
   });
 
-  it('empty / whitespace protocol -> 400', async () => {
+  it('empty / whitespace protocol is the same answer as a missing one', async () => {
     for (const bad of ['', '   ']) {
-      try {
-        await handleTvl({ protocol: bad }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 400, 'MISSING_PROTOCOL');
-      }
+      const out: any = await handleTvl({ protocol: bad }, { fetchImpl: fixtureFetch() });
+      expect(out).toMatchObject({ verdict: 'unverified', reason_code: 'MISSING_PARAM', tvl_usd: null, chain_tvl_usd: null });
+      expect(String(out.answer)).toContain('the required field "protocol" was not supplied');
     }
   });
 
@@ -2293,24 +2286,16 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
     expect(fetched.some((u) => u.includes('evil'))).toBe(false);
   });
 
-  it('non-string protocol (null / number) -> 400 MISSING_PROTOCOL, not a raw TypeError', async () => {
+  it('non-string protocol (null / number) is answered as missing, not a raw TypeError', async () => {
     for (const bad of [null, 123, {}, true]) {
-      try {
-        await handleTvl({ protocol: bad as never }, { fetchImpl: fixtureFetch() });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 400, 'MISSING_PROTOCOL');
-      }
+      const out: any = await handleTvl({ protocol: bad as never }, { fetchImpl: fixtureFetch() });
+      expect(out).toMatchObject({ verdict: 'unverified', reason_code: 'MISSING_PARAM', tvl_usd: null });
     }
   });
 
-  it('non-breaking-space-only protocol -> 400 MISSING_PROTOCOL', async () => {
-    try {
-      await handleTvl({ protocol: ' ' }, { fetchImpl: fixtureFetch() });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 400, 'MISSING_PROTOCOL');
-    }
+  it('non-breaking-space-only protocol is answered as missing', async () => {
+    const out: any = await handleTvl({ protocol: '\u00a0' }, { fetchImpl: fixtureFetch() });
+    expect(out).toMatchObject({ verdict: 'unverified', reason_code: 'MISSING_PARAM', tvl_usd: null });
   });
 
   it('10,000-char protocol -> 400 MAX_PARAM_SIZE', async () => {

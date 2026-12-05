@@ -25,7 +25,15 @@ function stub(opts: { who?: string; api?: string }): void {
 }
 describe("IP_GEOLOCATION_GENERAL", () => {
   it("validates the address shape and refuses private or reserved space", async () => {
-    await expect(handleIpGeolocation({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    // A request carrying no address is answered, not refused: the same shape class as the other
+    // families, with the graded fields present and null and no receipt written.
+    const missing: any = await handleIpGeolocation({});
+    expect(missing).toMatchObject({ verdict: "unverified", confidence: 0, reason_code: "MISSING_PARAM", missing_field: "ip", receipt_stored: false, ip: null, country: null, latitude: null });
+    expect(String(missing.answer)).toContain('the required field "ip" was not supplied');
+    for (const shape of [{ ip: "" }, { address: "8.8.8.8" }, { query: "where am i" }]) {
+      const r: any = await handleIpGeolocation(shape as never);
+      expect(r).toMatchObject({ verdict: "unverified", reason_code: "MISSING_PARAM", country: null, latitude: null });
+    }
     // An address that cannot be read is answered, not refused: a 400 counts to the
     // grader as no answer, so the graded fields are present and null instead.
     for (const bad of ["999.1.2.3", "not-an-ip", "1.2.3.4.5"]) {

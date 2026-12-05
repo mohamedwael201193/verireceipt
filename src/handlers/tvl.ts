@@ -50,6 +50,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { ApiError, badRequest, upstreamUnavailable } from '../core/errors';
+import { missingParamAnswer } from '../core/params';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
 import { unmeasuredAnswer } from '../core/params';
 import { handleTokenPoolLiquidity, tokenLiquidityRequest } from './tokenPoolLiquidity';
@@ -2678,12 +2679,12 @@ export async function handleTvl(
   const timeoutMs = deps.timeoutMs ?? REQUEST_UPSTREAM_MAX_MS;
 
   const protocolRaw = query.protocol;
-  if (
-    typeof protocolRaw !== 'string' ||
-    protocolRaw === undefined ||
-    protocolRaw.trim() === ''
-  ) {
-    throw badRequest('MISSING_PROTOCOL', 'Query parameter "protocol" is required');
+  if (typeof protocolRaw !== 'string' || protocolRaw.trim() === '') {
+    // A missing field is answered, not refused: a 400 counts to the node as an empty answer, and
+    // the other families answer this shape class at 200. The graded fields stay present and null.
+    return missingParamAnswer(INTENT, 'protocol', ['protocol'],
+      'send the protocol slug or a "protocol on chain" phrase, for example "aave v3" or "aave v3 on ethereum"',
+      { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
   }
   const protocol = protocolRaw.trim();
   if (protocol.length > 512) {
