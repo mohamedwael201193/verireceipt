@@ -216,6 +216,23 @@ describe("a solana mint packed with its chain in the token string", () => {
     expect(fetchStub).not.toHaveBeenCalled();
   });
 
+  it("a packed mint is read at 32 and 44 characters and not at 31 or 45", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    const b = mints[0] + mints[1];
+    for (const n of [32, 44]) {
+      const m = b.slice(0, n);
+      const out: any = await handleTokenSupply({ token: `${m} solana` });
+      expect(out).toMatchObject({ chain: "solana", token_address: m, reason_code: "UNSUPPORTED_CHAIN", measured: false });
+    }
+    for (const n of [31, 45]) {
+      const out: any = await handleTokenSupply({ token: `${b.slice(0, n)} solana` });
+      expect(out).toMatchObject({ reason_code: "MISSING_TOKEN", chain: null, measured: false });
+      expect(out.token_address).toBeUndefined();
+    }
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
   it("a string that is not 32 to 44 base58 characters is not a mint", async () => {
     const fetchStub = vi.fn();
     vi.stubGlobal("fetch", fetchStub);
