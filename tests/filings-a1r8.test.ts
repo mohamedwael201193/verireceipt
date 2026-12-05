@@ -256,6 +256,17 @@ describe('A1 r8 stubbed: findings', () => {
     expect(calls.submissions).toBe(0);
   });
 
+  it('S1: a form refusal other than UNKNOWN_FORM is not swallowed by the form_type tolerance', async () => {
+    const e = await refuse({ entity: 'Apple Inc.', period: '2023', form_type: '1O-K' }, 422, 'CONFUSABLE_FORM_TYPE');
+    expect(e.message).not.toContain('ignored');
+    await refuse({ entity: 'Apple Inc.', period: '2023', form_type: '10-K,ZZZ' }, 422);
+  });
+
+  it('S2: a parenthesised number stays a CIK claim, not a wrapped ticker', async () => {
+    expect(await n({ entity: 'Apple Inc. (320193)', period: '2023' })).toMatchObject({ cik: 320193 });
+    await refuse({ entity: 'Apple Inc. (1318605)', period: '2023' }, 422);
+  });
+
   it('a list cut at the listing cap says so in the answer, and the count stays the full count', async () => {
     const rows = Array.from({ length: 1003 }, (_v, i) => [`0000320193-23-${String(100000 + i)}`, '2023-03-01', '8-K']);
     const r = await handleFilings({ entity: 'AAPL', period: '2023' }, { fetchImpl: stub({ rows: { 320193: rows } as never }) });
