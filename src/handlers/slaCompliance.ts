@@ -134,6 +134,11 @@ export function echoableService(raw:string):string{
   try{const u=new URL(raw);return `${u.protocol}//${u.hostname}`.toLowerCase();}
   catch{return raw.replace(/^https?:\/\/[^/?#]*@/i,'').replace(/[?#].*$/,'').toLowerCase();}
 }
+/** A period is repeated back only when it fits the short fixed shape a period is written in. */
+function periodEcho(period:string|undefined):string|null{
+  if(!period)return null;
+  return /^[a-z0-9 .:_-]{1,32}$/i.test(period)?period:"an unrecognised period";
+}
 function namesComponent(name:unknown,component:string):boolean{
  if(typeof name!=='string')return false;
  // Whole token phrase only. No match inferred from provider-wide incident impact.
@@ -294,6 +299,11 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
       "send the period to measure: a number of days as 30, 30d, p30 or p30d, or \"last 30 days\" or \"last 30\"",
       { service, uptime_pct: null, sla_target_pct: null, compliant: null, period: null });
   }
+  // Every place this handler repeats the period to the caller goes through periodEcho:
+  // a period that does not fit the short fixed shape is replaced by fixed wording that
+  // carries no length, so a slightly-too-long period and a 10,000-character one read the
+  // same and neither is echoed back.
+  const periodDisplay = periodEcho(periodRaw.trim()) ?? "an unrecognised period";
   const resolvedPeriod = parsePeriod(periodRaw);
   const days = resolvedPeriod?.days;
   const {host,component}=parseSlaService(serviceInput);
@@ -301,7 +311,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
   let monthRefusal:string|null=null;
   const calMonth=host&&days===undefined?parseCalendarMonth(periodRaw):null;
   if(host&&calMonth){
-    const monthly=await monthlyUptime(service,host,component,calMonth,aliasName,periodRaw.trim());
+    const monthly=await monthlyUptime(service,host,component,calMonth,aliasName,periodDisplay);
     if('envelope' in monthly)return monthly.envelope;
     monthRefusal=monthly.reason;
   }
@@ -311,8 +321,8 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     const at=new Date().toISOString();
     const status=!host?'not_found':'unknown';
     const reason=!host?'No verified statuspage binding; no guessed hostname or external lookup'+(calendarDays!==null?'; calendar period length only, not measured uptime':''):
-      (monthRefusal?'Calendar month '+periodRaw.trim()+' was not computed: '+monthRefusal+'. No uptime arithmetic performed':'Period is not a supported rolling 1-90 day observation window. No complete calendar-period source window was established; no uptime arithmetic performed')+(calendarDays!==null?'; calendar period length only':'');
-    const period=days===undefined?periodRaw.trim():`${days}d`;
+      (monthRefusal?'Calendar month '+periodDisplay+' was not computed: '+monthRefusal+'. No uptime arithmetic performed':'Period is not a supported rolling 1-90 day observation window. No complete calendar-period source window was established; no uptime arithmetic performed')+(calendarDays!==null?'; calendar period length only':'');
+    const period=days===undefined?periodDisplay:`${days}d`;
     const evidence=JSON.stringify({service,period,period_days:periodDays??null,status,source_resolution:reason,checked_at:at});
     const receipt=makeReceipt(INTENT,'local:verified-statuspage-bindings',evidence,'No supported observation window; no uptime observation');receipt.fetched_at=at;
     try{await saveReceipt(receipt,evidence);}catch{throw new SlaLimitation('RECEIPT_PERSIST_FAILED','the binding-check evidence could not be stored, so no value is claimed for it');}
@@ -427,6 +437,10 @@ export async function handleSlaCompliance(q:Record<string,string|undefined>):Pro
  catch(error){
   // The limitation sentence echoes the service only when it is within the length this
   // intent binds: a name past the limit is disclosed by its measured length, not repeated.
-  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(service&&service.length<=64?service:null,period||null,error),INTENT,{...cls});
+  // The period is caller text too: it is repeated only when it fits a short fixed shape a
+  // period is written in, otherwise a fixed-wording fallback stands in for it, and the
+  // fallback carries no length, so a 33-character period and a 10,000-character one read
+  // exactly the same.
+  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(service&&service.length<=64?service:null,periodEcho(period),error),INTENT,{...cls});
   if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,{...answerDiagnostics(INTENT,error).answerClass,...cls});throw error;}
 }
