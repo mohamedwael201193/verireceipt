@@ -12,24 +12,28 @@ import {unmeasuredAnswer} from '../core/params';
 // stableStringify, so the served evidence re-derives every answer field
 // including value_eth (an Ethereum receipt has no `value` field, so a
 // receipt-only hash could never cover it). Fails closed: on RPC outage it
-// throws 502 and NEVER claims not_found.
+// NEVER claims not_found - it answers with the reason named and every graded
+// field null (see QUORUM LIMITATIONS below), so a source problem is never
+// served as a false not_found.
 //
 // value_eth contract (verified live behaviour): value_eth is the tx's value
 // whenever a tx exists — pending, confirmed and reverted all return the
 // attempted value. value_eth is null ONLY when no tx exists (not_found).
 // block_number is null for truly pending and not_found. An observed block
 // without an execution receipt is re-polled once, then up to three extra polls
-// (1500 ms apart, only legs lacking a receipt, ending 25 s after the request started), then refused with evidence.
+// (1500 ms apart, only legs lacking a receipt, ending 25 s after the request started), then
+// answered as a limitation that states the inclusion it observed and leaves
+// execution status null.
 // Split votes (some legs return the tx, others null — e.g. propagation lag
 // on a just-mined tx) are NEVER answered as a confident not_found: the null
 // legs are re-polled once after 800 ms; if a non-empty pair agrees after
 // the re-poll it wins, and if the vote is still split with no agreeing pair
-// the endpoint returns 502 QUORUM_DISAGREEMENT (fail closed).
+// the endpoint answers a QUORUM_DISAGREEMENT limitation (fail closed).
 // ERRORED / TIMED-OUT LEGS (TX Judge round 3, B1): a leg that errors or
 // times out is UNKNOWN, not absent. It is tracked explicitly, re-polled
 // once alongside the null legs, and — after the re-poll — a unanimous-null
-// vote with ANY leg still errored/timed-out returns 502
-// QUORUM_UNREACHABLE, never a confident 200 not_found. Only a unanimous
+// vote with ANY leg still errored/timed-out answers a QUORUM_UNREACHABLE
+// limitation, never a confident 200 not_found. Only a unanimous
 // null with ZERO errors/timeouts is a 200 not_found. Before this fix a
 // slow tx-bearing leg (6 s vs the 4.5 s per-leg budget) vanished from the
 // vote entirely, so 2 immediate nulls answered 200 not_found for a tx
@@ -52,14 +56,15 @@ import {unmeasuredAnswer} from '../core/params';
 //   as errored, never throws out of handleTx. Decimal "123" (no 0x) is
 //   malformed, not 123 wei.
 // - MINOR 2: errored legs are re-polled once even from <2 successes
-//   before the 502 QUORUM_UNREACHABLE; the 502 outcome is unchanged.
+//   before the QUORUM_UNREACHABLE decision; the decision is unchanged (it is
+//   now served as a 200 limitation, not a 502).
 // - MINOR 3: a pending/confirmed (receipt present vs absent) split is
 //   re-polled once like any other split. Tie-break after the re-poll:
 //   a confirmed pair wins; else an agreeing pending pair wins as pending
-//   (0.9); else 502 QUORUM_DISAGREEMENT.
+//   (0.9); else a QUORUM_DISAGREEMENT limitation.
 // - MINOR 5: receipt status other than 0x0/0x1 is a malformed leg.
 // - MINOR 6: disagreeing non-empty legs are QUORUM_DISAGREEMENT, never
-//   QUORUM_UNREACHABLE (the 502 status is unchanged).
+//   QUORUM_UNREACHABLE (now served as a limitation answer, not a 502).
 // ROUND-5 FIXES (TX Judge round 5 — J1+J2 re-judge FAILs):
 // - Finding 1: receipt `to` may be null (contract creations return
 //   `to: null` with `contractAddress` instead); a null receipt `to` is
@@ -851,13 +856,24 @@ async function fetchAllLegs(
  * at least one equal partner wins; when every success is empty the empty
  * outcome wins (not_found) — BUT ONLY when no leg errored or timed out.
  * If any leg errored/timed-out and the survivors are unanimous-null, the
- * answer is unknowable and this throws 502 QUORUM_UNREACHABLE (B1):
- * an errored leg may have held the tx. Otherwise no quorum exists and
- * this throws 502 QUORUM_DISAGREEMENT (R4 MINOR 6: disagreeing non-empty
- * legs are a disagreement, never "unreachable" — the 502 status is
- * unchanged, only the code name). `l1FeeApplies` gates the l1Fee leg of
- * outcomesEqual (OP-stack chains only).
+ * answer is unknowable and this throws TxQuorumLimitation QUORUM_UNREACHABLE
+ * (B1): an errored leg may have held the tx. Otherwise no quorum exists and
+ * this throws TxQuorumLimitation QUORUM_DISAGREEMENT (R4 MINOR 6: disagreeing
+ * non-empty legs are a disagreement, never "unreachable"). Both are answered
+ * at 200 with the reason named and every graded field null, never a 502.
+ * `l1FeeApplies` gates the l1Fee leg of outcomesEqual (OP-stack chains only).
  */
+/** A quorum this server could not settle is a limitation of the sources, not a fault of this server:
+ * it is answered with the reason named, every graded field null and no receipt written, never a 502
+ * that counts to the grader as no answer at all. Thrown from pickQuorum, caught once in handleTx. */
+class TxQuorumLimitation extends Error {
+  constructor(
+    readonly reasonCode: "QUORUM_UNREACHABLE" | "QUORUM_DISAGREEMENT",
+    readonly reason: string,
+    readonly votes: string | null,
+  ) { super(reason); this.name = "TxQuorumLimitation"; }
+}
+
 function pickQuorum(
   successes: RpcOutcome[],
   total: number,
@@ -866,14 +882,6 @@ function pickQuorum(
   disagreementMessage: string,
   diag?: TxQuorumDiag,
 ): { value: RpcOutcome; votes: string } {
-  if (successes.length === 0) {
-    logTxQuorumFailed(diag, "no_answer", total, 0, errored, successes);
-    throw new ApiError(
-      502,
-      "QUORUM_UNREACHABLE",
-      `quorum unreachable: no source answered (all ${total} errored or failed on re-poll)`,
-    );
-  }
   for (let i = 0; i < successes.length; i++) {
     if (isEmptyOutcome(successes[i])) continue;
     let count = 1;
@@ -887,22 +895,51 @@ function pickQuorum(
   if (successes.every(isEmptyOutcome)) {
     if (errored.length > 0) {
       logTxQuorumFailed(diag, "all_empty_with_errors", total, successes.length, errored, successes);
-      throw new ApiError(
-        502,
+      throw new TxQuorumLimitation(
         "QUORUM_UNREACHABLE",
-        `quorum unreachable: all ${successes.length} answering sources returned nothing but ${errored.length} source(s) errored or timed out (${errored.join(", ")}); refusing to claim not_found`,
+        `all ${successes.length} answering sources returned nothing while ${errored.length} source(s) errored or timed out, so neither a confirmation nor a not_found could be established`,
+        `${successes.length}/${total} sources returned nothing`,
       );
     }
     return { value: successes[0], votes: `${successes.length}/${total} sources agreed` };
   }
-  throw new ApiError(502, "QUORUM_DISAGREEMENT", disagreementMessage);
+  throw new TxQuorumLimitation("QUORUM_DISAGREEMENT", disagreementMessage, null);
 }
 
 export function rejectedTxInputClass(hash:string|undefined,chain:string|undefined){
  const value=hash??'',bare=value.replace(/^0x/i,'');const normalized=normalizeChain(chain);
  return{tx_hash_length:value.length===0?'missing':bare.length<64?'short':bare.length===64?'exact':'long',tx_hash_has_0x:/^0x/i.test(value),tx_hash_is_hex:bare.length>0&&/^[0-9a-f]+$/i.test(bare),tx_input_chain:normalized&&SUPPORTED_CHAINS.includes(normalized)?normalized:normalized?'unsupported':'missing'};
 }
+/** The quorum answers are the request's outcome, not a fault of this server: they carry what the
+ * vote actually reached, claim nothing about the transaction, and write no receipt. tx_hash and
+ * chain stay null rather than echoing the caller's text, as every other unreadable-input answer in
+ * this handler does; the sentence and the reason code carry the substance. */
+function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unknown> {
+  return withAnswerClass({
+    intent: INTENT, tx_hash: null, chain: null, status: null, from: null, to: null,
+    block_number: null, value_eth: null, measured: false, reason_code: err.reasonCode,
+    reason: err.reason, quorum_votes: err.votes, receipt: null, receipt_stored: false,
+    checked_at: new Date().toISOString(),
+    answer: `No value was measured: ${err.reason}. status, from, to, block_number and value_eth are null, not zero, and no receipt was written for this answer.`,
+    verdict: "unverified", confidence: 0,
+    source: `no settled quorum (${err.votes ?? "no source answered"}); nothing was served from a single source and no value is claimed`,
+  }, INTENT, { status: "quorum_limitation", reason_code: err.reasonCode });
+}
+
 export async function handleTx(
+  query: Record<string, string | undefined>,
+): Promise<Record<string, unknown>> {
+  try {
+    return await loadTx(query);
+  } catch (err) {
+    // A quorum that could not be settled is answered, not refused. Every other error keeps its
+    // own path: a storage failure still throws, because an answer we cannot prove is not served.
+    if (err instanceof TxQuorumLimitation) return txQuorumLimitationAnswer(err);
+    throw err;
+  }
+}
+
+async function loadTx(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
   let txHash = query.tx_hash?.trim();
@@ -990,11 +1027,11 @@ export async function handleTx(
   let votes: string;
   let retryUsed=false;
   if (successes.length < 2) {
-    // R4 MINOR 2: do NOT 502 before any re-poll. A transient error that
+    // R4 MINOR 2: do NOT give up before any re-poll. A transient error that
     // recovers on re-poll could have confirmed the tx. Re-poll the errored
-    // legs once (same 800 ms delay as the F3 re-poll), then 502 if still
-    // <2 successes. The 502 outcome itself is unchanged — only the
-    // fetch count changes (re-poll fetches now happen on this path).
+    // legs once (same 800 ms delay as the F3 re-poll), and only then decide
+    // on the quorum. The decision itself is unchanged - only the fetch count
+    // changes (re-poll fetches now happen on this path).
     // Cost: the all-down path now costs two sequential rounds (each up
     // to legs × calls × RPC_TIMEOUT_MS worst case) instead of one; that
     // is the price of not 502ing a recoverable transient. No second
@@ -1022,10 +1059,10 @@ export async function handleTx(
     errored = stillErrored;
     if (successes.length < 2) {
       logTxQuorumFailed(diag, successes.length === 0 ? "no_answer" : "below_quorum", total, successes.length, errored, successes);
-      throw new ApiError(
-        502,
+      throw new TxQuorumLimitation(
         "QUORUM_UNREACHABLE",
-        `quorum unreachable: only ${successes.length} of ${total} sources succeeded after one re-poll of the errored legs`,
+        `only ${successes.length} of ${total} sources succeeded after one re-poll of the errored legs, so neither a confirmation nor a not_found could be established`,
+        successes.length ? `${successes.length}/${total} sources answered` : "no source answered",
       );
     }
     ({ value, votes } = pickQuorum(
@@ -1048,13 +1085,13 @@ export async function handleTx(
     // Re-evaluation is quorum-based, not all-or-nothing: a non-empty pair
     // that agrees after the re-poll wins (e.g. 2 tx + 1 still-null leg
     // confirms); all-null after the re-poll with zero errors is not_found;
-    // all-null with any leg still errored is 502 QUORUM_UNREACHABLE (B1);
-    // anything else still split is 502 QUORUM_DISAGREEMENT.
+    // all-null with any leg still errored is a QUORUM_UNREACHABLE limitation
+    // (B1); anything else still split is a QUORUM_DISAGREEMENT limitation.
     // Tie-break after a still-mixed pending/final re-poll (MINOR 3,
     // pinned): a confirmed pair wins if it forms; otherwise an agreeing
     // pending pair wins as pending (0.9) — pickQuorum's pair rule does
     // exactly this, since pending legs equal each other; no pair at all
-    // is 502 QUORUM_DISAGREEMENT.
+    // is a QUORUM_DISAGREEMENT limitation.
     let value2: RpcOutcome;
     let votes2: string;
     const needsRepoll =

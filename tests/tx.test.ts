@@ -291,6 +291,17 @@ function stubReceipt(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+/** A quorum that cannot be settled is answered, not refused: every graded field null, the reason
+ * named, no receipt. Asserting the whole shape here keeps a reintroduced 502 red. */
+async function expectQuorumLimitation(promise: Promise<Record<string, unknown>>, reasonCode: string) {
+  const out = (await promise) as Record<string, any>;
+  expect(out).toMatchObject({
+    reason_code: reasonCode, status: null, from: null, to: null, block_number: null, value_eth: null,
+    measured: false, receipt_stored: false, verdict: "unverified", confidence: 0,
+  });
+  return out;
+}
+
 const NULL_LEG: StubLeg = { tx: null, receipt: null };
 const CONFIRMED_LEG: StubLeg = { tx: stubTx(), receipt: stubReceipt() };
 
@@ -442,18 +453,18 @@ describe("handleTx stubbed quorum (fetch stubbed, no network)", () => {
     expect(out.confidence).toBe(1.0);
   });
 
-  it("F3(ii): 1-of-3 sees the tx, re-poll still null on the others → 502 QUORUM_DISAGREEMENT, never not_found", async () => {
+  it("F3(ii): 1-of-3 sees the tx, re-poll still null on the others → 200 QUORUM_DISAGREEMENT limitation, never not_found", async () => {
+    // The inclusion one source saw is never discarded and never claimed as agreement: the vote
+    // cannot settle, so the answer is a limitation with every graded field null.
     installStub(
       tableBehavior([
         [CONFIRMED_LEG, NULL_LEG, NULL_LEG],
         [CONFIRMED_LEG, NULL_LEG, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    const out: any = await handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" });
+    expect(out).toMatchObject({ reason_code: "QUORUM_DISAGREEMENT", status: null, block_number: null, measured: false, receipt_stored: false, verdict: "unverified", confidence: 0 });
+    expect(out.status).not.toBe("not_found");
   });
 
   it("F3(iii): all 3 null → not_found with confidence 1.0 (no re-poll on a unanimous null)", async () => {
@@ -471,29 +482,24 @@ describe("handleTx stubbed quorum (fetch stubbed, no network)", () => {
     expect(requests.length).toBe(CHAIN_RPCS.ethereum.length * 2);
   });
 
-  it("F4: all legs return a mismatched-hash tx → 502, never 200 confirmed", async () => {
+  it("F4: all legs return a mismatched-hash tx → 200 limitation, never 200 confirmed", async () => {
     const wrongHash = "0x" + "b".repeat(64);
     installStub(() => ({
       tx: stubTx({ hash: wrongHash }),
       receipt: stubReceipt({ transactionHash: wrongHash }),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    const out: any = await handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" });
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", status: null, block_number: null, measured: false, receipt_stored: false });
+    expect(out.verdict).not.toBe("verified");
   });
 
-  it("F4: tx hash matches but receipt transactionHash mismatches → 502", async () => {
+  it("F4: tx hash matches but receipt transactionHash mismatches → 200 limitation", async () => {
     installStub(() => ({
       tx: stubTx(),
       receipt: stubReceipt({ transactionHash: "0x" + "b".repeat(64) }),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    const out: any = await handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" });
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", status: null, measured: false, receipt_stored: false });
   });
 
   it("F5: batch carries no eth_blockNumber and a batch without it still confirms", async () => {
@@ -843,11 +849,7 @@ describe("handleTx stubbed: B1 errored/timed-out legs fail closed", () => {
         [CONFIRMED_LEG, NULL_LEG, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   }, 30000);
 
   it("B1(ii): 1 errored leg + 2 nulls, error persists on re-poll → 502 QUORUM_UNREACHABLE", async () => {
@@ -857,14 +859,10 @@ describe("handleTx stubbed: B1 errored/timed-out legs fail closed", () => {
         [{ tx: null, receipt: null, throwError: "boom" }, NULL_LEG, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
-  it("B1(iv): transient-error leg returns the tx on re-poll, nulls stay null → 502 QUORUM_DISAGREEMENT, never not_found", async () => {
+  it("B1(iv): transient-error leg returns the tx on re-poll, nulls stay null → 200 QUORUM_DISAGREEMENT limitation, never not_found", async () => {
     // Recorded design limit: a LONE tx-bearing leg cannot form a 2-of-N
     // pair, so "confirmed" would violate the quorum rule. Fail-closed 502
     // is the correct answer here — the tx is neither confirmed nor
@@ -875,11 +873,7 @@ describe("handleTx stubbed: B1 errored/timed-out legs fail closed", () => {
         [CONFIRMED_LEG, NULL_LEG, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("B1(v): transient-error leg recovers AND a null leg confirms on re-poll → confirmed", async () => {
@@ -915,11 +909,7 @@ describe("handleTx stubbed: M5 receipt-without-tx legs are inconsistent", () => 
   it("M5: receipt-only on ALL legs → 502 QUORUM_UNREACHABLE, never 200 confirmed with value_eth null", async () => {
     const receiptOnly: StubLeg = { tx: null, receipt: stubReceipt() };
     installStub(() => receiptOnly);
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("M5: 2 confirmed + 1 receipt-only → confirmed (the inconsistent leg is dropped, the pair wins)", async () => {
@@ -940,11 +930,7 @@ describe("handleTx stubbed: M5 receipt-without-tx legs are inconsistent", () => 
         [CONFIRMED_LEG, NULL_LEG, { tx: null, receipt: stubReceipt() }],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 });
 
@@ -1081,21 +1067,17 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     await expectUnmeasured(handleTx({ tx_hash: undefined, chain: undefined }), "MISSING_PARAM");
   });
 
-  it("502 matrix: all legs down → QUORUM_UNREACHABLE", async () => {
+  it("limitation matrix: all legs down → QUORUM_UNREACHABLE", async () => {
     // R4 MINOR 2: round 0 + one re-poll of all 3 errored legs. A2-fix:
     // a failed leg costs 1 fetch per round (its batch call throws, so
     // the receipt call never fires) — 3 + 3 = 6, not the old 12. The
-    // 502 outcome is unchanged.
+    // The outcome is the 200 limitation.
     const { requests } = installStub(() => ({ tx: null, receipt: null, throwError: "connection refused" }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
     expect(requests.length).toBe(6);
   });
 
-  it("502 matrix: 2 of 3 legs down (only 1 success) → QUORUM_UNREACHABLE", async () => {
+  it("limitation matrix: 2 of 3 legs down (only 1 success) → QUORUM_UNREACHABLE", async () => {
     // R4 MINOR 2: the <2-successes path now re-polls the errored legs once
     // before 502ing. A2-fix: round 0 is 2 (healthy null leg) + 1 + 1
     // (each down leg costs 1 fetch — its batch call throws, so the
@@ -1108,43 +1090,31 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
         [{ tx: null, receipt: null, throwError: "down" }, { tx: null, receipt: null, throwError: "down" }, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
     expect(requests.length).toBe(6);
   });
 
-  it("502 matrix: all legs slow (20 s) → every leg times out → QUORUM_UNREACHABLE", async () => {
+  it("limitation matrix: all legs slow (20 s) → every leg times out → QUORUM_UNREACHABLE", async () => {
     // A2-fix re-pin: the per-call budget is 12 s, so the slow delay must
     // exceed 12 s per call to time out (was 6 s vs the old 4.5 s per-leg
     // budget). Sequential legs abort on the first call at 12 s, so the
     // wall is ~2 rounds × 3 legs × 12 s ≈ 72 s — hence the 120 s
     // timeout. The 502 outcome is unchanged.
     installStub(() => ({ tx: stubTx(), receipt: stubReceipt(), delayMs: 20000 }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   }, 120000);
 
-  it("502 matrix: legs returning malformed results → QUORUM_UNREACHABLE, never 200", async () => {
+  it("limitation matrix: legs returning malformed results → QUORUM_UNREACHABLE, never 200", async () => {
     // A leg returning a tx without from/value is malformed and fails the
     // leg; with all legs malformed there are zero successes.
     installStub(() => ({
       tx: { hash: CONFIRMED_TX } as unknown as Record<string, unknown>,
       receipt: null,
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
-  it("502 matrix: two legs disagree on block number with no pair → QUORUM_DISAGREEMENT", async () => {
+  it("limitation matrix: two legs disagree on block number with no pair → QUORUM_DISAGREEMENT", async () => {
     installStub(
       tableBehavior([
         [
@@ -1162,11 +1132,7 @@ describe("handleTx refusal matrix + adversarial inputs (zero-tolerance gate)", (
     // Round 0 is a 1-tx-vs-1-different-tx-vs-null split; the re-poll
     // re-polls only the null leg (the two tx legs keep their answers),
     // so no pair ever forms.
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 });
 
@@ -1198,11 +1164,7 @@ describe("handleTx stubbed R4: BLOCKER A — quorum votes on value/from/to/l1Fee
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("A1-order: legs value [0, 1, 100] ETH (liar reordered) → still 502 QUORUM_DISAGREEMENT, never first-leg-wins", async () => {
@@ -1215,11 +1177,7 @@ describe("handleTx stubbed R4: BLOCKER A — quorum votes on value/from/to/l1Fee
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("A1b: legs value [100, 100, 0] ETH → winner 100 with votes 2/3 sources agreed", async () => {
@@ -1291,7 +1249,7 @@ describe("handleTx stubbed R4: BLOCKER A — quorum votes on value/from/to/l1Fee
     expect(rc.quorum_votes).toBe("2/3 sources agreed");
   });
 
-  it("A3b: legs l1Fee [1, 2, 3] ETH on base, no majority → 502 QUORUM_DISAGREEMENT", async () => {
+  it("A3b: legs l1Fee [1, 2, 3] ETH on base, no majority → 200 QUORUM_DISAGREEMENT limitation", async () => {
     installStub(
       tableBehavior(
         [
@@ -1304,14 +1262,10 @@ describe("handleTx stubbed R4: BLOCKER A — quorum votes on value/from/to/l1Fee
         "base",
       ),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "base" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "base" }), "QUORUM_DISAGREEMENT");
   });
 
-  it("A3c: l1Fee present-vs-absent split with no pair on base → 502 QUORUM_DISAGREEMENT", async () => {
+  it("A3c: l1Fee present-vs-absent split with no pair on base → 200 QUORUM_DISAGREEMENT limitation", async () => {
     installStub(
       tableBehavior(
         [
@@ -1324,11 +1278,7 @@ describe("handleTx stubbed R4: BLOCKER A — quorum votes on value/from/to/l1Fee
         "base",
       ),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "base" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "base" }), "QUORUM_DISAGREEMENT");
   });
 
   it("A3d: l1Fee present on some legs only is IGNORED on ethereum (not OP-stack) → confirmed", async () => {
@@ -1366,11 +1316,7 @@ describe("handleTx stubbed R4: BLOCKER A — quorum votes on value/from/to/l1Fee
       tx: stubTx({ blockNumber: "0x193a989" }),
       receipt: stubReceipt({ blockNumber: "0x193a98a" }),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("A5b: 2 healthy legs + 1 intra-leg block-mismatched leg → confirmed (mismatched leg dropped)", async () => {
@@ -1409,11 +1355,7 @@ describe("handleTx stubbed R4: BLOCKER B — re-poll throws mark the leg errored
         [NULL_LEG, { tx: null, receipt: stubReceipt() }, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("B-repoll-mismatch: null leg returns a mismatched-hash tx (F4) on re-poll → 502, never 200 not_found", async () => {
@@ -1428,11 +1370,7 @@ describe("handleTx stubbed R4: BLOCKER B — re-poll throws mark the leg errored
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("B-repoll-network: null leg throws a network error on re-poll → 502, never 200 not_found", async () => {
@@ -1442,11 +1380,7 @@ describe("handleTx stubbed R4: BLOCKER B — re-poll throws mark the leg errored
         [NULL_LEG, { tx: null, receipt: null, throwError: "down again" }, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 });
 
@@ -1455,32 +1389,29 @@ describe("handleTx stubbed R4: MINOR 1 — malformed hex drops the leg, never th
     vi.unstubAllGlobals();
   });
 
-  it("M1-hex-value: all legs value 0xZZZ → 502 ApiError, never a raw SyntaxError", async () => {
+  it("M1-hex-value: all legs value 0xZZZ → 200 limitation, never a raw SyntaxError", async () => {
     installStub(() => ({
       tx: stubTx({ value: "0xZZZ" }),
       receipt: stubReceipt(),
     }));
     let caught: unknown;
+    let out: any;
     try {
-      await handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" });
+      out = await handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" });
     } catch (err) {
       caught = err;
     }
-    expect(caught).toBeInstanceOf(ApiError);
-    expect(caught).not.toBeInstanceOf(SyntaxError);
-    expect((caught as ApiError).status).toBe(502);
+    expect(caught).toBeUndefined();
+    expect(out).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", status: null, measured: false, receipt_stored: false });
+    expect(out.verdict).not.toBe("verified");
   });
 
-  it("M1-hex-l1Fee: all legs l1Fee 0xZZZ on base → 502 ApiError, never a raw SyntaxError", async () => {
+  it("M1-hex-l1Fee: all legs l1Fee 0xZZZ on base → 200 limitation, never a raw SyntaxError", async () => {
     installStub(() => ({
       tx: stubTx(),
       receipt: stubReceipt({ l1Fee: "0xZZZ" }),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "base" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("M1-decimal-value: all legs value decimal 123 (no 0x) → 502, never accepted as 123 wei", async () => {
@@ -1488,11 +1419,7 @@ describe("handleTx stubbed R4: MINOR 1 — malformed hex drops the leg, never th
       tx: stubTx({ value: "123" }),
       receipt: stubReceipt(),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "base" }), "QUORUM_UNREACHABLE");
   });
 
   it("M1-hex-block: all legs blockNumber 0xZZZ → 502, never a raw error", async () => {
@@ -1500,11 +1427,7 @@ describe("handleTx stubbed R4: MINOR 1 — malformed hex drops the leg, never th
       tx: stubTx({ blockNumber: "0xZZZ" }),
       receipt: stubReceipt({ blockNumber: "0xZZZ" }),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("M1-mixed: 2 healthy legs + 1 malformed-value leg → confirmed (malformed leg dropped, pair wins)", async () => {
@@ -1579,11 +1502,7 @@ describe("handleTx stubbed R4: MINOR 2 — re-poll from <2 successes", () => {
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
     // Round 0 (2 healthy + 1 + 1: each down leg costs 1 fetch, A2-fix)
     // + re-poll of the 2 errored legs (2) = 6.
     expect(requests.length).toBe(6);
@@ -1627,18 +1546,14 @@ describe("handleTx stubbed R4: MINOR 3 — pending/confirmed split gets a re-pol
     expect(requests.length).toBe(10);
   });
 
-  it("M3-no-pair: 1 confirmed + 1 pending + 1 null, re-poll still split → 502 QUORUM_DISAGREEMENT", async () => {
+  it("M3-no-pair: 1 confirmed + 1 pending + 1 null, re-poll still split → 200 QUORUM_DISAGREEMENT limitation", async () => {
     installStub(
       tableBehavior([
         [CONFIRMED_LEG, PENDING_LEG, NULL_LEG],
         [CONFIRMED_LEG, PENDING_LEG, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("M3-confirmed-pair-first: 2 confirmed + 1 pending, re-poll confirms the pending leg → confirmed 3/3", async () => {
@@ -1665,11 +1580,7 @@ describe("handleTx stubbed R4: MINOR 5 + MINOR 6 + MINOR 8", () => {
       tx: stubTx(),
       receipt: stubReceipt({ status: "0x2" }),
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("M5-status-0x2-mixed: 2 healthy confirmed + 1 status-0x2 leg → confirmed (bad leg dropped)", async () => {
@@ -1687,7 +1598,7 @@ describe("handleTx stubbed R4: MINOR 5 + MINOR 6 + MINOR 8", () => {
     expect(out.value_eth).toBe(1);
   });
 
-  it("M6: 2 non-empty polygon legs disagree on block (no null, no errored) → 502 QUORUM_DISAGREEMENT, not QUORUM_UNREACHABLE", async () => {
+  it("M6: 2 non-empty polygon legs disagree on block (no null, no errored) → 200 QUORUM_DISAGREEMENT limitation, not QUORUM_UNREACHABLE", async () => {
     installStub(
       tableBehavior(
         [
@@ -1702,11 +1613,7 @@ describe("handleTx stubbed R4: MINOR 5 + MINOR 6 + MINOR 8", () => {
         "polygon",
       ),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "polygon" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "polygon" }), "QUORUM_DISAGREEMENT");
   });
 
   it("B1(iii): transient-error leg recovers as NULL, all-null survivors → 200 not_found (zero errors after re-poll)", async () => {
@@ -1742,11 +1649,7 @@ describe("handleTx stubbed R4: MINOR 5 + MINOR 6 + MINOR 8", () => {
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   }, 60000);
 
   it("M5-second-guard: receipt-only leg + 2 nulls, receipt-only persists on re-poll → 502 QUORUM_UNREACHABLE", async () => {
@@ -1756,11 +1659,7 @@ describe("handleTx stubbed R4: MINOR 5 + MINOR 6 + MINOR 8", () => {
         [{ tx: null, receipt: stubReceipt() }, NULL_LEG, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 });
 
@@ -1806,11 +1705,7 @@ describe("handleTx stubbed R5: receipt.to null + receipt from/to + pending block
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("R5-F2b: disagreeing receipt `from` values → 502 QUORUM_DISAGREEMENT", async () => {
@@ -1823,16 +1718,12 @@ describe("handleTx stubbed R5: receipt.to null + receipt from/to + pending block
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("missing receipt with conflicting tx inclusion cannot be voted as pending",async()=>{
     installStub(tableBehavior([[{tx:stubTx({blockNumber:"0x193a989"}),receipt:null},{tx:stubTx({blockNumber:null}),receipt:null}]],"polygon"));
-    await expectApiError(handleTx({tx_hash:CONFIRMED_TX,chain:"polygon"}),502,"QUORUM_DISAGREEMENT");
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "polygon" }), "QUORUM_DISAGREEMENT");
   });
 
   it("R5-F3-guard: confirmed legs still 502 when tx blockNumbers all disagree (pending normalization must not leak)", async () => {
@@ -1845,11 +1736,7 @@ describe("handleTx stubbed R5: receipt.to null + receipt from/to + pending block
         ],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 });
 
@@ -2002,18 +1889,14 @@ describe("handleTx stubbed A2: status-less pre-Byzantium receipts", () => {
     expect(rc.quorum_votes).toBe("3/3 sources agreed");
   });
 
-  it("status-less vs reverted (0x0) with no pair → 502 QUORUM_DISAGREEMENT", async () => {
+  it("status-less vs reverted (0x0) with no pair → 200 QUORUM_DISAGREEMENT limitation", async () => {
     installStub(
       tableBehavior([
         [STATUSLESS_LEG, { tx: stubTx(), receipt: stubReceipt({ status: "0x0" }) }, NULL_LEG],
         [STATUSLESS_LEG, { tx: stubTx(), receipt: stubReceipt({ status: "0x0" }) }, NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 
   it("receipt with NEITHER status NOR root on all legs → 502, never confirmed", async () => {
@@ -2026,11 +1909,7 @@ describe("handleTx stubbed A2: status-less pre-Byzantium receipts", () => {
         transactionHash: CONFIRMED_TX,
       },
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("receipt with a malformed (non-hex) root and no status → 502", async () => {
@@ -2044,11 +1923,7 @@ describe("handleTx stubbed A2: status-less pre-Byzantium receipts", () => {
         root: "not-a-root",
       },
     }));
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_UNREACHABLE",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("two status-less legs differing ONLY in root → 502 QUORUM_DISAGREEMENT, never agreement (A2-fix F2)", async () => {
@@ -2075,11 +1950,7 @@ describe("handleTx stubbed A2: status-less pre-Byzantium receipts", () => {
         [rawLeg(rootA), rawLeg(rootB), NULL_LEG],
       ]),
     );
-    await expectApiError(
-      handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }),
-      502,
-      "QUORUM_DISAGREEMENT",
-    );
+    await expectQuorumLimitation(handleTx({ tx_hash: CONFIRMED_TX, chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   });
 });
 
