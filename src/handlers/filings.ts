@@ -1857,7 +1857,7 @@ function exactTickerOrTitle(entity: string, tickers: TickersMap): CikMatch | nul
  */
 export function resolveNameTickerPair(entity: string, tickers: TickersMap): CikMatch | null {
   if (!tickers || typeof tickers !== 'object') return null;
-  const words = entity.trim().split(/\s+/);
+  const words = entity.trim().split(/\s+/).map((w) => w.replace(/^\(([\p{L}][\p{L}\p{N}.&-]*)\)$/u, '$1'));
   if (words.length < 2) return null;
   const idx = tickerIndex(tickers);
   let found: CikMatch | null = null;
@@ -2181,6 +2181,7 @@ export async function handleFilings(
   const cikClaims: Array<{ field: string; cik: number }> = [];
   const formParams: Array<{ field: string; forms: string[] }> = [];
   const explicitAll: string[] = [];
+  const ignoredForms: string[] = [];
   for (const key of ['form_type', 'form'] as const) {
     const v: unknown = query[key];
     // A CIK sent in the form field ("320193", "CIK 320193") is a CIK
@@ -2189,7 +2190,18 @@ export async function handleFilings(
       cikClaims.push({ field: key, cik: Number(v.replace(/\D/g, '')) });
       continue;
     }
-    const spec = parseFormType(v, key);
+    let spec: FormSpec;
+    try {
+      spec = parseFormType(v, key);
+    } catch (err) {
+      // A form_type that is not a form EDGAR has ever recorded is ignored and
+      // named in the answer; every other form refusal (list, look-alike,
+      // non-string) keeps its 4xx.
+      if (!(err instanceof ApiError) || err.code !== 'UNKNOWN_FORM' || typeof v !== 'string' || /[,;|&+]|\b(?:and|or)\b/i.test(v)) throw err;
+      ignoredForms.push(/^[A-Za-z0-9 ._\/-]{1,24}$/.test(v.trim()) ? `"${v.trim()}"` : 'the supplied value');
+      formParams.push({ field: key, forms: [] });
+      continue;
+    }
     if (spec.kind === 'none' && typeof v === 'string' && stripInvisible(foldBasic(v)).trim() !== '') explicitAll.push(key);
     formParams.push({ field: key, forms: spec.kind === 'form' ? [spec.form] : spec.kind === 'forms' ? spec.forms : [] });
   }
@@ -2578,11 +2590,11 @@ export async function handleFilings(
     );
   }
   return envelope(INTENT, fields, receipt, {
-    answer: (matchedLegalName?`Matched SEC legal name: ${matchedLegalName}. `:'') + reason.sentence + ` Found ${filings.length} ${what}${filings.length === 1 ? '' : 's'} for ${entity} in ${period.label}${
+    answer: (matchedLegalName?`Matched SEC legal name: ${matchedLegalName}. `:'') + (ignoredForms.length>0?`The form_type ${ignoredForms.join(' and ')} is not an EDGAR form and was ignored${formSpec.kind==='none'?', so all forms are counted':''}. `:'') + reason.sentence + ` Found ${filings.length} ${what}${filings.length === 1 ? '' : 's'} for ${entity} in ${period.label}${
       family.length > 1
         ? ` (${multiForm ? 'union; amendments separate; counting' : 'counting'} ${family.map((f) => `${f} ${fields.form_counts ? (fields.form_counts as Record<string, number>)[f] : 0}`).join(' + ')}${multiForm ? '' : ': EDGAR renamed this form in Release 24.4'})`
         : ''
-    }.`,
+    }.` + (listed.length < filings.length ? ` Only the first ${listed.length} are listed; the count of ${filings.length} covers all of them.` : ''),
     verdict: 'verified',
     confidence,
     source: 'SEC EDGAR Submissions API',

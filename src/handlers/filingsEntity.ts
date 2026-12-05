@@ -86,6 +86,10 @@ export function separatorsToSpaces(s: string): string {
 
 /** A trailing possessive is not part of the name ("Apple Inc.'s 10-K filings"); nothing else is stripped. */
 function nameOf(raw: string): string {
+  // A ticker or word wrapped in parentheses ("Apple Inc. (AAPL)") reads as the bare word.
+  // A wrapped number stays as is: "(320193)" is a CIK claim, not a name.
+  const wrapped = /^\(([\p{L}][\p{L}\p{N}.&-]*)\)$/u.exec(raw);
+  if (wrapped) return wrapped[1];
   return raw.replace(/['\u2019]s$/i, '');
 }
 

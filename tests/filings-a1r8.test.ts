@@ -241,9 +241,51 @@ describe('A1 r8 stubbed: findings', () => {
     for (const form of ['8-Z', '10-Z', '99-K', 'S-99', 'S-1ZZZZ', 'N-99Q', '12-K', '13D', '13G', '13D/A', 'K-10']) {
       const calls = newCalls();
       await refuse({ entity: `Apple Inc. ${form}`, period: '2023' }, 422, 'UNKNOWN_FORM', stub({ calls }));
-      await refuse({ entity: 'Apple Inc.', period: '2023', form_type: form }, 422, 'UNKNOWN_FORM', stub({ calls }));
       expect(calls.submissions + calls.fedreg, form).toBe(0);
     }
+  });
+
+  it('a ticker in parentheses beside its own company name resolves; a mismatched pair never does', async () => {
+    for (const entity of ['Apple Inc. (AAPL)', 'Apple (AAPL)', 'Apple Inc (AAPL)', 'AAPL']) {
+      expect(await n({ entity, period: '2023' }), entity).toMatchObject({ cik: 320193 });
+    }
+    expect(await n({ entity: 'Microsoft Corp. (MSFT)', period: '2023' })).toMatchObject({ cik: 789019 });
+    expect(await n({ entity: 'Apple Inc. (AAPL) 10-K', period: '2023' })).toMatchObject({ cik: 320193, form: '10-K' });
+    const calls = newCalls();
+    await handleFilings({ entity: 'Microsoft (AAPL)', period: '2023' }, { fetchImpl: stub({ calls }) }).catch(() => undefined);
+    expect(calls.submissions).toBe(0);
+  });
+
+  it('a list cut at the listing cap says so in the answer, and the count stays the full count', async () => {
+    const rows = Array.from({ length: 1003 }, (_v, i) => [`0000320193-23-${String(100000 + i)}`, '2023-03-01', '8-K']);
+    const r = await handleFilings({ entity: 'AAPL', period: '2023' }, { fetchImpl: stub({ rows: { 320193: rows } as never }) });
+    expect(r.filing_count).toBe(1003);
+    expect(r.filings_truncated).toBe(true);
+    expect(r.answer).toContain('Only the first 1000 are listed; the count of 1003 covers all of them.');
+    const small = await handleFilings({ entity: 'AAPL', period: '2023' }, { fetchImpl: stub() });
+    expect(small.answer).not.toContain('Only the first');
+  });
+
+  it('form_type that is no EDGAR form is ignored and named in the answer; a real form_type still filters', async () => {
+    for (const form of ['8-Z', '99-K', 'K-10', 'NOT_A_FORM']) {
+      const calls = newCalls();
+      const r = await handleFilings({ entity: 'Apple Inc.', period: '2023', form_type: form }, { fetchImpl: stub({ calls }) });
+      expect(r.verdict, form).toBe('verified');
+      expect(r.form_type, form).toBeNull();
+      expect(calls.fedreg, form).toBe(0);
+      expect(r.answer, form).toContain(`The form_type "${form}" is not an EDGAR form and was ignored, so all forms are counted. `);
+    }
+    const long = await handleFilings({ entity: 'Apple Inc.', period: '2023', form_type: 'X'.repeat(40) }, { fetchImpl: stub() });
+    expect(long.answer).toContain('The form_type the supplied value is not an EDGAR form and was ignored, so all forms are counted. ');
+    expect(long.answer).not.toContain('XXXXX');
+    const real = await handleFilings({ entity: 'Apple Inc.', period: '2023', form_type: '10-K' }, { fetchImpl: stub() });
+    expect(real.form_type).toBe('10-K');
+    expect(real.answer).not.toContain('was ignored');
+    // list and look-alike refusals keep their 422; a CIK in the form field is not swallowed
+    await refuse({ entity: 'Apple Inc.', period: '2023', form_type: '10-K;10-Q;ZZZ' }, 422);
+    expect(await n({ entity: 'Apple Inc.', period: '2023', form_type: '320193' })).toMatchObject({ cik: 320193 });
+    const clash = await refuse({ entity: 'Apple Inc.', period: '2023', form_type: '1318605' }, 422);
+    expect(clash.message).not.toContain('ignored');
   });
 
   it('J1-m2: an unknown query key is 400 UNKNOWN_PARAM; a form-like key is 422 UNSUPPORTED_FORM_PARAM', async () => {
