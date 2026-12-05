@@ -127,6 +127,13 @@ const YIELD_INTENT = 'CRYPTO_YIELD_RATE_GENERAL';
 /** Protocol names callers send for the one protocol we read on chain, mapped to its reviewed name. Nothing is
  * inferred for a different protocol: an alias only normalises the name of the same protocol. */
 const YIELD_PROJECT_ALIASES: Record<string, string> = { aave: 'aave-v3', 'aave-v3-ethereum': 'aave-v3', 'aave3': 'aave-v3' };
+/** Which reviewed chain answers a chainless ask: exactly one reviewed deployment answers it. None, or more than one,
+ * needs the caller to say which. Exported so the binding-list shape it depends on can be pinned with fixtures. */
+export function resolveYieldChain(reserves: readonly AaveReserveBinding[], project: string, symbol: string): { chain: string } | { reasonCode: 'CHAIN_REQUIRED'; reason: string } {
+  const matching = reserves.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol);
+  if (matching.length === 1) return { chain: matching[0].chain };
+  return { reasonCode: 'CHAIN_REQUIRED', reason: matching.length ? `${project} ${symbol} is deployed on more than one reviewed chain, so the chain is required` : `no reviewed reading covers ${project} ${symbol}` };
+}
 export function yieldProjectName(raw: string | undefined): string {
   const v = (raw ?? '').trim().toLowerCase();
   return Object.hasOwn(YIELD_PROJECT_ALIASES, v) ? YIELD_PROJECT_ALIASES[v] : v;
@@ -196,10 +203,9 @@ export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env)
             }
             let chain = (q.chain ?? '').trim().toLowerCase();
             if (!chain) {
-                const matching = AAVE_V3_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol);
-                if (matching.length === 1) chain = matching[0].chain;
-                else return yieldUnreadableAnswer({ project, symbol, chain: null }, 'CHAIN_REQUIRED',
-                    matching.length ? `${project} ${symbol} is deployed on more than one reviewed chain, so the chain is required` : `no reviewed reading covers ${project} ${symbol}`, reviewed);
+                const resolved = resolveYieldChain(AAVE_V3_RESERVES, project, symbol);
+                if ('chain' in resolved) chain = resolved.chain;
+                else return yieldUnreadableAnswer({ project, symbol, chain: null }, 'CHAIN_REQUIRED', resolved.reason, reviewed);
             }
             const bound = AAVE_V3_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol && b.chain.toLowerCase() === chain);
             if (bound.length !== 1) return yieldUnreadableAnswer({ project, symbol, chain }, 'UNREVIEWED_POOL',
