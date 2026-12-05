@@ -2491,13 +2491,25 @@ function logQuorumFailure(
   }
 }
 
-// QA-09: a key other than pair (amount, slippage, ...) is never applied to the quote. It is not read,
-// and the answer says so, because a quote for one unit must not pass for a quote for the amount asked.
+// QA-09: a key that changes what the quote means is refused before any RPC work. Disclosing it in
+// the answer is not the same as refusing it: a caller who sends amount=2 and gets a one-unit quote
+// back has been handed the wrong number with a footnote. Other undeclared keys stay ignored and
+// disclosed, because there an extra key can only lose an answer.
+const ROUTE_MEANING_CHANGING = new Set(["amount", "amount_in", "slippage", "recipient", "token", "chain"]);
 async function handleRouteInner(
   query: Record<string, string | undefined>,
   rpcUrls: string[],
   ctx: RouteRequestContext = {},
 ): Promise<Record<string, unknown>> {
+  for (const key of Object.keys(query)) {
+    if (key === "pair") continue;
+    if (ROUTE_MEANING_CHANGING.has(key.toLowerCase())) {
+      throw badRequest(
+        "UNKNOWN_PARAM",
+        `Query parameter "${key}" changes what the quote means and /v1/route does not apply it; /v1/route takes only pair`,
+      );
+    }
+  }
   const { kept, ignored } = splitQuery(query, new Set(["pair"]));
   return withIgnoredKeys(await handleRouteCore(kept, rpcUrls, ctx), ignored);
 }

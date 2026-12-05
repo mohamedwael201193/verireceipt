@@ -1,9 +1,10 @@
 // External QA-09 (2026-11-21): /v1/route?pair=ETH/USDC&amount=2 returned 200
 // with a 1-ETH quote — the unsupported economic parameter was silently
-// ignored. pair is the only declared parameter (miner.yaml). Any other key is
-// still never applied to the quote, but it no longer refuses the request: a
-// refusal can only lose the answer. The key is not read and the served answer
-// says so, which is what keeps the 1-ETH quote from passing for the amount asked.
+// ignored. pair is the only declared parameter (miner.yaml). A key that
+// changes what the quote means is refused before any RPC work, because a
+// one-unit quote handed back for amount=2 is the wrong number with a
+// footnote. Other undeclared keys are still never applied to the quote, and
+// the served answer says which ones it did not read.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
@@ -34,25 +35,36 @@ async function expectIgnored(query: Record<string, string | undefined>, key: str
   expect(String(out.answer)).toBe(String(alone.answer) + KEY_SENTENCE(key));
 }
 
-describe("QA-09 /v1/route: an undeclared key is ignored and disclosed, never a 400", () => {
-  it("amount=2 is served 200 with the ignored key named, and the quote is the pair-alone quote", async () => {
-    await expectIgnored({ pair: "ETH/USDC", amount: "2" }, "amount");
+describe("QA-09 /v1/route: a meaning-changing key is refused before any RPC, other undeclared keys are ignored and disclosed", () => {
+  it.each(["amount", "amount_in", "slippage", "recipient", "token", "chain"])("%s is a 400 UNKNOWN_PARAM with no RPC call", async (key) => {
+    const before = rpcHits;
+    const err = await handleRouteWithRpcs({ pair: "ETH/USDC", [key]: "1" }, [rpcUrl, rpcUrl, rpcUrl]).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(400);
+    expect((err as ApiError).code).toBe("UNKNOWN_PARAM");
+    expect(rpcHits).toBe(before);
   });
 
-  it.each(["slippage", "recipient", "token", "amount_in", "chain"])("%s is ignored and named", async (key) => {
-    await expectIgnored({ pair: "ETH/USDC", [key]: "1" }, key);
+  it("an uppercase spelling of a meaning-changing key is refused the same way", async () => {
+    const err = await handleRouteWithRpcs({ pair: "ETH/USDC", Amount: "2" }, [rpcUrl]).catch((e) => e);
+    expect((err as ApiError).status).toBe(400);
+    expect((err as ApiError).code).toBe("UNKNOWN_PARAM");
   });
 
-  it("two stray keys are both named", async () => {
-    const out = (await handleRouteWithRpcs({ pair: "ETH/USDC", amount: "2", slippage: "1" }, [rpcUrl, rpcUrl, rpcUrl])) as Record<string, any>;
-    expect(String(out.answer).endsWith(' Parameters not used by this intent: amount and slippage.')).toBe(true);
+  it("an ordinary stray key is ignored and named, and the quote is the pair-alone quote", async () => {
+    await expectIgnored({ pair: "ETH/USDC", foo: "2" }, "foo");
+  });
+
+  it("two ordinary stray keys are both named", async () => {
+    const out = (await handleRouteWithRpcs({ pair: "ETH/USDC", foo: "2", bar: "1" }, [rpcUrl, rpcUrl, rpcUrl])) as Record<string, any>;
+    expect(String(out.answer).endsWith(' Parameters not used by this intent: foo and bar.')).toBe(true);
   });
 
   it("a stray key beside a missing or unroutable pair keeps that pair's own refusal, with no RPC call", async () => {
     const before = rpcHits;
-    const missing = await handleRouteWithRpcs({ amount: "2" }, [rpcUrl]).catch((e) => e);
+    const missing = await handleRouteWithRpcs({ foo: "2" }, [rpcUrl]).catch((e) => e);
     expect((missing as ApiError).code).toBe("MISSING_PARAM");
-    const unroutable = await handleRouteWithRpcs({ pair: "BTC/USDC", amount: "2" }, [rpcUrl]).catch((e) => e);
+    const unroutable = await handleRouteWithRpcs({ pair: "BTC/USDC", foo: "2" }, [rpcUrl]).catch((e) => e);
     expect((unroutable as ApiError).code).toBe("NO_ROUTE");
     expect(rpcHits).toBe(before);
   });
