@@ -42,6 +42,25 @@ const UA = "VeriReceipt/2.0 sla-compliance observer (+https://verireceipt.vercel
 
 export const INTENT = "SLA_COMPLIANCE_GENERAL";
 
+/** A source we could not read, or evidence we could not store, is a limitation of
+ * this answer and not a refusal of it: a 5xx is indistinguishable from being down
+ * to the caller, and two epochs of that disqualifies the intent at the node. Every
+ * such path answers 200 with the limitation disclosed and no value claimed. */
+class SlaLimitation extends Error {
+  constructor(readonly reasonCode: string, readonly reason: string) { super(reason); }
+}
+function slaLimitationAnswer(service: string | null, period: string | null, limitation: SlaLimitation): Record<string, unknown> {
+  const answer = `${service ?? "this service"}: ${limitation.reason}. No uptime figure, SLA target or compliance verdict is claimed, and unknown is not zero.`;
+  const evidence = JSON.stringify({ service, period, reason_code: limitation.reasonCode, reason: limitation.reason, scope: "nothing was measured or nothing could be evidenced", checked_at: new Date().toISOString() });
+  const receipt = makeReceipt(INTENT, `local:${limitation.reasonCode.toLowerCase()}`, evidence, limitation.reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  return envelope(INTENT, {
+    service, period, period_days: null, uptime_pct: null, sla_target_pct: null, compliant: null,
+    status: "unavailable", measured: false, reason_code: limitation.reasonCode, reason: limitation.reason, receipt_stored: false,
+  }, served as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0, source: `no verified statuspage observation; stage ${limitation.reasonCode}` });
+}
+
 // statuspage.io-hosted status pages verified keyless 2026-11-23.
 // (status.stripe.com is NOT statuspage-hosted and is deliberately absent.)
 export const STATUSPAGES: Readonly<Record<string, string>> = Object.freeze({
@@ -157,20 +176,20 @@ export function slaCalendarDays(raw:string|undefined):number|null {
 
 async function fetchPage(host: string, page: number): Promise<{ body: string; fetchedAt:string; incidents: Incident[] }> {
   const url = `https://${host}/api/v2/incidents.json?per_page=100&page=${page}`;
-  let got;try{got=await readSlaBody(url,host,UA,SOURCE_TIMEOUT_MS);}catch{throw upstreamUnavailable('STATUSPAGE_UNREACHABLE','statuspage incident source could not be read; no uptime asserted');}
+  let got;try{got=await readSlaBody(url,host,UA,SOURCE_TIMEOUT_MS);}catch{throw new SlaLimitation('STATUSPAGE_UNREACHABLE','the statuspage incident source could not be read, so no uptime is measured for this window');}
   const body=got.raw;
   let parsed: { incidents?: Incident[] };
   try {
     parsed = JSON.parse(body);
   } catch {
-    throw upstreamUnavailable("STATUSPAGE_MALFORMED", `${host} returned a body that is not statuspage JSON; refusing to answer`);
+    throw new SlaLimitation("STATUSPAGE_MALFORMED", "the statuspage body was not readable statuspage JSON, so no uptime is measured");
   }
   if (!Array.isArray(parsed.incidents)) {
-    throw upstreamUnavailable("STATUSPAGE_MALFORMED", `${host} returned JSON without an incidents array; refusing to answer`);
+    throw new SlaLimitation("STATUSPAGE_MALFORMED", "the statuspage body carried no incidents array, so no uptime is measured");
   }
   for (const i of parsed.incidents) {
     if (typeof i.started_at !== "string" || Number.isNaN(Date.parse(i.started_at))) {
-      throw upstreamUnavailable("STATUSPAGE_MALFORMED", "an incident has no parseable started_at; refusing to compute on partial data");
+      throw new SlaLimitation("STATUSPAGE_MALFORMED", "an incident carried no parseable start time, so no uptime is computed from partial data");
     }
   }
   return { body, fetchedAt:got.fetchedAt, incidents: parsed.incidents };
@@ -238,7 +257,7 @@ async function monthlyUptime(service:string,host:string,component:string|null,ca
   const evidence=JSON.stringify({service,host,period:periodText,month:monthName,window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),source:'public history.json pages',downtime_rule:'downtime = union of listed incident intervals with impact major|critical, clipped to the UTC calendar month; incidents listed under the previous month are read so an incident crossing into the month counts only its overlap; minor, none and maintenance excluded',previous_month_read_for_overlap:true,liveness,assumption:'an incident that started before the previous month is not read',counted_incidents:overlap.map(i=>({name:i.name,impact:i.impact,start:new Date(i.start).toISOString(),end:new Date(i.end).toISOString()})),excluded_listed_incidents:found.excluded,downtime_minutes:downtimeMin,window_minutes:days*1440,uptime_pct:uptime,upstream_pages:bodies,honesty:'uptime_pct derives only from the vendor published incident history under the disclosed rule at minute precision; sla_target_pct and compliant are null',fetched_at:asOf});
   const upstreamDesc=`statuspage.io public history https://${host}/history.json (${bodies.length} page(s), fetched ${asOf})`;
   const receipt=makeReceipt(INTENT,upstreamDesc.slice(0,500),evidence,'keyless public statuspage history JSON; exact pages embedded');receipt.fetched_at=asOf;
-  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+  try{await saveReceipt(receipt,evidence);}catch{throw new SlaLimitation('RECEIPT_PERSIST_FAILED','the measurement could not be stored as evidence, so no value is claimed for it');}
   const answer=`${service} has ${uptime}% incident-history estimated uptime for ${monthName} (UTC calendar month), under this disclosed rule: downtime counts only major/critical incidents from its public statuspage history (${overlap.length} overlapping the month, ~${downtimeMin} minutes); minor degradations and maintenance are excluded. Times are minute precision. An incident that started more than one month before the target month is not read. sla_target_pct and compliant are NOT provided: an SLA target was not established.`;
   return {envelope:withAnswerClass(envelope(INTENT,{service,component_requested:null,component_filtered:false,period:periodText,period_days:days,uptime_pct:uptime,status:'found',uptime_semantics:'incident-history estimate, not measured availability or component uptime history',sla_target_pct:null,compliant:null,counted_incidents:overlap.length,downtime_minutes:downtimeMin,summary:`${service} ${uptime}% uptime over ${monthName} per the disclosed major/critical-only rule (${overlap.length} counted incidents); sla_target_pct/compliant not provided.`},receipt,{answer,verdict:'verified',confidence:0.85,source:upstreamDesc}),INTENT,{service_bound:true,alias_name:aliasName,window_covered:true})};
 }
@@ -286,7 +305,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     const period=days===undefined?periodRaw.trim():`${days}d`;
     const evidence=JSON.stringify({service,period,period_days:periodDays??null,status,source_resolution:reason,checked_at:at});
     const receipt=makeReceipt(INTENT,'local:verified-statuspage-bindings',evidence,'No supported observation window; no uptime observation');receipt.fetched_at=at;
-    try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+    try{await saveReceipt(receipt,evidence);}catch{throw new SlaLimitation('RECEIPT_PERSIST_FAILED','the measurement could not be stored as evidence, so no value is claimed for it');}
     // The finding first, in one plain declarative sentence: uptime over the
     // requested window is not measured here, and the reason follows. Unknown is
     // stated as unknown, never as zero and never as fully operational.
@@ -301,7 +320,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     const declared=new URL(summary.page.url);if(!['https:','http:'].includes(declared.protocol)||declared.hostname!==host||declared.username||declared.password||declared.port)throw new Error('wrong statuspage identity');
     // Some provider metadata declares http while the actual fetch uses HTTPS.
     declared.protocol='https:';summary.page.url=declared.toString();
-  }catch {throw upstreamUnavailable('STATUSPAGE_MALFORMED','verified statuspage summary could not be read or had inconsistent identity');}
+  }catch {throw new SlaLimitation('STATUSPAGE_MALFORMED','the verified statuspage summary could not be read or had an inconsistent identity, so no uptime is measured');}
   const now = Date.now();
   const asOf = new Date(now).toISOString();
   const winStart = now - days * 86400_000;
@@ -321,9 +340,9 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     }
   }
   if (!coveredHistory) {
-    throw upstreamUnavailable(
+    throw new SlaLimitation(
       "INCIDENT_LOG_SHALLOW",
-      `the ${service} incident log did not reach back ${days} days within ${MAX_PAGES} pages; refusing to compute uptime over a partial window`,
+      `the incident log did not reach back ${days} days within ${MAX_PAGES} pages, so uptime over a partial window is not computed`,
     );
   }
 
@@ -358,7 +377,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
   try {
     await saveReceipt(receipt, evidence);
   } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    throw new SlaLimitation("RECEIPT_PERSIST_FAILED", "the measurement could not be stored as evidence, so no value is claimed for it");
   }
 
   const downtimeMin = Math.round(downtimeMs / 60000);
@@ -393,5 +412,7 @@ export async function handleSlaCompliance(q:Record<string,string|undefined>):Pro
  if(period){const m=/^(?:(?:the\s+)?(?:last|past)\s+)?(\d{1,3})\s*(?:d|days?)$/i.exec(period);periodClass=m&&Number(m[1])>=1&&Number(m[1])<=90?'rolling_days':/^Q[1-4]\s+\d{4}$|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|month|quarter|year)\b|^\d{4}-\d{2}$/i.test(period)?'calendar':'unsupported';}
  const cls={sla_service_input_class:serviceClass,sla_period_input_class:periodClass};
  try{const out=await handleSlaComplianceInternal(q);return withAnswerClass(out,INTENT,{...answerDiagnostics(INTENT,out).answerClass,...cls});}
- catch(error){if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,{...answerDiagnostics(INTENT,error).answerClass,...cls});throw error;}
+ catch(error){
+  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(service||null,period||null,error),INTENT,{...cls});
+  if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,{...answerDiagnostics(INTENT,error).answerClass,...cls});throw error;}
 }

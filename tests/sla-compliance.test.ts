@@ -96,23 +96,32 @@ describe("SLA_COMPLIANCE_GENERAL", () => {
     expect(res.json().uptime_pct).toBeNull();
     await app.close();
   });
-  it("a statuspage outage fails closed with a 502", async () => {
+  it("a statuspage outage answers 200 with the limitation, never a 5xx", async () => {
     stub({ down: true });
     const app = buildServer();
     const res = await app.inject({ method: "GET", url: "/v1/sla-compliance?service=github&period=30d" });
-    expect(res.statusCode).toBe(502);
-    expect(res.json().code).toBe("STATUSPAGE_UNREACHABLE");
+    expect(res.statusCode).toBe(200);
+    const b = res.json();
+    expect(b.reason_code).toBe("STATUSPAGE_UNREACHABLE");
+    expect(b.status).toBe("unavailable");
+    expect(b.uptime_pct).toBeNull();expect(b.sla_target_pct).toBeNull();expect(b.compliant).toBeNull();
+    expect(b.verdict).toBe("unverified");expect(b.confidence).toBe(0);expect(b.measured).toBe(false);
+    expect(String(b.answer)).toContain("could not be read");
+    expect(String(b.answer)).toContain("unknown is not zero");
     await app.close();
   });
-  it("a malformed statuspage body fails closed with a 502", async () => {
+  it("a malformed statuspage body answers 200 with the limitation, never a 5xx", async () => {
     stub({ malformed: true });
     const app = buildServer();
     const res = await app.inject({ method: "GET", url: "/v1/sla-compliance?service=github&period=30d" });
-    expect(res.statusCode).toBe(502);
-    expect(res.json().code).toBe("STATUSPAGE_MALFORMED");
+    expect(res.statusCode).toBe(200);
+    const b = res.json();
+    expect(b.reason_code).toBe("STATUSPAGE_MALFORMED");
+    expect(b.status).toBe("unavailable");expect(b.uptime_pct).toBeNull();
+    expect(b.verdict).toBe("unverified");expect(b.measured).toBe(false);
     await app.close();
   });
-  it("an incident log too shallow to cover the window fails closed with a 502", async () => {
+  it("an incident log too shallow to cover the window answers 200 with the limitation", async () => {
     // Every page answers with the same recent incident, so the log
     // never reaches back 30 days within the page cap.
     const recent = JSON.stringify({
@@ -127,8 +136,12 @@ describe("SLA_COMPLIANCE_GENERAL", () => {
     });
     const app = buildServer();
     const res = await app.inject({ method: "GET", url: "/v1/sla-compliance?service=github&period=30d" });
-    expect(res.statusCode).toBe(502);
-    expect(res.json().code).toBe("INCIDENT_LOG_SHALLOW");
+    expect(res.statusCode).toBe(200);
+    const b = res.json();
+    expect(b.reason_code).toBe("INCIDENT_LOG_SHALLOW");
+    expect(b.status).toBe("unavailable");expect(b.uptime_pct).toBeNull();expect(b.compliant).toBeNull();
+    expect(b.verdict).toBe("unverified");expect(b.measured).toBe(false);
+    expect(String(b.answer)).toContain("partial window is not computed");
     await app.close();
   });
 

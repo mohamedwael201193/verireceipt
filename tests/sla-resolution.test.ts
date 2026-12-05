@@ -24,19 +24,23 @@ it('verified hostname and alias resolve same provider and preserve summary bytes
   const e=JSON.parse(vi.mocked(saveReceipt).mock.calls[0][1]);expect(e.summary_raw_body).toBe(summary);expect(f.mock.calls.every(c=>String(c[0]).startsWith('https://www.githubstatus.com/'))).toBe(true);
  }finally{vi.useRealTimers();}
 });
-it('mismatched summary page identity fails closed',async()=>{
+it('mismatched summary page identity answers the limitation, not a 5xx',async()=>{
  const j=JSON.parse(summary);j.page.url='https://unrelated.example';vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(j)));
- await expect(handleSlaCompliance({service:'github',period:'30d'})).rejects.toMatchObject({code:'STATUSPAGE_MALFORMED'});expect(saveReceipt).not.toHaveBeenCalled();
+ const out=await handleSlaCompliance({service:'github',period:'30d'});
+ expect(out.reason_code).toBe('STATUSPAGE_MALFORMED');expect(out.status).toBe('unavailable');expect(out.uptime_pct).toBeNull();expect(out.measured).toBe(false);expect(out.verdict).toBe('unverified');
+ expect(saveReceipt).not.toHaveBeenCalled();
 });
 it('verified Atlassian and DigitalOcean snapshots have correct source identities',()=>{
  for(const[name,host]of [['atlassian','status.atlassian.com'],['digitalocean','status.digitalocean.com']]) {
   const j=JSON.parse(readFileSync(join(__dirname,'fixtures/sla-resolution',name+'-summary.json'),'utf8'));expect(new URL(j.page.url).hostname).toBe(host);expect(Array.isArray(j.components)).toBe(true);
  }
 });
-it('non-array components refuse before any receipt is persisted',async()=>{
+it('non-array components answer the limitation and persist no receipt',async()=>{
  const j=JSON.parse(summary);j.components={};
  vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?JSON.stringify(j):JSON.stringify({incidents:[]})));
- await expect(handleSlaCompliance({service:'github',period:'30d'})).rejects.toMatchObject({code:'STATUSPAGE_MALFORMED'});expect(saveReceipt).not.toHaveBeenCalled();
+ const out=await handleSlaCompliance({service:'github',period:'30d'});
+ expect(out.reason_code).toBe('STATUSPAGE_MALFORMED');expect(out.measured).toBe(false);expect(out.uptime_pct).toBeNull();
+ expect(saveReceipt).not.toHaveBeenCalled();
 });
 
 it('DigitalOcean HTTP metadata normalizes on the same bound host through the real handler',async()=>{

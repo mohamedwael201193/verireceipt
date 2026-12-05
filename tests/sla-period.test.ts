@@ -69,6 +69,16 @@ it('a long url-form service is accepted and echoed as its origin without a port'
  expect(ported.service).toBe('https://www.githubstatus.com');
  expect(JSON.stringify(ported)).not.toContain(':8443');
 });
+it('evidence that cannot be stored answers 200 with no value claimed, never a 5xx',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ vi.mocked(saveReceipt).mockRejectedValueOnce(Error('disk'));
+ const out=await handleSlaCompliance({service:'github',period:'30'});
+ expect(out.reason_code).toBe('RECEIPT_PERSIST_FAILED');expect(out.status).toBe('unavailable');
+ expect(out.uptime_pct).toBeNull();expect(out.sla_target_pct).toBeNull();expect(out.compliant).toBeNull();
+ expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);expect(out.measured).toBe(false);
+ expect(String(out.answer)).toContain('could not be stored as evidence');
+});
 it('an unbound service says the period was not measured and claims no verdict',async()=>{
  const out=await handleSlaCompliance({service:'acme-internal',period:'30'});
  expect(out.answer).toContain('uptime over the requested period is not measured here');
