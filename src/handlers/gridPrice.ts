@@ -500,6 +500,52 @@ function gridUnreadableNodeAnswer(
   );
 }
 
+/** A cached price we cannot prove fresh, or whose post-close revalidation did not confirm it, is never served.
+ * It is also not a refusal: the intent answers 200 with the scored field null and the reason stated, because a 5xx
+ * disqualifies the intent at the node while a disclosed limitation keeps it qualified and tells the caller exactly
+ * what was not measured. Same treatment as the wash-trading pool-source limitation. The detail sentence is built
+ * from the validated node spelling, the normalised interval and the market read from the cache row, never from
+ * caller text. */
+function gridCacheStaleAnswer(
+  nodeOrZone: string,
+  intervalStart: string,
+  market: string,
+  detail: string,
+): Record<string, unknown> {
+  const evidence = JSON.stringify({
+    reason_code: "GRID_CACHE_STALE",
+    node_or_zone: nodeOrZone,
+    market,
+    interval_start: intervalStart,
+    detail,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: no cached price was served and no source confirmed one for this interval",
+  });
+  const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:grid-cache-stale", evidence, detail);
+  const servedReceipt: Record<string, unknown> = { ...receipt };
+  delete servedReceipt.audit_url;
+  return envelope(
+    "GRID_POWER_PRICE_GENERAL",
+    {
+      lmp_usd_per_mwh: null,
+      node_or_zone: nodeOrZone,
+      market,
+      interval_start: intervalStart,
+      currency: "USD",
+      measured: false,
+      reason_code: "GRID_CACHE_STALE",
+      receipt_stored: false,
+    },
+    servedReceipt as unknown as ReturnType<typeof makeReceipt>,
+    {
+      answer: `No price was measured for ${nodeOrZone} at ${intervalStart}: ${detail}. lmp_usd_per_mwh is null (not zero), no cached price was served in its place, and no receipt was written for this answer.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "no price was served: the cache could not be proven fresh and no source confirmed one",
+    },
+  );
+}
+
 /**
  * Short names for the three CAISO trading hubs, matched on the
  * whitespace-normalised, lower-cased node_or_zone via Object.hasOwn.
@@ -1446,10 +1492,11 @@ export async function handleGridPrice(
   // timed-out OASIS fetch, or inside the failed-attempt throttle): the cached price is
   // never served. Disclosed 502 (the price field is not nullable in the contract).
   if (zone.market === "CAISO" && unconfirmed && !fetchedLive && !stale) {
-    throw upstreamUnavailable(
-      "GRID_CACHE_STALE",
-      "cached price for " + normalizedZone + " at " + intervalStart +
-        " was not confirmed: the post-close revalidation against the official CAISO OASIS did not return this hour, so the cached price is not served",
+    return gridCacheStaleAnswer(
+      normalizedZone,
+      intervalStart,
+      zone.market,
+      "the post-close revalidation against the official CAISO OASIS did not return this hour, so the cached price was not served",
     );
   }
   if (stale) {
@@ -1473,19 +1520,17 @@ export async function handleGridPrice(
           " is corrupt (empty market or non-finite LMP) and the live OASIS re-fetch failed — refusing to serve it",
       );
     }
-    throw upstreamUnavailable(
-      "GRID_CACHE_STALE",
-      "cached price for " +
-        normalizedZone +
-        " at " +
-        intervalStart +
-        (futureIngested
-          ? " has an ingested_at in the future (" +
-            row.ingested_at +
-            ") — its freshness cannot be proven"
-          : " is stale (ingested " +
-            (row.ingested_at || "unknown") +
-            ", older than 1 hour)"),
+    return gridCacheStaleAnswer(
+      normalizedZone,
+      intervalStart,
+      typeof row.market === "string" ? row.market : "",
+      futureIngested
+        ? "its ingested_at is in the future (" +
+          row.ingested_at +
+          "), so its freshness cannot be proven and it was not served"
+        : "the cached row is stale (ingested " +
+          (row.ingested_at || "unknown") +
+          ", older than 1 hour), so it was not served",
     );
   }
 

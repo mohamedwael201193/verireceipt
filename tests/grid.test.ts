@@ -387,27 +387,29 @@ describe("handleGridPrice staleness bound (1 hour)", () => {
     expect(res.currency).toBe("USD");
   });
 
-  it("61-minute-old row on a recent (unsettled) interval -> 502 GRID_CACHE_STALE", async () => {
+  it("61-minute-old row on a recent (unsettled) interval -> 200 GRID_CACHE_STALE limitation, no price served", async () => {
     const interval = pastIso(2);
     saveGridPrice("EE", interval, 99.99, "Elering EE", minutesAgoIso(61));
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: interval }),
-      502,
-      "GRID_CACHE_STALE",
-    );
+    const res: any = await handleGridPrice({ node_or_zone: "EE", interval_start: interval });
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(res.reason_code).toBe("GRID_CACHE_STALE");
+    expect(res.measured).toBe(false);
+    expect(res.verdict).toBe("unverified");
+    expect(String(res.answer)).toContain("older than 1 hour");
+    expect(String(res.answer)).not.toContain("99.99");
   });
 
-  it("48-hour-old ingest on a recent (unsettled) interval -> 502 GRID_CACHE_STALE", async () => {
+  it("48-hour-old ingest on a recent (unsettled) interval -> 200 GRID_CACHE_STALE limitation, no price served", async () => {
     // The interval itself is only ~2 h old, so the official provisional
     // window (days, not hours) has not closed; an aged ingested_at is
     // still a freshness failure.
     const interval48 = pastIso(2);
     saveGridPrice("EE", interval48, 99.99, "Elering EE", minutesAgoIso(48 * 60));
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: interval48 }),
-      502,
-      "GRID_CACHE_STALE",
-    );
+    const res: any = await handleGridPrice({ node_or_zone: "EE", interval_start: interval48 });
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(res.reason_code).toBe("GRID_CACHE_STALE");
+    expect(res.measured).toBe(false);
+    expect(String(res.answer)).toContain("older than 1 hour");
   });
 
   it("settled historical Elering row older than the TTL is served (A9)", async () => {
@@ -975,7 +977,7 @@ describe("GRID round-2 J2: receipt hash covers constructed row JSON (F1)", () =>
 });
 
 describe("GRID round-2 J2: future ingested_at is refused (M1)", () => {
-  it("row ingested 60 minutes in the future -> 502 GRID_CACHE_STALE (never verified)", async () => {
+  it("row ingested 60 minutes in the future -> 200 GRID_CACHE_STALE limitation (never verified)", async () => {
     const interval = pastIso(12);
     saveGridPrice(
       "EE",
@@ -984,15 +986,13 @@ describe("GRID round-2 J2: future ingested_at is refused (M1)", () => {
       "Elering EE",
       new Date(Date.now() + 60 * 60_000).toISOString(),
     );
-    const err = await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: interval }),
-      502,
-      "GRID_CACHE_STALE",
-    );
-    expect(err.message).toContain("future");
+    const res: any = await handleGridPrice({ node_or_zone: "EE", interval_start: interval });
+    expect(res.reason_code).toBe("GRID_CACHE_STALE");
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(String(res.answer)).toContain("future");
   });
 
-  it("row ingested 5 seconds in the future -> 502 GRID_CACHE_STALE (no tolerance)", async () => {
+  it("row ingested 5 seconds in the future -> 200 GRID_CACHE_STALE limitation (no tolerance)", async () => {
     const interval = pastIso(13);
     saveGridPrice(
       "EE",
@@ -1001,11 +1001,9 @@ describe("GRID round-2 J2: future ingested_at is refused (M1)", () => {
       "Elering EE",
       new Date(Date.now() + 5_000).toISOString(),
     );
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: interval }),
-      502,
-      "GRID_CACHE_STALE",
-    );
+    const res: any = await handleGridPrice({ node_or_zone: "EE", interval_start: interval });
+    expect(res.reason_code).toBe("GRID_CACHE_STALE");
+    expect(res.lmp_usd_per_mwh).toBeNull();
   });
 
   it("row ingested just now still serves (control: the guard refuses only the future)", async () => {
@@ -1273,14 +1271,13 @@ describe("GRID round-2 J2: refusal-matrix gaps (M6)", () => {
     expect(lower.lmp_usd_per_mwh).toBe(42.42);
   });
 
-  it("legacy row with empty ingested_at -> 502 GRID_CACHE_STALE (freshness unprovable)", async () => {
+  it("legacy row with empty ingested_at -> 200 GRID_CACHE_STALE limitation (freshness unprovable)", async () => {
     const interval = pastIso(16);
     saveGridPrice("EE", interval, 99.99, "Elering EE", "");
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: interval }),
-      502,
-      "GRID_CACHE_STALE",
-    );
+    const res: any = await handleGridPrice({ node_or_zone: "EE", interval_start: interval });
+    expect(res.reason_code).toBe("GRID_CACHE_STALE");
+    expect(res.lmp_usd_per_mwh).toBeNull();
+    expect(String(res.answer)).toContain("unknown");
   });
 
   it("cold start on an unseeded zone -> 502 GRID_CACHE_MISS (empty DB, never fabricated)", async () => {
@@ -2200,19 +2197,18 @@ describe("GRID-NP15: a CAISO request with no node is answered for the NP15 hub (
     }
   });
 
-  it("a stale NP15 row on a recent unsettled hour + failed re-fetch -> 502 GRID_CACHE_STALE naming the hub", async () => {
+  it("a stale NP15 row on a recent unsettled hour + failed re-fetch -> 200 GRID_CACHE_STALE limitation naming the hub", async () => {
     const t = lastCompletedCaisoHourIso();
     saveGridPrice("TH_NP15_GEN-APND", t, 38.09, "CAISO", minutesAgoIso(61));
     saveGridPrice("TH_SP15_GEN-APND", t, 36.74, "CAISO", new Date().toISOString());
     const realFetch = globalThis.fetch;
     globalThis.fetch = (() => Promise.reject(new Error("stubbed OASIS failure"))) as typeof fetch;
     try {
-      const err = await expectApiError(
-        handleGridPrice({ node_or_zone: "CAISO", interval_start: t }),
-        502,
-        "GRID_CACHE_STALE",
-      );
-      expect(err.message).toContain("TH_NP15_GEN-APND");
+      const res: any = await handleGridPrice({ node_or_zone: "CAISO", interval_start: t });
+      expect(res.reason_code).toBe("GRID_CACHE_STALE");
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(String(res.answer)).toContain("TH_NP15_GEN-APND");
+      expect(String(res.answer)).not.toContain("38.09");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -2338,10 +2334,13 @@ describe("GRID-NP15: a CAISO request with no node is answered for the NP15 hub (
     try {
       // No usable cached row for the latest finished hour and the live
       // fetch is down: the request fails closed, never a guess, and never
-      // the old FUTURE_INTERVAL refusal.
-      await expect(
-        handleGridPrice({ node_or_zone: "CAISO", interval_start: future }),
-      ).rejects.toMatchObject({ status: 502, code: expect.stringMatching(/^GRID_CACHE_(MISS|STALE)$/) });
+      // the old FUTURE_INTERVAL refusal. A missing row is still the 502
+      // GRID_CACHE_MISS refusal; a row that exists but cannot be proven is
+      // now the 200 GRID_CACHE_STALE limitation with the price null.
+      const settled: any = await handleGridPrice({ node_or_zone: "CAISO", interval_start: future }).then(r => r, e => e);
+      const staleLimitation = settled?.reason_code === "GRID_CACHE_STALE" && settled?.lmp_usd_per_mwh === null;
+      const missRefusal = settled?.status === 502 && String(settled?.code) === "GRID_CACHE_MISS";
+      expect(staleLimitation || missRefusal).toBe(true);
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -2457,18 +2456,16 @@ describe("GRID A4: on-demand single-hub OASIS fetch (stubbed)", () => {
     }
   });
 
-  it("a stale CAISO row + failed re-fetch -> 502 GRID_CACHE_STALE; a good re-fetch replaces it", async () => {
+  it("a stale CAISO row + failed re-fetch -> 200 GRID_CACHE_STALE limitation; a good re-fetch replaces it", async () => {
     const hour = lastCompletedCaisoHourIso();
     const hourEnd = new Date(Date.parse(hour) + 3600_000).toISOString();
     saveGridPrice("TH_SP15_GEN-APND", hour, 11.11, "CAISO", minutesAgoIso(61));
     const realFetch = globalThis.fetch;
     globalThis.fetch = (() => Promise.reject(new Error("stubbed OASIS failure"))) as typeof fetch;
     try {
-      await expectApiError(
-        handleGridPrice({ node_or_zone: "TH_SP15_GEN-APND", interval_start: hour }),
-        502,
-        "GRID_CACHE_STALE",
-      );
+      const stale: any = await handleGridPrice({ node_or_zone: "TH_SP15_GEN-APND", interval_start: hour });
+      expect(stale.reason_code).toBe("GRID_CACHE_STALE");
+      expect(stale.lmp_usd_per_mwh).toBeNull();
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -3892,13 +3889,14 @@ describe("A9 r2 post-provisional revalidation and single-node live repair", () =
       return new Response("unavailable", { status: 503 });
     }) as typeof fetch;
     try {
-      const err: any = await handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: HOUR }).then(() => null, (e) => e);
-      expect(err).toMatchObject({ code: "GRID_CACHE_STALE" });
-      expect(String(err.message)).toContain("not served");
-      expect(String(err.message)).not.toContain("38.09459");
+      const res: any = await handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: HOUR }).then(r => r, e => e);
+      expect(res.reason_code).toBe("GRID_CACHE_STALE");
+      expect(res.lmp_usd_per_mwh).toBeNull();
+      expect(String(res.answer)).toContain("was not served");
+      expect(String(res.answer)).not.toContain("38.09459");
       expect(fetchCalls).toBe(CAISO_LIVE_ATTEMPTS);
-      const err2: any = await handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: HOUR }).then(() => null, (e) => e);
-      expect(err2).toMatchObject({ code: "GRID_CACHE_STALE" });
+      const res2: any = await handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: HOUR }).then(r => r, e => e);
+      expect(res2.reason_code).toBe("GRID_CACHE_STALE");
       expect(fetchCalls).toBe(CAISO_LIVE_ATTEMPTS); // cooldown, no second storm
     } finally {
       globalThis.fetch = realFetch;

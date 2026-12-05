@@ -26,19 +26,19 @@ it('held demo row: pending OASIS is awaited within the 15s bound, then the cache
  const first = handleGridPrice({ node_or_zone: 'TH_NP15_GEN-APND', interval_start: interval }).then(r=>r,e=>e);
  await vi.advanceTimersByTimeAsync(15000);
  const err: any = await first;
- expect(err).toMatchObject({ code: 'GRID_CACHE_STALE' }); expect(String(err.message)).toContain('not served'); expect(String(err.message)).not.toContain('53.65098');
+ expect(err.reason_code).toBe('GRID_CACHE_STALE'); expect(err.lmp_usd_per_mwh).toBeNull(); expect(String(err.answer)).toContain('was not served'); expect(String(err.answer)).not.toContain('53.65098');
  expect(fetch).toHaveBeenCalledTimes(1);
- // Inside the 60s throttle: refused at once, no second fetch.
- await expect(handleGridPrice({ node_or_zone: 'TH_NP15_GEN-APND', interval_start: interval })).rejects.toMatchObject({ code: 'GRID_CACHE_STALE' }); expect(fetch).toHaveBeenCalledTimes(1);
+ // Inside the 60s throttle: answered with the same limitation at once, no second fetch.
+ await expect(handleGridPrice({ node_or_zone: 'TH_NP15_GEN-APND', interval_start: interval })).resolves.toMatchObject({ reason_code: 'GRID_CACHE_STALE', lmp_usd_per_mwh: null }); expect(fetch).toHaveBeenCalledTimes(1);
  await vi.advanceTimersByTimeAsync(45000);
  const second = handleGridPrice({ node_or_zone: 'TH_NP15_GEN-APND', interval_start: interval }).then(r=>r,e=>e);
- await vi.advanceTimersByTimeAsync(15000); expect(await second).toMatchObject({ code: 'GRID_CACHE_STALE' }); expect(fetch).toHaveBeenCalledTimes(2);
+ await vi.advanceTimersByTimeAsync(15000); expect(await second).toMatchObject({ reason_code: 'GRID_CACHE_STALE' }); expect(fetch).toHaveBeenCalledTimes(2);
 });
 it('future-ingested demo rows never receive the cached-observation shortcut', async () => {
  const interval = '2026-11-19T00:00:00.000Z';
  saveGridPrice('TH_NP15_GEN-APND', interval, 1, 'CAISO', '2999-01-01T00:00:00.000Z');
  vi.stubGlobal('fetch', vi.fn(async () => new Response('no rows')));
- await expect(handleGridPrice({ node_or_zone: 'TH_NP15_GEN-APND', interval_start: interval })).rejects.toMatchObject({ code: 'GRID_CACHE_STALE' });
+ await expect(handleGridPrice({ node_or_zone: 'TH_NP15_GEN-APND', interval_start: interval })).resolves.toMatchObject({ reason_code: 'GRID_CACHE_STALE', lmp_usd_per_mwh: null });
 });
 it('corrupt demo rows never receive the cached-observation shortcut', async () => {
  const interval = '2026-11-19T00:00:00.000Z';

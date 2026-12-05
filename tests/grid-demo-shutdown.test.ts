@@ -25,15 +25,15 @@ it('caller deadline rejects a longer shared flight without adopting its eventual
  await vi.advanceTimersByTimeAsync(15000); expect(await result).toBe('grid demo deadline exceeded');
  resolve(99); await vi.advanceTimersByTimeAsync(0); expect(await result).toBe('grid demo deadline exceeded');
 });
-it('handler applies its own 15s deadline to a longer joined flight: price refused (502), late result never saved', async () => {
+it('handler applies its own 15s deadline to a longer joined flight: 200 stale limitation, late result never saved', async () => {
  vi.useFakeTimers();
  mocks.get.mockResolvedValue({ lmp_usd_per_mwh: 42, market: 'CAISO', ingested_at: '2026-11-20T07:00:00Z', upstream_url: 'https://oasis.caiso.com/oasisapi/SingleZip' });
  let resolve!: (v: any) => void;
  mocks.fetch.mockReturnValue(new Promise(r => { resolve = r; }));
- const pending=handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval}).then(()=>'served',e=>e);
+ const pending=handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval}).then(r=>r,e=>e);
  await vi.advanceTimersByTimeAsync(14999); expect(mocks.mark).not.toHaveBeenCalled();
  await vi.advanceTimersByTimeAsync(1);
- const err:any=await pending; expect(err).toMatchObject({code:'GRID_CACHE_STALE'}); expect(String(err.message)).toContain('not served');
+ const res:any=await pending; expect(res.reason_code).toBe('GRID_CACHE_STALE'); expect(res.lmp_usd_per_mwh).toBeNull(); expect(String(res.answer)).toContain('was not served');
  expect(mocks.mark).toHaveBeenCalledTimes(1);
  expect(mocks.mark).toHaveBeenCalledWith('TH_NP15_GEN-APND',interval,expect.any(String));
  resolve({lmp:99,upstreamUrl:'https://oasis.caiso.com/oasisapi/SingleZip'});
@@ -62,13 +62,13 @@ it('a hour confirmed by a successful fetch is served verified inside the 60 s wi
 it('failed fetch: a request at +59 s is refused with no fetch, a request at +60 s fetches again; the failure marks the attempt', async () => {
  vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-26T12:00:00Z'));
  mocks.get.mockResolvedValue(held); mocks.fetch.mockRejectedValue(Error('oasis down'));
- await expect(handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval})).rejects.toMatchObject({ code: 'GRID_CACHE_STALE' });
+ await expect(handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval})).resolves.toMatchObject({ reason_code: 'GRID_CACHE_STALE', lmp_usd_per_mwh: null });
  expect(mocks.fetch).toHaveBeenCalledTimes(1); expect(mocks.mark).toHaveBeenCalledTimes(1); expect(mocks.save).not.toHaveBeenCalled();
  await vi.advanceTimersByTimeAsync(59_000);
- await expect(handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval})).rejects.toMatchObject({ code: 'GRID_CACHE_STALE' });
+ await expect(handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval})).resolves.toMatchObject({ reason_code: 'GRID_CACHE_STALE' });
  expect(mocks.fetch).toHaveBeenCalledTimes(1);
  await vi.advanceTimersByTimeAsync(1_000);
- await expect(handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval})).rejects.toMatchObject({ code: 'GRID_CACHE_STALE' });
+ await expect(handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval})).resolves.toMatchObject({ reason_code: 'GRID_CACHE_STALE' });
  expect(mocks.fetch).toHaveBeenCalledTimes(2); expect(mocks.mark).toHaveBeenCalledTimes(2);
 });
 
@@ -80,15 +80,15 @@ it('a successful live fetch is served verified even when the revalidation ledger
  const r = await handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval});
  expect(r.lmp_usd_per_mwh).toBe(99); expect(r.verdict).toBe('verified'); expect(String((r.receipt as any).quorum_votes)).toContain('live CAISO OASIS');
 });
-it.each([['resolves',true],['rejects',false]])('shutdown while a demo fetch is pending: late fetch that %s never saves or marks, caller gets 502 not a price', async (_n, ok) => {
+it.each([['resolves',true],['rejects',false]])('shutdown while a demo fetch is pending: late fetch that %s never saves or marks, caller gets a 200 stale limitation, not a price', async (_n, ok) => {
  mocks.get.mockResolvedValue(held);
  let resolve!: (v: any) => void, reject!: (e: Error) => void;
  mocks.fetch.mockReturnValue(new Promise((res, rej) => { resolve = res; reject = rej; }));
- const pending = handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval}).then(() => 'served', e => e);
+ const pending = handleGridPrice({node_or_zone:'TH_NP15_GEN-APND',interval_start:interval}).then(r => r, e => e);
  await new Promise(r => setImmediate(r)); expect(mocks.fetch).toHaveBeenCalledTimes(1);
  stopGridDemoRefreshes();
  if (ok) resolve({ lmp: 99, upstreamUrl: oasis }); else reject(new Error('late failure'));
- const err: any = await pending;
- expect(err).toMatchObject({ code: 'GRID_CACHE_STALE' }); expect(String(err.message)).toContain('not served');
+ const res: any = await pending;
+ expect(res.reason_code).toBe('GRID_CACHE_STALE'); expect(res.lmp_usd_per_mwh).toBeNull(); expect(String(res.answer)).toContain('was not served');
  expect(mocks.save).not.toHaveBeenCalled(); expect(mocks.mark).not.toHaveBeenCalled();
 });
