@@ -242,12 +242,19 @@ function triageUnmeasured(code: string, reason: string, id: string | null): Prom
 const SEP = '[\\s_\\u2010-\\u2015-]';
 const CVE_RE = new RegExp(`CVE${SEP}+(\\d{4})${SEP}+(\\d{4,19})(?![A-Za-z0-9]|[_\\u2010-\\u2015-]\\d)`, 'gi');
 const BARE_ANY = /(?<![\w-])(\d{4})[-_\u2010-\u2015](\d{4,19})(?![A-Za-z0-9]|[_\u2010-\u2015-]\d)/g;
+/** YYYY-MMDD in the current or previous year reads as a date written beside an id, not as a second CVE. */
+function looksLikeRecentDate(year: number, num: string, from: number): boolean {
+  if (year < from || num.length !== 4) return false;
+  const month = Number(num.slice(0, 2)), day = Number(num.slice(2));
+  return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
 export function extractCveIds(text: string | undefined): string[] {
   if (typeof text !== 'string') return [];
   const found = new Set<string>();
   for (const m of text.matchAll(CVE_RE)) found.add(`CVE-${m[1]}-${m[2]}`);
   const rest = text.replace(CVE_RE, ' ');
-  for (const m of rest.matchAll(BARE_ANY)) found.add(`CVE-${m[1]}-${m[2]}`);
+  const lastYear = new Date().getUTCFullYear() + 1;
+  for (const m of rest.matchAll(BARE_ANY)) { const y = Number(m[1]); if (y >= 1999 && y <= lastYear && !looksLikeRecentDate(y, m[2], lastYear - 1)) found.add(`CVE-${m[1]}-${m[2]}`); }
   if (found.size === 0) { const bare = new RegExp(`^\\s*(\\d{4})${SEP}(\\d{4,19})\\s*$`).exec(text); if (bare) found.add(`CVE-${bare[1]}-${bare[2]}`); }
   return [...found];
 }

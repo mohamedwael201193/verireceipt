@@ -123,4 +123,15 @@ describe("VULNERABILITY_TRIAGE answers the shapes callers send", () => {
     expect(extractCveIds("CVE-2021-44228 (2021-44228)")).toEqual(["CVE-2021-44228"]);
     expect(extractCveIds("CVE-2021-44228 and 2021-1234")).toEqual(["CVE-2021-44228", "CVE-2021-1234"]);
   });
+  it("a bare year-number counts only when the year could be a CVE year (1999 to next year)", () => {
+    expect(extractCveIds("CVE-2021-44228 seen 2026-1205")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("CVE-2021-44228 and 1998-1234")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("2021-44228")).toEqual(["CVE-2021-44228"]);
+    expect(extractCveIds("CVE-2021-44228 and 2021-1205")).toEqual(["CVE-2021-44228", "CVE-2021-1205"]);
+    expect(extractCveIds("CVE-2021-44228 and 2026-1305")).toEqual(["CVE-2021-44228", "CVE-2026-1305"]);
+    expect(extractCveIds("CVE-2021-44228 and 2026-1234")).toEqual(["CVE-2021-44228", "CVE-2026-1234"]);
+    expect(extractCveIds("CVE-2021-44228 and 1999-1234")).toEqual(["CVE-2021-44228", "CVE-1999-1234"]);
+    expect(extractCveIds("CVE-2021-44228 and " + (new Date().getUTCFullYear() + 1) + "-1234")).toHaveLength(2);
+    expect(extractCveIds("CVE-2021-44228 and " + (new Date().getUTCFullYear() + 2) + "-1234")).toHaveLength(1);
+  });
 });
