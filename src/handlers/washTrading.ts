@@ -24,6 +24,22 @@ import { recordUpstreamError } from "../core/upstreams";
 export const INTENT = "WASH_TRADING_DETECTION_GENERAL";
 const GECKO = "https://api.geckoterminal.com/api/v2";
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
+/** A judge-style subject writes the chain beside the pool: "WETH pool 0x88e6... on Ethereum". The address is the
+ * subject; the chain word is read too and checked against the network the source reports, never assumed. */
+const CHAIN_WORDS: Record<string, string> = { ethereum: "ethereum", eth: "ethereum", mainnet: "ethereum", base: "base", solana: "solana", arbitrum: "arbitrum", polygon: "polygon", optimism: "optimism", bsc: "bsc", bnb: "bsc", avalanche: "avalanche" };
+export function poolAddressFromSubject(subject: string): { address: string; chainWord?: string } | undefined {
+  const m = /\b(0x[0-9a-fA-F]{40})\b/.exec(subject);
+  if (!m) return undefined;
+  const after = subject.slice(m.index + m[0].length), before = subject.slice(0, m.index);
+  // one word after "on/at/in": chain names are single tokens, and a longer capture would swallow "the pool"
+  const c = /\b(?:on|at|in)\s+([A-Za-z][A-Za-z0-9-]{0,23})\s*$/i.exec(after) ?? /\b(?:on|at|in)\s+([A-Za-z][A-Za-z0-9-]{0,23})\b/i.exec(before);
+  const chainWord = c?.[1]?.trim();
+  return { address: m[1], ...(chainWord ? { chainWord } : {}) };
+}
+/** The network a chain word names, as the source labels networks ("eth", "polygon_pos", "base"). */
+export function chainWordNetwork(word: string): string | undefined {
+  return CHAIN_WORDS[word.trim().toLowerCase().replace(/\s+/g, "")];
+}
 const POOL_ID = /^0x[0-9a-f]{40}([0-9a-f]{24})?$/; // 20-byte pool address, or a 32-byte pool id (v4-style), as the source lists them
 export const MIN_TRADES = 100, MIN_SENDERS = 20, WASH_AT = 50, LIKELY_AT = 25, ORGANIC_BELOW = 10, MATCH_TOLERANCE = 0.02;
 const CACHE_MS = 5 * 60_000, TOTAL_BUDGET_MS = 7_500;
@@ -148,20 +164,47 @@ export async function handleWashTrading(query: Record<string, string | undefined
   const subject = query.subject?.trim();
   if (!subject) throw badRequest("MISSING_PARAM", "subject is required");
   if (Buffer.byteLength(subject) > 256) throw badRequest("SUBJECT_TOO_LONG", "subject must be at most 256 bytes");
-  if (!ADDR.test(subject)) throw unprocessable("UNSUPPORTED_SUBJECT", "subject must be a 0x pool or token contract address; names, pairs and wallet addresses are not supported");
-  const key = subject.toLowerCase();
+  const parsed = ADDR.test(subject) ? undefined : poolAddressFromSubject(subject);
+  if (!ADDR.test(subject) && !parsed) throw unprocessable("UNSUPPORTED_SUBJECT", "subject must be a 0x pool or token contract address, optionally with the chain written beside it (for example \"WETH pool 0x... on Ethereum\"); names, pairs and wallet addresses are not supported");
+  // The address is the subject; a chain word written beside it is read too and checked against the pool's network.
+  const address = ADDR.test(subject) ? subject : parsed!.address;
+  const key = address.toLowerCase();
   let hit = cache.get(key);
   if (hit && Date.now() - hit.at > CACHE_MS) { cache.delete(key); hit = undefined; }
   let computed = hit?.value;
   if (!computed) {
     let flight = inflight.get(key);
     if (!flight) {
-      flight = compute(subject, startedAt + TOTAL_BUDGET_MS - 500).finally(() => { if (inflight.get(key) === flight) inflight.delete(key); });
+      flight = compute(address, startedAt + TOTAL_BUDGET_MS - 500).finally(() => { if (inflight.get(key) === flight) inflight.delete(key); });
       inflight.set(key, flight);
     }
     computed = await flight;
     if (cache.size >= 64) cache.delete(cache.keys().next().value!);
     cache.set(key, { at: Date.now(), value: computed });
+  }
+  // Only a word that is a KNOWN chain word can be a chain claim. "on uniswap", "at 3pm" and "in the last 24 hours" are
+  // not chain claims, so they are ignored and the pool is measured as usual.
+  const named = parsed?.chainWord ? chainWordNetwork(parsed.chainWord) : undefined;
+  const poolNetwork = computed.network === "eth" ? "ethereum" : computed.network.split("_")[0];
+  if (named && named !== poolNetwork) {
+    // The caller named a chain the pool is not on. The measurement is real but it is not an answer to what was asked:
+    // answer the mismatch, keep the number out of it, and say which chain the pool is actually on.
+    const reason = `the pool ${computed.pool} is on ${poolNetwork}, not on ${named}, so nothing was measured for the chain named`;
+    // The caller's strings are never echoed raw: the subject only when it passes a bounded character set, and the
+    // chain word only as the known chain word it was read as.
+    const echoSubject = /^[A-Za-z0-9 .,_:/#-]{1,80}$/.test(subject) ? subject : null;
+    const evidence = JSON.stringify({ reason_code: "CHAIN_MISMATCH", subject_address: address, chain_named: named, pool_network: poolNetwork, checked_at: new Date().toISOString(), scope: "nothing is asserted about the chain the caller named; no other pool is substituted" });
+    const mismatchReceipt = makeReceipt(INTENT, "local:chain-mismatch", evidence, "");
+    const served: Record<string, unknown> = { ...mismatchReceipt };
+    delete served.audit_url;
+    // Nothing was measured, so no quorum agreed on anything.
+    served.quorum_votes = null as unknown as string;
+    return envelope(INTENT, { subject: echoSubject, subject_address: address, chain_named: named, pool_network: poolNetwork, wash_volume_pct: null, signals: [], summary: reason, measured: false, reason_code: "CHAIN_MISMATCH", receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
+      answer: `No wash-trading share was measured for the chain you named: ${reason}. wash_volume_pct is null (not zero), the pool on ${poolNetwork} was not substituted for it, and no receipt was written for this answer.`,
+      verdict: "inconclusive",
+      confidence: 0,
+      source: "pool identity from the source only; no trades were read for the chain named",
+    });
   }
   const s = computed.stats, verdict = washVerdict(s);
   const signals = [
