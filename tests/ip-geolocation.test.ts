@@ -150,11 +150,21 @@ describe("IP_GEOLOCATION_GENERAL", () => {
     expect(String(r.answer)).toContain("neither geolocation database holds a record for this address");
     expect(String(r.answer)).not.toContain("would serve this server a result");
   });
-  it("one source refusing and one holding no record reports the refusal, which is the only claim we can make", async () => {
+  it("one source refusing and one holding no record names both, because they did different things", async () => {
     stub({ who: JSON.stringify({ success: false, message: "quota exceeded" }), api: JSON.stringify({ status: "fail", message: "invalid query" }) });
     const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
-    expect(r).toMatchObject({ verdict: "no_data", reason_code: "GEO_SOURCE_REFUSED", country: null });
+    expect(r).toMatchObject({ verdict: "no_data", reason_code: "GEO_NO_COMPLETE_LOOKUP", country: null, latitude: null });
+    expect(String(r.answer)).toContain("one geolocation source would not serve this server a result and the other holds no record for this address, so no complete lookup was made");
+    expect(String(r.answer)).not.toContain("neither geolocation source would serve");
+    expect(String(r.answer)).not.toContain("neither geolocation database holds a record");
+  });
+  it("a source we could not read is never described as one that refused or held no record", async () => {
+    stub({ who: "not a json body at all", api: JSON.stringify({ status: "fail", message: "invalid query" }) });
+    const r: any = await handleIpGeolocation({ ip: "1.1.1.1" });
+    expect(r).toMatchObject({ verdict: "no_data", reason_code: "GEO_UNREADABLE_SOURCE", country: null, isp: null });
+    expect(String(r.answer)).toContain("one geolocation source answered in a form this server could not read and the other source did not yield a result either, so no geolocation was measured");
     expect(String(r.answer)).not.toContain("holds a record");
+    expect(String(r.answer)).not.toContain("would serve this server a result");
   });
   it("both sources down is an honest 502", async () => {
     stub({});

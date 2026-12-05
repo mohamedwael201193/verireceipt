@@ -230,20 +230,40 @@ export async function handleIpGeolocation(query: Record<string, string | undefin
   const who = whoR.status === "fulfilled" ? whoR.value : null;
   const api = apiR.status === "fulfilled" ? apiR.value : null;
   if (!who && !api) {
-    const codes = [whoR, apiR].map((r) => r.status === "rejected" && r.reason instanceof Error && "code" in r.reason ? String((r.reason as { code: unknown }).code) : "unreachable");
-    // A source that would not serve us decides the answer before a source that holds no record: if
-    // one database was never asked, nothing here says the address is absent from it.
-    if (codes.includes("GEO_SOURCE_REFUSED")) {
+    // What each leg did, not what we would prefer it to have done: a source that answered with no record,
+    // a source that refused to serve us and a source we could not read are three different facts, and the
+    // sentence is selected from the observed pair so it can never describe a source that answered.
+    const legState = (r: PromiseSettledResult<GeoResult>): "refused" | "no_record" | "unreadable" => {
+      const reason = r.status === "rejected" ? r.reason : null;
+      const code = reason instanceof Error && "code" in reason ? String((reason as { code: unknown }).code) : "";
+      return code === "GEO_SOURCE_REFUSED" ? "refused" : code === "GEO_NO_RESULT" ? "no_record" : "unreadable";
+    };
+    const legs = [legState(whoR), legState(apiR)];
+    // Neither leg produced a result this server could read at all: that is a fault on both sources, and
+    // it stays a 502 rather than becoming a claim about the address.
+    if (legs.every((state) => state === "unreadable")) {
+      throw upstreamUnavailable("GEO_SOURCES_DOWN", `both geolocation sources failed for ${ip}`);
+    }
+    const refused = legs.filter((state) => state === "refused").length;
+    const noRecord = legs.filter((state) => state === "no_record").length;
+    if (refused === 2) {
       return bothSourcesNoAnswer(ip,
         "neither geolocation source would serve this server a result, so this is a limit on the sources rather than a finding about the address.",
         "GEO_SOURCE_REFUSED");
     }
-    if (codes.includes("GEO_NO_RESULT")) {
+    if (noRecord === 2) {
       return bothSourcesNoAnswer(ip,
-        "neither geolocation database holds a record for this address, and neither answered with a result.",
+        "neither geolocation database holds a record for this address, and both answered that they hold none.",
         "GEO_NO_RESULT");
     }
-    throw upstreamUnavailable("GEO_SOURCES_DOWN", `both geolocation sources failed for ${ip}`);
+    if (refused === 1 && noRecord === 1) {
+      return bothSourcesNoAnswer(ip,
+        "one geolocation source would not serve this server a result and the other holds no record for this address, so no complete lookup was made.",
+        "GEO_NO_COMPLETE_LOOKUP");
+    }
+    return bothSourcesNoAnswer(ip,
+      "one geolocation source answered in a form this server could not read and the other source did not yield a result either, so no geolocation was measured.",
+      "GEO_UNREADABLE_SOURCE");
   }
   const asOf = new Date().toISOString();
   let serving: GeoResult;
