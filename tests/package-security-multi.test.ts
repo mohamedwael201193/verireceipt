@@ -18,9 +18,15 @@ describe('target classification',()=>{
   expect(parseSecurityTarget('cve-2022-25883')).toMatchObject({id:'CVE-2022-25883'});expect(parseSecurityTarget('GHSA-C2QF-RXJJ-QQGW')).toMatchObject({id:'GHSA-c2qf-rxjj-qqgw'});
   expect(parseSecurityTarget('semver@7.5.1')).toMatchObject({ecosystems:['npm','PyPI']});expect(parseSecurityTarget('Django@3.0.0')).toMatchObject({ecosystems:['PyPI']});
  });
- it.each(['','lodash','npm:semver@^7.5.1','pip:requests@>=2','pip:requests@2.*','pip:requests@1!2.0','pip:requests@2.0+local','semver@1.2','CVE-22-1','GHSA-zzzz-zzzz-zzzz',' semver@7.5.1','x'.repeat(257),undefined])('keeps %j a 400 INVALID_TARGET with no lookup',async t=>{
+ it.each(['','lodash','npm:semver@^7.5.1','pip:requests@>=2','pip:requests@2.*','pip:requests@1!2.0','pip:requests@2.0+local','semver@1.2','CVE-22-1','GHSA-zzzz-zzzz-zzzz',' semver@7.5.1','x'.repeat(257),undefined])('keeps %j a parser refusal and answers the limitation with no lookup',async t=>{
   expect(()=>parseSecurityTarget(t as any)).toThrow(expect.objectContaining({status:400,code:'INVALID_TARGET'}));
-  const f=vi.fn();vi.stubGlobal('fetch',f);await expect(handlePackageSecurity({target:t as any})).rejects.toMatchObject({status:400,code:'INVALID_TARGET'});expect(f).not.toHaveBeenCalled();
+  const f=vi.fn();vi.stubGlobal('fetch',f);
+  const out:any=await handlePackageSecurity({target:t as any});
+  expect(out).toMatchObject({measured:false,reason_code:'INVALID_TARGET',target:null,target_shape:null,vulnerability_count:null,issues:[],summary:null,observed_at:null,receipt_stored:false,verdict:'unverified',confidence:0});
+  expect(['target must be npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z, or a CVE-/GHSA- id', 'target must be an exact npm package@major.minor.patch; no URL, tag, version range or prerelease']).toContain(out.reason);
+  expect(out.answer).toBe(`No value was measured: ${out.reason}. No result is claimed, and no receipt was written for this answer.`);
+  expect(out.receipt.quorum_votes).toBeNull();
+  expect(f).not.toHaveBeenCalled();
  });
  it('shape labels never contain the value',()=>{for(const t of ['npm:semver@7.5.1','pip:a@1.0','CVE-2022-25883','GHSA-c2qf-rxjj-qqgw','https://secret.example/x','cargo:secretname@1.0.0','zzz',undefined])expect(['npm','pypi','cve','ghsa','url','other']).toContain(targetShapeOf(t));});
 });
@@ -74,17 +80,21 @@ describe('CVE and GHSA ids',()=>{
  });
 });
 describe('unknown ecosystems',()=>{
- it.each(['cargo:serde@1.0.0','https://github.com/a/b','maven:org.x:y@1.0','zzsecretlabel:pkg@1.0.0'])('%s is a 422 ECOSYSTEM_NOT_COVERED refusal with no lookup and no value echoed',async t=>{
-  const f=vi.fn();vi.stubGlobal('fetch',f);const e:any=await handlePackageSecurity({target:t}).then(()=>null,x=>x);
-  expect(f).not.toHaveBeenCalled();expect(e).toMatchObject({status:422,code:'ECOSYSTEM_NOT_COVERED'});
-  const body=JSON.stringify({m:e.message,b:e.responseBody??null}).toLowerCase();for(const bit of ['serde','github','secret','zzsecretlabel','cargo','maven'])expect(body).not.toContain(bit);
+ it.each(['cargo:serde@1.0.0','https://github.com/a/b','maven:org.x:y@1.0','zzsecretlabel:pkg@1.0.0'])('%s answers the ecosystem limitation with no lookup',async t=>{
+  const f=vi.fn();vi.stubGlobal('fetch',f);
+  const out:any=await handlePackageSecurity({target:t});
+  expect(f).not.toHaveBeenCalled();
+  expect(out).toMatchObject({measured:false,reason_code:'ECOSYSTEM_NOT_COVERED',target:null,target_shape:null,vulnerability_count:null,issues:[],summary:null,observed_at:null,receipt_stored:false,verdict:'unverified',confidence:0});
+  expect(out.answer).toBe(`No value was measured: ${out.reason}. No result is claimed, and no receipt was written for this answer.`);
+  expect(out.receipt.quorum_votes).toBeNull();
+  expect(out.target_read).toBe(t);
  });
 });
 describe('server logging',()=>{
  it('logs target_shape only, never the value',async()=>{
   const log=vi.spyOn(console,'info').mockImplementation(()=>{}),app=buildServer();vi.stubGlobal('fetch',async()=>new Response(cve));
   try{const seen:string[]=[];
-   for(const [t,shape,status] of [['CVE-2022-25883','cve',200],['cargo:secretpkg@1.0.0','other',422],['https://secret.example/path','url',422],['npm:secretpkg@x','other',400]] as const){
+   for(const [t,shape,status] of [['CVE-2022-25883','cve',200],['cargo:secretpkg@1.0.0','other',200],['https://secret.example/path','url',200],['npm:secretpkg@x','other',200]] as const){
     log.mockClear();const res=await app.inject({method:'GET',url:'/v1/security-review?target='+encodeURIComponent(t)});expect(res.statusCode).toBe(status);
     const rows=log.mock.calls.map(c=>{try{return JSON.parse(String(c[0]));}catch{return null;}}).filter(r=>r?.event==='request_start'||r?.event==='request_complete');
     expect(rows).toHaveLength(2);for(const r of rows)expect(r.target_shape).toBe(shape);const text=JSON.stringify(rows);expect(text).not.toContain('secret');seen.push(shape);}

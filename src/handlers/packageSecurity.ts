@@ -3,7 +3,8 @@
 // https://devnode.telegraphprotocol.com/engine/v1/intents/SECURITY_REVIEW_GENERAL
 // Source semantics: https://google.github.io/osv.dev/post-v1-query/
 // Not a source-code audit, exploitability assessment or safety guarantee.
-import { badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from '../core/errors';
+import { unmeasuredAnswer } from '../core/params';
 import { envelope, makeReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { PublicBodyCache, StartBudget } from '../core/publicSource';
@@ -212,7 +213,27 @@ export function targetOtherClass(target: unknown): Record<string, unknown> {
   const prefix_class = /^cve-/i.test(v) ? 'cve' : /^ghsa-/i.test(v) ? 'ghsa' : /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? 'scheme' : /^npm:/i.test(v) ? 'npm' : /^pip:/i.test(v) ? 'pip' : /^pypi:/i.test(v) ? 'pypi' : 'other';
   return { len_bucket, has_at: ats > 0, at_count: ats === 0 ? '0' : ats === 1 ? '1' : '2+', has_colon: v.includes(':'), prefix_class, version_shape, has_slash: v.includes('/'), has_whitespace: /\s/.test(v) };
 }
+/** A target we can read but do not cover: the target is echoed as read, every value is
+ * null, no lookup ran, no receipt is written, and the receipt's vote slot stays empty. */
+async function securityUnmeasured(code: string, reason: string, target: string | undefined): Promise<Record<string, unknown>> {
+  const read = typeof target === 'string' ? target.slice(0, 256) : null;
+  const answer = await unmeasuredAnswer('SECURITY_REVIEW_GENERAL', code, reason, {
+    target: null, target_shape: null, vulnerability_count: null, issues: [], summary: null, observed_at: null, target_read: read,
+  });
+  const receipt = answer.receipt as Record<string, unknown> | undefined;
+  if (receipt) receipt.quorum_votes = null;
+  return answer;
+}
 export async function handlePackageSecurity(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  try { return await securityReview(q); }
+  catch (error) {
+    if (error instanceof ApiError && (error.code === 'INVALID_TARGET' || error.code === 'ECOSYSTEM_NOT_COVERED')) {
+      return securityUnmeasured(error.code, error.message, q.target);
+    }
+    throw error;
+  }
+}
+async function securityReview(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const t = parseSecurityTarget(q.target);
   if (t.kind === 'unsupported') return refuseUnsupported(t);
   if (t.kind === 'id') return handleIdLookup(t);
