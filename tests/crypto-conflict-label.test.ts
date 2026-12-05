@@ -52,12 +52,13 @@ it('an unusable Coinbase leg still refuses, and agreement and outage paths are u
   vi.stubGlobal('fetch',async(u:any)=>String(u).includes('kraken')?new Response('',{status:503}):new Response(cb));
   const solo=await handleCryptoPrice({symbol:'BTC'});expect(solo.price_method).toBe('coinbase_spot');expect(solo.crosscheck_status).toBe('unavailable');
   vi.stubGlobal('fetch',async()=>new Response('',{status:503}));
-  const down=await handleCryptoPrice({symbol:'BTC'}).then(()=>null as any,(e:any)=>e);
-  expect(down).toMatchObject({code:'COINBASE_UNREACHABLE'});
+  const down=await handleCryptoPrice({symbol:'BTC'});
+  expect(down).toMatchObject({measured:false,reason_code:'PRICE_SOURCES_UNAVAILABLE',price_usd:null,receipt_stored:false});
   // The Coinbase leg itself is unusable: identity mismatch, bad body and out-of-range all still refuse.
   for(const bad of ['{"data":{"base":"ETH","currency":"USD","amount":"100"}}','{"data":{"base":"BTC","currency":"USD","amount":"abc"}}','{"data":{"base":"BTC","currency":"USD","amount":"0.00001"}}']){
     vi.stubGlobal('fetch',async(u:any)=>new Response(String(u).includes('kraken')?JSON.stringify(j):bad));
-    const err=await handleCryptoPrice({symbol:'BTC'}).then(()=>null as any,(e:any)=>e);
-    expect(err).not.toBeNull();expect(['COINBASE_IDENTITY_MISMATCH','COINBASE_BAD_BODY','OUT_OF_CONTRACT_RANGE']).toContain(err.code);
+    const bad2=await handleCryptoPrice({symbol:'BTC'});
+    expect(bad2).toMatchObject({measured:false,price_usd:null});
+    expect(['PRICE_SOURCES_UNAVAILABLE','OUT_OF_CONTRACT_RANGE']).toContain(bad2.reason_code);
   }
 });

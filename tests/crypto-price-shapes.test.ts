@@ -127,3 +127,20 @@ describe("CRYPTO_PRICE over the wire", () => {
     }
   });
 });
+
+describe("CRYPTO_PRICE guards a pair it cannot read", () => {
+  it("a run-together pair is not split into a base asset", async () => {
+    expect(normalizeSymbol("BTCUSD")).toBe("BTCUSD");
+    vi.stubGlobal("fetch", async () => new Response("", { status: 503 }));
+    const out = await handleCryptoPrice({ symbol: "BTCUSD" });
+    expect(out).toMatchObject({ measured: false, price_usd: null });
+    expect(["PRICE_SOURCES_UNAVAILABLE", "UNREADABLE_SYMBOL"]).toContain(out.reason_code);
+  });
+
+  it("a pair quoted in another currency is not read as USD", async () => {
+    expect(normalizeSymbol("BTC-EUR")).toBe("BTC-EUR");
+    const out = await handleCryptoPrice({ symbol: "BTC-EUR" });
+    expect(out.answer).toBe(S("the symbol could not be read as a 2 to 12 character asset symbol, so no price was measured; send the base asset, for example BTC, and not a whole pair"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "UNREADABLE_SYMBOL" });
+  });
+});
