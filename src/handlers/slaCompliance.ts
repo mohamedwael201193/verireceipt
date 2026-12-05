@@ -134,6 +134,15 @@ export function echoableService(raw:string):string{
   try{const u=new URL(raw);return `${u.protocol}//${u.hostname}`.toLowerCase();}
   catch{return raw.replace(/^https?:\/\/[^/?#]*@/i,'').replace(/[?#].*$/,'').toLowerCase();}
 }
+/** A service is repeated back only when it is within the length this intent binds AND
+ * written in the fixed character set a service name uses: length is one bound, not the
+ * bound, so a short value carrying a newline, an angle-bracket tag or a bidi override is
+ * replaced by fixed wording instead of being repeated. Null means "too long to echo". */
+export function serviceEcho(raw:string|undefined):string|null{
+  if(!raw)return null;
+  if(raw.length>64)return null;
+  return /^[a-z0-9 .:_\/?#=%~+@,()'-]{1,64}$/i.test(raw)?raw:"an unrecognised service";
+}
 /** A period is repeated back only when it fits the short fixed shape a period is written in. */
 function periodEcho(period:string|undefined):string|null{
   if(!period)return null;
@@ -293,11 +302,14 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
   // not shortened - a shortened name is a different service - so the limitation
   // reports the measured length and echoes nothing of the name.
   if (service.length > 64) throw new SlaLimitation("INVALID_SERVICE", `the service name is ${service.length} characters and this intent binds a service name of at most 64 characters; the name was not shortened, because a shortened name is a different service, and no status page was read for it`);
+  // The length cap is not a character gate: a short value can still be text we should not
+  // repeat, so the echoed service goes through the same fixed set as the period.
+  const serviceShown = serviceEcho(service) ?? "an unrecognised service";
   const periodRaw = param(query, "period", "window", "days");
   if (periodRaw === undefined || periodRaw.trim() === "") {
     return missingParamAnswer(INTENT, "period", ["period", "window", "days"],
       "send the period to measure: a number of days as 30, 30d, p30 or p30d, or \"last 30 days\" or \"last 30\"",
-      { service, uptime_pct: null, sla_target_pct: null, compliant: null, period: null });
+      { service:serviceShown, uptime_pct: null, sla_target_pct: null, compliant: null, period: null });
   }
   // Every place this handler repeats the period to the caller goes through periodEcho:
   // a period that does not fit the short fixed shape is replaced by fixed wording that
@@ -311,7 +323,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
   let monthRefusal:string|null=null;
   const calMonth=host&&days===undefined?parseCalendarMonth(periodRaw):null;
   if(host&&calMonth){
-    const monthly=await monthlyUptime(service,host,component,calMonth,aliasName,periodDisplay);
+    const monthly=await monthlyUptime(serviceShown,host,component,calMonth,aliasName,periodDisplay);
     if('envelope' in monthly)return monthly.envelope;
     monthRefusal=monthly.reason;
   }
@@ -329,8 +341,8 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     // The finding first, in one plain declarative sentence: uptime over the
     // requested window is not measured here, and the reason follows. Unknown is
     // stated as unknown, never as zero and never as fully operational.
-    const answer=`${service}: uptime over the requested period is not measured here, and no SLA target or compliance verdict is claimed for it. ${reason}. Unknown is not zero and not fully operational.`;
-    return withAnswerClass(envelope(INTENT,{service,period,period_days:periodDays??null,status,uptime_pct:null,sla_target_pct:null,compliant:null,summary:answer},receipt,{answer,verdict:'unverified',confidence:0,source:'Verified statuspage binding list only; no provider observation'}),INTENT,{service_bound:!!host,alias_name:aliasName});
+    const answer=`${serviceShown}: uptime over the requested period is not measured here, and no SLA target or compliance verdict is claimed for it. ${reason}. Unknown is not zero and not fully operational.`;
+    return withAnswerClass(envelope(INTENT,{service:serviceShown,period,period_days:periodDays??null,status,uptime_pct:null,sla_target_pct:null,compliant:null,summary:answer},receipt,{answer,verdict:'unverified',confidence:0,source:'Verified statuspage binding list only; no provider observation'}),INTENT,{service_bound:!!host,alias_name:aliasName});
   }
   const summaryUrl=`https://${host}/api/v2/summary.json`;
   let summaryBody:string,summaryFetchedAt:string, summary:any;
@@ -382,7 +394,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     .filter((i) => Date.parse(i.started_at) >= winStart || (i.resolved_at && Date.parse(i.resolved_at) > winStart))
     .map((i) => ({ name: i.name, impact: i.impact, started_at: i.started_at, resolved_at: i.resolved_at }));
   const evidence = JSON.stringify({
-    service, host, component_requested:component,component_filtered:component!==null,component_filter_scope:componentDisclosure, summary_url:summaryUrl, summary_raw_body:summaryBody,summary_fetched_at:summaryFetchedAt,incident_pages_fetched_at:pageFetchedAt, components:summary.components, period_days: days, window_start: new Date(winStart).toISOString(), as_of: asOf,
+    service:serviceShown, host, component_requested:component,component_filtered:component!==null,component_filter_scope:componentDisclosure, summary_url:summaryUrl, summary_raw_body:summaryBody,summary_fetched_at:summaryFetchedAt,incident_pages_fetched_at:pageFetchedAt, components:summary.components, period_days: days, window_start: new Date(winStart).toISOString(), as_of: asOf,
     downtime_rule: "downtime = union of [started_at, resolved_at-or-now] for statuspage impact major|critical, clipped to the window; minor/none degradations excluded and counted separately",
     counted_incidents: countedList,
     excluded_degradations: excluded.length,
@@ -409,7 +421,7 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
     `${excluded.length} minor/none degradation(s) are excluded from downtime. ` +
     `sla_target_pct and compliant are NOT provided: a machine-readable SLA target was not established by this endpoint, so a compliance verdict would be invented, not observed.`;
   return withAnswerClass(envelope(INTENT, {
-    service,
+    service:serviceShown,
     component_requested:component,component_filtered:component!==null,component_filter_scope:componentDisclosure,
     period: `${days}d`,
     uptime_pct: uptimeRounded,
@@ -441,6 +453,6 @@ export async function handleSlaCompliance(q:Record<string,string|undefined>):Pro
   // period is written in, otherwise a fixed-wording fallback stands in for it, and the
   // fallback carries no length, so a 33-character period and a 10,000-character one read
   // exactly the same.
-  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(service&&service.length<=64?service:null,periodEcho(period),error),INTENT,{...cls});
+  if(error instanceof SlaLimitation)return withAnswerClass(slaLimitationAnswer(serviceEcho(service),periodEcho(period),error),INTENT,{...cls});
   if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,{...answerDiagnostics(INTENT,error).answerClass,...cls});throw error;}
 }
