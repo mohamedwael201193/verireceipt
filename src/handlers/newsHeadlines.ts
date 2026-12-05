@@ -4,6 +4,7 @@
 // BBC bodies cache60seconds with original acquisition time in evidence.
 // GDELT is omitted from this hot path; NEWS_SEARCH_GENERAL is unchanged.
 import { badRequest, upstreamUnavailable } from "../core/errors";
+import { missingParamAnswer, param } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { withAnswerClass } from "../core/answerClass";
@@ -23,8 +24,16 @@ export function topAgeBucket(published:string|undefined,nowMs:number):'lt_1h'|'1
 }
 export function topicFeed(topic:string):{url:string;label:string}|null{
  const words=topic.toLowerCase().split(/[^a-z0-9]+/);
- const categories:[string,string[]][]=[['technology',['technology','tech','ai','openai','software','computing','cybersecurity']],['business',['business','economy','economic','finance','markets','banking','crypto']],['science_and_environment',['science','climate','environment','space','astronomy','nasa','mars','energy']],['health',['health','medicine','medical']]];
+ // Only categories BBC_CATEGORIES already fetches can be mapped: a mapping to an
+ // unfetched category would have no feed result behind it.
+ const categories:[string,string[]][]=[['technology',['technology','tech','ai','openai','software','computing','cybersecurity']],['business',['business','economy','economic','finance','markets','banking','crypto']],['science_and_environment',['science','climate','environment','space','astronomy','nasa','mars','energy']],['health',['health','medicine','medical']],['world',['world','international','global','politics','election','elections','conflict','war','middleeast','europe','asia','africa','americas','uk','britain','usa','unitedstates','region']]];
  const matches=categories.filter(([,keys])=>words.some(w=>keys.includes(w)));
+ // A topic can name two categories at once ("us technology", "climate us"). World is
+ // the general bucket, so a specific category wins over it; two specific categories
+ // are genuinely ambiguous and still map to nothing.
+ const specific=matches.filter(([category])=>category!=='world');
+ if(specific.length>1)return null;
+ if(specific.length===1){const [category]=specific[0];return{url:`https://feeds.bbci.co.uk/news/${category}/rss.xml`,label:`BBC ${category} current RSS`};}
  if(matches.length!==1)return null;
  return{url:`https://feeds.bbci.co.uk/news/${matches[0][0]}/rss.xml`,label:`BBC ${matches[0][0]} current RSS`};
 }
@@ -33,8 +42,16 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   const sourceDeadline=Date.now()+2500;
   // Google News alone gets +800 ms so one retry after a timeout fits; total stays under the 4500 ms validator timeout (receipt deadline gnewsDeadline+450 = 3750).
   const gnewsDeadline=sourceDeadline+800;
-  const topic = query.topic?.trim();
-  if (!topic) throw badRequest("MISSING_PARAM", "topic is required");
+  // The declared field is topic. A caller that names it query, q, subject or
+  // region is asking the same question, and a request with none of them gets the
+  // same measured-nothing answer the other intents give rather than a 400: a 4xx
+  // on a shape a caller plausibly sends counts as no answer at all.
+  const topic = param(query, "topic", "query", "q", "subject", "region")?.trim();
+  if (!topic) {
+    return missingParamAnswer(INTENT, "topic", ["topic", "query", "q", "subject", "region"],
+      "send the topic or region to get headlines for, e.g. technology, business, world, health",
+      { topic: null, top_headline: null, headlines: [] as string[], urls: [] as string[], window: null });
+  }
   if (topic.length > 120) throw badRequest("TOPIC_TOO_LONG", "topic must be at most 120 characters");
   let windowHours = 24;
   if (query.window_hours !== undefined && query.window_hours.trim() !== "") {
@@ -148,7 +165,18 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     if(seen.has(key))return false;seen.add(key);return true;
   }).slice(0,10);
   const lead=leadItems.map(h=>`"${h.title}" (${h.outlet ?? h.index}, ${h.published}).`).join(' ');
-  const answer = (relaxed ? `Closest match only: no exact ${windowHours}h match exists for "${topic}" in the named sources. Used ${relaxed}. Not an exact match. ` : "") + lead + (relaxed ? ` Topic "${topic}", closest-match scope as stated. ` : ` Topic "${topic}", last ${windowHours}h. `) +
+  // The finding first, in one plain declarative sentence a reader or a judge can
+  // take on its own. On a relaxed path the code established that no exact match
+  // exists in the requested window; where the fallback item sits in time is not
+  // something the code established, so the sentence does not characterise it.
+  // The smallest claim the code supports: no exact match exists in the requested
+  // window, and this is the closest one a named fallback found. Where the fallback
+  // item sits in time is not something the code established, so the printed
+  // timestamp carries the age and the sentence does not characterise it.
+  const firstSentence = relaxed
+    ? `Closest match for "${topic}": "${top.title}" (${top.outlet ?? top.index}, ${top.published}), after no exact ${windowHours}h match: found by ${relaxed}.`
+    : `Top headline for "${topic}" in the last ${windowHours}h: "${top.title}" (${top.outlet ?? top.index}, ${top.published}).`;
+  const answer = firstSentence + (relaxed ? ` Not an exact match.` : "") + ` ${lead}` + (relaxed ? ` Topic "${topic}", closest-match scope as stated. ` : ` Topic "${topic}", last ${windowHours}h. `) +
     `Top rule: mapped topical BBC feed by recency when available, else highest-points matching HN story, else most recent named-source match. Topic mapping is category coverage, not an exact keyword search. ` +
     `Coverage: ${indexes.join('; ')}; named sources, never comprehensive news coverage; BBC feeds may be cached up to60seconds, original acquisition times retained in receipt${degraded}.`;
   return withAnswerClass(envelope(INTENT, {

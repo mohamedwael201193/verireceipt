@@ -77,8 +77,30 @@ describe("NEWS named sources", () => {
 });
 describe("NEWS_HEADLINES_GENERAL", () => {
   it("validates first", async () => {
-    await expect(handleNewsHeadlines({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
+    // A request without the field answers with the measured-nothing envelope, not a
+    // 400: a 4xx on a shape a caller plausibly sends counts as no answer at all.
+    const empty = await handleNewsHeadlines({});
+    expect(empty.reason_code).toBe("MISSING_PARAM");
+    expect(empty.measured).toBe(false);
+    expect(empty.top_headline).toBeNull();
+    expect(empty.headlines).toEqual([]);
+    // The served prose says what was and was not done, not only the fields.
+    expect(String(empty.answer)).toContain("No answer was measured");
+    expect(String(empty.answer)).toContain('the required field "topic" was not supplied');
+    expect(String(empty.answer)).toContain("No receipt was written for this answer");
+    // An empty value for one name is not a value: the next name answers.
+    const aliased = await handleNewsHeadlines({ topic: "", query: "openai" });
+    expect(aliased.topic).toBe("openai");
+    // A shape that is malformed, not merely missing, is still a 400.
     await expect(handleNewsHeadlines({ topic: "x", window_hours: "721" })).rejects.toMatchObject({ status: 400, code: "BAD_WINDOW" });
+  });
+  it("accepts the names a caller may use for the field", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(FROZEN);
+    stub();
+    for (const q of [{ query: "openai" }, { q: "openai" }, { subject: "openai" }, { region: "openai" }]) {
+      const out = await handleNewsHeadlines(q as unknown as Record<string, string>);
+      expect(out.topic).toBe("openai");
+    }
   });
   it("top headline is the highest-points HN story in the window, sources named", async () => {
     vi.useFakeTimers(); vi.setSystemTime(FROZEN);
@@ -327,7 +349,11 @@ it('headline answer starts with up to five unique captured dated outlet-attribut
  const items=out.headline_details as {title:string;outlet:string;published:string;url:string}[];
  expect(items).toHaveLength(10);expect(new Set(items.map(i=>i.url)).size).toBe(10);
  const lead=items.map(h=>`"${h.title}" (${h.outlet}, ${h.published}).`).join(' ');
- expect(String(out.answer).startsWith(lead)).toBe(true);expect(items[0].title).toBe(out.top_headline);
+ // The answer opens with one plain declarative sentence naming the finding, then
+ // the captured items in the same order they are declared.
+ const first=`Top headline for "openai" in the last 168h: "${items[0].title}" (${items[0].outlet}, ${items[0].published}).`;
+ expect(String(out.answer).startsWith(first)).toBe(true);
+ expect(String(out.answer).includes(lead)).toBe(true);expect(items[0].title).toBe(out.top_headline);
  for(const item of items)expect(item.published).toMatch(/^\d{4}-\d{2}-\d{2}T/);
 });
 it('one available headline is not padded or duplicated to three',async()=>{

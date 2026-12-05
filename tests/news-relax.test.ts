@@ -24,7 +24,16 @@ function replay(mode:'wide'|'overlap'|'category'|'empty'|'exact'='wide'){
 it('widened HN any-keyword closest match names 7 days, lowers confidence and retains bytes',async()=>{
  const f=replay();const out=await handleNewsHeadlines({topic:'Mars rover mission',anything:'existing ignored key'});
  expect(out.top_headline).not.toBeNull();expect(parseHn(hn).some(i=>i.title===out.top_headline)).toBe(true);
- expect(out.confidence).toBeLessThan(0.8);expect(out.answer).toContain('Closest match only');expect(out.answer).toContain('no exact 24h match');expect(out.answer).toContain('widened 7 days');
+ expect(out.confidence).toBeLessThan(0.8);
+ // Served prose, not just fields: no exact match exists in the requested window,
+ // and the fallback item's age is not something the code established, so the
+ // sentence must not characterise it either way.
+ const served=String(out.answer);
+ expect(served.startsWith('Closest match for "Mars rover mission":')).toBe(true);
+ expect(served).toContain('after no exact 24h match: found by HN Algolia any-keyword');
+ expect(served).not.toContain('Top headline for "Mars rover mission" in the last 24h');
+ expect(served).toContain('Not an exact match');
+ expect(served).toContain('widened 7 days');
  const wideCall=f.mock.calls.map(([u])=>new URL(String(u))).find(u=>u.searchParams.has('optionalWords'))!;
  expect(wideCall.searchParams.get('numericFilters')).toBe('created_at_i>'+String(Math.floor(Date.now()/1000)-7*86400));expect(JSON.parse(wideCall.searchParams.get('optionalWords')!)).toEqual(['mars','rover','mission']);
  const d=(out.headline_details as any[])[0];expect(d.url).toMatch(/^https:\/\//);expect(Date.parse(d.published)).toBeLessThanOrEqual(Date.now());
@@ -33,13 +42,31 @@ it('widened HN any-keyword closest match names 7 days, lowers confidence and ret
 });
 it('BBC overlap is disclosed and attempted only after empty widened HN',async()=>{
  replay('overlap');const feed=parseBbcRss(raw('science_and_environment.xml'));const word=feed[0].title.toLowerCase().split(/[^a-z0-9]+/).find(w=>w.length>5)!;
- const out=await handleNewsHeadlines({topic:word+' zzqnovelterm'});expect(out.top_headline).not.toBeNull();expect(out.answer).toContain('BBC title keyword overlap');expect(out.answer).toContain('no exact 24h match');expect(out.confidence).toBeLessThan(0.8);
+ const out=await handleNewsHeadlines({topic:word+' zzqnovelterm'});expect(out.top_headline).not.toBeNull();
+ expect(String(out.answer).startsWith(`Closest match for "${word} zzqnovelterm":`)).toBe(true);
+ expect(String(out.answer)).toContain('after no exact 24h match: found by BBC title keyword overlap');
+ expect(out.confidence).toBeLessThan(0.8);
 });
 it('mapped category last resort is disclosed rather than exact niche match',async()=>{
- replay('category');const out=await handleNewsHeadlines({topic:'astronomy zzqnovelterm'});expect(out.top_headline).not.toBeNull();expect(out.answer).toContain('closest mapped category feed BBC science_and_environment');expect(out.answer).toContain('no exact 24h match');expect(out.confidence).toBeLessThan(0.8);
+ replay('category');const out=await handleNewsHeadlines({topic:'astronomy zzqnovelterm'});expect(out.top_headline).not.toBeNull();
+ expect(String(out.answer)).toContain('after no exact 24h match: found by most recent item in closest mapped category feed BBC science_and_environment');
+ expect(String(out.answer)).not.toContain('in the last 24h:');
+ expect(out.confidence).toBeLessThan(0.8);
 });
 it('empty everywhere remains null with reason',async()=>{replay('empty');const out=await handleNewsHeadlines({topic:'Mars rover mission'});expect(out.top_headline).toBeNull();expect(out.headlines).toEqual([]);expect(out.answer).toContain('zero matches');});
-it('exact headline path confidence unchanged and no false relaxed claim',async()=>{replay('exact');const title=parseHn(hn)[0].title;const out=await handleNewsHeadlines({topic:title,window_hours:'168'});expect(out.top_headline).toBe(title);expect(out.confidence).toBe(0.8);expect(out.answer).not.toContain('Closest match only');});
+it('exact headline path confidence unchanged and no false relaxed claim',async()=>{replay('exact');const title=parseHn(hn)[0].title;const out=await handleNewsHeadlines({topic:title,window_hours:'168'});expect(out.top_headline).toBe(title);expect(out.confidence).toBe(0.8);expect(String(out.answer).startsWith(`Top headline for "${title}" in the last 168h:`)).toBe(true);expect(out.answer).not.toContain('Closest match for');});
+it('a topic naming a region and a category maps to the specific category, and a bare region word does not',async()=>{
+ const {topicFeed}=await import('../src/handlers/newsHeadlines');
+ expect(topicFeed('us technology')?.url).toContain('/technology/');
+ expect(topicFeed('europe technology')?.url).toContain('/technology/');
+ expect(topicFeed('climate us')?.url).toContain('/science_and_environment/');
+ expect(topicFeed('world')?.url).toContain('/world/');
+ // Two specific categories at once are genuinely ambiguous and map to nothing.
+ expect(topicFeed('technology health')).toBeNull();
+ expect(topicFeed('business science')).toBeNull();
+ // A bare "us" is a pronoun as often as a country, and it is not a region request.
+ expect(topicFeed('us')).toBeNull();
+});
 it('BBC feeds cached60s with original acquisition evidence, expiry refetches',async()=>{
  const f=replay('category');await handleNewsHeadlines({topic:'astronomy zzqnovelterm'});const first=JSON.parse(String(vi.mocked(saveReceipt).mock.calls[0][1])).bbc_feed_captures;
  await vi.advanceTimersByTimeAsync(59000);await handleNewsHeadlines({topic:'astronomy zzqnovelterm'});
