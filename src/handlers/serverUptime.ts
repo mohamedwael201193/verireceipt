@@ -90,7 +90,12 @@ export async function handleServerUptime(query: Record<string, string | undefine
   // probe fails and the served status still comes from that answered probe.
   const healthNote=status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
   const failures=3-successful.length;
-  const failureNote=answered&&failures>0?`; ${failures===1?'one probe':`${failures} probes`} did not answer within ${TIMEOUT_MS/1000}s`:'';
+  // The cause is part of the sentence, and it is named only when the failed probes agree on it: a sample where one
+  // probe timed out and another refused the connection has two causes and no single class to state.
+  const failed=probes.filter(p=>!p.reachable_now).map(p=>p.error);
+  const causes=[...new Set(failed.filter((c):c is string=>!!c))];
+  const cause=causes.length===1?` (${causes[0]})`:'';
+  const failureNote=answered&&failures>0?`; ${failures===1?'one probe':`${failures} probes`} did not answer within ${TIMEOUT_MS/1000}s${cause}`:'';
   const observation=answered
     ?`HTTP ${status} in ${latency} ms on the last probe that answered, ${sample.probe_successes} of 3 spaced probes${failureNote}, sampled ${sample.sample_started_at} through ${sample.sample_ended_at}`
     :`the last probe did not answer within ${TIMEOUT_MS/1000}s (${errorClass}); the host may be up and reachable from elsewhere`;
