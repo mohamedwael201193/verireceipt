@@ -42,7 +42,7 @@ export interface DailyObservation {
     tracePrecipitation: boolean;
     attributes: Record<string, string>;
     reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'MERRA-2 local solar time day, not the UTC calendar day';
-    method?:'era5_reanalysis'|'nasa_power_merra2';
+    method?:'era5_reanalysis'|'nasa_power_merra2'|'open_meteo_best_match';
 }
 export interface DailyNoRecord {
     noRecord: true;

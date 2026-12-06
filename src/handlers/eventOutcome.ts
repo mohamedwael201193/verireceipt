@@ -25,7 +25,8 @@ import { saveReceipt } from "../core/storage";
 import { wikipediaEventOutcome } from './eventWikipedia';
 import {wikidataEventOutcome} from './eventWikidata';
 import {eventBody} from './eventSource';
-import {willRewrite,sameContent,scopeTokens} from './eventRewrite';
+import {willRewrite,sameContent,scopeTokens,stripWrapper} from './eventRewrite';
+import {eventTitleMatch,fixtureNote,type TitleMatch} from './eventTitleMatch';
 
 
 const UA = "VeriReceipt/2.0 event-resolution observer (+https://verireceipt.vercel.app)";
@@ -35,6 +36,13 @@ export const INTENT = "EVENT_OUTCOME_RESOLUTION_GENERAL";
 export interface PmMarket {
   question: string; closed: boolean; closedKnown?: boolean; umaStatus: string;
   outcomes: string[]; prices: string[]; endDate: string; resolutionSource: string; slug: string;
+  /** The Polymarket event title this market belongs to, as the search body names it. A question that
+   * names a fixture but not its date can only be matched through this, never through the market text. */
+  event?: string;
+  /** When the market closed and when UMA ended it, as the search body reports them. Selection between
+   * fixtures for the same subject orders on these, never on the kickoff time. */
+  closedTime?: string;
+  umaEndDate?: string;
 }
 
 export function parseSearch(raw: string): PmMarket[] {
@@ -53,6 +61,9 @@ export function parseSearch(raw: string): PmMarket[] {
         umaStatus: String(m.umaResolutionStatus ?? ""), outcomes: parseArr(m.outcomes),
         prices: parseArr(m.outcomePrices), endDate: String(m.endDate ?? ""),
         resolutionSource: String(m.resolutionSource ?? ""), slug: String(m.slug ?? ""),
+        event: String(e.title ?? ""),
+        closedTime: String(m.closedTime ?? ""),
+        umaEndDate: String(m.umaEndDate ?? ""),
       });
     }
   }
@@ -67,18 +78,33 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   const q = norm(event);
   const exact = markets.filter((m) => norm(m.question) === q);
   if (exact.length === 1) return exact[0];
-  if (exact.length > 1) throw unprocessable("AMBIGUOUS_EVENT", `several markets carry this exact question: ${exact.map((m) => m.slug).join("; ")}`);
+  if (exact.length > 1) throw unprocessable("AMBIGUOUS_EVENT", "several markets carry this exact question; ask the market by its own id or a longer title so one market is selected");
   const contained = markets.filter((m) => { const n = norm(m.question); return q && (n.includes(q) || q.includes(n)); });
   if (contained.length === 1) return contained[0];
-  if (contained.length === 0) throw unprocessable("EVENT_NOT_FOUND", `no Polymarket market matches "${event}"; resolved Polymarket markets only, nothing is inferred`);
-  throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match "${event}": ${contained.slice(0, 5).map((m) => m.question).join("; ")}${contained.length > 5 ? "; …" : ""} — ask the exact market question`);
+  if (contained.length === 0) throw unprocessable("EVENT_NOT_FOUND", "no Polymarket market matches this question; resolved Polymarket markets only, nothing is inferred");
+  throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
 
-export type Resolution = { outcome: "yes" | "no"; resolved_yes: boolean; winner: string } | {outcome:"unresolved";resolved_yes:false};
+export type Resolution = { outcome: "yes" | "no"; resolved_yes: boolean; winner: string; mapping?: string } | {outcome:"unresolved";resolved_yes:false};
 
+/** A two-outcome market whose labels are Up/Down rather than Yes/No. The yes side is whichever of the
+ *  two the question names first ("Bitcoin Up or Down" asks whether it was up), so the polarity comes from
+ *  the question text, never from the order of the outcome array. A question that names neither, or names
+ *  both in an order we cannot read, is refused rather than guessed. */
+function upDownYesLabel(m: PmMarket): "up" | "down" | null {
+  const q = String(m.question ?? "").toLowerCase();
+  const labels = m.outcomes.map((o) => o.trim().toLowerCase());
+  if (labels.length !== 2 || new Set(labels).size !== 2 || !labels.includes("up") || !labels.includes("down")) return null;
+  const iUp = q.indexOf("up"), iDown = q.indexOf("down");
+  if (iUp === -1 || iDown === -1 || iUp === iDown) return null;
+  return iUp < iDown ? "up" : "down";
+}
 export function resolveMarket(m: PmMarket): Resolution {
-  if (m.outcomes.length!==2 || new Set(m.outcomes.map(x=>x.toLowerCase())).size!==2 || !m.outcomes.every(x=>/^(yes|no)$/i.test(x))) {
-    throw unprocessable("NON_BINARY_MARKET", "matched market must have exactly Yes and No outcomes; yes/no enum only");
+  const labels = m.outcomes.map((x) => x.toLowerCase());
+  const yesNo = labels.length === 2 && new Set(labels).size === 2 && labels.every((x) => /^(yes|no)$/i.test(x));
+  const upDown = yesNo ? null : upDownYesLabel(m);
+  if (!yesNo && upDown === null) {
+    throw unprocessable("NON_BINARY_MARKET", "matched market must have exactly Yes and No outcomes, or Up and Down with a question that names which side is up; no other label set is carried");
   }
   if(m.closedKnown===false)throw unprocessable("EVENT_NOT_RESOLVED", "market closed status is missing; no outcome asserted");
   if(!m.closed){
@@ -86,21 +112,32 @@ export function resolveMarket(m: PmMarket): Resolution {
     return {outcome:"unresolved",resolved_yes:false};
   }
   if (!m.closed || m.umaStatus !== "resolved") {
-    throw unprocessable("EVENT_NOT_RESOLVED", `"${m.question}" is not resolved (closed=${m.closed}, uma=${m.umaStatus || "n/a"}); unresolved outcomes are refused, never inferred`);
+    throw unprocessable("EVENT_NOT_RESOLVED", `the matched market is not resolved (closed=${m.closed}, uma=${m.umaStatus || "n/a"}); unresolved outcomes are refused, never inferred`);
   }
   if (m.outcomes.length !== 2 || m.prices.length !== 2) {
-    throw unprocessable("NON_BINARY_MARKET", `"${m.question}" is not a binary market; the contract's yes/no enum cannot carry its winner`);
+    throw unprocessable("NON_BINARY_MARKET", "the matched market is not a binary market; the contract's yes/no enum cannot carry its winner")
   }
   const wi = m.prices.findIndex((p) => Number(p) === 1);
   const li = m.prices.findIndex((p) => Number(p) === 0);
   if (wi === -1 || li === -1 || wi === li) {
-    throw unprocessable("UNCLEAN_RESOLUTION", `"${m.question}" resolved without a clean 1/0 price pair (${m.prices.join("/")}); never inferred`);
+    throw unprocessable("UNCLEAN_RESOLUTION", `the matched market resolved without a clean 1/0 price pair (${m.prices.join("/")}); never inferred`);
   }
   const winner = m.outcomes[wi];
-  if (!/^(yes|no)$/i.test(winner)) {
-    throw unprocessable("NON_BINARY_MARKET", `"${m.question}" resolved to "${winner}", which the contract's yes/no enum cannot carry`);
+  if (/^(yes|no)$/i.test(winner)) {
+    return { outcome: winner.toLowerCase() as "yes" | "no", resolved_yes: winner.toLowerCase() === "yes", winner };
   }
-  return { outcome: winner.toLowerCase() as "yes" | "no", resolved_yes: winner.toLowerCase() === "yes", winner };
+  // Up/Down: the winning label is mapped to yes/no through the question, and the mapping is disclosed
+  // on the answer so a reader can check which side of the question the label belongs to.
+  if (upDown !== null && winner.trim().toLowerCase() === "up" || upDown !== null && winner.trim().toLowerCase() === "down") {
+    const resolvedYes = winner.trim().toLowerCase() === upDown;
+    return {
+      outcome: resolvedYes ? "yes" : "no",
+      resolved_yes: resolvedYes,
+      winner,
+      mapping: `the market's two outcomes are "${m.outcomes[0]}" and "${m.outcomes[1]}"; the question names "${upDown === "up" ? "Up" : "Down"}" first, so that side is resolved_yes true and the other is false`,
+    };
+  }
+  throw unprocessable("NON_BINARY_MARKET", "the matched market resolved to an outcome the contract's yes/no enum cannot carry; no outcome asserted");
 }
 
 function rawBodies(body:string,r?:{first_search_body:string}):Record<string,string>{return r?{search:r.first_search_body,rewritten_search:body}:{search:body};}
@@ -141,10 +178,38 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
   const fetchedAt = new Date().toISOString();
   let body='';
   let unavailable:ApiError|undefined;
-  try { body=(await eventBody(url,deadlineAt)).raw; }
-  catch { unavailable=upstreamUnavailable('POLYMARKET_UNREACHABLE','the Polymarket gamma API could not be reached'); }
   let market:PmMarket|undefined;
-  if(!unavailable){
+  let fixture:TitleMatch|undefined;
+  // A label in front of the question ("Does the condition hold: ...") is not part of what the market
+  // asks: its words swamp the public search, so the markets that come back answer something else and
+  // the market that does exist is never found. The question is searched first, and the sentence as
+  // asked stays the fallback, so a query that works today is untouched - the raw search runs exactly
+  // as before whenever the stripped one finds nothing. A strip never selects a market on its own: the
+  // same match rules decide. What was searched is disclosed by the receipt's upstream URL, and the raw
+  // sentence stays in the evidence under `event`.
+  const stripped=stripWrapper(event);
+  let titleBody='';
+  let titleUrl='';
+  if(stripped){
+    const sUrl=`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(stripped.query)}&limit_per_type=3`;
+    try{
+      const sBody=(await eventBody(sUrl,deadlineAt)).raw;
+      // The body is kept even when no market question matches: the event titles in it are what the
+      // fixture rule below works from.
+      titleBody=sBody;titleUrl=sUrl;
+      market=matchMarket(parseSearch(sBody),stripped.query);
+      url=sUrl;body=sBody;
+    }catch(error){
+      // Finding nothing with the question is not an error: the raw sentence is searched next. A source
+      // that cannot be reached is also not fatal for the same reason. A genuine ambiguity is reported.
+      if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
+    }
+  }
+  if(!market){
+    try { body=(await eventBody(url,deadlineAt)).raw; if(!titleBody){titleBody=body;titleUrl=url;} }
+    catch { unavailable=upstreamUnavailable('POLYMARKET_UNREACHABLE','the Polymarket gamma API could not be reached'); }
+  }
+  if(!unavailable&&!market){
     const markets=parseSearch(body);
     try{market=matchMarket(markets,event);}catch(error){
       if(!(error instanceof ApiError)||error.code!=='EVENT_NOT_FOUND')throw error;
@@ -167,6 +232,20 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
         if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
       }
     }
+  }
+  // The fixture rule sits above the unavailable gate on purpose: when the raw search is the one that
+  // failed, the stripped search has still returned the body that holds the evidence, and discarding it
+  // would answer with the fix's own evidence in hand.
+  //
+  // No market question matches the sentence, but the markets are dated ("Will FC Augsburg win on
+  // 2026-12-05?"), so a question that names the fixture and the winner and no date cannot match by
+  // text. The body the question's own search returned is used to select a market from an event whose
+  // title names the subject. Nothing here invents a fixture: candidates are closed, UMA-resolved
+  // markets with a definite result in that body, the most recent closed one is named in the answer,
+  // and anything tied at the top is reported as an ambiguity rather than picked.
+  if(!market&&stripped&&titleBody){
+    const byFixture=eventTitleMatch(parseSearch(titleBody),stripped.query);
+    if(byFixture){market=byFixture.market;fixture=byFixture;url=titleUrl;body=titleBody;}
   }
   if(!market){
     const unavailableSources:string[]=unavailable?['Polymarket']:[];
@@ -210,7 +289,9 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     `"${market.question}" resolved ${r.winner.toUpperCase()} on Polymarket (UMA resolution status: resolved; market closed, end date ${market.endDate})` +
     `${market.resolutionSource ? `; named resolution source: ${market.resolutionSource}` : ""}. ` +
     `This is one venue's resolution record (Polymarket), not an independent determination of the underlying event.` +
-    `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}`;
+    `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
+    `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}` +
+    `${fixture?` ${fixtureNote(fixture)}`:""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
     resolved_yes: r.resolved_yes,

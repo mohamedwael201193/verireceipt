@@ -30,7 +30,7 @@ export function selectCompatibleTransactions(present:Record<string,unknown>[]):R
   return best;
 }
 /** Present votes are distinct providers in the final round, never accumulated retries. */
-export async function transactionQuorum(rpcs:string[],hash:string,read:(url:string)=>Promise<ReceiptRead>):Promise<{result:Record<string,unknown>;bodies:Record<string,string>;legs:number}>{
+export async function transactionQuorum(rpcs:string[],hash:string,read:(url:string)=>Promise<ReceiptRead>,deadline?:number):Promise<{result:Record<string,unknown>;bodies:Record<string,string>;legs:number}>{
  const urls=[...new Set(rpcs)],bodies:Record<string,string>={};let eligible=urls,sawFound=false;
  const fail=(code:string,message:string)=>Object.assign(upstreamUnavailable(code,message),{transactionEvidence:{...bodies}});
  for(let round=0;round<2;round++){
@@ -42,7 +42,11 @@ export async function transactionQuorum(rpcs:string[],hash:string,read:(url:stri
    try{present.push(parsed(item.result,hash));answered.push(eligible[i]);}catch{throw fail('RPC_QUORUM_DISAGREEMENT','malformed or wrong-identity transaction; no value guessed');}
   }
   sawFound ||= present.length>0;
-  if(present.length&&missing&&round===0){await new Promise(resolve=>setTimeout(resolve,1100));eligible=answered.filter(admitRetry);continue;}
+  if(present.length&&missing&&round===0){
+   // The recovery sleep exists to turn null-versus-found into a grade. Once the caller's budget is gone there is
+   // nothing left to spend it on, so stop here instead of sleeping past the deadline; the caller reports the cut.
+   if(deadline!==undefined&&Date.now()>=deadline)break;
+   await new Promise(resolve=>setTimeout(resolve,1100));eligible=answered.filter(admitRetry);continue;}
   if(answered.length<2)throw fail('RPC_QUORUM_UNREACHABLE','fewer than two usable transaction providers');
   if(present.length===0&&!sawFound)throw unprocessable('TX_NOT_FOUND','no ethereum mainnet transaction with that hash (2-of-N quorum agreement); this slice covers ethereum mainnet only');
   // Pairwise compatibility prevents an optional-field-absent leg from bridging

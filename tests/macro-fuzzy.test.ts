@@ -9,7 +9,9 @@ afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();resetMacroCachesForTes
 it.each([
  ['latest annual inflation rate','inflation'],['current cpi','inflation'],['please show me unemployment rate','unemployment rate'],['growth gdp','gdp growth'],['latest population data','population'],['exports','exports'],
 ])('bounded word matching %s selects %s', (input,expected)=>expect(normalizeIndicator(input)).toBe(expected));
-it.each(['policy interest rate','inflation expectations','GDP per hour','unemployment inflation','not unemployment','exports volume'])('qualified %s uses exact catalog discovery without measure substitution',async indicator=>{
+// 'policy interest rate' was in this list until it gained a mapping (Mo's call, 2026-12-06).
+// These fixtures are the measures with no exact catalog series; do not restore the old string.
+it.each(['household debt service ratio','inflation expectations','GDP per hour','unemployment inflation','not unemployment','exports volume'])('qualified %s uses exact catalog discovery without measure substitution',async indicator=>{
  const f=vi.fn(async(u:unknown)=>new Response(String(u).includes('source=2')?readFileSync('tests/fixtures/macro-coverage/catalog.json','utf8'):catalog));vi.stubGlobal('fetch',f);
  const out=await handleMacro({indicator,country:'US'});expect(out.verdict).toBe('no_data');expect(out.rate_pct).toBeNull();expect(out).not.toHaveProperty('indicator_id');
 });

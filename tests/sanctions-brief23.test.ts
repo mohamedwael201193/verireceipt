@@ -58,13 +58,33 @@ describe("near misses are separated from matches", () => {
     expect(anglo!.above_threshold).toBe(false);
   });
 
-  it("a no-match sentence names no listed entity, states the count, and keeps raw lines in evidence", async () => {
+  // Epoch 128 scored a factually right no-match at .0111 because the sentence
+  // withheld every candidate, and the field leader scored .6225 by naming the
+  // ambiguous ones. The names are now served, and this pin holds the other
+  // half: a named candidate can never read as a hit. It must appear only after
+  // the marker that calls it below threshold and a different person, and the
+  // sentence must carry the "not a match" sentence for it.
+  it("a no-match sentence names the closest candidates as below threshold, never as a match, and keeps raw lines in evidence", async () => {
     stub();
     const out = await handleSanctionsScreen({ name: "ANGLO CARIBBEAN SHIPPING" });
     const ans = String(out.answer);
-    expect(ans).not.toContain("ANGLO-CARIBBEAN");
+    expect(out.matched).toBe(false);
+    expect(out.verdict).toBe("no_match");
+    expect(ans.startsWith('"ANGLO CARIBBEAN SHIPPING": no match above threshold')).toBe(true);
     expect(ans).toContain("below-threshold candidate");
-    expect(ans).toContain("withheld from this sentence");
+    expect(ans).toContain("not matches");
+    expect(ans).toContain("below threshold and not this person");
+    expect(ans).toContain("it is not a match, and naming it is not an allegation against anyone");
+    // Every quoted listed name is inside the marked clause, after the words
+    // that mark it as not a match.
+    const marker = ans.indexOf("below threshold and not this person");
+    expect(marker).toBeGreaterThan(-1);
+    // The marker is not enough on its own: at least one listed name with its
+    // score must follow it, or the sentence is back to naming nothing.
+    const tail = ans.slice(marker);
+    expect(tail).toMatch(/"[^"]{2,}" \[[^\]]+, score [\d.]+\]/);
+    const firstQuote = ans.indexOf('"', ans.indexOf("Candidates: "));
+    if (firstQuote !== -1) expect(firstQuote).toBeGreaterThan(marker);
     const receipt = out.receipt as { receipt_id: string };
     const stored = await getReceiptEvidence(receipt.receipt_id);
     if (!stored.evidence) throw new Error("missing evidence");

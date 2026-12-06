@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import { envelope, makeReceipt } from "./receipt";
 
 // Query-parameter name aliasing.
@@ -87,8 +88,7 @@ export async function missingParamAnswer(
   // The receipt is never stored, so it carries no audit_url, and the key is
   // removed rather than set to undefined so it is absent in-process too: a served
   // link that cannot resolve is worse than no link.
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     intent,
     {
@@ -139,25 +139,33 @@ export async function unmeasuredAnswer(
   reasonCode: string,
   reason: string,
   emptyFields: Record<string, unknown>,
+  // A caller whose value was read and then withheld cannot say nothing was measured: that sentence
+  // contradicts the reason it is prefixed to. It passes its own prefix and scope instead.
+  phrasing?: { answerPrefix?: string; scope?: string },
 ): Promise<Record<string, unknown>> {
+  const answerPrefix = phrasing?.answerPrefix ?? "No value was measured";
   const evidence = JSON.stringify({
     reason_code: reasonCode,
     reason,
     checked_at: new Date().toISOString(),
-    scope: "nothing was measured: the request could not be read as a question this intent answers",
+    scope: phrasing?.scope ?? "nothing was measured: the request could not be read as a question this intent answers",
   });
   const receipt = makeReceipt(intent, `local:${reasonCode.toLowerCase()}`, evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
-  return envelope(
+  const servedReceipt = unstoredReceipt(receipt);
+  const answered = envelope(
     intent,
     { ...emptyFields, measured: false, reason_code: reasonCode, reason, receipt_stored: false },
     servedReceipt as unknown as typeof receipt,
     {
-      answer: `No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`,
+      answer: `${answerPrefix}: ${reason}. No result is claimed, and no receipt was written for this answer.`,
       verdict: "unverified",
       confidence: 0,
       source: `no verified value; stage ${reasonCode} at ${new Date().toISOString()}`,
     },
   );
+  // A failed write leaves nothing to cite. For that one code the receipt object is absent altogether,
+  // not a placeholder upstream_url standing in for evidence that was never stored: a reader must not
+  // see a citation, or an id, for an answer whose evidence does not exist.
+  if (reasonCode === "RECEIPT_PERSIST_FAILED") delete answered.receipt;
+  return answered;
 }

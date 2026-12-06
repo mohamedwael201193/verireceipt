@@ -16,7 +16,7 @@ for(const mode of ['search','headlines'] as const){
  let settled=false;const p=run().catch(e=>{settled=true;return e;});await vi.advanceTimersByTimeAsync(mode==='search'?4949:3749);expect(settled).toBe(false);await vi.advanceTimersByTimeAsync(1);expect(settled).toBe(true);expect(await p).toMatchObject({code:'RECEIPT_PERSIST_FAILED'});
  });
  it(`${mode} all-source abort-ignoring fetches end by2500ms, no receipt`,async()=>{
- vi.useFakeTimers();const f=vi.fn(()=>new Promise<Response>(()=>{}));vi.stubGlobal('fetch',f);let done=false;const p=run().catch(e=>{done=true;return e;});await vi.advanceTimersByTimeAsync(mode==='search'?2499:3299);expect(done).toBe(false);await vi.advanceTimersByTimeAsync(1);expect(done).toBe(true);expect(await p).toMatchObject({code:'NEWS_INDEXES_UNREACHABLE'});expect(f).toHaveBeenCalledTimes(mode==='search'?8:8);expect(saveReceipt).not.toHaveBeenCalled();
+ vi.useFakeTimers();const f=vi.fn(()=>new Promise<Response>(()=>{}));vi.stubGlobal('fetch',f);let done=false;const p=run().catch(e=>{done=true;return e;});await vi.advanceTimersByTimeAsync(mode==='search'?2499:3299);expect(done).toBe(false);await vi.advanceTimersByTimeAsync(1);expect(done).toBe(true);expect(await p).toMatchObject({code:'NEWS_INDEXES_UNREACHABLE'});expect(f).toHaveBeenCalledTimes(mode==='search'?10:8);expect(saveReceipt).not.toHaveBeenCalled();
  });
 }
 

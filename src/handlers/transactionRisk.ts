@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 // TRANSACTION_RISK_GENERAL — GET /v1/transaction-risk?transaction=<0x…>
 //
 // Zero-LLM. A deterministic, fully-disclosed risk read of an ethereum
@@ -44,6 +45,7 @@ import { saveReceipt } from "../core/storage";
 import { transactionQuorum } from "../core/transactionQuorum";
 import { receiptQuorum } from "../core/receiptQuorum";
 import { CHAIN_RPCS } from "../config/chains";
+import { budgetMsFor, startBudget } from "../core/requestBudget";
 import { assessPayment, formatPoints, PAYMENT_RUBRIC } from './paymentRisk';
 import { withAnswerClass } from '../core/answerClass';
 
@@ -60,6 +62,9 @@ const PROBED = PROBE_CHAINS.join(", ");
 const NATIVE_UNIT: Record<string, string> = { ethereum: "ETH", base: "ETH", arbitrum: "ETH", optimism: "ETH", polygon: "POL" };
 
 export const INTENT = "TRANSACTION_RISK_GENERAL";
+/** Whole-request budget: the locator and both quorums must answer inside it, or the answer is the limitation. The
+ * number itself lives on the shared wrapper (src/core/requestBudget.ts) with the production latencies it came from. */
+const REQUEST_BUDGET_MS = budgetMsFor(INTENT);
 
 /** Negated, conditional and prospective wording; the scenario clause filter and the answer-class flag use this one pattern. */
 const NEGATION_RE = /\b(?:not|no|never|without|if|unless|would|could|may|might|will|should|maybe|possibly|whether)\b|\?/i;
@@ -153,8 +158,8 @@ export function extractSdnCryptoAddresses(raw: string): string[] {
 
 /** OFAC redirects exports to its government S3 publication host. Follow only
  * that fixed host, once; signed redirect URLs never enter evidence or logs. */
-async function readSdnBody():Promise<{raw:string}>{
- const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),SDN_TIMEOUT_MS);
+async function readSdnBody(timeoutMs:number=SDN_TIMEOUT_MS):Promise<{raw:string}>{
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
  try{
   let res=await fetch(SDN_URL,{redirect:'manual',signal:controller.signal,headers:{'User-Agent':UA,Accept:'text/csv'}});
   if([301,302,303,307,308].includes(res.status)){
@@ -169,10 +174,10 @@ async function readSdnBody():Promise<{raw:string}>{
  }finally{clearTimeout(timer);}
 }
 
-async function fetchSdnAddresses(): Promise<{ addresses: string[]; body: string }> {
+async function fetchSdnAddresses(timeoutMs: number = SDN_TIMEOUT_MS): Promise<{ addresses: string[]; body: string }> {
  let timer:ReturnType<typeof setTimeout>;
  try{
-  const got=await Promise.race([readSdnBody(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('sanctions source deadline')),SDN_TIMEOUT_MS+100);})]);
+  const got=await Promise.race([readSdnBody(timeoutMs),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('sanctions source deadline')),timeoutMs+100);})]);
   const body=got.raw,addresses=extractSdnCryptoAddresses(body);
   // A200 error page/empty body is not a negative screening result. This checks
   // corpus shape and address presence, not cryptographic completeness/currentness.
@@ -317,18 +322,21 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
  const normalized=input.toLowerCase().replace(/^0x/,'');
  const address=/^[a-f0-9]{40}$/.test(normalized)?'0x'+normalized:null;
  let sdn:{addresses:string[];body:string}|null=null;
+ let sdnFailure=false;
  if(address){
   try{sdn=await fetchSdnAddresses();if(!sdn.addresses.length)throw Error('empty address corpus');}
-  catch{throw upstreamUnavailable('SANCTIONS_UNAVAILABLE','the OFAC SDN address list could not be validated; no screening result is guessed');}
+  // A screening we could not run is a limitation of this answer, not a refusal: a 502 scores nothing at the node and
+  // two in a row take the intent out, so the answer says the list could not be read and leaves the match null.
+  catch{sdn=null;sdnFailure=true;}
  }
  const matched=address&&sdn?sdn.addresses.includes(address):null;
  const notice='Hash lookup cannot run because the value is not a full 64-hex transaction hash. No transaction lookup or transaction risk level was inferred.';
- const summary=address?`Address-shaped input ${address}: ${matched?'exact match found':'no exact match found'} in ${sdn!.addresses.length} OFAC SDN Digital Currency Address entries. Address screening only, not a transaction assessment or a claim of safety. ${notice}`:notice;
+ const summary=address?sdnFailure?`Address-shaped input ${address}: the OFAC SDN address list could not be read, so this address was not screened. sanctions_match is null, not false: this is a limitation of the measurement, not a clean screening. ${notice}`:`Address-shaped input ${address}: ${matched?'exact match found':'no exact match found'} in ${sdn!.addresses.length} OFAC SDN Digital Currency Address entries. Address screening only, not a transaction assessment or a claim of safety. ${notice}`:notice;
  const now=new Date().toISOString();
  const evidence=JSON.stringify({mode:address?'address_screening':'incomplete_hash',input,address,sanctions_screened:!!sdn,sanctions_match:matched,sdn_address_count:sdn?.addresses.length??null,raw_bodies:{sdn:sdn?.body??null},notice,assessed_at:now});
  const receipt=makeReceipt(INTENT,address?SDN_URL:'local:transaction-risk-incomplete-hash',evidence,address?'Exact SDN address screening only; transaction risk unassessed':'No external lookup; incomplete transaction hash');receipt.fetched_at=now;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
+ return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched,...(sdnFailure?{measured:false,reason_code:'SANCTIONS_UNAVAILABLE',reason:'the OFAC SDN address list could not be read, so this address was not screened'}:{})},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
 }
 
 const MAX_TRANSACTION_CHARS = 2000;
@@ -346,8 +354,7 @@ function unmeasuredTransactionAnswer(raw: string): Record<string, unknown> {
     : "the transaction text carries control characters and this intent reads printable text only";
   const evidence = JSON.stringify({ reason_code: "INVALID_TRANSACTION", reason, transaction_length: raw.length, transaction_limit: MAX_TRANSACTION_CHARS, control_characters: !tooLong, checked_at: new Date().toISOString(), scope: "nothing was assessed: no source was read, no rubric was applied, and the text was neither shortened nor echoed" });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   // No source was read, so the field that means "how many sources agreed" is null.
   served.quorum_votes = null as unknown as string;
   const answer = `No transaction was assessed: ${reason}. The text was not shortened to fit - a shortened description is a different transaction - so risk_level and risk_score are null (not low), no source was read, and no receipt was written for this answer. This is not an assessment of this transaction.`;
@@ -383,26 +390,45 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     if (payment !== null) return payment;
     return scenarioRisk(input);
   }
+  // One budget for the whole request, started before the first source read: the sanctions leg, the five-chain
+  // locator and both quorums all draw from it.
+  const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
   const fetchedAt = new Date().toISOString();
   let sdn: { addresses: string[]; body: string };
   try {
-    sdn = await fetchSdnAddresses();
+    sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now()));
   } catch {
-    // A risk grade without the sanctions leg is incomplete; fail closed.
-    throw upstreamUnavailable("SANCTIONS_UNAVAILABLE", "the OFAC SDN list could not be fetched; a risk grade without sanctions screening is never served");
+    // A risk grade without the sanctions leg is incomplete, so nothing is graded - but an incomplete screening is a
+    // limitation of this measurement, not a refusal: a 502 here scores nothing at all and counts toward taking the
+    // intent out, which is a worse outcome than an answer that says plainly it could not screen.
+    // No locator probe ran on this path, so the probe fields are null rather than zero: zero is a count of errors in
+    // a measurement that never happened.
+    const noProbe = { errors: null, bodies: {} };
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", noProbe, fetchedAt, startedAt);
+    return quorumLimitationAnswer(txHash, null, "SANCTIONS_UNAVAILABLE", null,
+      "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", noProbe, fetchedAt);
   }
-  const probe = await probeChains(txHash);
+  if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
+  const probe = await probeChains(txHash, deadline);
+  if (probe.budgetCut) {
+    // A scan that was cut after it had already located the hash must say which chain it found: the chain is a fact
+    // this code established, and "no chain was settled" would be the same defect in the other direction - an answer
+    // asserting something the code did not establish. No quorum ran, so no grade is claimed either way.
+    const located = probe.hits.length === 1 ? probe.hits[0].chain : null;
+    return budgetLimitationAnswer(txHash, located, "five-chain locator", probe, fetchedAt, startedAt,
+      located ? ` (the hash had already been located on ${located}, but the remaining chains could not be scanned, so a second chain holding it is not excluded)` : "");
+  }
   if (probe.hits.length > 1) {
     throw unprocessable("AMBIGUOUS_CHAIN", `this hash resolves on more than one chain (${probe.hits.map((h) => h.chain).join(", ")}); the chain is never guessed`);
   }
   if (probe.hits.length === 0) {
     // A failed probe is unknown, not absence: only a clean all-null scan is a not-found.
-    if (probe.errors > 0) {
-      throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `chain probe failed on ${probe.errors} of ${PROBE_CHAINS.length} chains; absence of this transaction is not established`);
-    }
-    return notFoundAssessment(txHash, probe, fetchedAt);
+    const stage = probe.errors > 0 ? "incomplete probe" : "not found";
+    const answer = probe.errors > 0 ? await incompleteProbeAssessment(txHash, probe, fetchedAt) : await notFoundAssessment(txHash, probe, fetchedAt);
+    console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage, cut: false, chain: null }));
+    return answer;
   }
-  return gradeHashOnChain(probe.hits[0].chain, txHash, sdn, probe, fetchedAt);
+  return gradeHashOnChain(probe.hits[0].chain, txHash, sdn, probe, fetchedAt, deadline, startedAt);
 }
 
 /**
@@ -438,43 +464,144 @@ async function notFoundAssessment(txHash: string, probe: { bodies: Record<string
     INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
 }
 
+/**
+ * A scan in which at least one chain could not be read is neither a not-found nor a refusal. The intent asks for a
+ * risk assessment and a 502 scores nothing at all, which the node counts as no answer for the epoch; but a partial
+ * scan cannot claim the hash is absent either. So this answers with the limitation named once, null in every field
+ * that would assert a grade, and found null - "could not look", never "looked and did not find".
+ */
+async function incompleteProbeAssessment(txHash: string, probe: { bodies: Record<string, string>; errors: number; failed: string[] }, fetchedAt: string): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const answered = PROBE_CHAINS.filter((c) => !probe.failed.includes(c));
+  const failing = probe.failed.join(", ");
+  const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
+    (answered.length ? `The chains that answered cleanly returned no such transaction: ${answered.join(", ")}. ` : `No chain answered. `) +
+    `risk_level and risk_score are null, not low: a partial scan cannot tell a hash that exists nowhere from one that exists on a chain that could not be read. This is not an assessment of this transaction.`;
+  const evidence = JSON.stringify({ transaction: txHash, found: null, verdict: "unverified", risk_level: null, risk_score: null,
+    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; ${probe.errors} of ${PROBE_CHAINS.length} chains did not answer`,
+    probe_errors: probe.errors, probe_failed_chains: probe.failed, probe_answered_chains: answered, probe_bodies: probe.bodies,
+    rubric: RUBRIC, limitation: "a chain that could not be read is unknown, never absence, so no grade and no absence claim is served",
+    checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); }
+  catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer,
+    assessment_mode: "hash_lookup", found: null, subject: txHash, subject_type: "transaction",
+    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing})`,
+    probe_errors: probe.errors, probe_chains_failed: probe.failed, chains_answered: answered, receipt_status: receiptStatus,
+  }, receipt, { answer, verdict: "unverified", confidence: 0,
+    source: `Sequential single-probe scan over ${PROBED}; ${probe.errors} of ${PROBE_CHAINS.length} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), probe_errors_bucket: "1+" });
+}
+
 /** Probe phase: ONE eth_getTransactionByHash per chain, sequential, 4s each. A non-null body that is not this transaction is unknown, never a hit. */
-async function probeChains(hash: string): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string> }> {
-  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {};
-  let errors = 0;
+async function probeChains(hash: string, deadline: number): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string>; failed: string[]; budgetCut: boolean }> {
+  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {}, failed: string[] = [];
+  let errors = 0, budgetCut = false;
   for (const chain of PROBE_CHAINS) {
     const url = CHAIN_RPCS[chain]?.[0];
-    if (!url) { errors++; continue; }
+    if (!url) { errors++; failed.push(chain); continue; }
+    // The scan is sequential, so the budget is checked before each chain and the per-chain ceiling is clamped to
+    // whatever is left: a chain that cannot be read inside the budget is not read at all.
+    const left = deadline - Date.now();
+    if (left <= 0) { budgetCut = true; break; }
     try {
-      const { body, result } = await rpcCall(url, "eth_getTransactionByHash", [hash], PROBE_TIMEOUT_MS);
+      const { body, result } = await rpcCall(url, "eth_getTransactionByHash", [hash], Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)));
       bodies[chain] = body;
       if (result === null) continue;
       const hashField = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).hash : undefined;
       if (typeof hashField === "string" && hashField.toLowerCase() === hash.toLowerCase()) hits.push({ chain, body });
-      else errors++;
-    } catch { errors++; }
+      else { errors++; failed.push(chain); }
+    } catch { errors++; failed.push(chain); }
   }
-  return { hits, errors, bodies };
+  return { hits, errors, bodies, failed, budgetCut };
+}
+
+/** The request ran out of its own budget. Same shape as every other limitation answer, with the stage named, and one
+ * structured log line per request so the budget can be judged from data instead of from judgement. */
+async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: { errors: number | null; bodies: Record<string, string> }, fetchedAt: string, startedAt: number, note = "", quorumRan = false): Promise<Record<string, unknown>> {
+  const elapsed = Date.now() - startedAt;
+  console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: elapsed, stage, cut: true, chain }));
+  return quorumLimitationAnswer(txHash, chain, "REQUEST_BUDGET_EXCEEDED", null,
+    `the ${REQUEST_BUDGET_MS} ms request budget expired while the ${stage} was still running (${elapsed} ms elapsed)${note}`, probe, fetchedAt, quorumRan);
+}
+
+/** The hash was located on a chain and the 2-of-N quorum on that chain could not produce a grade. That is a
+ * limitation of the measurement, not a finding and not a refusal: a non-2xx here counts at the node as no answer at
+ * all, and two of them in a row take the intent out. One shape, one place, with a reason code that says which of the
+ * causes it was so the four remain distinguishable in the answer and in the logs. */
+async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: { errors: number | null; bodies: Record<string, string> }, fetchedAt: string, quorumRan = true): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const where = chain ? ` on ${chain}` : "";
+  const answer = `Transaction risk was not assessed: ${reason}. risk_level and risk_score are null, not low: this is a limitation of the measurement${where}, not a finding about this transaction.` +
+    (found === false ? ` The sources that answered${where} did not confirm this transaction, so nothing is graded and nothing is called safe.` : "");
+  const evidence = JSON.stringify({ transaction: txHash, chain, found, verdict: "unverified", risk_level: null, risk_score: null,
+    reason_code: code, reason, probe_errors: probe.errors, probe_bodies: probe.bodies, rubric: RUBRIC, checked_at: now, fetched_at: fetchedAt,
+    scope: chain
+      ? "the hash was located on this chain and the 2-of-N quorum could not produce a grade; nothing is asserted about this transaction"
+      : `no chain was settled and no quorum produced a grade (${reason}); nothing is asserted about this transaction` });
+  // Nothing was located when the budget cut the sanctions leg or the locator, so the receipt must not claim a chain or
+  // a quorum that never ran: the same rule as the dangling receipt id, applied to the served text.
+  const receipt = makeReceipt(INTENT,
+    chain ? `local:transaction-risk-quorum ${chain}` : "local:transaction-risk-budget",
+    evidence,
+    // The receipt line has to match what actually happened: a quorum that ran and produced nothing is a different
+    // fact from a scan that was cut before any quorum started, and only one of them is "did not produce a grade".
+    chain
+      ? quorumRan
+        ? `Located on ${chain}; the 2-of-N quorum did not produce a grade, so no risk level is served`
+        : `Located on ${chain}; the request was cut before any quorum ran, so no risk level is served and no quorum is claimed`
+      : `No grade was produced: ${reason}`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
+  // A receipt that was never written carries no id and no audit link: an id that resolves to nothing is exactly what
+  // unstoredReceipt() exists to prevent, and it is what the other limitation answers in this repo serve.
+  const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer,
+    assessment_mode: "hash_lookup", found, subject: txHash, subject_type: "transaction", chain,
+    measured: false, reason_code: code, reason, receipt_status: receiptStatus,
+  }, servedReceipt as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0,
+    source: chain
+      ? `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}`
+      : `No chain was settled and no quorum produced a grade; fetched ${fetchedAt}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain,
+      // A stage that never ran has no error count, and "0 errors" is a claim about a measurement that did not happen.
+      ...(probe.errors === null ? {} : { probe_errors_bucket: probe.errors > 0 ? "1+" : "0" }) });
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
-async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string): Promise<Record<string, unknown>> {
+async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
   const rpcs = CHAIN_RPCS[chain];
   const unit = NATIVE_UNIT[chain] ?? "native units";
   let tx: Awaited<ReturnType<typeof transactionQuorum>>;
   try {
-    tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], 4000));
+    tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], Math.max(200, Math.min(4000, deadline - Date.now()))), deadline);
   } catch (e) {
-    if ((e as { code?: string })?.code === "TX_NOT_FOUND") {
-      throw unprocessable("TX_NOT_FOUND", `the probe located this hash on ${chain}, but the 2-of-N quorum on ${chain} did not confirm it; no grade is served`);
-    }
-    throw e;
+    // A leg that ran out of budget is a budget cut, not an unreachable quorum: the code must say which one happened.
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "transaction quorum", probe, fetchedAt, startedAt, "", true);
+    // The quorum leg is a measurement, not a refusal: a non-2xx here counts at the node as no answer at all, and
+    // "two agreeing sources could not be reached" is not the same fact as "not found".
+    const code = String((e as { code?: string })?.code ?? "");
+    if (code === "TX_NOT_FOUND") return quorumLimitationAnswer(txHash, chain, code, false, `the 2-of-N quorum on ${chain} did not confirm this transaction, which the probe had located there`, probe, fetchedAt);
+    return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N transaction quorum on ${chain} could not be read`, probe, fetchedAt);
   }
   // The pre-Byzantium root-only receipt rule is ethereum's fork at block 4370000; no other probed chain inherits it.
-  const receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],4000), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {});
-  if(!receipt.result)throw unprocessable("TX_NOT_FOUND","receipt not found by two-source agreement");
+  let receipt: Awaited<ReturnType<typeof receiptQuorum>>;
+  try {
+    receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],Math.max(200, Math.min(4000, deadline - Date.now()))), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {}, deadline);
+  } catch (e) {
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "receipt quorum", probe, fetchedAt, startedAt, "", true);
+    const code = String((e as { code?: string })?.code ?? "");
+    return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N receipt quorum on ${chain} could not be read`, probe, fetchedAt);
+  }
+  if(!receipt.result) return quorumLimitationAnswer(txHash, chain, "TX_RECEIPT_NOT_FOUND", null, `no two receipt sources on ${chain} returned a receipt for this transaction`, probe, fetchedAt);
   const sameBlock=typeof tx.result.blockHash==='string'&&typeof receipt.result.blockHash==='string'&&tx.result.blockHash.toLowerCase()===receipt.result.blockHash.toLowerCase()&&typeof tx.result.blockNumber==='string'&&typeof receipt.result.blockNumber==='string'&&BigInt(tx.result.blockNumber)===BigInt(receipt.result.blockNumber);
-  if(!sameBlock)throw upstreamUnavailable('TX_RECEIPT_BLOCK_MISMATCH','transaction and receipt quorum observations do not identify the same mined block; risk is unassessed');
+  if(!sameBlock) return quorumLimitationAnswer(txHash, chain, "TX_RECEIPT_BLOCK_MISMATCH", null, `the transaction and receipt quorums on ${chain} do not identify the same mined block`, probe, fetchedAt);
   const from = String(tx.result.from ?? "").toLowerCase();
   const to = tx.result.to === null || tx.result.to === undefined ? null : String(tx.result.to).toLowerCase();
   const valueWei = BigInt(String(tx.result.value ?? "0x0"));
@@ -516,22 +643,29 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     raw_bodies: { tx: tx.bodies, receipt: receipt.bodies, sdn: sdn.body }, fetched_at: fetchedAt });
   const receipt_ = makeReceipt(INTENT, `${chain} RPC quorum + ${SDN_URL}`, evidence, "2-of-N RPC quorum (txLookup doctrine) + OFAC SDN exact address screening; rubric published in evidence");
   receipt_.fetched_at = fetchedAt;
-  try {
-    await saveReceipt(receipt_, evidence);
-  } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
-  }
+  // A storage failure is not a measurement failure. The quorum read succeeded and the grade is real, so this follows
+  // the not-found and incomplete-probe paths in this file: serve the measurement, and disclose that the receipt was
+  // not stored instead of turning the whole answer into a 502 that scores nothing at the node.
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt_, evidence); }
+  catch { receiptStatus = "persist_failed"; }
+  // Same rule on the graded path: when the save failed, the answer must not quote an id or an audit link that would
+  // resolve to nothing. The clean path keeps the receipt exactly as it has always served it.
+  const servedReceipt = receiptStatus === "stored" ? receipt_ : unstoredReceipt(receipt_);
   const signalText = signals.length
     ? signals.map((s) => `${s.signal} (${s.evidence})`).join("; ")
     : "no rubric signal fired";
   const summary = `Tx ${txHash.slice(0, 10)}… on ${chain}: risk ${level} (score ${score}). Signals: ${signalText}. ` +
     `Only an exact OFAC SDN address match is ground truth; the rest are disclosed heuristics, and ${level === "LOW" ? "LOW means no listed signal fired, not that the transaction is safe" : "the rubric is published in the receipt"}.`;
+  console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage: "clean", cut: false, chain }));
   return withAnswerClass(envelope(INTENT, {
     risk_level: level,
     risk_score: score,
     signals: signals.map((s) => `${s.signal}: ${s.evidence}`),
     summary,
-  }, receipt_, { answer: summary, verdict: "verified", confidence: 0.9,
-    source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}` }),
+    // Present only on the degraded path: the clean answer keeps the field set it has always served.
+    ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),
+  }, servedReceipt as unknown as typeof receipt_, { answer: summary, verdict: "verified", confidence: receiptStatus === "stored" ? 0.9 : 0.85,
+    source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
 }

@@ -27,6 +27,30 @@ describe("TRAVEL_DISRUPTION_GENERAL", () => {
     vi.stubGlobal("fetch",vi.fn());expect(await handleTravelDisruption({route_or_flight:"UA123"})).toMatchObject({disrupted:null,verdict:"unverified"});
 
   });
+  it("a failed receipt write answers a limitation at the boundary that names no source", async () => {
+    stub();
+    const storage = await import("../src/core/storage");
+    const spy = vi.spyOn(storage, "saveReceipt").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      const out: any = await handleTravelDisruption({ route_or_flight: "LGA-SAN" });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(out).not.toHaveProperty("status", "500");
+      expect(out).not.toHaveProperty("code");
+      expect(out.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+      expect(out.measured).toBe(false);
+      expect(out.disrupted).toBeNull();
+      expect(out.airport_statuses).toBeNull();
+      expect(out.receipt_stored).toBe(false);
+      expect(out.receipt?.receipt_id).toBeUndefined();
+      expect(out.verdict).toBe("unverified");
+      // The FAA feed answered; naming it for our failed write would report an outage we did not have.
+      for (const field of ["answer", "reason", "source"]) expect(String(out[field])).not.toMatch(/faa|nas|aviationweather/i);
+      expect(String(out.answer)).toMatch(/^No value is claimed/);
+      expect(String(out.answer)).toContain("not false");
+      expect(JSON.stringify(out)).not.toContain("disk full");
+    } finally { spy.mockRestore(); }
+  });
+
   it("parses the real snapshot: ground delay program, arr/dep delay, closure", () => {
     const lga = parseNasStatus(nas, "LGA");
     expect(lga.entries.some((e) => e.kind === "ground delay program" && /low visibility/i.test(e.reason))).toBe(true);

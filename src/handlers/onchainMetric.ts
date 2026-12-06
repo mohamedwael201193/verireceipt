@@ -1,9 +1,10 @@
 import {markFailure,failureKind,combineFailures,metricUpstream,type FailureClass} from '../core/upstreamFailureDiagnostics';
 import {answerDiagnostics,withAnswerClass} from "../core/answerClass";
-import { envelope, makeReceipt } from '../core/receipt';
+import { envelope, makeReceipt, unstoredReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { CHAIN_RPCS } from '../config/chains';
 import { normalizeChain } from './txLookup';
+import { canonicalChain } from '../core/chainIdentity';
 import { ADDRESS_RE } from './tokenContracts';
 import {queryFallback} from '../core/queryFallback';
 import {param, missingParamAnswer, unusableParamAnswer, unmeasuredAnswer} from '../core/params';
@@ -33,16 +34,6 @@ const METRIC_RPCS:Record<string,string[]>={...CHAIN_RPCS,gnosis:['https://rpc.gn
 // a chain in IDS with a real RPC set; a name with no measurable chain behind it is
 // never mapped onto one, because answering for the wrong chain is worse than a
 // limitation.
-export const CHAIN_ALIASES:Record<string,string>={
-    ethereum:'ethereum',eth:'ethereum',mainnet:'ethereum','ethereum-mainnet':'ethereum','eth-mainnet':'ethereum',erc20:'ethereum',
-    polygon:'polygon',matic:'polygon','polygon-mainnet':'polygon','polygon-pos':'polygon',
-    arbitrum:'arbitrum',arb:'arbitrum','arbitrum-one':'arbitrum','arbitrum-mainnet':'arbitrum',
-    base:'base','base-mainnet':'base',
-    optimism:'optimism',op:'optimism','op-mainnet':'optimism','optimism-mainnet':'optimism',
-    bsc:'bsc',bnb:'bsc','bnb-chain':'bsc','binance-smart-chain':'bsc','bsc-mainnet':'bsc',
-    avalanche:'avalanche',avax:'avalanche','avalanche-c-chain':'avalanche','avalanche-mainnet':'avalanche',
-    gnosis:'gnosis',xdai:'gnosis','gnosis-chain':'gnosis','gnosis-mainnet':'gnosis',
-};
 const NATIVE:Record<string,string>={polygon:'POL',bsc:'BNB',avalanche:'AVAX',gnosis:'xDAI'};
 class ArchiveUnavailable extends Error {constructor(readonly raw:string){super('archive state unavailable');}}
 export function metricQueryFallback(q:Record<string,string|undefined>){
@@ -227,7 +218,7 @@ export async function handleOnchainMetric(query: Record<string, string | undefin
             'no address was read, so nothing was measured; send exactly one address', noValue());
     const rawChain = param(query, 'chain', 'network');
     const chainName = (rawChain ?? 'ethereum').trim().toLowerCase();
-    const chain = CHAIN_ALIASES[chainName] ?? normalizeChain(chainName === 'bnb' ? 'bsc' : chainName);
+    const chain = canonicalChain(chainName);
     if (!chain || !IDS[chain])
         return unusableParamAnswer(INTENT, 'chain', `one of ${Object.keys(IDS).join(', ')}`,
             'no chain was read, so nothing was measured', noValue({address}));
@@ -315,8 +306,7 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
     const limitation = (reasonCode: string, status: string, notice: string, fields: Record<string, unknown>, evidenceExtra: Record<string, unknown>, refusalReason?: string) => {
         const evidence = JSON.stringify({chain, address: address.toLowerCase(), block: block.toString(), metric, reason_code: reasonCode, ...evidenceExtra});
         const receipt = makeReceipt(INTENT, `local:${reasonCode.toLowerCase()}`, evidence, notice);
-        const served: Record<string, unknown> = {...receipt};
-        delete served.audit_url;
+        const served = unstoredReceipt(receipt);
         return withAnswerClass(envelope(INTENT,
             noValue({address, chain, block: block.toString(), block_source: blockSource, metric, measured: false,
                 status, reason_code: reasonCode, reason: notice, receipt_stored: false, ...fields}),

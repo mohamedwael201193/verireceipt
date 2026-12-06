@@ -26,17 +26,26 @@ it('a 422 UNSUPPORTED_CHAIN logs both classes and no input text',()=>{
 });
 const geckoBody=(attrs:Record<string,unknown>)=>JSON.stringify({data:{id:`bsc_${data.address}`,type:'token',attributes:{address:data.address,symbol:'USDT',...attrs}}});
 it('a Gecko 200 with no holders field logs 200_bad_shape and has_holders_field false, never body text',async()=>{
- setTokenHoldersFetchForTests(async()=>geckoBody({}));
- const e=await handleTokenHolders({chain:'bsc',token:'USDT'}).catch(e=>e);
- expect(e.code).toBe('INDEXER_UNREACHABLE');
+ // A canary the fixture would carry if body text were echoed anywhere. The previous marker was the
+ // string 0xdeadbeef, which never appears in this fixture at all, so it could not fail.
+ const CANARY='Zq-Body-Canary-4417';
+ const lines:string[]=[];vi.spyOn(console,'info').mockImplementation((m:unknown)=>{lines.push(String(m));});
+ setTokenHoldersFetchForTests(async()=>geckoBody({canary:CANARY,note:CANARY}));
+ // A 200 whose body cannot be read as a holder count is answered as a limitation now, not refused:
+ // the class is still logged on the answered payload, and the body text is still never echoed.
+ const e=await handleTokenHolders({chain:'bsc',token:'USDT'});
+ expect(e.reason_code).toBe('HOLDER_BODY_UNREADABLE');
  expect(answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass).toEqual({upstream_name:'geckoterminal',upstream_failure:'bad_payload',token_class:'symbol',upstream_http_class:'200_bad_shape',has_holders_field:false});
- expect(JSON.stringify(e)).not.toContain('holders');
+ expect(JSON.stringify(e)).not.toContain(CANARY);
+ expect(JSON.stringify(e)).not.toContain('attributes');
+ expect(lines.join('\n')).not.toContain(CANARY);
 });
 it('a Gecko 200 whose holders field is stale logs 200_bad_shape and has_holders_field true',async()=>{
  setTokenHoldersFetchForTests(async()=>geckoBody({holders:{count:5,last_updated:'2020-01-01T00:00:00Z'}}));
- const e=await handleTokenHolders({chain:'bsc',token:'USDT'}).catch(e=>e);
- expect(e.code).toBe('INDEXER_UNREACHABLE');
+ const e=await handleTokenHolders({chain:'bsc',token:'USDT'});
+ expect(e.reason_code).toBe('HOLDER_BODY_UNREADABLE');
  expect(answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass).toEqual({upstream_name:'geckoterminal',upstream_failure:'bad_payload',token_class:'symbol',upstream_http_class:'200_bad_shape',has_holders_field:true});
+ expect(e.holders_count).toBeNull();
 });
 it('a Gecko 5xx logs 5xx and keeps the numeric status',async()=>{
  setTokenHoldersFetchForTests(async()=>{throw Object.assign(new Error('HTTP 503'),{status:503});});

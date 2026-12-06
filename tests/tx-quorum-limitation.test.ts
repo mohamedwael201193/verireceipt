@@ -47,12 +47,13 @@ function installStub(behavior: (url: string, round: number) => Leg) {
 const urls = CHAIN_RPCS.ethereum;
 const byUrl = (url: string) => urls.indexOf(url);
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
-/** A served receipt must look like a receipt: an id, the intent, the upstream it attests, a hash
- * of the exact evidence, and a fetch time. Nothing was stored, so there is no audit page to point
- * at and receipt_stored stays false. */
+/** A served receipt must look like a receipt: the intent, the upstream it attests, a hash of the
+ * exact evidence, and a fetch time. Nothing was stored, so it carries no receipt_id and no audit
+ * page to point at, and receipt_stored stays false: a caller cannot quote an id that resolves to
+ * nothing, and the id is absent rather than null. */
 function expectReceiptShape(receipt: any, upstreamUrl: string) {
   expect(receipt).toMatchObject({ intent: "ONCHAIN_TX_LOOKUP_GENERAL", upstream_url: upstreamUrl });
-  expect(receipt.receipt_id).toMatch(/^rcpt_[A-Z0-9]{26}$/);
+  expect(receipt.receipt_id).toBeUndefined();
   expect(receipt.raw_response_sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(typeof receipt.fetched_at).toBe("string");
   expect(receipt.audit_url).toBeUndefined();
@@ -162,12 +163,21 @@ describe("the limitation is labelled, not silent", () => {
     expect(JSON.stringify(logged)).not.toMatch(/https?:|0x[0-9a-f]{8}|blastapi|drpc|mevblocker/i);
   }, 30000);
 
-  it("the answer class survives on the returned body, with its receipt id", async () => {
+  it("the answer class survives on the returned body, and the unstored receipt carries no id to quote", async () => {
     installStub(disagreeing);
     const out: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
-    expect(answerDiagnostics("ONCHAIN_TX_LOOKUP_GENERAL", out)).toMatchObject({
-      receiptId: out.receipt.receipt_id,
-      answerClass: { status: "quorum_limitation" },
-    });
+    const diag = answerDiagnostics("ONCHAIN_TX_LOOKUP_GENERAL", out);
+    expect(diag.answerClass).toMatchObject({ status: "quorum_limitation" });
+    expect(diag.receiptId).toBeUndefined();
+    // Absent, not null: a reader cannot copy an id that would 404.
+    expect(out.receipt.receipt_id).toBeUndefined();
+    expect(out.receipt.audit_url).toBeUndefined();
+    expect(out.receipt_stored).toBe(false);
+    // And nothing was written: without this, deleting the strip helper would leave the pins green.
+    const storage = await import("../src/core/storage");
+    const spy = vi.spyOn(storage, "saveReceipt");
+    const again: any = await handleTx({ tx_hash: TX, chain: "ethereum" });
+    expect(spy).not.toHaveBeenCalled();
+    expect(again.receipt.receipt_id).toBeUndefined();
   }, 30000);
 });

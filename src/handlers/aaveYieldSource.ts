@@ -59,7 +59,11 @@ interface PinnedReserveRead {
     rawEvidence: string;
     evidenceUrl: string;
 }
-function parseBlock(result: unknown): { number: bigint; hash: string; timestamp: bigint } {
+type PinnedBlock = { number: bigint; hash: string; timestamp: bigint };
+/** The pin plus the head each leg reported for the requested tag, so the
+ * evidence can say which block the answer is at and where the pin came from. */
+type PinDiscovery = { pin: PinnedBlock; heads: { evidenceUrl: string; head: PinnedBlock | null; note?: string }[] };
+function parseBlock(result: unknown): PinnedBlock {
     if (!isRecord(result) || typeof result.number !== 'string' || typeof result.hash !== 'string' || typeof result.timestamp !== 'string')
         throw new Error('malformed pinned block');
     assertHexQty(result.number, 'pinned block number');
@@ -71,7 +75,7 @@ function parseBlock(result: unknown): { number: bigint; hash: string; timestamp:
 /** One leg: verify chain identity, pin the explicitly selected block, read
  * getReserveData at that exact block, then re-read the block and require
  * the identical number, hash and timestamp. Any deviation throws; the leg is simply lost. */
-async function readLeg(binding: AaveReserveBinding, leg: AaveRpcLeg, signal: AbortSignal, blockTag: 'finalized' | 'safe'): Promise<PinnedReserveRead> {
+async function readLeg(binding: AaveReserveBinding, leg: AaveRpcLeg, signal: AbortSignal, blockTag: 'finalized' | 'safe', pin?: PinnedBlock): Promise<PinnedReserveRead> {
     const raw: { method: string; params: unknown[]; rawText: string }[] = [];
     const live = () => { if (signal.aborted)
         throw new Error('source deadline'); };
@@ -84,7 +88,7 @@ async function readLeg(binding: AaveReserveBinding, leg: AaveRpcLeg, signal: Abo
     const chainHex = await call('eth_chainId', []);
     if (typeof chainHex !== 'string' || !HEX_RE.test(chainHex) || BigInt(chainHex).toString() !== binding.chainId)
         throw new Error('leg chain identity mismatch');
-    const pinned = parseBlock(await call('eth_getBlockByNumber', [blockTag, false]));
+    const pinned = pin ?? parseBlock(await call('eth_getBlockByNumber', [blockTag, false]));
     const tag = '0x' + pinned.number.toString(16);
     const data = GET_RESERVE_DATA_SELECTOR + binding.underlying.toLowerCase().replace(/^0x/, '').padStart(64, '0');
     const rawReturn = await call('eth_call', [{ to: binding.dataProvider, data }, tag]);
@@ -94,6 +98,49 @@ async function readLeg(binding: AaveReserveBinding, leg: AaveRpcLeg, signal: Abo
     if (after.number !== pinned.number || after.hash !== pinned.hash || after.timestamp !== pinned.timestamp)
         throw new Error('pinned block changed during read');
     return { blockNumber: pinned.number.toString(), blockHash: pinned.hash, blockTimestamp: new Date(Number(pinned.timestamp) * 1000).toISOString(), rawReturn, rawEvidence: JSON.stringify(raw), evidenceUrl: leg.evidenceUrl };
+}
+/** One block number for the whole read, taken as the minimum of the legs'
+ * own heads for the requested tag. A block every reporting leg has already
+ * reached is servable by all of them and is at least as final as the tag was
+ * on the leg that reported it, so no magic constant and no per-leg head is
+ * needed. This is the fix for the measured failure on 1288f4a: each leg
+ * resolved "safe" for itself and the three heads sat 56 blocks apart (measured
+ * 2026-12-06: tenderly 26569893, drpc 26569837, mevblocker 26569869), so the
+ * identical-block quorum below could never form and the source refused every
+ * call with ':unavailable'. A leg that cannot report a head is lost for this
+ * read and is never silently replaced by another leg's head. Chain identity and
+ * agreement at the pinned number are enforced per leg by readLeg, which also
+ * requires the leg's own view of that block to carry the pin's hash. */
+async function pinBlock(binding: AaveReserveBinding, legs: readonly AaveRpcLeg[], signal: AbortSignal, blockTag: 'finalized' | 'safe'): Promise<PinDiscovery> {
+    // Head discovery touches no state, so the legs are asked at the same time
+    // and the phase costs the slowest leg instead of the sum of them (the 5 s
+    // source budget leaves no room for six sequential calls). The state reads
+    // below stay sequential, as they are everywhere else in this repo. Every
+    // leg is still bounded by the same parent deadline and its own 12 s call
+    // budget; a leg that cannot answer is recorded as lost, never replaced.
+    const seen = await Promise.all(legs.map(async (leg): Promise<PinDiscovery['heads'][number]> => {
+        if (signal.aborted)
+            return { evidenceUrl: leg.evidenceUrl, head: null, note: 'deadline' };
+        try {
+            // Chain identity is verified BEFORE a leg's head can set the pin, so a
+            // leg pointed at another chain can never drag the pin to a height this
+            // chain has not reached. readLeg re-checks it for the reading itself.
+            const { result: chainHex } = await rpcCall(leg.rpcUrl, 'eth_chainId', [], signal);
+            if (typeof chainHex !== 'string' || !HEX_RE.test(chainHex) || BigInt(chainHex).toString() !== binding.chainId)
+                throw new Error('leg chain identity mismatch');
+            const { result } = await rpcCall(leg.rpcUrl, 'eth_getBlockByNumber', [blockTag, false], signal);
+            return { evidenceUrl: leg.evidenceUrl, head: parseBlock(result) };
+        }
+        catch (e) {
+            // This leg cannot serve the pin. It is lost, and the read below loses it too.
+            return { evidenceUrl: leg.evidenceUrl, head: null, note: e instanceof Error ? e.message.slice(0, 120) : 'head unavailable' };
+        }
+    }));
+    const reported = seen.filter((x): x is { evidenceUrl: string; head: PinnedBlock } => x.head !== null);
+    if (!reported.length)
+        throw new Error(`pin unavailable: no leg reported a ${blockTag} head`);
+    const pin = reported.reduce((lowest, leg) => leg.head.number < lowest.head.number ? leg : lowest).head;
+    return { pin, heads: seen };
 }
 function word(rawReturn: string, index: number): bigint {
     return BigInt('0x' + rawReturn.slice(2 + index * 64, 2 + (index + 1) * 64));
@@ -125,12 +172,13 @@ export function aaveYieldSource(bindings: readonly AaveReserveBinding[], legs: r
             const b = matches[0];
             if (!/^[0-9]+$/.test(b.chainId) || !/^0x[0-9a-fA-F]{40}$/.test(b.underlying) || !/^0x[0-9a-fA-F]{40}$/.test(b.dataProvider) || new URL(b.registryUrl).protocol !== 'https:')
                 throw new Error('invalid reviewed reserve binding');
+            const { pin, heads } = await pinBlock(b, legs, signal, blockTag);
             const reads: PinnedReserveRead[] = [];
             for (const leg of legs) {
                 if (signal.aborted)
                     throw new Error('source deadline');
                 try {
-                    const r = await readLeg(b, leg, signal, blockTag);
+                    const r = await readLeg(b, leg, signal, blockTag, pin);
                     if (reads.length && (reads[0].blockNumber !== r.blockNumber || reads[0].blockHash !== r.blockHash || reads[0].blockTimestamp !== r.blockTimestamp || reads[0].rawReturn !== r.rawReturn))
                         continue;
                     reads.push(r);
@@ -157,10 +205,10 @@ export function aaveYieldSource(bindings: readonly AaveReserveBinding[], legs: r
             return {
                 identity: JSON.stringify([b.project.toLowerCase(), b.symbol.toLowerCase(), b.chain.toLowerCase()]),
                 sourceUrl: r.evidenceUrl,
-                rawBody: JSON.stringify({ binding: b, block_number: r.blockNumber, block_hash: r.blockHash, block_timestamp: r.blockTimestamp, block_tag: blockTag, finality: blockTag === 'safe' ? 'safe-head, not finalized; reorganization remains possible' : 'finalized', rpc_quorum: 2, raw_reserve_data: r.rawReturn, liquidity_rate_ray: rateRay.toString(), last_update_timestamp: lastUpdate, rate_semantics: 'liquidityRate is a per-second APR in RAY (1e27); APY = (1 + rate/1e27/31536000)^31536000 - 1', raw_rpc_evidence: reads.map(read => ({source_url:read.evidenceUrl,raw_body:read.rawEvidence})) }),
+                rawBody: JSON.stringify({ binding: b, block_number: r.blockNumber, block_hash: r.blockHash, block_timestamp: r.blockTimestamp, block_tag: blockTag, block_pin: { pinned_block: r.blockNumber, pinned_block_timestamp: r.blockTimestamp, legs: heads.map(h => ({ source_url: h.evidenceUrl, head: h.head ? h.head.number.toString() : null, ...(h.note ? { note: h.note } : {}) })) }, finality: blockTag === 'safe' ? 'safe-head, not finalized; reorganization remains possible' : 'finalized', rpc_quorum: 2, raw_reserve_data: r.rawReturn, liquidity_rate_ray: rateRay.toString(), last_update_timestamp: lastUpdate, rate_semantics: 'liquidityRate is a per-second APR in RAY (1e27); APY = (1 + rate/1e27/31536000)^31536000 - 1', raw_rpc_evidence: reads.map(read => ({source_url:read.evidenceUrl,raw_body:read.rawEvidence})) }),
                 observedAt,
                 fetchedAt,
-                value: { project: b.project, symbol: b.symbol, chain: b.chain, supplyApyBps: apyBps, components: 'on-chain liquidity (supply) rate only; incentives and rewards excluded' + (blockTag === 'safe' ? '; safe-head observation, not finalized; reorganization remains possible' : '') },
+                value: { project: b.project, symbol: b.symbol, chain: b.chain, supplyApyBps: apyBps, components: 'on-chain liquidity (supply) rate only; incentives and rewards excluded' + (blockTag === 'safe' ? '; safe-head observation, not finalized; reorganization remains possible' : '') + `; pinned block ${r.blockNumber}` },
             };
         },
     };

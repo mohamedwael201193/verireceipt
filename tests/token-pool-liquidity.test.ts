@@ -32,6 +32,18 @@ function stub(respond: () => Response | Promise<Response>): void {
     return respond();
   });
 }
+async function answered(p: Promise<unknown>): Promise<any> {
+  const out = await p as any;
+  expect(out.measured).toBe(false);
+  expect(out.token_liquidity_usd).toBeNull();
+  expect(out.tvl_usd).toBeNull();
+  expect(out.top_pool).toBeNull();
+  expect(out.verdict).toBe('unverified');
+  expect(out.confidence).toBe(0);
+  expect(out.receipt_stored).toBe(false);
+  expect(out).not.toHaveProperty('status');
+  return out;
+}
 async function code(p: Promise<unknown>): Promise<ApiError> {
   try { await p; } catch (e) { expect(e).toBeInstanceOf(ApiError); return e as ApiError; }
   throw new Error('expected a refusal');
@@ -133,6 +145,50 @@ describe('answer from the real fixture', () => {
     expect(getUpstreamsSnapshot().geckoterminal?.last_ok).toBeTruthy();
   });
 
+  it('a failed receipt write answers a limitation that names no source and records no upstream failure', async () => {
+    const storage = await import('../src/core/storage');
+    const spy = vi.spyOn(storage, 'saveReceipt').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      stub(() => new Response(RAW, { status: 200 }));
+      const out: any = await handleTvl({ protocol: QUERY });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(out).not.toHaveProperty('status');
+      expect(out.measured).toBe(false);
+      expect(out.reason_code).toBe('RECEIPT_PERSIST_FAILED');
+      expect(out.reason_code_detail).toBe('persist');
+      expect(out.token_liquidity_usd).toBeNull();
+      expect(out.tvl_usd).toBeNull();
+      expect(out.top_pool).toBeNull();
+      expect(out.price_usd).toBeNull();
+      expect(out.receipt_stored).toBe(false);
+      expect(out.receipt?.audit_url).toBeUndefined();
+      expect(out.verdict).toBe('unverified');
+      // The aggregator was read; naming it for our failed write would report a source outage we did not have.
+      // liquidity_scope names the aggregator on purpose (it says what the metric means), so it is excluded here.
+      for (const field of ['answer', 'reason', 'source']) expect(String(out[field])).not.toMatch(/geckoterminal/i);
+      expect(JSON.stringify(out)).not.toContain('disk full');
+      // Our disk is not the source's failure, so no upstream error may be recorded for it.
+      expect(getUpstreamsSnapshot().geckoterminal?.last_error ?? null).toBeNull();
+      expect(logs.join('\n')).toContain('"stage":"persist"');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('a withheld write is not cached: the next call reads and answers the value', async () => {
+    const storage = await import('../src/core/storage');
+    const spy = vi.spyOn(storage, 'saveReceipt').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      stub(() => new Response(RAW, { status: 200 }));
+      const withheld: any = await handleTvl({ protocol: QUERY });
+      expect(withheld.reason_code).toBe('RECEIPT_PERSIST_FAILED');
+      const out: any = await handleTvl({ protocol: QUERY });
+      expect(out.verdict).toBe('verified');
+      expect(out.token_liquidity_usd).toBe(101270596.23);
+      // The read itself is reused; what is not reused is the withheld answer.
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(await getReceiptEvidence(out.receipt.receipt_id)).toBeTruthy();
+    } finally { spy.mockRestore(); }
+  });
+
   it('three parallel calls and a later retry cost one read', async () => {
     stub(async () => { await new Promise((r) => setTimeout(r, 20)); return new Response(RAW, { status: 200 }); });
     const outs = await Promise.all([1, 2, 3].map(() => handleTvl({ protocol: QUERY })));
@@ -150,8 +206,8 @@ describe('answer from the real fixture', () => {
     await code(handleTvl({ protocol: QUERY }));
     stub(() => new Response('', { status: 429, headers: { 'retry-after': '30' } }));
     resetTokenLiquidityForTests();
-    await code(handleTvl({ protocol: QUERY }));
-    await code(handleTvl({ protocol: QUERY }));
+    await answered(handleTvl({ protocol: QUERY }));
+    await answered(handleTvl({ protocol: QUERY }));
     expect(logs.length).toBeGreaterThan(0);
     for (const l of logs) expect(l.toLowerCase()).not.toContain(USDC.toLowerCase().slice(2, 12));
   });
@@ -175,51 +231,55 @@ describe('refusals', () => {
   });
   it('429 is TOKEN_LIQUIDITY_UNAVAILABLE, sets a fixed-label backoff, and the next call makes no read', async () => {
     stub(() => new Response('', { status: 429, headers: { 'retry-after': '30' } }));
-    const e = await code(handleTvl({ protocol: QUERY }));
-    expect([e.status, e.code]).toEqual([502, 'TOKEN_LIQUIDITY_UNAVAILABLE']);
-    expect(e.message).toContain('http_429');
+    const e = await answered(handleTvl({ protocol: QUERY }));
+    expect(e.reason_code).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
+    expect(e.reason_code_detail).toBe('http_429');
+    expect(String(e.answer)).toContain('http_429');
     expect(calls).toHaveLength(1);
     const line = logs.map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((j) => j?.event === 'liquidity_backoff_set');
     expect(line).toEqual({ event: 'liquidity_backoff_set', cause: 'http_429', retry_after: 'le_60s', limit_scope: 'other' });
-    const e2 = await code(handleTvl({ protocol: QUERY }));
-    expect(e2.code).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
-    expect(e2.message).toContain('backoff');
+    const e2 = await answered(handleTvl({ protocol: QUERY }));
+    expect(e2.reason_code).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
+    expect(e2.reason_code_detail).toBe('backoff');
+    expect(String(e2.answer)).toContain('backoff');
     expect(calls).toHaveLength(1);
     expect(getUpstreamsSnapshot().geckoterminal?.last_error).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
   });
   it('401 is an auth failure, TOKEN_LIQUIDITY_UNAVAILABLE, not not-found', async () => {
     stub(() => new Response('', { status: 401 }));
-    const e = await code(handleTvl({ protocol: QUERY }));
-    expect([e.status, e.code]).toEqual([502, 'TOKEN_LIQUIDITY_UNAVAILABLE']);
-    expect(e.message).toContain('http_401');
+    const e = await answered(handleTvl({ protocol: QUERY }));
+    expect(e.reason_code).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
+    expect(e.reason_code_detail).toBe('http_401');
   });
   it('403 and 5xx are TOKEN_LIQUIDITY_UNAVAILABLE', async () => {
     for (const status of [403, 503]) {
       resetTokenLiquidityForTests();
       stub(() => new Response('', { status }));
-      const e = await code(handleTvl({ protocol: QUERY }));
-      expect([e.status, e.code]).toEqual([502, 'TOKEN_LIQUIDITY_UNAVAILABLE']);
+      const e = await answered(handleTvl({ protocol: QUERY }));
+      expect(e.reason_code).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
+      expect(e.reason_code_detail).toBe(status === 403 ? 'http_403' : 'http_5xx');
     }
   });
   it('malformed body is TOKEN_LIQUIDITY_UNAVAILABLE with the parse stage', async () => {
     for (const raw of ['not json', JSON.stringify({ data: { type: 'token', id: 'base_0x0000000000000000000000000000000000000001', attributes: { address: '0x0000000000000000000000000000000000000001', symbol: 'X', total_reserve_in_usd: '1' } } })]) {
       resetTokenLiquidityForTests();
       stub(() => new Response(raw, { status: 200 }));
-      const e = await code(handleTvl({ protocol: QUERY }));
-      expect([e.status, e.code]).toEqual([502, 'TOKEN_LIQUIDITY_UNAVAILABLE']);
-      expect(e.message).toContain('parse');
+      const e = await answered(handleTvl({ protocol: QUERY }));
+      expect(e.reason_code).toBe('TOKEN_LIQUIDITY_UNAVAILABLE');
+      expect(e.reason_code_detail).toBe('parse');
+      expect(String(e.answer)).toContain('parse');
     }
   });
-  it('the 21st distinct read within a minute is refused without a fetch', async () => {
+  it('the 21st distinct read within a minute is answered as a budget limitation without a fetch', async () => {
     stub(() => new Response(RAW, { status: 200 }));
     const addr = (i: number) => '0x' + i.toString(16).padStart(40, '0');
-    let ok = 0;
+    let budgeted = 0;
     for (let i = 1; i <= 21; i++) {
       // each distinct token fails identity (parse) but still costs a read start
-      try { await handleTvl({ protocol: `${addr(i)} on base` }); } catch (e) { if ((e as ApiError).message.includes('budget')) break; }
-      ok++;
+      const out: any = await handleTvl({ protocol: `${addr(i)} on base` });
+      if (out.reason_code_detail === 'budget') { budgeted++; expect(out.token_liquidity_usd).toBeNull(); }
     }
-    expect(ok).toBe(20);
+    expect(budgeted).toBe(1);
     expect(calls).toHaveLength(20);
   });
 });

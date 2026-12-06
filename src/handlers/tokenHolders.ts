@@ -18,7 +18,7 @@ import {answerDiagnostics, withAnswerClass} from '../core/answerClass';
 // optimism retain Blockscout as indexer of record. BSC, Polygon, Base and
 // Arbitrum use GeckoTerminal's token-info holders aggregate. The named
 // per-chain source and source update time (when present) are disclosed.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { cachedHolderBody, forceResetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
@@ -38,10 +38,13 @@ export function wrappedTokenFor(chain: string): string {
 
 /** A shape we can read but cannot measure: the request is echoed, every value is null,
  * no receipt is written, and the receipt's vote slot stays empty. */
-async function holdersUnmeasured(code: string, reason: string, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
+// A withheld value was read; saying nothing was measured would contradict the reason beside it.
+const WITHHELD_PHRASING = { answerPrefix: 'No value is claimed', scope: 'a value was read and is withheld: nothing is claimed about it' };
+
+async function holdersUnmeasured(code: string, reason: string, extra: Record<string, unknown>, phrasing?: { answerPrefix?: string; scope?: string }): Promise<Record<string, unknown>> {
   const answer = await unmeasuredAnswer(INTENT, code, reason, {
     token: null, chain: null, holders_count: null, token_symbol: null, as_of: null, fetched_at: null, stale: false, ...extra,
-  });
+  }, phrasing);
   const receipt = answer.receipt as Record<string, unknown> | undefined;
   if (receipt) receipt.quorum_votes = null;
   return answer;
@@ -59,6 +62,11 @@ const INDEXERS: Record<string, string> = {
 };
 
 const GECKO_NETWORKS: Record<string, string> = { bsc: "bsc", polygon: "polygon_pos", base: "base", arbitrum: "arbitrum" };
+/** A second holder index for the chains that have one. GeckoTerminal answers 200 with a
+ * holders object whose count is null for some tokens (its record carries a distribution but
+ * no count), and one source's missing or unreadable body must not cost the whole intent.
+ * Only hosts whose token record answers the same aggregate are listed here. */
+const SECOND_INDEXERS: Record<string, string> = { base: "https://base.blockscout.com" };
 // Verified against token-info address and symbol on 2026-11-23. These are
 // holder-index bindings only; they do not extend the RPC token registry.
 // MKR (ethereum) confirmed 2026-11-26 against two independent sources: the
@@ -173,6 +181,15 @@ interface IndexerTokenInfo {
   sourceUpdated?: string;
 }
 
+/** True when the primary index answered a record it stands behind but published no holder count at all
+ *  (a null count beside a distribution), which is not the same thing as a body we failed to read. */
+function countNotPublished(error: unknown): boolean {
+  try {
+    const d = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'holdersCountAbsent') : undefined;
+    return Boolean(d && 'value' in d && d.value === true);
+  } catch { return false; }
+}
+
 interface HolderResult { info: IndexerTokenInfo; url: string; sourceName: string; fetchedAt: string }
 const holderResults = new Map<string,HolderResult>();
 const RESULT_TTL_MS=15*60_000, RESULT_MAX_STALE_MS=24*60*60_000;
@@ -216,9 +233,18 @@ function parseGecko(rawBody: string, network: string, contract: string): Indexer
       typeof a?.address !== "string" || a.address.toLowerCase() !== contract.toLowerCase()) {
     fail("GeckoTerminal network/token identity mismatch");
   }
-  const count = a?.holders?.count;
+  const holders = a?.holders;
+  // A body with no holders field at all is a shape we could not read. A published record that carries
+  // the holders object with a null count is a different thing: the source read fine and says it has no
+  // holder count for this token, so it carries its own marker, and a second index gets a chance at a
+  // count the primary simply does not publish.
+  if (typeof holders !== "object" || holders === null) fail("GeckoTerminal holders field missing or not an object");
+  const count = holders.count;
+  if (count === null || count === undefined) {
+    throw Object.assign(new Error("GeckoTerminal published no holder count for this token"), { holdersField, holdersCountAbsent: true });
+  }
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || count > MAX_HOLDERS) {
-    fail("GeckoTerminal holders count missing or outside contract range");
+    fail("GeckoTerminal holders count outside contract range");
   }
   if (typeof a.symbol !== "string" || !a.symbol.trim()) fail("GeckoTerminal symbol missing");
   const updated = a?.holders?.last_updated;
@@ -338,6 +364,8 @@ async function holderLookup(
   let info: IndexerTokenInfo;
   let bodyFetchedAt: string;
   let staleReason: string | undefined;
+  /** Why the count below comes from a second index rather than the primary one, when it does. */
+  let primaryNote: string | undefined;
   try {
   if (fresh) { info=prior.info;url=prior.url;sourceName=prior.sourceName;bodyFetchedAt=prior.fetchedAt; } else {
   try {
@@ -358,19 +386,66 @@ async function holderLookup(
         info=parseGecko(observation.body,'eth',contract);bodyFetchedAt=observation.fetchedAt;staleReason=observation.staleReason;
         url=fallbackUrl;sourceName='GeckoTerminal (Ethereum fallback after Blockscout unavailable)';
       }catch(fallbackError){
-        const bothIndexesRefused = withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        // Both Ethereum holder indexes failed. The class names the primary indexer, the one the answer
+        // prose names, and its failure; naming the fallback here would contradict the prose beside it.
+        const bothIndexesRefused = withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
         // A body that answered but could not be read is carried through as an integrity refusal,
         // so the outage answer below cannot swallow it.
         if (failureKind(fallbackError) === 'bad_payload') markFailure(bothIndexesRefused, 'bad_payload');
         throw bothIndexesRefused;
       }
     }else{
-      const refused = withAnswerClass(upstreamUnavailable(
-        "INDEXER_UNREACHABLE",
-        `${sourceName} holder-count indexer failed for ${chain}: ${err instanceof Error ? err.message : String(err)}`,
-      ),INTENT,{upstream_name:network?'geckoterminal':'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
-      if (failureKind(err) === 'bad_payload') markFailure(refused, 'bad_payload');
-      throw refused;
+      // A second index, when the chain has one. GeckoTerminal answers a record it stands behind with a null
+      // count for some tokens, and it can also answer a body we cannot read; either way a real count is
+      // still available from another index of the same aggregate, and losing the whole intent to one
+      // source's shape is the failure this exists to prevent.
+      const secondHost = SECOND_INDEXERS[chain];
+      if (secondHost) {
+        const secondUrl = `${secondHost}/api/v2/tokens/${contract}`;
+        try {
+          // One bounded attempt, sharing what is left of the request budget: a second index is a second
+          // chance at a count, never a second full wait when the first already spent the time.
+          const secondBudget = Math.min(2_000, deadlineAt - Date.now());
+          if (secondBudget < 500) throw new Error('no request budget left for a second holder index');
+          const secondBody = await fetchTextOnce(secondUrl, secondBudget);
+          info = parseIndexerResponse(secondBody, secondUrl, contract);
+          bodyFetchedAt = new Date().toISOString();
+          staleReason = undefined;
+          url = secondUrl;
+          sourceName = `Blockscout (${chain} second holder index after GeckoTerminal)`;
+          primaryNote = countNotPublished(err)
+            ? `GeckoTerminal published no holder count for this token (its record carried a holder distribution and a null count), so the count below is Blockscout's`
+            : `GeckoTerminal's holder body could not be read as a holder count (${indexerFailureClass(err)}), so the count below is Blockscout's`;
+        } catch (secondError) {
+          // Neither index yielded a count. The answer names both, so this never reads as one source's outage.
+          sourceName = `GeckoTerminal and Blockscout ${chain}`;
+          // A primary that published no count at all is not an unreadable body, so it keeps its own code
+          // even when the second index also failed: the answer still names what the primary published.
+          const bothRefused = countNotPublished(err)
+            ? upstreamUnavailable('HOLDER_COUNT_NOT_PUBLISHED',
+                `GeckoTerminal publishes no holder count for this token on ${chain} (its record carried a holder distribution and a null count), and the Blockscout ${chain} second index could not be read (${indexerFailureClass(secondError)}); no holder count was measured`)
+            : withAnswerClass(upstreamUnavailable(
+                "INDEXER_UNREACHABLE",
+                `GeckoTerminal and Blockscout ${chain} holder indexes both failed to yield a holder count; no count invented`,
+              ),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
+          if (failureKind(secondError) === 'bad_payload' || failureKind(err) === 'bad_payload') markFailure(bothRefused, 'bad_payload');
+          throw bothRefused;
+        }
+      } else if (countNotPublished(err)) {
+        // No second index for this chain. The source answered and says it has no count: that is a named
+        // limitation about what the source publishes, never an outage and never a count of zero.
+        throw upstreamUnavailable(
+          'HOLDER_COUNT_NOT_PUBLISHED',
+          `${sourceName} publishes a holder record for this contract on ${chain} but no holder count for it (the count field is null)`,
+        );
+      } else {
+        const refused = withAnswerClass(upstreamUnavailable(
+          "INDEXER_UNREACHABLE",
+          `${sourceName} holder-count indexer failed for ${chain}: ${err instanceof Error ? err.message : String(err)}`,
+        ),INTENT,{upstream_name:network?'geckoterminal':'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
+        if (failureKind(err) === 'bad_payload') markFailure(refused, 'bad_payload');
+        throw refused;
+      }
     }
   }
 
@@ -384,12 +459,28 @@ async function holderLookup(
       // No last real value. An indexer outage is answered with the limitation envelope, because a
       // 5xx body carries no answer field and scores zero; a body that answered but cannot be read,
       // or a caller-shaped 4xx, is still an integrity refusal and is re-thrown.
-      let status: unknown;
-      try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
-      if (failureKind(error) === 'bad_payload' || (typeof status === 'number' && status >= 400 && status < 500)) throw error;
+      // A caller-shaped 4xx is still an integrity refusal and is re-thrown. A body that answered but
+      // cannot be read as a holder count is NOT a refusal: it is answered as a named limitation, because
+      // a 5xx body carries no answer field and scores zero, and a null that says "unknown" is a different
+      // claim from a count of zero.
+      if (isCallerRefusal(error)) throw error;
+      // Our own failed write is not the source's failure. Naming the indexer for it would tell the caller
+      // the source could not be read when it was read and gave us a count we then failed to evidence.
+      const ourFailure = error instanceof ApiError ? String((error as { code?: unknown }).code ?? '') : '';
+      if (ourFailure === 'RECEIPT_PERSIST_FAILED') {
+        return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
+          'the holder count was read but its evidence could not be stored; the count is null, not zero',
+          { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }, WITHHELD_PHRASING);
+      }
+      const notPublished = ourFailure === 'HOLDER_COUNT_NOT_PUBLISHED';
+      const unreadable = !notPublished && failureKind(error) === 'bad_payload';
       // The answered limitation keeps the upstream class, so the diagnostics a refusal carried are
       // still logged for an answered outage.
-      const answered = await holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+      const answered = await holdersUnmeasured(notPublished ? 'HOLDER_COUNT_NOT_PUBLISHED' : unreadable ? 'HOLDER_BODY_UNREADABLE' : 'INDEXER_UNREACHABLE', notPublished
+        ? `${error instanceof Error && error.message ? error.message : `the ${sourceName} holder index for ${chain} publishes no holder count for this token (the count field is null)`}; the count is unknown, not zero`
+        : unreadable
+        ? `the ${sourceName} holder-count indexer for ${chain} answered a body that could not be read as a holder count (${indexerFailureClass(error)}, body shape rejected), so no holder count was measured; the count is unknown, not zero`
+        : `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
       // The class computed where the failure happened is carried on the refusal; reuse it rather
       // than re-deriving it from the wrapper error, which only knows the wrapper's status.
       const carried = answerDiagnostics(INTENT, error).answerClass;
@@ -426,7 +517,9 @@ async function holderLookup(
 
   const receiptDoc: Receipt = makeReceipt(INTENT, url, info.rawBody, `1/1 indexer of record (${sourceName})${staleReason ? "; STALE DISCLOSED: source failure fallback; source observation " + asOf : ""}`);
   receiptDoc.fetched_at = bodyFetchedAt;
-  if (Date.now() >= deadlineAt) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its observation budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
+  // Our own budget overrun is not the indexer's timeout: no upstream class is attached, because the
+  // source neither timed out nor failed, and naming one would put our clock in its failure record.
+  if (Date.now() >= deadlineAt) return await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its own observation budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
   try {
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -435,13 +528,16 @@ async function holderLookup(
       })]);
     } finally { if (persistTimer) clearTimeout(persistTimer); }
   } catch {
-    // A source observation is not a receipted answer until its evidence is stored.
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    // A source observation is not a receipted answer until its evidence is stored, so a failed write
+    // withholds the count. It is our own failure, not the source's: the answer names no indexer, because
+    // the indexer was read and gave us a count we could not evidence.
+    return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
+      'the holder count was read but its evidence could not be stored; the count is null, not zero',
+      { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }, WITHHELD_PHRASING);
   }
 
-  if (Date.now() >= startedAt + 8_000) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its total budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
   return envelope(INTENT, fields, receiptDoc, {
-    answer: `${staleReason ? `STALE cached holder count acquired ${bodyFetchedAt}, cache age ${Math.floor((Date.now()-Date.parse(bodyFetchedAt))/1000)} seconds, upstream unavailable; not a fresh query. Not a current count. ` : ""}${symbol} (${contract}) on ${chain} has ${info.holdersCount} distinct holder addresses (${sourceName} indexer, as of ${asOf}).${staleReason ? " Upstream lookup failed (" + staleReason + "). This is the last real cached value observed at " + asOf + "; no count has been estimated or updated." : ""}`,
+    answer: `${staleReason ? `STALE cached holder count acquired ${bodyFetchedAt}, cache age ${Math.floor((Date.now()-Date.parse(bodyFetchedAt))/1000)} seconds, upstream unavailable; not a fresh query. Not a current count. ` : ""}${symbol} (${contract}) on ${chain} has ${info.holdersCount} distinct holder addresses (${sourceName} indexer, as of ${asOf}).${primaryNote ? " " + primaryNote + "." : ""}${staleReason ? " Upstream lookup failed (" + staleReason + "). This is the last real cached value observed at " + asOf + "; no count has been estimated or updated." : ""}`,
     verdict: staleReason ? "stale" : "verified",
     confidence: staleReason ? 0.5 : 0.9,
     source: `${sourceName} indexer (${url}, keyless, receipted); holder aggregate, not RPC state${(network||sourceName.startsWith("GeckoTerminal")) ? "; validated holder result may be reused for15minutes, or disclosed stale on error below24hours acquisition age; as_of is provider holders.last_updated" : ""}`,

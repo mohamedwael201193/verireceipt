@@ -247,10 +247,18 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
 }
 
 /** Global name search for vendor research, not an assertion of legal identity. */
+/** The registered legal address GLEIF publishes for an entity, or null when it is not readable. */
+function vendorAddress(entity:any):string|null {
+ const a=entity?.legalAddress;
+ if(!a||!Array.isArray(a.addressLines)||!a.addressLines.every((v:unknown)=>typeof v==='string')||typeof a.city!=='string'||typeof a.country!=='string')return null;
+ const joined=[...a.addressLines,a.city,a.region,a.postalCode,a.country].filter((s:unknown)=>typeof s==='string'&&s).join(', ');
+ return joined||null;
+}
+
 export async function searchGleifVendor(company:string):Promise<Record<string,unknown>> {
  const url=new URL('https://api.gleif.org/api/v1/lei-records');url.searchParams.set('filter[entity.legalName]',company);url.searchParams.set('page[size]','100');
  const body=await readGleif(url.toString());const data=JSON.parse(body.raw);
  if(!Array.isArray(data.data)||!Number.isInteger(data.meta?.pagination?.total)||data.meta.pagination.total<data.data.length)throw Error('invalid GLEIF vendor search');
- const candidates=data.data.filter((r:any)=>typeof r.attributes?.entity?.legalName?.name==='string'&&typeof r.attributes?.lei==='string'&&/^[A-Z0-9]{20}$/.test(r.attributes.lei)).map((r:any)=>({legal_name:r.attributes.entity.legalName.name,lei:r.attributes.lei,jurisdiction:r.attributes.entity.jurisdiction??null,status:r.attributes.entity.status??null,exact_name:norm(r.attributes.entity.legalName.name)===norm(company)}));
+ const candidates=data.data.filter((r:any)=>typeof r.attributes?.entity?.legalName?.name==='string'&&typeof r.attributes?.lei==='string'&&/^[A-Z0-9]{20}$/.test(r.attributes.lei)).map((r:any)=>({legal_name:r.attributes.entity.legalName.name,lei:r.attributes.lei,jurisdiction:r.attributes.entity.jurisdiction??null,status:r.attributes.entity.status??null,registered_address:vendorAddress(r.attributes.entity),exact_name:norm(r.attributes.entity.legalName.name)===norm(company)}));
  return {status:'completed',source_url:url.toString(),raw_body:body.raw,fetched_at:body.fetchedAt,total:data.meta.pagination.total,page_complete:data.meta.pagination.total===data.data.length,candidates:candidates.slice(0,20),exact_name_candidates:candidates.filter((r:any)=>r.exact_name).slice(0,20),scope:'GLEIF name search only, not identity confirmation. LEI coverage is incomplete; a miss does not prove nonexistence and a name match does not validate VAT.'};
 }

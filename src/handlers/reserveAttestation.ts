@@ -35,11 +35,12 @@ import {TOKEN_CONTRACTS,ADDRESS_RE} from './tokenContracts';
 // with staleness stated, never silently refreshed.
 import {withAnswerClass} from "../core/answerClass";
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
-import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
+import { envelope, makeReceipt, sha256Hex, unstoredReceipt } from "../core/receipt";
+import { elapsedMs, budgetExpired, startBudget, type RequestBudget } from "../core/requestBudget";
 import { saveReceipt } from "../core/storage";
 import { CHAIN_RPCS } from "../config/chains";
 
-const RESERVE_DEADLINE_MS = 9000;
+// The request ceiling lives on the shared budget wrapper (src/core/requestBudget.ts), keyed by this intent.
 const UA = "VeriReceipt/2.0 reserve-attestation observer (+https://verireceipt.vercel.app)";
 const DEFAULT_HEARTBEAT_S = 86400;
 
@@ -134,11 +135,23 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
   } finally { clearTimeout(timer); }
 }
 
+/** A quorum that could not be read, with the legs that answered and the legs that did not. It is thrown where the
+ * measurement fails and caught where the handler decides how to answer: the same condition reached from two reads is
+ * still one condition, and the answer has to name the legs rather than say "unavailable". */
+export class QuorumShortfall extends Error {
+  constructor(readonly code: string, message: string, readonly detail: { what: string; legs_answered: string[]; legs_failed: string[]; legs_total: number; distinct_results?: number }) {
+    super(message);
+    this.name = "QuorumShortfall";
+  }
+}
+
 async function quorumCall(rpcs: string[], data: string, to: string, what: string, deadline: number, required = false, block = "latest"): Promise<{ result: string; bodies: Record<string, string> }> {
   const settled = await Promise.allSettled(rpcs.map((url) => boundedRpcCall(url, data, to, deadline, required, block)));
-  const ok = settled.filter((s): s is PromiseFulfilledResult<{ body: string; result: string }> => s.status === "fulfilled").map((s) => s.value);
+  const ok: { body: string; result: string }[] = [], legsAnswered: string[] = [], legsFailed: string[] = [];
+  settled.forEach((s, i) => { if (s.status === "fulfilled") { ok.push(s.value); legsAnswered.push(rpcs[i]); } else legsFailed.push(rpcs[i]); });
   if (ok.length < 2) {
-    throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `fewer than two ethereum RPC legs answered ${what} (${ok.length}/${rpcs.length})`);
+    throw new QuorumShortfall("RPC_QUORUM_UNREACHABLE", `fewer than two ethereum RPC legs answered ${what} (${ok.length}/${rpcs.length})`,
+      { what, legs_answered: legsAnswered, legs_failed: legsFailed, legs_total: rpcs.length });
   }
   const groups = new Map<string, { result: string; bodies: Record<string, string>; n: number }>();
   ok.forEach((r, i) => {
@@ -149,7 +162,8 @@ async function quorumCall(rpcs: string[], data: string, to: string, what: string
   });
   const best = [...groups.values()].sort((a, b) => b.n - a.n)[0];
   if (best.n < 2) {
-    throw upstreamUnavailable("RPC_QUORUM_DISAGREEMENT", `the ethereum RPC legs disagree on ${what}; no attestation is guessed`);
+    throw new QuorumShortfall("RPC_QUORUM_DISAGREEMENT", `the ethereum RPC legs disagree on ${what}; no attestation is guessed`,
+      { what, legs_answered: legsAnswered, legs_failed: legsFailed, legs_total: rpcs.length, distinct_results: groups.size });
   }
   if (best.result === "0x") {
     throw upstreamUnavailable("FEED_UNREADABLE", `the PoR feed answered empty for ${what} on ${best.n} agreeing legs; refusing to serve`);
@@ -177,12 +191,15 @@ async function finalizedBlockRead(rpcs: string[], deadline: number): Promise<{ n
     } finally { clearTimeout(timer); }
   };
   const settled = await Promise.allSettled(rpcs.map(read));
-  const ok = settled.filter((s): s is PromiseFulfilledResult<{ number: number; body: string }> => s.status === "fulfilled").map((s) => s.value);
-  if (ok.length < 2) throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `fewer than two ethereum RPC legs answered the finalized block (${ok.length}/${rpcs.length})`);
+  const ok: { number: number; body: string }[] = [], legsAnswered: string[] = [], legsFailed: string[] = [];
+  settled.forEach((s, i) => { if (s.status === "fulfilled") { ok.push(s.value); legsAnswered.push(rpcs[i]); } else legsFailed.push(rpcs[i]); });
+  if (ok.length < 2) throw new QuorumShortfall("RPC_QUORUM_UNREACHABLE", `fewer than two ethereum RPC legs answered the finalized block (${ok.length}/${rpcs.length})`,
+    { what: "eth_getBlockByNumber(finalized)", legs_answered: legsAnswered, legs_failed: legsFailed, legs_total: rpcs.length });
   const groups = new Map<number, { n: number; bodies: Record<string, string> }>();
   ok.forEach((r, i) => { const g = groups.get(r.number) ?? { n: 0, bodies: {} }; g.n += 1; g.bodies[`leg${i}`] = r.body; groups.set(r.number, g); });
   const best = [...groups.entries()].sort((a, b) => b[1].n - a[1].n)[0];
-  if (!best || best[1].n < 2) throw upstreamUnavailable("RPC_QUORUM_DISAGREEMENT", "the ethereum RPC legs disagree on the finalized block number; no supply is served");
+  if (!best || best[1].n < 2) throw new QuorumShortfall("RPC_QUORUM_DISAGREEMENT", "the ethereum RPC legs disagree on the finalized block number; no supply is served",
+    { what: "eth_getBlockByNumber(finalized)", legs_answered: legsAnswered, legs_failed: legsFailed, legs_total: rpcs.length, distinct_results: groups.size });
   return { number: best[0], hex: "0x" + best[0].toString(16), bodies: best[1].bodies };
 }
 
@@ -228,6 +245,53 @@ export function reserveInputDiagnostic(input:string):Record<string,unknown> {
  const terms=['wbtc','cbbtc','tusd','usdc','usdt','dai','steth','fbtc','lbtc','bitcoin','wrapped','coinbase','trueusd','gold','silver','btc','eth','reserve','reserves'];
  return {asset_terms:terms.filter(t=>words.has(t)),asset_sha256:sha256Hex(input),asset_length:input.length};
 }
+/**
+ * The feed could not be read by quorum inside the request ceiling. That is a limitation of this measurement, not a
+ * refusal and not a finding: a 502 here scores nothing at all and counts toward taking the intent out, while a 200
+ * that says plainly which legs answered and which did not is an honest answer to a question we could not answer.
+ * Every field that would assert a reserve stays null, because null is "not read" and zero would be a claim.
+ */
+async function reserveLimitationAnswer(feed: PorFeed, shortfall: QuorumShortfall, budget: RequestBudget, fetchedAt: string): Promise<Record<string, unknown>> {
+  const elapsed = elapsedMs(budget);
+  const cut = budgetExpired(budget);
+  const code = cut ? "REQUEST_BUDGET_EXCEEDED" : shortfall.code;
+  const answered = shortfall.detail.legs_answered.length;
+  const total = shortfall.detail.legs_total;
+  const reason = cut
+    ? `the ${budget.ms} ms request budget expired before a quorum returned ${shortfall.detail.what} (${answered} of ${total} legs answered, ${elapsed} ms elapsed)`
+    : code === "RPC_QUORUM_UNREACHABLE"
+      ? `fewer than two of ${total} ethereum RPC legs returned ${shortfall.detail.what} inside the ${budget.ms} ms ceiling (${answered} answered)`
+      : `the ${answered} ethereum RPC legs that answered ${shortfall.detail.what} did not agree, so no reserve is guessed`;
+  console.log(JSON.stringify({ event: "asset_reserve_limitation", budget_ms: budget.ms, elapsed_ms: elapsed, reason_code: code, stage: shortfall.detail.what, legs_answered: answered, legs_total: total, cut }));
+  const answer = `The ${feed.asset} attested reserve was not read: ${reason}. ` +
+    `attested_reserve is null, not zero: this is a limitation of the measurement, not an attestation that the reserve is empty. ` +
+    `Legs that answered: ${answered} of ${total}${answered ? ` (${shortfall.detail.legs_answered.join(", ")})` : ""}. ` +
+    `Legs that did not: ${shortfall.detail.legs_failed.length ? shortfall.detail.legs_failed.join(", ") : "none"}. ` +
+    `No collateral ratio is asserted and no value is guessed.`;
+  const evidence = JSON.stringify({ asset: feed.asset, feed: feed.feedName, issuer: feed.issuer ?? null, proxy: feed.proxy,
+    reason_code: code, reason, stage: shortfall.detail.what,
+    legs_answered: shortfall.detail.legs_answered, legs_failed: shortfall.detail.legs_failed, legs_total: total,
+    distinct_results: shortfall.detail.distinct_results ?? null,
+    budget_ms: budget.ms, elapsed_ms: elapsed, attested_reserve: null, fetched_at: fetchedAt,
+    scope: "the Chainlink PoR feed could not be read by 2-of-N quorum inside the ceiling; nothing is asserted about this reserve" });
+  const receipt = makeReceipt(INTENT, "local:asset-reserve-limitation", evidence, `No attestation was produced: ${reason}`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
+  // A receipt that was never written carries no id and no audit link: an id that resolves to nothing asserts a stored
+  // artifact that does not exist.
+  const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
+  return withAnswerClass(envelope(INTENT, {
+    attested_reserve: null, asset: feed.asset, reserve_units: null, reserve_unit: feed.reserveUnit ?? feed.asset,
+    ethereum_total_supply: null, reserve_vs_ethereum_supply_pct: null, collateral_ratio_pct: null,
+    round_id: null, updated_at: null, block: null, source_feed: null,
+    measured: false, reason_code: code, reason, receipt_status: receiptStatus,
+    legs_answered: shortfall.detail.legs_answered, legs_failed: shortfall.detail.legs_failed, legs_total: total,
+  }, servedReceipt as unknown as ReturnType<typeof makeReceipt>, { answer, verdict: "unverified", confidence: 0,
+    source: `ethereum RPC quorum could not read the Chainlink ${feed.feedName} feed ${feed.proxy}; fetched ${fetchedAt}` }), INTENT,
+    { asset_known: true, source_kind: "por_feed", numeric_vs_null: "null", reserve_asset_bucket: ["WBTC", "cbBTC", "TUSD"].includes(feed.asset) ? feed.asset : "other" });
+}
+
 export async function handleReserveAttestation(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const assetRaw = query.asset?.trim();
   if(assetRaw&&assetRaw.length>256)throw badRequest('BAD_ASSET','asset too long');
@@ -287,7 +351,7 @@ export async function handleReserveAttestation(query: Record<string, string | un
         const wholeText=decimalString(raw,decN);
         const microText=micro.toString();
         onchain={block:blk.number,micro:Number(micro),microText,whole:Number(wholeText),wholeText,decimals:decN,contract:token.address,bodies:{block:blk.bodies,supply:supply.bodies,decimals:dec.bodies}};
-      }catch(e){onchainFailure=e instanceof ApiError?e.code:"RPC_UNAVAILABLE";onchainFailureText=e instanceof ApiError?e.message:null;onchain=null;}
+      }catch(e){onchainFailure=e instanceof ApiError||e instanceof QuorumShortfall?e.code:"RPC_UNAVAILABLE";onchainFailureText=e instanceof ApiError||e instanceof QuorumShortfall?e.message:null;onchain=null;}
     }
     let issuance:Record<string,unknown>|null=null;
     if(!onchain&&contract){try{const supplied=await handleTokenSupply({token:contract,chain:'ethereum'});issuance={total_supply:supplied.total_supply,supply_base_units:supplied.supply_base_units,decimals:supplied.decimals,symbol:supplied.token_symbol,contract,chain:'ethereum',scope:'Ethereum ERC20 issuance only, not reserves, backing or solvency',source_receipt:supplied.receipt};}catch{issuance=null;}}
@@ -306,15 +370,28 @@ export async function handleReserveAttestation(query: Record<string, string | un
   }
   const heartbeat = feed.heartbeat ?? DEFAULT_HEARTBEAT_S;
   const reserveUnit = feed.reserveUnit ?? feed.asset;
-  const feedDeadline = Date.now() + RESERVE_DEADLINE_MS;
+  const budget = startBudget(INTENT);
+  const feedDeadline = budget.deadline;
   const fetchedAt = new Date().toISOString();
   const rpcs = CHAIN_RPCS.ethereum;
-  const dec = await quorumCall(rpcs, DECIMALS_SEL, feed.proxy, "decimals()", feedDeadline, true);
+  let dec: Awaited<ReturnType<typeof quorumCall>>;
+  try {
+    dec = await quorumCall(rpcs, DECIMALS_SEL, feed.proxy, "decimals()", feedDeadline, true);
+  } catch (e) {
+    if (e instanceof QuorumShortfall) return reserveLimitationAnswer(feed, e, budget, fetchedAt);
+    throw e;
+  }
   const decimals = Number(BigInt(dec.result));
   if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
     throw upstreamUnavailable("FEED_BAD_BODY", `the feed reported implausible decimals (${decimals})`);
   }
-  const round = await quorumCall(rpcs, LATEST_ROUND_SEL, feed.proxy, "latestRoundData()", feedDeadline, true);
+  let round: Awaited<ReturnType<typeof quorumCall>>;
+  try {
+    round = await quorumCall(rpcs, LATEST_ROUND_SEL, feed.proxy, "latestRoundData()", feedDeadline, true);
+  } catch (e) {
+    if (e instanceof QuorumShortfall) return reserveLimitationAnswer(feed, e, budget, fetchedAt);
+    throw e;
+  }
   const data = parseRoundData(round.result);
   if (data.answer <= 0n) throw unprocessable("NO_USABLE_ATTESTATION", "the feed's latest round carries a non-positive reserve; refusing to serve it");
   // Micro-units of the underlying: answer x 10^(6 - decimals).
@@ -372,11 +449,16 @@ export async function handleReserveAttestation(query: Record<string, string | un
     raw_bodies: { decimals: dec.bodies, round: round.bodies }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, `ethereum RPC quorum, Chainlink PoR ${feed.proxy}`, evidence, "Chainlink Proof of Reserve via 2-of-N RPC quorum; micro-unit derivation disclosed");
   receipt.fetched_at = fetchedAt;
+  // A storage failure must not turn a reserve we did read into a 5xx: the number is the answer, and the receipt is its
+  // evidence. Serve the number with receipt_status persist_failed and no receipt id, exactly as the limitation path
+  // and the other handlers in this repo do - an id that resolves to nothing is worse than no id at all.
+  let receiptStatus = "stored";
   try {
     await saveReceipt(receipt, evidence);
   } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    receiptStatus = "persist_failed";
   }
+  const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
   const answer = `${feed.asset} attested reserve: ${exactReserveText(data.answer, decimals)} ${reserveUnit} (${micro.toString()} micro-units) per the Chainlink ${feed.feedName} feed${feed.issuer ? ` (issuer ${feed.issuer})` : ""}, round ${data.roundId}, attested ${updatedIso} (${Math.floor(ageS / 3600)}h ago${stale ? `, OLDER than the ${heartbeat / 3600}h heartbeat` : ""}). ` +
     `${ethereumSupply === null ? "Ethereum total supply unavailable; no ratio asserted. " : `Ethereum total supply ${ethereumSupply} ${feed.asset}; reserve versus Ethereum-only supply ${ethereumRatio}%. `}This is not a global collateral ratio; collateral_ratio_pct is null. ${token ? "The reserve feed covers wider issuance and other native chains are excluded from the supply denominator. " : "No verified Ethereum issuance token binding is configured for this asset. "} Supply is read at latest while the reserve is the timestamped feed attestation, not a time-matched solvency audit. ` +
     `Read on ethereum mainnet through the RPC quorum; this is the feed's own attestation, not an independent audit.${remainder ? ` Micro-unit remainder floored: ${remainder}.` : ""}${feed.note ? ` ${feed.note}` : ""}`;
@@ -388,10 +470,11 @@ export async function handleReserveAttestation(query: Record<string, string | un
     supply_scope: "Ethereum native ERC20 issuance only, excludes other chains",
     round_id: data.roundId.toString(), updated_at: updatedIso, feed_age_seconds: ageS, heartbeat_seconds: heartbeat,
     block: `round ${data.roundId}, attested ${updatedIso}`,
+    receipt_status: receiptStatus,
     // The contract's off-chain field is named "source"; the envelope
     // reserves that key, so it is served as source_feed and mapped in
     // the evidence.
     source_feed: `Chainlink ${feed.feedName} feed ${feed.proxy} via ethereum RPC quorum; fetched ${fetchedAt}`,
-  }, receipt, { answer, verdict: "verified", confidence: 0.9,
-    source: `Chainlink ${feed.feedName} ${feed.proxy} via ethereum RPC quorum (${rpcs.join(", ")}); fetched ${fetchedAt}` }), INTENT, {asset_known:true,source_kind:"por_feed",numeric_vs_null:"numeric",reserve_asset_bucket:["WBTC","cbBTC","TUSD"].includes(feed.asset)?feed.asset:"other"});
+  }, servedReceipt as unknown as ReturnType<typeof makeReceipt>, { answer, verdict: "verified", confidence: 0.9,
+    source: `Chainlink ${feed.feedName} ${feed.proxy} via ethereum RPC quorum (${rpcs.join(", ")}); fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }), INTENT, {asset_known:true,source_kind:"por_feed",numeric_vs_null:"numeric",reserve_asset_bucket:["WBTC","cbBTC","TUSD"].includes(feed.asset)?feed.asset:"other"});
 }

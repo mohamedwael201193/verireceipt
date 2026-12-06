@@ -1,0 +1,1 @@
+organic: wash_volume_pct 0.820959 (matched round-trip volume share over the latest 300 trades). subject is the exact pool address.

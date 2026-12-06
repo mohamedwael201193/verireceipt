@@ -118,10 +118,33 @@ export const CHAIN_RPCS: Record<string, string[]> = {
   // 0x2faf080 (0.05 gwei), agreeing. bsc-dataseed1.ninicoin.io passed
   // the same check and is the documented spare; bsc.drpc.org returned
   // 403 and is NOT included.
+  // A4 (2026-12-06): bsc-rpc.publicnode.com returns JSON-RPC -32602 "Archive
+  // requests require a personal token" for eth_getTransactionByHash on an
+  // unknown hash. That is the not_found path every tx lookup ends on, so under
+  // the fail-closed quorum the gated leg turns a unanimous null into a 502 - the
+  // exact failure the polygon note above warns about. Replaced by
+  // bsc-dataseed1.ninicoin.io, verified live 2026-12-06: eth_chainId 0x38,
+  // eth_gasPrice 0x2faf080 (the same 0.05 gwei the other legs report), real
+  // tx+receipt on a current block, and null/null for an unknown hash.
+  // Raw output, runs at 2026-12-06 06:11Z and 06:30:43Z (UTC) from our own
+  // egress (curl, one call per method, no retries), replacement leg:
+  //   eth_chainId    -> {"jsonrpc":"2.0","id":1,"result":"0x38"}
+  //   eth_gasPrice   -> {"jsonrpc":"2.0","id":1,"result":"0x2faf080"}
+  //   eth_getBlockByNumber(latest,true) at 2026-12-06 06:30:43Z -> block 0x8355e31,
+  //     first tx 0x77f044ddb7588cbd3af54903b6fa96df0abd7a7b98c95531e2f99aabd6fe8338
+  //   eth_getTransactionReceipt(0x77f044ddb7588cbd3af54903b6fa96df0abd7a7b98c95531e2f99aabd6fe8338)
+  //     -> {"status":"0x1","blockNumber":"0x8355e31","gasUsed":"0xca80",
+  //         "transactionHash":"0x77f044ddb7588cbd3af54903b6fa96df0abd7a7b98c95531e2f99aabd6fe8338"}
+  //   eth_getTransactionByHash(0x1111...1111) -> {"jsonrpc":"2.0","id":1,"result":null}
+  // and the leg it replaced, same probe, same minute:
+  //   bsc-rpc.publicnode.com eth_getTransactionByHash(0x1111...1111) ->
+  //     {"jsonrpc":"2.0","error":{"code":-32602,"message":"Archive requests
+  //      require a personal token. ..."}}
+  // The archive gate on the unknown-hash path is the whole reason for the swap.
   bsc: [
     "https://bsc-dataseed.binance.org",
     "https://bsc-dataseed1.defibit.io",
-    "https://bsc-rpc.publicnode.com",
+    "https://bsc-dataseed1.ninicoin.io",
   ],
   sepolia: [
     "https://ethereum-sepolia-rpc.publicnode.com",

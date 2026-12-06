@@ -1,6 +1,6 @@
 // Fixed-vocabulary diagnostics for WORLD_BANK_UNAVAILABLE. Only stage and class labels are logged,
 // never a message, URL, country, year or indicator.
-export type MacroStage = "catalog" | "indicator_fetch" | "indicator_parse" | "row_shape" | "binding" | "nonnumeric" | "discovery_fetch" | "discovery_parse";
+export type MacroStage = "catalog" | "indicator_fetch" | "indicator_parse" | "row_shape" | "binding" | "nonnumeric" | "discovery_fetch" | "discovery_parse" | "fred_fetch";
 export type MacroHttpClass = "429" | "4xx" | "5xx" | "timeout" | "network" | "parse" | "none";
 /** Class of a failed fetch: HTTP status when the failure carries one, timeout for a deadline abort, else network. */
 export function macroFetchClass(error: unknown): MacroHttpClass {

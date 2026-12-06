@@ -11,6 +11,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.doUnmock("../src
 import { macroObservation, resetMacroSourceCacheForTests } from "../src/handlers/macroSourceCache";
 import { handleMacro, resetMacroCachesForTests } from "../src/handlers/macroEconomic";
 import { getMacroCacheRow, saveMacroCacheRow } from "../src/core/db";
+import {expectSourceUnavailable} from './macro-unmeasured';
 
 const URL = "https://api.worldbank.org/v2/country/EG/indicator/NY.GDP.MKTP.CD?format=json&per_page=100";
 const BODY = 'SYNTHETIC upstream body: [{"page":1},{"value":42}]';
@@ -101,13 +102,14 @@ describe("catalog: a stored body covers a live catalog outage", () => {
     expect(out.value).toBe(5.2);
   });
 
-  it("ignores a stored catalog past 24h and fails as before", async () => {
+  it("ignores a stored catalog past 24h and answers the outage unmeasured", async () => {
     resetMacroCachesForTests();
     saveMacroCacheRow(CATALOG_URL, CATALOG, ago(25 * HOUR));
     routes("down");
-    await expect(handleMacro({ indicator: "gdp", country: "Egypt" })).rejects.toMatchObject({
-      status: 502, code: "WORLD_BANK_UNAVAILABLE",
-    });
+    const out = await handleMacro({ indicator: "gdp", country: "Egypt" });
+    expectSourceUnavailable(out);
+    expect(out.answer).toContain("catalog is unreachable");
+    expect(out.country).toBeNull();
   });
 
   it("a live catalog success is unchanged and persists the body", async () => {

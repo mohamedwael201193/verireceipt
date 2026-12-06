@@ -107,7 +107,8 @@ it("rejects a retained observation crossing the 24h source bound during 429",asy
 it.each([600000,600001,86400001])("refuses retained data at acquisition age %ims",async age=>{
  let fail=false;const load=vi.fn(async()=>{if(fail)throw new Error("503");return "exact-original";});
  await settle(cachedHolderBody("bound",load,accept));await vi.advanceTimersByTimeAsync(age);fail=true;
- const checked=expect(cachedHolderBody("bound",load,accept)).rejects.toThrow("503");await settle(checked);expect(load).toHaveBeenCalledTimes(2);
+ // A fast transient 503 now retries once inside the layer, so this check makes two provider calls.
+ const checked=expect(cachedHolderBody("bound",load,accept)).rejects.toThrow("503");await settle(checked);expect(load).toHaveBeenCalledTimes(3);
 });
 it("keeps stale fallback below ten minutes and never refreshes its acquisition timestamp",async()=>{
  let fail=false;const load=vi.fn(async()=>{if(fail)throw new Error("503");return "exact-original";});
@@ -131,5 +132,5 @@ it("revalidates provider age during fallback even with a six-minute acquisition 
  await settle(cachedHolderBody("provider-age",load,validate));
  await vi.advanceTimersByTimeAsync(360000);fail=true;
  const checked=expect(cachedHolderBody("provider-age",load,validate)).rejects.toThrow("503");await settle(checked);
- expect(load).toHaveBeenCalledTimes(2);expect(validate).toHaveBeenCalledTimes(2);
+ expect(load).toHaveBeenCalledTimes(3);expect(validate).toHaveBeenCalledTimes(2);
 });

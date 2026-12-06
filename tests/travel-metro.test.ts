@@ -30,9 +30,18 @@ it.each(['UA123','BA 456','LH1234','UA123 SFO','LHR','CDG','Cairo','London','LGA
  const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handleTravelDisruption({route_or_flight});expect(out.disrupted).toBeNull();expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);const bare=/^[A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?$/.test(route_or_flight);if(bare)expect(f.mock.calls.length).toBeGreaterThan(0);else expect(f).not.toHaveBeenCalled();expect(out.answer).toContain('unknown, not false');
  const [r,e]=vi.mocked(saveReceipt).mock.calls[0];if(!/^[A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?$/.test(route_or_flight))expect(JSON.parse(e).external_lookup).toBe(false);expect(r.raw_response_sha256).toBe(sha256Hex(e));
 });
-it('bare flight disclosure and coverage-only storage fail closed',async()=>{
+// The persist failure is answered, not thrown: the read happened and its evidence could not
+// be stored, so the body claims nothing it cannot evidence and says so. A 5xx carries no answer
+// at all, and "unavailable" would blame a feed that answered.
+it('bare flight disclosure, and a failed receipt write answers an honest limitation',async()=>{
  vi.stubGlobal('fetch',vi.fn());const out=await handleTravelDisruption({route_or_flight:'UA123'});expect(out.answer).toContain('No verified flight-level status');expect(out.disrupted).toBeNull();
- vi.mocked(saveReceipt).mockRejectedValueOnce(Error('storage'));await expect(handleTravelDisruption({route_or_flight:'LHR'})).rejects.toMatchObject({code:'RECEIPT_PERSIST_FAILED'});
+ vi.mocked(saveReceipt).mockRejectedValueOnce(Error('storage'));const limited:any=await handleTravelDisruption({route_or_flight:'LHR'});
+ expect(limited.reason_code).toBe('RECEIPT_PERSIST_FAILED');
+ expect(limited.disrupted).toBeNull();
+ expect(limited.status).toBe('unverified');
+ expect(limited.receipt_stored).toBe(false);
+ expect(String(limited.answer).startsWith('No value is claimed')).toBe(true);
+ expect(String(limited.answer)).toContain('no disruption status is claimed');
 });
 it('metro HTTP logs fixed category only and no raw city or arbitrary key',async()=>{
  vi.stubGlobal('fetch',async()=>new Response(raw));const log=vi.spyOn(console,'info').mockImplementation(()=>{}),app=buildServer();try{const res=await app.inject({method:'GET',url:'/v1/travel-disruption?route_or_flight=Chicago&PRIVATE_KEY=PRIVATE_VALUE'});expect(res.statusCode).toBe(200);expect(JSON.parse(String(log.mock.calls.at(-1)![0])).answer_class).toEqual({travel_input_class:'metro'});expect(JSON.stringify(log.mock.calls)).not.toMatch(/Chicago|PRIVATE/);}finally{await app.close();}

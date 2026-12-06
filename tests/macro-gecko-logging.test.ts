@@ -6,6 +6,7 @@ import {macroFetchClass} from '../src/core/macroStageLog';
 import {refusalParamClass,countryClass,yearClass} from '../src/core/refusalClass';
 import {recordGeckoCall,geckoCallsLast60sBucket,resetGeckoCallCounterForTests} from '../src/core/geckoCallCounter';
 import {sanitizeAnswerClass} from '../src/core/answerClass';
+import {expectSourceUnavailable} from './macro-unmeasured';
 
 const obs=readFileSync('tests/fixtures/macro-series/NE.TRD.GNFS.ZS-observation.json','utf8');
 const catalogRows=[{id:'DEU',iso2Code:'DE',name:'Germany',region:{value:'Europe'}}];
@@ -24,7 +25,7 @@ describe('macro_stage_failure',()=>{
  ])('indicator fetch %s',async(_n,make,cls)=>{
   const log=vi.spyOn(console,'info').mockImplementation(()=>{});
   vi.stubGlobal('fetch',async(u:any)=>String(u).includes('/indicator/')?make():new Response(catalog));
-  await expect(handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany',year:'2022'})).rejects.toMatchObject({code:'WORLD_BANK_UNAVAILABLE'});
+  expectSourceUnavailable(await handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany',year:'2022'}));
   const rows=stages(log);
   expect(rows.at(-1)).toEqual({event:'macro_stage_failure',stage:'indicator_fetch',http_class:cls});
   const j=JSON.stringify(log.mock.calls);expect(j).not.toContain('Germany');expect(j).not.toContain('NY.GDP.MKTP.CD');expect(j).not.toContain('NE.TRD.GNFS.ZS');
@@ -32,17 +33,17 @@ describe('macro_stage_failure',()=>{
  it('indicator parse error',async()=>{
   const log=vi.spyOn(console,'info').mockImplementation(()=>{});
   vi.stubGlobal('fetch',async(u:any)=>new Response(String(u).includes('/indicator/')?'not json':catalog));
-  await expect(handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany',year:'2022'})).rejects.toMatchObject({code:'WORLD_BANK_UNAVAILABLE'});
+  expectSourceUnavailable(await handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany',year:'2022'}));
   expect(stages(log).at(-1)).toMatchObject({stage:'indicator_parse'});
  });
  it('catalog fetch and parse failures',async()=>{
   const log=vi.spyOn(console,'info').mockImplementation(()=>{});
   vi.stubGlobal('fetch',async()=>new Response('x',{status:429}));
-  await expect(handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany'})).rejects.toBeTruthy();
+  expectSourceUnavailable(await handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany'}));
   expect(stages(log).at(-1)).toEqual({event:'macro_stage_failure',stage:'catalog',http_class:'429'});
   resetMacroCachesForTests();
   vi.stubGlobal('fetch',async()=>new Response('not json'));
-  await expect(handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany'})).rejects.toBeTruthy();
+  expectSourceUnavailable(await handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany'}));
   expect(stages(log).at(-1)).toEqual({event:'macro_stage_failure',stage:'catalog',http_class:'parse'});
   expect(JSON.stringify(log.mock.calls)).not.toContain('Germany');
  });
@@ -87,7 +88,7 @@ describe('validator failures keep their own stage',()=>{
  ])('%s',async(_n,body,stage,cls)=>{
   const log=vi.spyOn(console,'info').mockImplementation(()=>{});
   vi.stubGlobal('fetch',async(u:any)=>new Response(String(u).includes('/indicator/')?body:catalog));
-  await expect(handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany',year:'2022'})).rejects.toMatchObject({code:'WORLD_BANK_UNAVAILABLE'});
+  expectSourceUnavailable(await handleMacro({indicator:'NE.TRD.GNFS.ZS',country:'Germany',year:'2022'}));
   expect(stages(log).at(-1)).toEqual({event:'macro_stage_failure',stage,http_class:cls});
  });
 });

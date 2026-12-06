@@ -1,3 +1,12 @@
+
+/** A refusal the caller can fix, whatever threw it. The status is read off any object rather than only an
+ * ApiError, so a caller-shaped 4xx thrown as a plain error is refused rather than answered as a limitation.
+ * 400-499 only: a 5xx is an upstream or internal failure and belongs to the answered path. */
+export function isCallerRefusal(error: unknown): boolean {
+  let status: unknown;
+  try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
+  return typeof status === "number" && status >= 400 && status < 500;
+}
 export class ApiError extends Error {
   status: number;
   code: string;

@@ -38,6 +38,8 @@ function stubMiami(opts: { met?: string | number; geoBody?: string } = {}): stri
 }
 async function run(q: Record<string, string>) { const p = handleWeatherForecast(q); const settled = p.then((v) => ({ ok: v }), (e) => ({ err: e })); await vi.advanceTimersByTimeAsync(2000); return settled; }
 
+
+
 // Expected window computed independently from the captured MET body: hourly steps starting at 08:00Z.
 function expected(hours: number) {
   const d = JSON.parse(MET_MIAMI);
@@ -104,7 +106,7 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
   });
 
-  it("direct coordinates have no timezone: fallback refuses, MET is not trusted for an offset", async () => {
+  it("direct coordinates have no timezone: no fallback is served, MET is not trusted for an offset", async () => {
     stubMiami();
     const r = await run({ location: "25.77427,-80.19366", window_hours: "24" }) as { err?: { status: number; code: string } };
     expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });

@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 // API_HEALTH_CHECK_GENERAL — GET /v1/api-health?url=<https URL>
 //
 // Zero-LLM. A single measured HTTPS/HTTP GET against a public target,
@@ -44,7 +45,7 @@ export async function handleApiHealth(query: Record<string, string | undefined>)
       const reason=`the target is ${raw.length} characters and this check reads targets of at most 300 characters`;
       const evidence=JSON.stringify({reason_code:'URL_TOO_LONG',reason,target_length:raw.length,target_limit:300,checked_at:checkedAt,scope:'nothing was measured: no DNS resolution and no HTTP request, and the target was neither shortened nor echoed'});
       const receipt=makeReceipt(INTENT,'local:unmeasurable-request',evidence,reason);
-      const served:Record<string,unknown>={...receipt};delete served.audit_url;
+      const served = unstoredReceipt(receipt);
       // No source was read, so the field that means "how many sources agreed" is null.
       served.quorum_votes=null as unknown as string;
       return withAnswerClass(envelope(INTENT,{url:null,url_length:raw.length,url_limit:300,healthy:null,reachable:null,http_status:null,latency_ms:null,http_attempted:false,measured:false,reason_code:'URL_TOO_LONG',reason,receipt_stored:false},served as unknown as typeof receipt,{answer:`Nothing was measured: ${reason}. The target was not shortened, because a shortened target is a different service, so no DNS resolution or HTTP request was made, healthy and reachable are null (not false), and no receipt was written for this answer. This is not a health result.`,verdict:'unverified',confidence:0,source:'request shape only; no DNS resolution and no HTTP request'}),INTENT,{health_result:'not_measured'});

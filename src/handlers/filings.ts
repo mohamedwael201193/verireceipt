@@ -171,6 +171,11 @@ export type TickersMap = Record<string, TickerEntry>;
 // Period parsing
 // ---------------------------------------------------------------------------
 
+function ordinalSuffix(day: number): 'st' | 'nd' | 'rd' | 'th' {
+  if (day % 100 >= 11 && day % 100 <= 13) return 'th';
+  return day % 10 === 1 ? 'st' : day % 10 === 2 ? 'nd' : day % 10 === 3 ? 'rd' : 'th';
+}
+
 function isValidDateString(s: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (!m) return false;
@@ -296,8 +301,10 @@ function calendarQuarterEndingPeriod(period: string, label: string): Period | nu
     const dayFirst = /^(\d{1,2})(st|nd|rd|th)?\s+([a-z]+)\.?(?:,\s*|\s+)(\d{4})$/i.exec(endText);
     if (!monthFirst && !dayFirst) return null;
     const months = new Map<string, number>([
-      ['mar', 3], ['march', 3], ['jun', 6], ['june', 6],
-      ['sep', 9], ['sept', 9], ['september', 9], ['dec', 12], ['december', 12],
+      ['jan', 1], ['january', 1], ['feb', 2], ['february', 2], ['mar', 3], ['march', 3],
+      ['apr', 4], ['april', 4], ['may', 5], ['jun', 6], ['june', 6], ['jul', 7], ['july', 7],
+      ['aug', 8], ['august', 8], ['sep', 9], ['sept', 9], ['september', 9], ['oct', 10], ['october', 10],
+      ['nov', 11], ['november', 11], ['dec', 12], ['december', 12],
     ]);
     const monthName = (monthFirst ? monthFirst[1] : dayFirst![3]).toLowerCase();
     const resolvedMonth = months.get(monthName);
@@ -306,15 +313,23 @@ function calendarQuarterEndingPeriod(period: string, label: string): Period | nu
     day = Number(monthFirst ? monthFirst[2] : dayFirst![1]);
     year = Number(monthFirst ? monthFirst[4] : dayFirst![4]);
     const ordinal = (monthFirst ? monthFirst[3] : dayFirst![2])?.toLowerCase();
-    if (ordinal && ordinal !== (day === 31 ? 'st' : day === 30 ? 'th' : '')) return null;
+    // A written ordinal has to be the right one for the day it is attached to ("1st", "22nd", "31st"), so a
+    // mismatched suffix is still a malformed date rather than quietly read as the number beside it.
+    if (ordinal && ordinal !== ordinalSuffix(day)) return null;
   }
 
   if (!yearInRange(year)) return null;
   const end = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   if (!isValidDateString(end)) return null;
-  if (!['03-31', '06-30', '09-30', '12-31'].includes(end.slice(5))) return null;
-  const start = `${year}-${String(month - 2).padStart(2, '0')}-01`;
-  return { start, end, label };
+  // The window is the three months ENDING ON the date the caller named: the start is the first day of the month two
+  // months before the end month. For a calendar quarter end that IS the calendar quarter, so those requests keep the
+  // label they always served. A date that is not a calendar quarter end is a 52/53-week fiscal quarter end (Apple's
+  // fiscal Q2 2024 ended on the Saturday 2024-03-30), and snapping it to the calendar quarter would answer a
+  // different period for exactly the class of filer asking - so the window ends where the caller said it ends, and
+  // the label prints both resolved dates so the shift is visible in the sentence rather than hidden in it.
+  const start = formatUtcDate(new Date(Date.UTC(year, month - 3, 1)));
+  if (['03-31', '06-30', '09-30', '12-31'].includes(end.slice(5))) return { start, end, label };
+  return { start, end, label: `${label} (${start}..${end}, the three months ending on the requested date)` };
 }
 
 export function parsePeriod(periodRaw: string): Period {

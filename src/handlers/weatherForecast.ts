@@ -27,7 +27,8 @@ import {readMetForecast,compareMetForecast} from './metForecast';
 // refused, never extrapolated. FAIL CLOSED on any upstream failure,
 // truncation or null-filled window.
 import { parseRankedLocation } from "./routeGeocoder";
-import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
+import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -94,7 +95,39 @@ function dominantCondition(codes: number[]): string {
 
 function forecastMalformed(message:string):ApiError{logWeatherStage('forecast','parse');return upstreamUnavailable('FORECAST_MALFORMED',message);}
 
+/** Every field a caller reads for this intent stays present and null when nothing could be read. */
+const WEATHER_EMPTY = { location: null, when: null, temp_max_c: null, temp_min_c: null, precipitation_probability_pct: null, condition: null };
+/** Why the forecast was not measured, in the caller's words. A source that did not answer is a limitation of the
+ * answer, not a refusal of it: a 5xx disqualifies the intent at the node, while a disclosed limitation keeps it
+ * qualified and says exactly what was not read. */
+function weatherReason(code: string): [string, string] {
+  switch (code) {
+    case "UPSTREAM_UNREACHABLE": return ["FORECAST_SOURCES_UNAVAILABLE", "neither the forecast source nor its fallback could be read, so no forecast was measured"];
+    case "GEOCODER_MALFORMED": return ["GEOCODER_UNUSABLE", "the geocoder returned a result this reader could not use, so no location was resolved and no forecast was measured"];
+    case "FORECAST_MALFORMED": return ["FORECAST_UNUSABLE", "the forecast source returned a body this reader could not use, so no forecast was measured"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the forecast could not be evidenced because the receipt could not be stored, so no forecast is claimed"];
+    default: return ["FORECAST_UNAVAILABLE", "the forecast read could not be completed, so no forecast was measured"];
+  }
+}
+
+const SOURCE_FAILURE_CODES = new Set(["UPSTREAM_UNREACHABLE", "GEOCODER_MALFORMED", "FORECAST_MALFORMED"]);
+
 export async function handleWeatherForecast(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  try { return await weatherForecast(query ?? {}); }
+  catch (error) {
+    // A request the caller can fix keeps its refusal; only a failure on our side or the source's is answered.
+    if (isCallerRefusal(error)) throw error;
+    // A source that did not answer, or a body this reader could not use, stays a refusal. An upstream
+    // 429, a 404 and an unparseable body are not our-side failures; answering them with a 200 trades a
+    // visible 5xx for a plausible-looking limitation. Only our own failed write is answered.
+    if (error instanceof ApiError && SOURCE_FAILURE_CODES.has(error.code)) throw error;
+    if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "weather_forecast_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
+    const [code, reason] = weatherReason(error instanceof ApiError ? error.code : "");
+    return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
+  }
+}
+
+async function weatherForecast(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const location = query.location?.trim();
   if (!location) throw badRequest("MISSING_PARAM", "location is required: a city or place name (provider-ranked selection is disclosed), or \"lat,lon\"");
   if (Buffer.byteLength(location, "utf8") > 256) throw badRequest("INVALID_LOCATION", "location is over 256 UTF-8 bytes");

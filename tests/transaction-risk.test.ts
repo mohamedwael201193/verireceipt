@@ -86,11 +86,19 @@ describe("TRANSACTION_RISK_GENERAL", () => {
   });
   it("the sanctions leg down fails closed, never a grade without screening", async () => {
     stub({ sdn: "ERR" });
-    await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 502, code: "SANCTIONS_UNAVAILABLE" });
+    // An unscreened risk grade is never served, and it is also never a 5xx: the answer says the screening leg
+    // failed and grades nothing.
+    expect(await handleTransactionRisk({ transaction: TX_HASH })).toMatchObject({ risk_level: null, measured: false, reason_code: "SANCTIONS_UNAVAILABLE" });
   });
-  it("RPC outage is a 502 and an unknown hash is an assessed negative", async () => {
+  it("an RPC outage is a limitation answer and an unknown hash is an assessed negative", async () => {
     stub({ rpc: "down" });
-    await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 502, code: "RPC_QUORUM_UNREACHABLE" });
+    const outage = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    expect(outage.risk_level).toBeNull();
+    expect(outage.risk_score).toBeNull();
+    expect(outage.found).toBeNull();
+    expect(outage.measured).toBe(false);
+    expect(outage.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(String(outage.answer)).toContain("No chain answered");
     vi.unstubAllGlobals();
     stub({ rpc: "notfound" });
     const out = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
@@ -128,7 +136,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     expect(result.risk_score).toBe(0.4);
     expect(result.risk_level).toBe("MEDIUM");
   });
-  it("legacy root before fork means effective success; missing status and root refuses", async () => {
+  it("legacy root before fork means effective success; a receipt with neither status nor root is never read as success", async () => {
     const byzantine = { ...receiptResult, blockNumber: "0xb443" };
     delete (byzantine as Record<string, unknown>).status;
     (byzantine as Record<string, unknown>).root = "0x" + "ab".repeat(32);
@@ -151,7 +159,14 @@ describe("transaction-risk follow-ups (reviewer)", () => {
       const method = JSON.parse(String(init?.body ?? "{}")).method;
       return new Response(rpcBody(method === "eth_getTransactionReceipt" ? noRoot : txResult), { status: 200 });
     });
-    await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ code: "RPC_QUORUM_DISAGREEMENT" });
+    // Updated with the quorum-limitation fix: a receipt the quorum will not read is a limitation answer now, not a
+    // refusal. The intent is unchanged - nothing is called success - but it leaves as 200 with nothing graded and the
+    // quorum's own code carried through, because a non-2xx here scores nothing at the node.
+    const unreadable = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    expect(unreadable.measured).toBe(false);
+    expect(unreadable.reason_code).toBe("RPC_QUORUM_DISAGREEMENT");
+    expect(unreadable.risk_level).toBeNull();
+    expect(unreadable.risk_score).toBeNull();
   });
 });
 
@@ -166,13 +181,18 @@ it('null-vs-found receipt recovery preserves actual risk and all attempts in sto
 });
 it('RPC error envelopes never masquerade as null not-found quorum',async()=>{
  vi.stubGlobal('fetch',async(u:unknown)=>new Response(String(u).includes('ofac.treas.gov')?sdnWithout:JSON.stringify({jsonrpc:'2.0',id:1,error:{code:-32029,message:'synthetic rate limit'}})));
- await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({status:502,code:'RPC_QUORUM_UNREACHABLE'});
+ const out=(await handleTransactionRisk({transaction:TX_HASH})) as Record<string,any>;
+ // A rate-limit envelope is unknown, never a null result: no negative, no grade, the limitation named.
+ expect(out.found).toBeNull();expect(out.risk_level).toBeNull();expect(out.risk_score).toBeNull();
+ expect(out.measured).toBe(false);expect(out.reason_code).toBe('RPC_PROBE_INCOMPLETE');
+ expect(String(out.answer)).not.toContain('every probe answered cleanly');
+ expect(String(out.answer)).toContain('absence from the probed chains is not established');
 });
 
-it.each(['','<html>unavailable</html>','transaction data unavailable','"123","entity","no currency addresses"'])('200invalid corpus never means sanctions clear: %s',async body=>{stub({sdn:body});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});});
-it.each(['blockHash','blockNumber'])('cross-binds independent tx/receipt quorum %s',async field=>{stub();const base=fetch;vi.stubGlobal('fetch',async(u:unknown,o:any)=>{const method=o?.body?JSON.parse(String(o.body)).method:null;if(method==='eth_getTransactionReceipt'){const r=structuredClone(receiptResult);r[field]=field==='blockHash'?'0x'+'a'.repeat(64):'0x123';return new Response(rpcBody(r));}return base(u as string,o);});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'TX_RECEIPT_BLOCK_MISMATCH'});});
-it('oversized sanctions body refuses rather than grading LOW',async()=>{stub({sdn:sdnWithout+' '.repeat(12000001)});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});});
-it('sanctions hard deadline covers a source ignoring abort',async()=>{vi.useFakeTimers();try{vi.stubGlobal('fetch',()=>new Promise(()=>{}));const p=handleTransactionRisk({transaction:TX_HASH}).catch(e=>e);await vi.advanceTimersByTimeAsync(15101);expect(await p).toMatchObject({code:'SANCTIONS_UNAVAILABLE'});}finally{vi.useRealTimers();}});
+it.each(['','<html>unavailable</html>','transaction data unavailable','"123","entity","no currency addresses"'])('200invalid corpus never means sanctions clear: %s',async body=>{stub({sdn:body});expect(await handleTransactionRisk({transaction:TX_HASH})).toMatchObject({risk_level:null,measured:false,reason_code:'SANCTIONS_UNAVAILABLE'});});
+it.each(['blockHash','blockNumber'])('cross-binds independent tx/receipt quorum %s',async field=>{stub();const base=fetch;vi.stubGlobal('fetch',async(u:unknown,o:any)=>{const method=o?.body?JSON.parse(String(o.body)).method:null;if(method==='eth_getTransactionReceipt'){const r=structuredClone(receiptResult);r[field]=field==='blockHash'?'0x'+'a'.repeat(64):'0x123';return new Response(rpcBody(r));}return base(u as string,o);});const out=(await handleTransactionRisk({transaction:TX_HASH})) as Record<string,any>;expect(out.measured).toBe(false);expect(out.reason_code).toBe('TX_RECEIPT_BLOCK_MISMATCH');expect(out.risk_level).toBeNull();});
+it('oversized sanctions body refuses rather than grading LOW',async()=>{stub({sdn:sdnWithout+' '.repeat(12000001)});expect(await handleTransactionRisk({transaction:TX_HASH})).toMatchObject({risk_level:null,measured:false,reason_code:'SANCTIONS_UNAVAILABLE'});});
+it('sanctions hard deadline covers a source ignoring abort',async()=>{vi.useFakeTimers();try{vi.stubGlobal('fetch',()=>new Promise(()=>{}));const p=handleTransactionRisk({transaction:TX_HASH}).then(x=>x,e=>e);await vi.advanceTimersByTimeAsync(15101);expect(await p).toMatchObject({reason_code:'REQUEST_BUDGET_EXCEEDED',risk_level:null});}finally{vi.useRealTimers();}});
 
 it('follows exactly the verified government publication host without retaining signed URL',async()=>{stub();const base=fetch,seen:string[]=[];vi.stubGlobal('fetch',async(u:unknown,o:any)=>{const url=String(u);seen.push(url);if(url.includes('ofac.treas.gov')){expect(o.redirect).toBe('manual');return new Response('',{status:302,headers:{location:'https://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/Published/control/SDN.CSV?signature=CONTROL_ONLY'}});}if(url.includes('amazonaws.com')){expect(o.redirect).toBe('error');return new Response(sdnWithout);}return base(u as string,o);});const out=await handleTransactionRisk({transaction:TX_HASH});expect(out.risk_level).toBe('LOW');const stored=await getReceiptEvidence((out.receipt as any).receipt_id);expect(stored.evidence!.toString()).not.toContain('CONTROL_ONLY');expect(JSON.stringify(out)).not.toContain('CONTROL_ONLY');expect(seen.some(s=>s.includes('amazonaws.com'))).toBe(true);});
-it.each(['https://evil.example/Published/SDN.CSV','http://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/Published/x','https://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/not-published/x'])('refuses unapproved sanctions redirect destination %s',async location=>{const f=vi.fn(async()=>new Response('',{status:302,headers:{location}}));vi.stubGlobal('fetch',f);await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});expect(f).toHaveBeenCalledTimes(1);});
+it.each(['https://evil.example/Published/SDN.CSV','http://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/Published/x','https://wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com/not-published/x'])('refuses unapproved sanctions redirect destination %s',async location=>{const f=vi.fn(async()=>new Response('',{status:302,headers:{location}}));vi.stubGlobal('fetch',f);expect(await handleTransactionRisk({transaction:TX_HASH})).toMatchObject({measured:false,reason_code:'SANCTIONS_UNAVAILABLE'});expect(f).toHaveBeenCalledTimes(1);});

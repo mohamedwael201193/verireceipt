@@ -155,6 +155,18 @@ export function makeReceipt(
   };
 }
 
+/**
+ * A receipt document that was never written to storage. It carries no receipt_id and no audit link,
+ * so a caller cannot quote an id that resolves to nothing while the envelope says receipt_stored
+ * false. Absent, not null: a null id is still a field a reader can copy.
+ */
+export function unstoredReceipt(receipt: Receipt | Record<string, unknown>): Record<string, unknown> {
+  const served: Record<string, unknown> = { ...(receipt as Record<string, unknown>) };
+  delete served.audit_url;
+  delete served.receipt_id;
+  return served;
+}
+
 export function envelope(
   intent: string,
   fields: Record<string, unknown>,

@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import { gridDemoDeadline } from '../jobs/gridDemoDeadline';
 import {withAnswerClass} from '../core/answerClass';
 import { plainDecimal } from "../core/plainDecimal";
@@ -323,10 +324,9 @@ function gridUnreadableIntervalAnswer(raw: string, nodeOrZone: string): Record<s
     scope: "nothing was measured: the request named no readable settlement interval",
   });
   const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:unreadable-interval", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  // Never stored, so it carries no audit_url: a served link that cannot
-  // resolve is worse than no link.
-  delete servedReceipt.audit_url;
+  // Never stored, so it carries no receipt_id and no audit_url: a served id or link that cannot
+  // resolve is worse than none.
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
@@ -476,8 +476,7 @@ function gridUnreadableNodeAnswer(
     scope: "nothing was measured: the request named no settlement node and its market has more than one",
   });
   const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:market-without-node", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
@@ -524,8 +523,7 @@ function gridCacheStaleAnswer(
     scope: "nothing was measured: no cached price was served and no source confirmed one for this interval",
   });
   const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:grid-cache-stale", evidence, detail);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
@@ -1008,6 +1006,9 @@ export async function handleGridPrice(
     );
   }
   let nodeOrZone = query.node_or_zone ?? fromQuestion.nodeOrZone;
+  // True only when the request named neither a node nor a market and the CAISO system default was
+  // applied; the answer states it in prose.
+  let defaultedZone = false;
   // A4: only an ABSENT param used to be 400 INVALID_NODE — an explicitly empty
   // or whitespace-only value is an empty-ish CAISO system request (resolved
   // below). A market-only request (market with no node) is a shape callers
@@ -1024,6 +1025,14 @@ export async function handleGridPrice(
       } else {
         return gridUnreadableNodeAnswer(marketRaw, []);
       }
+    } else if (param(query, ...GRID_INTERVAL_PARAM_NAMES) !== undefined) {
+      // A request that names only the settlement interval (an explicit interval_start-family param)
+      // is answered for the CAISO system's conventional hub rather than refused: node_or_zone,
+      // market and the answer prose all state which node was used, and the price is the real
+      // day-ahead NP15 LMP for that interval. A request with no interval at all still gets the
+      // field-named refusal, because there is nothing to price.
+      nodeOrZone = "";
+      defaultedZone = true;
     } else {
       return missingParamAnswer(
         "GRID_POWER_PRICE_GENERAL",
@@ -1707,7 +1716,10 @@ export async function handleGridPrice(
         ". " + measuredAnswer
       : measuredAnswer) +
     (substitutionNote ? " " + substitutionNote : "") +
-    (intervalNote ? " " + intervalNote.trim() : "");
+    (intervalNote ? " " + intervalNote.trim() : "") +
+    (defaultedZone
+      ? " No node_or_zone or market was supplied, so this is the CAISO NP15 trading hub (TH_NP15_GEN-APND) day-ahead LMP, the conventional CAISO price, and the answer is reported for that node."
+      : "");
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {

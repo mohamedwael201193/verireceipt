@@ -151,28 +151,26 @@ describe("handleGridPrice validation", () => {
     expect(gridReceiptCount()).toBe(before);
   });
 
-  it("a missing node is answered 200 with the field named; an absent interval answers 200 with nulls", async () => {
-    for (const q of [{ interval_start: pastIso(2) }, {}]) {
-      const res = await handleGridPrice(q);
-      expect(res.lmp_usd_per_mwh).toBeNull();
-      expect(res.measured).toBe(false);
-      expect(res.reason_code).toBe("MISSING_PARAM");
-      expect(res.missing_field).toBe("node_or_zone");
-      expect(res.receipt_stored).toBe(false);
-      expect(res.verdict).toBe("unverified");
-      expect(res.confidence).toBe(0);
-    }
-    for (const absent of [undefined, "", "   "]) {
-      const res = await handleGridPrice({ node_or_zone: "EE", interval_start: absent });
-      expect(res.lmp_usd_per_mwh).toBeNull();
-      expect(res.interval_start).toBeNull();
-      expect(res.measured).toBe(false);
-      expect(res.reason_code).toBe("MISSING_PARAM");
-      expect(res.missing_field).toBe("interval_start");
-      expect(res.receipt_stored).toBe(false);
-      expect(res.verdict).toBe("unverified");
-      expect(res.confidence).toBe(0);
-    }
+  // Reversed on 2026-12-06 (Mo's content spec, GRID_POWER_PRICE_GENERAL): an explicit
+  // interval_start with no node is now answered for the CAISO NP15 hub rather than refused, because
+  // a caller asking only for that interval is asking a real question and the node used is disclosed
+  // in node_or_zone, market and the prose. Do not restore the old assertion for that case. A request
+  // with no interval at all still refuses with the field named, and that half is unchanged.
+  it("an explicit interval with no node is answered for the CAISO hub; an absent interval still names the field", async () => {
+    // Seeded, hour-aligned and settled, so this stays offline: the default hub's cached row is served.
+    saveGridPrice("TH_NP15_GEN-APND", "2026-09-13T14:00:00.000Z", 38.5, "CAISO", new Date().toISOString());
+    const answered = await handleGridPrice({ interval_start: "2026-09-13T14:00:00Z" });
+    expect(answered.node_or_zone).toBe("TH_NP15_GEN-APND");
+    expect(answered.lmp_usd_per_mwh).toBe(38.5);
+    expect(answered.reason_code).toBeUndefined();
+    const refused = await handleGridPrice({});
+    expect(refused.lmp_usd_per_mwh).toBeNull();
+    expect(refused.measured).toBe(false);
+    expect(refused.reason_code).toBe("MISSING_PARAM");
+    expect(refused.missing_field).toBe("node_or_zone");
+    expect(refused.receipt_stored).toBe(false);
+    expect(refused.verdict).toBe("unverified");
+    expect(refused.confidence).toBe(0);
   });
 
   it("future interval -> latest finished interval served, honestly labelled", async () => {

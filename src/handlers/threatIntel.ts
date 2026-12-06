@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {withAnswerClass} from "../core/answerClass";
 // THREAT_INTELLIGENCE_INDICATOR — GET /v1/threat-indicator?indicator=<ip|domain|url>
 //
@@ -316,8 +317,7 @@ function unmeasuredIndicatorAnswer(indicatorLength: number): Record<string, unkn
   const reason = `the indicator is ${indicatorLength} characters and this intent screens indicators of at most ${MAX_INDICATOR_CHARS} characters`;
   const evidence = JSON.stringify({ reason_code: "INVALID_INDICATOR", reason, indicator_length: indicatorLength, indicator_limit: MAX_INDICATOR_CHARS, checked_at: new Date().toISOString(), scope: "nothing was screened: no feed was read and the indicator was neither shortened nor sent to any source" });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   // No feed was read, so the field that means "how many sources agreed" is null.
   served.quorum_votes = null as unknown as string;
   const answer = `Nothing was screened: ${reason}. The indicator was not shortened to fit - a shortened indicator is a different indicator - so malicious is null (not false), no feed was checked, and no receipt was written for this answer. This is not a clean result: an indicator that was not screened is not an indicator that was cleared.`;

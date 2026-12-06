@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 // URL_SCAN_VERDICT — GET /v1/url-scan?url=<http(s) URL>
 //
 // Zero-LLM. Answers "is this URL safe to visit, with no phishing or
@@ -46,8 +47,7 @@ function urlLengthLimitation(urlLength: number): Record<string, unknown> {
   const reason = `the target is ${urlLength} characters and this intent screens targets of at most ${MAX_SCREENED_URL_CHARS} characters`;
   const evidence = JSON.stringify({ reason_code: "INVALID_URL", reason, url_length: urlLength, url_limit: MAX_SCREENED_URL_CHARS, checked_at: new Date().toISOString(), scope: "nothing was screened: no blocklist was read and the target was neither shortened nor sent to any source" });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   // No source was read, so the field that means "how many sources agreed" is null.
   served.quorum_votes = null as unknown as string;
   const answer = `Nothing was screened: ${reason}. The target was not shortened, because a shortened target is a different host, so no blocklist was read, no verdict is claimed, and no receipt was written for this answer. This is not a safety result about the target.`;
