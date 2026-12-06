@@ -136,6 +136,40 @@ describe("QA-06 retry metadata", () => {
     expect(r.http).toBe(200);
   });
 
+  it("F01 fails a 200 that is not the latest_finished substitution", async () => {
+    const base = {
+      lmp_usd_per_mwh: 47.2,
+      interval_start: "2026-12-06T16:00:00.000Z",
+      requested_interval_start: "2026-12-06T21:00:00.000Z",
+      interval_substitution: "latest_finished",
+      verdict: "verified",
+      receipt: receipt(BARE),
+    };
+    const run = async (body: Record<string, unknown>) => {
+      vi.stubGlobal("fetch", () => respond(200, body));
+      return (await caseById("F01").run({ record: () => undefined })).verdict;
+    };
+    expect(await run(base)).toBe("PASS");
+    expect(await run({ ...base, interval_substitution: undefined })).toBe("FAIL");
+    expect(await run({ ...base, interval_substitution: "exact" })).toBe("FAIL");
+    expect(await run({ ...base, requested_interval_start: undefined })).toBe("FAIL");
+    expect(await run({ ...base, lmp_usd_per_mwh: undefined })).toBe("FAIL");
+  });
+
+  it("F02 fails a no_data body that still asserts a count or lists filings", async () => {
+    const run = async (extra: Record<string, unknown>) => {
+      vi.stubGlobal("fetch", () =>
+        respond(200, { entity: "ZZZZZ_INVALID", verdict: "no_data", filings: [], urls: [], receipt: receipt(BARE), ...extra }),
+      );
+      return (await caseById("F02").run({ record: () => undefined })).verdict;
+    };
+    expect(await run({})).toBe("PASS");
+    expect(await run({ filing_count: 3, filings: ["x"] })).toBe("FAIL");
+    expect(await run({ filing_count: 0 })).toBe("FAIL");
+    expect(await run({ filings: ["x"] })).toBe("FAIL");
+    expect(await run({ verdict: "verified" })).toBe("FAIL");
+  });
+
   it("F02 passes on a 200 that measures nothing, and fails a 200 that invents a count", async () => {
     // Measured live 2026-12-06: an unknown ticker answers 200 with verdict
     // no_data and an empty filings list — nothing claimed.

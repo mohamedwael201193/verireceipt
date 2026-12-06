@@ -524,6 +524,24 @@ export const BENCH_CASES: BenchCase[] = [
       requestUrl: directUrl("/v1/filings", { entity: "ZZZZZ_INVALID", period: "last 12 months" }),
       fetcher: (signal) => getFilings({ entity: "ZZZZZ_INVALID", period: "last 12 months" }, signal),
     }),
+    undefined,
+    (outcome) => {
+      // The body must say it measured nothing (no_data, or measured false
+      // with a reason) AND assert no count: a no_data body that still
+      // carries a filing_count or filings is contradicting itself.
+      const b = outcome.body as
+        | { verdict?: unknown; measured?: unknown; reason_code?: unknown; receipt_stored?: unknown; filing_count?: unknown; filings?: unknown }
+        | null;
+      if (b === null || typeof b !== "object") return { ok: false, note: "no body" };
+      const saysNothing =
+        b.verdict === "no_data" ||
+        (b.measured === false && typeof b.reason_code === "string" && b.reason_code.length > 0);
+      if (!saysNothing) return { ok: false, note: "the body does not say nothing was measured (expected verdict no_data)" };
+      if (b.receipt_stored === true) return { ok: false, note: "a receipt was stored for an unknown entity" };
+      if (typeof b.filing_count === "number") return { ok: false, note: `no_data body asserts filing_count ${b.filing_count}` };
+      if (Array.isArray(b.filings) && b.filings.length > 0) return { ok: false, note: "no_data body lists filings" };
+      return { ok: true, note: "200 no_data with no count and no filings: refused cleanly, nothing claimed" };
+    },
   ),
   refusalCase(
     "F03",

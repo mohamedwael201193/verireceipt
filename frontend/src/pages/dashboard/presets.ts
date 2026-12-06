@@ -1137,7 +1137,7 @@ export const DESK_PRESETS: DeskPreset[] = [
               : answered200
                 ? `answered HTTP ${tx.receipt.status} — guard did not refuse`
                 : tx.receipt.status === 200
-                  ? `refused: HTTP 200 with an unparseable body — no receipt issued`
+                  ? `not a clean refusal: HTTP 200 with no usable receipt and no named reason — investigate`
                   : tx.receipt.status === 0
                     ? `no HTTP response (timeout/network) — no receipt issued`
                     : `HTTP ${tx.receipt.status} — no receipt issued`
@@ -1155,7 +1155,7 @@ export const DESK_PRESETS: DeskPreset[] = [
               : answered200
                 ? "unexpected 200 for a malformed hash"
                 : tx.receipt.status === 200
-                  ? "HTTP 200 with an unparseable body — no receipt, $0.00 billed"
+                  ? "HTTP 200 with no usable receipt and no named reason — $0.00 billed"
                   : tx.receipt.status === 0
                     ? "no HTTP response (timeout/network) — no receipt, $0.00 billed"
                     : `HTTP ${tx.receipt.status} — no receipt, $0.00 billed`,

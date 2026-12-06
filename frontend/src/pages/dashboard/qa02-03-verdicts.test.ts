@@ -11,9 +11,9 @@
 //        with measured false and reason_code INVALID_TX_HASH, not a 400.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getFilings } from "../../lib/api";
+import { getFilings, getTx } from "../../lib/api";
 import { DESK_PRESETS, parseThreshold, type DeskCheckResult } from "./presets";
-import { toLiveReceipt } from "./utils";
+import { probe, toLiveReceipt } from "./utils";
 
 const RECEIPT = {
   receipt_id: "rcpt_QA02000000000000000001",
@@ -39,8 +39,13 @@ function verified(intent: string, url: string, body: Record<string, unknown>): D
 
 /** The live malformed-hash shape: the lib refuses the receipt-less 200 body,
  *  and the body's own reason_code comes through as receipt.refusal. */
-function noMeasure200(intent: string, url: string, reasonCode: string): DeskCheckResult {
-  const refusal = { measured: false, reasonCode, receiptStored: false };
+function noMeasure200(
+  intent: string,
+  url: string,
+  reasonCode: string,
+  over: { measured?: boolean; receiptStored?: boolean } = {},
+): DeskCheckResult {
+  const refusal = { measured: over.measured ?? false, reasonCode, receiptStored: over.receiptStored ?? false };
   const receipt = toLiveReceipt(intent, "q", url, {
     ok: false,
     body: { error: "INVALID_RESPONSE", message: "missing or malformed receipt", refusal },
@@ -227,5 +232,91 @@ describe("QA-12 refusal probe label", () => {
     // Any other reason_code is not a refusal this card accepts.
     const other = p.evaluate([noMeasure200("ONCHAIN_TX_LOOKUP_GENERAL", "https://x/v1/tx", "SOMETHING_ELSE")]);
     expect(other.score).toBe(0);
+  });
+});
+
+function status4xx(intent: string, url: string, status: number): DeskCheckResult {
+  const receipt = toLiveReceipt(intent, "q", url, {
+    ok: false,
+    body: { error: "invalid_param", message: "bad" },
+    latencyMs: 5,
+    status,
+    errorCode: "INVALID_PARAM",
+    errorMessage: "bad",
+  });
+  return { check: { label: "x", intent, query: "q", requestUrl: url, run: async () => { throw new Error("unused"); } }, receipt };
+}
+
+const TX = "ONCHAIN_TX_LOOKUP_GENERAL";
+const TXU = "https://x/v1/tx";
+
+describe("M13 refusal evaluate: each condition is pinned", () => {
+  it("a 4xx still counts as a refusal (the refused4xx branch)", () => {
+    const ev = preset("m13-422").evaluate([status4xx(TX, TXU, 400)]);
+    expect(ev.score).toBe(100);
+    expect(ev.headline).toContain("HTTP 4xx");
+  });
+  it("a 200 refusal note with measured true is not a refusal", () => {
+    const ev = preset("m13-422").evaluate([noMeasure200(TX, TXU, "INVALID_TX_HASH", { measured: true })]);
+    expect(ev.score).toBe(0);
+  });
+  it("a 200 refusal note with a stored receipt is not a refusal", () => {
+    const ev = preset("m13-422").evaluate([noMeasure200(TX, TXU, "INVALID_TX_HASH", { receiptStored: true })]);
+    expect(ev.score).toBe(0);
+  });
+  it("a bare 200 with no note: the Schema Gate row and the headline agree it was not refused", () => {
+    const bare = toLiveReceipt(TX, "q", TXU, {
+      ok: false, body: { error: "INVALID_RESPONSE" }, latencyMs: 5, status: 200, errorCode: "INVALID_RESPONSE", errorMessage: "x",
+    });
+    const ev = preset("m13-422").evaluate([{ check: { label: "x", intent: TX, query: "q", requestUrl: TXU, run: async () => { throw new Error("unused"); } }, receipt: bare }]);
+    expect(ev.score).toBe(0);
+    expect(ev.headline).toContain("answered instead of refused");
+    const gate = ev.why.find((w) => w.k === "Schema Gate");
+    expect(gate?.ok).toBe(false);
+    expect(gate?.v).toContain("not a clean refusal");
+    expect(gate?.v).not.toMatch(/^refused/);
+  });
+});
+
+describe("Allocation (m13-reverted) TVL guard accepts a no-measure 200 and still rejects the rest", () => {
+  const TVL = "TVL_LOOKUP_GENERAL";
+  const TVLU = "https://x/v1/tvl";
+  const txOk = () => verified(TX, TXU, { status: "reverted" });
+  const guard = (tvl: DeskCheckResult) => preset("m13-reverted").evaluate([txOk(), tvl]).why.find((w) => w.k === "TVL Guard");
+  it("200 PROTOCOL_NOT_FOUND, measured false, nothing stored: ok", () => {
+    const g = guard(noMeasure200(TVL, TVLU, "PROTOCOL_NOT_FOUND"));
+    expect(g?.ok).toBe(true);
+    expect(g?.v).toContain("PROTOCOL_NOT_FOUND");
+  });
+  it("200 with measured true or a stored receipt: not ok", () => {
+    expect(guard(noMeasure200(TVL, TVLU, "PROTOCOL_NOT_FOUND", { measured: true }))?.ok).toBe(false);
+    expect(guard(noMeasure200(TVL, TVLU, "PROTOCOL_NOT_FOUND", { receiptStored: true }))?.ok).toBe(false);
+  });
+  it("a 400 is still ok and a 503 is not", () => {
+    expect(guard(status4xx(TVL, TVLU, 400))?.ok).toBe(true);
+    expect(guard(refused(TVL, TVLU))?.ok).toBe(false);
+  });
+});
+
+describe("api.ts responseBody -> probe() -> receipt.refusal, with the live-shaped body", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("a malformed-hash 200 reaches M13 evaluate as a clean refusal", async () => {
+    // Shape read live 2026-12-06: no receipt_id, so the lib refuses it as INVALID_RESPONSE.
+    const live = {
+      answer: "No value was measured: the tx_hash is not 0x plus 64 hex characters.",
+      tx_hash: null, chain: null, status: null, from: null, to: null, block_number: null, value_eth: null,
+      measured: false, reason_code: "INVALID_TX_HASH", reason: "not a transaction hash", receipt_stored: false,
+      verdict: "unverified", confidence: 0, source: "request shape only", checked_at: "2026-12-06T17:00:00.000Z",
+      receipt: { intent: TX, upstream_url: "local:invalid_tx_hash", raw_response_sha256: "a".repeat(64), quorum_votes: "none", fetched_at: "2026-12-06T17:00:00.000Z" },
+    };
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify(live), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const outcome = await probe((s) => getTx({ tx_hash: "0x1234", chain: "ethereum" }, s));
+    expect(outcome.ok).toBe(false);
+    const lr = toLiveReceipt(TX, "q", TXU, outcome);
+    expect(lr.status).toBe(200);
+    expect(lr.refusal).toEqual({ measured: false, reasonCode: "INVALID_TX_HASH", receiptStored: false });
+    const ev = preset("m13-422").evaluate([{ check: { label: "x", intent: TX, query: "q", requestUrl: TXU, run: async () => { throw new Error("unused"); } }, receipt: lr }]);
+    expect(ev.score).toBe(100);
+    expect(ev.headline).toContain("INVALID_TX_HASH");
   });
 });
