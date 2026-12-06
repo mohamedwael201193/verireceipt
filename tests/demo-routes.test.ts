@@ -201,6 +201,27 @@ describe('repeat input', () => {
   });
 });
 
+describe('the status route survives a storage fault', () => {
+  it('answers 200 with the counters absent, never a 5xx', async () => {
+    const app = Fastify();
+    apps.push(app);
+    const store = new DemoStore(':memory:');
+    (store as unknown as { today: () => never }).today = () => {
+      throw new Error('database is locked');
+    };
+    const runtime: DemoRuntime = { assertConfiguration: () => ({ payer }), buy: vi.fn() };
+    registerDemo(app, { enabled: true, runtime, store });
+    await app.ready();
+    const res = await app.inject({ url: '/v1/demo/dns' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Record<string, any>;
+    expect(body.enabled).toBe(true);
+    expect(body.counters_unreadable).toBe(true);
+    expect(body.requests).toBeUndefined();
+    expect(body.price_uusdc).toBe(DEMO.callUusdc);
+  });
+});
+
 describe('caps are spent only by purchases that happened', () => {
   const ip = (n: number): string => `10.0.${Math.floor(n / 250)}.${n % 250}`;
 

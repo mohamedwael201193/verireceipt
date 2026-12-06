@@ -141,19 +141,34 @@ export function registerDemo(
     }
   };
 
-  app.get('/v1/demo/dns', async () => ({
-    enabled: true,
-    network: DEMO.network,
-    intent: DEMO.intent,
-    endpoint: DEMO.endpoint,
-    price_uusdc: DEMO.callUusdc,
-    daily_cap_uusdc: DEMO.dailyUusdc,
-    per_visitor_daily: DEMO.perIpDaily,
-    record_types: DEMO.recordTypes,
-    recent_answer_window_hours: DEMO.retentionHours,
-    payer: config.payer,
-    ...store.today(),
-  }));
+  app.get('/v1/demo/dns', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    // This is the page's first fetch. A storage fault must not answer 5xx: the
+    // counters are simply absent, and everything the page needs to render the
+    // form and its caps is still here.
+    let counters: { requests: number; spent_uusdc: string; remaining_uusdc: string } | null = null;
+    let countersUnreadable = false;
+    try {
+      counters = store.today();
+    } catch (error) {
+      countersUnreadable = true;
+      request.log.error({ err: (error as Error).message }, 'demo counters unreadable');
+    }
+    return reply.send({
+      enabled: true,
+      network: DEMO.network,
+      intent: DEMO.intent,
+      endpoint: DEMO.endpoint,
+      price_uusdc: DEMO.callUusdc,
+      daily_cap_uusdc: DEMO.dailyUusdc,
+      per_visitor_daily: DEMO.perIpDaily,
+      record_types: DEMO.recordTypes,
+      recent_answer_window_hours: DEMO.retentionHours,
+      payer: config.payer,
+      ...(counters ?? {}),
+      ...(countersUnreadable ? { counters_unreadable: true } : {}),
+    });
+  });
 
   app.post('/v1/demo/dns', { bodyLimit: 2048 }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
