@@ -576,7 +576,9 @@ export async function handleBalance(
       cluster
         ? `chain "${chainRaw}" names the ${cluster} cluster, and this intent reads mainnet only (${SERVED_CHAINS_NOTE})`
         : `chain "${chainRaw}" is not one this intent reads (${SERVED_CHAINS_NOTE})`,
-      { address: addressRaw, chain },
+      // Same shape as tx and token-supply: a chain we did not serve is null, not
+      // the caller's own identifier echoed back in a field that means "chain read".
+      { address: addressRaw, chain: null },
     );
   }
 

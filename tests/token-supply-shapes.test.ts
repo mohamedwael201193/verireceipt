@@ -53,7 +53,7 @@ describe("TOKEN_TOTAL_SUPPLY answers 200 with nothing measured", () => {
     const f = noNetwork();
     const out = await handleTokenSupply({ token: "USDC on solana" });
     expect(out.reason_code).toBe("UNSUPPORTED_CHAIN");
-    expect(out.answer).toBe(S(`unsupported chain: solana; expected one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia`));
+    expect(out.answer).toBe(S(`unsupported chain: solana; expected one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia, avalanche, bsc`));
     expect(out).toMatchObject(NOTHING);
     expect(f).not.toHaveBeenCalled();
   });

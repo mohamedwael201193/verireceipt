@@ -97,6 +97,7 @@ import { confirmationContext, transactionFlags } from "./txContext";
 import { ApiError, badRequest } from "../core/errors";
 import { envelope, makeReceipt, stableStringify, type Receipt } from "../core/receipt";
 import { CHAIN_RPCS } from "../config/chains";
+import { canonicalChain } from "../core/chainIdentity";
 import { saveReceipt } from "../core/storage";
 import { classifyLegFailure, quorumElapsedBucket, LEG_FAILURE_CLASSES, type LegFailureClass } from "./optimalRoute";
 
@@ -113,59 +114,23 @@ function assertHexQty(v: string, field: string): void {
     throw new Error(`malformed ${field}: not a 0x-prefixed hex quantity: ${v}`);
   }
 }
-const SUPPORTED_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon", "sepolia", "base-sepolia"];
-/** A2: chain synonyms the request builder may send for Ethereum mainnet
- * (PLAN.md §2: the reference question is "… on Ethereum"). Only the
- * Ethereum spellings are aliased — every other chain keeps its single
- * canonical name, so a typo can never silently resolve to a real chain. */
-const CHAIN_ALIASES: Record<string, string> = {
-  ethereum: "ethereum",
-  eth: "ethereum",
-  mainnet: "ethereum",
-  "ethereum mainnet": "ethereum",
-  "eth mainnet": "ethereum",
-  "1": "ethereum",
-  "eip155:1": "ethereum",
-  base: "base",
-  gnosis: "gnosis",
-  "gnosis chain": "gnosis",
-  xdai: "gnosis",
-  "100": "gnosis",
-  "eip155:100": "gnosis",
-  arbitrum: "arbitrum",
-  "arbitrum one": "arbitrum",
-  "arbitrum-one": "arbitrum",
-  arb: "arbitrum",
-  optimism: "optimism",
-  "op mainnet": "optimism",
-  "op-mainnet": "optimism",
-  polygon: "polygon",
-  "polygon pos": "polygon",
-  "polygon-pos": "polygon",
-  matic: "polygon",
-  sepolia: "sepolia",
-  "base-sepolia": "base-sepolia",
-  avalanche: "avalanche",
-  avax: "avalanche",
-  "avalanche c-chain": "avalanche",
-  "avalanche c chain": "avalanche",
-  "c-chain": "avalanche",
-  bsc: "bsc",
-  "bnb smart chain": "bsc",
-  "bnb chain": "bsc",
-  "binance smart chain": "bsc",
-};
-
-/** Normalise a raw chain value to its canonical name: trim, lowercase,
- * collapse inner whitespace, strip a leading "on " (the builder may send
- * chain "on Ethereum"), then resolve aliases. Returns the lowercased raw
- * value unchanged when it matches no alias, so the caller still rejects
- * it as UNSUPPORTED_CHAIN. */
+// avalanche and bsc are here because their RPC legs serve eth_getTransactionByHash
+// AND eth_getTransactionReceipt on a real tx and return null/null for an unknown
+// hash (re-checked live 2026-12-06), which is the whole of what this intent asks.
+// A chain we hold verified evidence for is served; refusing it was the defect.
+const SUPPORTED_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon", "sepolia", "base-sepolia", "avalanche", "bsc"];
+/**
+ * Chain identity comes from one shared table (src/core/chainIdentity.ts): the
+ * same chainId, "-mainnet" name or short alias has to mean the same chain to
+ * every chain-taking intent, or a correct identifier costs one intent an answer
+ * it hands to another. The name and signature are kept because five handlers
+ * import this, and it still returns the cleaned text for an identifier that maps
+ * to nothing, so the caller refuses it as UNSUPPORTED_CHAIN instead of this
+ * module inventing a chain. Only exact aliases resolve - no fuzzy matching, so a
+ * typo can never silently become a real chain.
+ */
 export function normalizeChain(raw: string | undefined): string | undefined {
-  if (raw === undefined) return undefined;
-  let c = raw.trim().toLowerCase().replace(/\s+/g, " ");
-  if (c.startsWith("on ")) c = c.slice(3).trim();
-  return CHAIN_ALIASES[c] ?? c;
+  return canonicalChain(raw);
 }
 const OP_STACK_CHAINS = new Set(["base", "optimism", "base-sepolia"]);
 /** Per-call RPC budget (A2-fix, 2026-11-20): 12 s for EACH upstream POST,

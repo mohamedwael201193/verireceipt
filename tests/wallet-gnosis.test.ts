@@ -133,7 +133,7 @@ describe("gnosis wallet balance (captured fixtures)", () => {
     expect(tx).toMatchObject({ reason_code: "UNSUPPORTED_CHAIN", measured: false, receipt_stored: false, verdict: "unverified", confidence: 0, tx_hash: null, chain: null });
     expect(String(tx.answer)).toContain("the chains served here are");
     const supply: any = await handleTokenSupply({ chain: "gnosis", token: "USDC" });
-    expect(supply.answer).toBe('No value was measured: unsupported chain: gnosis; expected one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia. No result is claimed, and no receipt was written for this answer.');
+    expect(supply.answer).toBe('No value was measured: unsupported chain: gnosis; expected one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia, avalanche, bsc. No result is claimed, and no receipt was written for this answer.');
     expect(supply).toMatchObject({ measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null, receipt_stored: false });
     await expect(handleTokenHolders({ chain: "gnosis", token: "USDC" })).rejects.toMatchObject({ code: "UNSUPPORTED_CHAIN" });
   });

@@ -48,6 +48,8 @@ import {
 
 export const INTENT = "TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL";
 
+// avalanche and bsc joined 2026-12-06: eth_call + finalized block on verified
+// CHAIN_RPCS legs, the same evidence the other seven chains are served on.
 const SUPPORTED_CHAINS = [
   "ethereum",
   "base",
@@ -56,6 +58,8 @@ const SUPPORTED_CHAINS = [
   "polygon",
   "sepolia",
   "base-sepolia",
+  "avalanche",
+  "bsc",
 ];
 
 const REPOLL_DELAY_MS = 800;
