@@ -107,11 +107,29 @@ function finiteNumber(v: unknown): number | null {
   return null;
 }
 
-function unavailable(stage: Stage): never {
+/** A stage the source failed at is a limitation of the answer, not a refusal of it: a 5xx disqualifies the
+ *  intent at the node and reads as no response, while a 200 with the value null keeps it qualified and says
+ *  exactly which stage produced nothing. The stage is carried in reason_code_detail and in the prose. */
+function unavailable(req: TokenLiquidityRequest, stage: Stage): Record<string, unknown> {
   logStage(stage);
   recordUpstreamError('geckoterminal', 'TOKEN_LIQUIDITY_UNAVAILABLE');
   const retry = stage === 'backoff' || stage === 'http_429' || stage === 'http_403' ? 'retry after the source throttle clears' : stage === 'budget' ? 'retry shortly, source read budget used' : 'retry shortly';
-  throw upstreamUnavailable('TOKEN_LIQUIDITY_UNAVAILABLE', `GeckoTerminal token liquidity is unavailable (${stage}); ${retry}. No liquidity value asserted.`);
+  const reason = `GeckoTerminal token liquidity is unavailable (${stage}); ${retry}`;
+  const evidence = JSON.stringify({ reason_code: 'TOKEN_LIQUIDITY_UNAVAILABLE', stage, token_address: req.address, chain: req.chain, checked_at: new Date().toISOString(), scope: 'nothing was measured; no liquidity value is asserted' });
+  const receipt = makeReceipt(INTENT, `local:token_liquidity_${stage}`, evidence, reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  return envelope(INTENT, {
+    protocol_or_chain: req.address, token_address: req.address, chain: req.chain, symbol: null,
+    token_liquidity_usd: null, tvl_usd: null, tvl_usd_scope: TVL_USD_SCOPE, top_pool: null, price_usd: null,
+    as_of: null, source_url: null, liquidity_scope: TOKEN_LIQUIDITY_SENTENCE,
+    measured: false, reason_code: 'TOKEN_LIQUIDITY_UNAVAILABLE', reason_code_detail: stage, reason, receipt_stored: false,
+  }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: `No liquidity value was measured for ${req.address} on ${req.chain}: ${reason}. token_liquidity_usd and tvl_usd are null (not zero), no pool or chain was substituted for them, and no receipt was written for this answer.`,
+    verdict: 'unverified',
+    confidence: 0,
+    source: 'no verified value; the source did not give us one',
+  });
 }
 function notFound(): never {
   logStage('not_found');
@@ -125,18 +143,18 @@ export async function handleTokenPoolLiquidity(req: TokenLiquidityRequest): Prom
     body = await readToken(url, `${req.network}:${req.address}`);
   } catch (e) {
     const ours = refusedByUs(e);
-    if (ours) unavailable(ours);
+    if (ours) return unavailable(req, ours);
     const f = publicSourceFailure(e);
-    if (f === 'http_4xx' && publicSourceStatus(e) === 401) unavailable('http_401');
+    if (f === 'http_4xx' && publicSourceStatus(e) === 401) return unavailable(req, 'http_401');
     if (f === 'http_4xx') notFound();
-    if (f === 'http_429' || f === 'http_403' || f === 'http_5xx' || f === 'timeout' || f === 'body_read') unavailable(f);
-    if ((e as { tokenLiquidityStage?: Stage } | null)?.tokenLiquidityStage === 'timeout') unavailable('timeout');
-    unavailable('transport');
+    if (f === 'http_429' || f === 'http_403' || f === 'http_5xx' || f === 'timeout' || f === 'body_read') return unavailable(req, f);
+    if ((e as { tokenLiquidityStage?: Stage } | null)?.tokenLiquidityStage === 'timeout') return unavailable(req, 'timeout');
+    return unavailable(req, 'transport');
   }
   let json: any;
-  try { json = JSON.parse(body.raw); } catch { unavailable('parse'); }
+  try { json = JSON.parse(body.raw); } catch { return unavailable(req, 'parse'); }
   const data = json?.data, a = data?.attributes;
-  if (data?.type !== 'token' || data.id !== `${req.network}_${req.address}` || typeof a?.address !== 'string' || a.address.toLowerCase() !== req.address || typeof a.symbol !== 'string') unavailable('parse');
+  if (data?.type !== 'token' || data.id !== `${req.network}_${req.address}` || typeof a?.address !== 'string' || a.address.toLowerCase() !== req.address || typeof a.symbol !== 'string') return unavailable(req, 'parse');
   const reserve = finiteNumber(a.total_reserve_in_usd);
   if (reserve === null || reserve < 0) notFound();
   const price = finiteNumber(a.price_usd);
@@ -158,7 +176,7 @@ export async function handleTokenPoolLiquidity(req: TokenLiquidityRequest): Prom
   const symbol = a.symbol.slice(0, 40);
   const receipt = makeReceipt(INTENT, url, body.raw, '1/1 primary source');
   receipt.fetched_at = asOf;
-  try { await saveReceipt(receipt, body.raw); } catch { logStage('persist'); throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
+  try { await saveReceipt(receipt, body.raw); } catch { logStage('persist'); return unavailable(req, 'persist'); }
   const fields = {
     protocol_or_chain: req.address,
     token_address: req.address,
