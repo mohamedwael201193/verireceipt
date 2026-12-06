@@ -78,6 +78,8 @@ The claim this project is built on: a network of data providers is only worth
 something if a buyer can check what it got. A hash over stored bytes is the cheapest
 check that survives the provider changing its mind.
 
+![The Try page: a heading reading Try the miner, five checks, no wallet, over the first live check with its curl command and a Run live call button](docs/images/01-try-the-miner.png)
+
 ## What this is not
 
 Not an LLM wrapper. There is no model, no prompt, no generated text in any answer
@@ -170,6 +172,8 @@ curl -s "$BASE/receipts/$RECEIPT_ID/raw" | sha256sum
 # compare with receipt.raw_response_sha256
 ```
 
+![A live transaction lookup with verdict verified, confidence 1, source archive RPC quorum 2-of-3, and the receipt block showing the receipt id, upstream URL and response SHA-256](docs/images/02-receipt-verified.png)
+
 Re-fetching `upstream_url` is not the check. Live sources change between calls; the
 point of storing the bytes is that the check gives the same answer tomorrow. The raw
 response also carries an `x-raw-sha256` header with the same digest.
@@ -179,6 +183,8 @@ Evidence survives deploys. Receipts live in a mounted disk at `SQLITE_PATH`
 committed under [`docs/proofs/`](docs/proofs) with a manifest that records, for each
 one, whether it is a byte-identical fixture, a hash-verified rebuild, or not
 recoverable.
+
+![The Receipts Ledger page: one receipt collected in the session, a Sepolia transaction row with its timestamp, and the API status badge](docs/images/03-receipts-ledger.png)
 
 ## The 59 intents
 
@@ -261,7 +267,7 @@ Everything below is on Telegraph testnet, Ethereum Sepolia (chainId 11155111).
 | Diamond | `0x72a70e949362670Bf8bceAd24eFC5b8f950aa08b` |
 | Registered YAML | [`miner.yaml` @ `30780baf`](https://raw.githubusercontent.com/mohamedwael201193/verireceipt/30780baf2526d4b1f74583d3e804a2f50019e072/miner.yaml), SHA-256 `c334c69c…a9ad9`, the same `yaml_hash` the node reports |
 | Floor price | `min_price_usdc = 10000`, the protocol minimum |
-| Bond | $5.30 Test USDC, read 2026-11-28 (`quoteMinerBond(59)` = 5,300,000 base units) |
+| Bond | $5.30 Test USDC: `minerBond(6220)` = 5,300,000 base units, read on chain 2026-12-06; `quoteMinerBond(59)` returns the same |
 | Miner id / slug | `774921` / `verireceipt` |
 
 `updateMiner` keeps the owner, fee address, project name and YAML id, closes the
@@ -276,6 +282,8 @@ slug.
 
 `desk/` is a separate package with its own lockfile. It touches no miner file and it
 buys from the miner the same way any outside caller would, through the network.
+
+![The Mission Desk: mission tabs for the seven claimed missions, one-click scenarios, and the live execution stream panel](docs/images/04-mission-desk.png)
 
 One run:
 
