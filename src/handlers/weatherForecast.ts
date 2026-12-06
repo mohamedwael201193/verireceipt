@@ -110,11 +110,17 @@ function weatherReason(code: string): [string, string] {
   }
 }
 
+const SOURCE_FAILURE_CODES = new Set(["UPSTREAM_UNREACHABLE", "GEOCODER_MALFORMED", "FORECAST_MALFORMED"]);
+
 export async function handleWeatherForecast(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await weatherForecast(query ?? {}); }
   catch (error) {
     // A request the caller can fix keeps its refusal; only a failure on our side or the source's is answered.
     if (isCallerRefusal(error)) throw error;
+    // A source that did not answer, or a body this reader could not use, stays a refusal. An upstream
+    // 429, a 404 and an unparseable body are not our-side failures; answering them with a 200 trades a
+    // visible 5xx for a plausible-looking limitation. Only our own failed write is answered.
+    if (error instanceof ApiError && SOURCE_FAILURE_CODES.has(error.code)) throw error;
     if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "weather_forecast_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = weatherReason(error instanceof ApiError ? error.code : "");
     return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
