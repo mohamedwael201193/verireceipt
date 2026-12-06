@@ -27,6 +27,26 @@ export function resetHolderCacheForTests(): void {
 export function forceResetHolderCacheForTests(): void {
   cache.clear(); inFlight.clear(); tail = Promise.resolve(); nextAllowed = 0; rateLimitedUntil = 0; pending = 0;
 }
+/** Test support: place the process in a provider cooldown without a real 429, so a cooldown that lands
+ *  while another attempt is already in flight can be reproduced. */
+export function setRateLimitCooldownForTests(ms: number): void {
+  rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + ms);
+}
+interface RetryMeta { status: number | undefined; retryAfterMs: number | undefined }
+/** A provider error may have throwing getters or proxy traps. Never replace it while reading retry metadata. */
+function readRetryMeta(e: unknown): RetryMeta {
+  let status: unknown, retryAfterMs: unknown;
+  try { status = (e as any)?.status; } catch { /* trap */ }
+  try { retryAfterMs = (e as any)?.retryAfterMs; } catch { /* trap */ }
+  return { status: typeof status === 'number' ? status : undefined, retryAfterMs: typeof retryAfterMs === 'number' ? retryAfterMs : undefined };
+}
+/** Brief process-local cooldown after a 429, never a minute-long outage. Shared by the first attempt and the retry. */
+function applyRateLimitCooldown(error: RetryMeta): void {
+  const retry = Number.isFinite(error.retryAfterMs) ? error.retryAfterMs! : 5_000;
+  const wait = Math.min(5_000, Math.max(SPACING_MS, retry));
+  rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + wait);
+  nextAllowed = Math.max(nextAllowed, Date.now() + wait);
+}
 export async function cachedHolderBody(url: string, load: (remainingMs: number) => Promise<string>, validate: (body: string) => void,
   deadlineAt = Date.now() + 7_500): Promise<HolderObservation> {
   const hit = cache.get(url);
@@ -69,19 +89,8 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
       const attemptStartedAt = Date.now();
       try { body = await load(Math.max(1, Math.min(4_000, deadlineAt - Date.now() - 100))); }
       catch (e) {
-        let status:unknown,retryAfterMs:unknown;
-        // A provider error may have throwing getters or proxy traps. Never
-        // replace it while reading optional retry metadata.
-        try{status=(e as any)?.status;}catch{}
-        try{retryAfterMs=(e as any)?.retryAfterMs;}catch{}
-        const error={status:typeof status==='number'?status:undefined,retryAfterMs:typeof retryAfterMs==='number'?retryAfterMs:undefined};
-        if (error.status === 429) {
-          // Brief process-local cooldown, never a minute-long outage.
-          const retry = Number.isFinite(error.retryAfterMs) ? error.retryAfterMs! : 5_000;
-          const wait = Math.min(5_000, Math.max(SPACING_MS, retry));
-          rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + wait);
-          nextAllowed = Math.max(nextAllowed, Date.now() + wait);
-        }
+        const error = readRetryMeta(e);
+        if (error.status === 429) applyRateLimitCooldown(error);
         // One WAIT-FREE retry for the transient class only: a transport failure, a timeout, or a 5xx from
         // the indexer. Never a 4xx, never a 429 (a second call is the worst thing to do when we are already
         // over the provider's limit), never a body that arrived and could not be parsed (caught below).
@@ -89,20 +98,31 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
         // no cooldown extension, no change to the capacity accounting. A retry only makes sense when the
         // first attempt failed FAST; an attempt that consumed the budget already spent the time a retry needs.
         let retried = false;
+        let retryRaw: unknown;
+        let retryError: RetryMeta | undefined;
         const fastFailure = Date.now() - attemptStartedAt < 1_000;
         const transient = error.status === undefined || error.status >= 500;
-        if (transient && fastFailure && Date.now() + 500 < deadlineAt) {
+        // An actively rate-limiting provider never gets a second request, even a wait-free one.
+        if (transient && fastFailure && Date.now() >= rateLimitedUntil && Date.now() + 500 < deadlineAt) {
           holderRetryStats.retries++;
           try { console.info(JSON.stringify({ event: "holder_wait_free_retry", source: "geckoterminal", reason: error.status === undefined ? "transport" : `http_${error.status}`, retries_total: holderRetryStats.retries })); } catch { /* observability never changes an answer */ }
           try {
             body = await load(Math.max(1, Math.min(4_000, deadlineAt - Date.now() - 100)));
             retried = true;
-          } catch { /* the retry failed too: the stale fallback and the error below still apply */ }
+          } catch (e2) {
+            // A 429 on the retry is still a 429: record the same cooldown the first attempt records, and let it
+            // own the stale reason and the rethrow. Blaming the network for a provider that had just told us to
+            // slow down hides the one fact the answer should carry.
+            retryRaw = e2;
+            retryError = readRetryMeta(e2);
+            if (retryError.status === 429) applyRateLimitCooldown(retryError);
+          }
         }
         if (!retried) {
-          const prior = staleFallback(error.status === 429 ? "GeckoTerminal HTTP 429" : "GeckoTerminal request failed");
+          const rateLimited = retryError?.status === 429 || error.status === 429;
+          const prior = staleFallback(rateLimited ? "GeckoTerminal HTTP 429" : "GeckoTerminal request failed");
           if (prior) return prior;
-          throw e;
+          throw retryError?.status === 429 ? retryRaw : e;
         }
       }
       if (Date.now() >= deadlineAt) throw new Error("holder observation exceeded request budget");
@@ -127,7 +147,9 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
   finally { if (queueTimer) clearTimeout(queueTimer); if (pending > 0) pending--; inFlight.delete(url); }
 }
 
-// A retry is still a source start and must respect/advance the same pacing gate.
+// The slot-taking retry path (holderRetrySlot, used by callers outside this cache) is a source start and must
+// respect and advance the same pacing gate. The cache's own wait-free retry above takes no slot, never sleeps
+// and never advances nextAllowed; this gate governs only the slot-taking path.
 export async function holderRetrySlot(deadlineAt:number,canStart:()=>boolean):Promise<boolean>{
  const wait=Math.max(200,nextAllowed-Date.now());
  if(!canStart()||Date.now()+wait+100>=deadlineAt||Date.now()<rateLimitedUntil)return false;

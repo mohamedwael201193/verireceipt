@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cachedHolderBody, holderRetryStats, resetHolderCacheForTests } from "../src/handlers/holderSourceCache";
+import { cachedHolderBody, holderRetryStats, resetHolderCacheForTests, setRateLimitCooldownForTests } from "../src/handlers/holderSourceCache";
 const accept = (_body: string) => {};
 const raw = readFileSync(join(__dirname, "fixtures/holder-gecko/base-usdc.json"), "utf8");
 beforeEach(() => { resetHolderCacheForTests(); vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T13:00:00Z")); });
@@ -59,6 +59,54 @@ describe("wait-free retry on the transient class", () => {
     const p = cachedHolderBody("retry-slow", load, accept).catch((e) => e);
     await vi.advanceTimersByTimeAsync(6_000);
     await p;
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(holderRetryStats.retries).toBe(0);
+  });
+  it("a 429 arriving on the retry records the cooldown and owns the reason and the rethrow", async () => {
+    // A stale prior observation, so the answered path is exercised: its reason prose is what the caller sees.
+    const seed = vi.fn(async () => raw);
+    expect((await settle(cachedHolderBody("retry-429-late", seed, accept))).body).toBe(raw);
+    await vi.advanceTimersByTimeAsync(6 * 60_000); // past the 5 minute TTL, inside the 10 minute stale window
+    let calls = 0;
+    const load = vi.fn(async () => {
+      calls++;
+      if (calls === 1) throw new TypeError("fetch failed");
+      throw Object.assign(new Error("limited on retry"), { status: 429 });
+    });
+    const out = await settle(cachedHolderBody("retry-429-late", load, accept));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(holderRetryStats.retries).toBe(1);
+    expect(out.body).toBe(raw);
+    expect(out.staleReason).toContain("HTTP 429");
+    expect(out.staleReason).not.toContain("request failed");
+  });
+  it("the cooldown a 429 on the retry records gates the next call, at no provider cost", async () => {
+    let calls = 0;
+    const load = vi.fn(async () => {
+      calls++;
+      if (calls === 1) throw new TypeError("fetch failed");
+      throw Object.assign(new Error("limited on retry"), { status: 429 });
+    });
+    const failed = expect(cachedHolderBody("retry-429-gate", load, accept)).rejects.toThrow("limited on retry");
+    await settle(failed);
+    const other = vi.fn(async () => raw);
+    const blocked = expect(cachedHolderBody("retry-429-other", other, accept)).rejects.toThrow("cooldown");
+    await settle(blocked);
+    expect(other).toHaveBeenCalledTimes(0);
+  });
+  it("a cooldown that lands while the attempt is in flight stops the retry", async () => {
+    // Another caller's 429 can arrive between this attempt's start and its retry decision; the retry must
+    // check the cooldown itself, because the entry gate ran before the cooldown existed.
+    const load = vi.fn(async () => { setRateLimitCooldownForTests(5_000); throw new TypeError("fetch failed"); });
+    const failed = expect(cachedHolderBody("retry-cooldown-race", load, accept)).rejects.toThrow("fetch failed");
+    await settle(failed);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(holderRetryStats.retries).toBe(0);
+  });
+  it("a retry is not started with less than 500ms of the request budget left", async () => {
+    const load = vi.fn(async () => { throw new TypeError("fetch failed"); });
+    const failed = expect(cachedHolderBody("retry-headroom", load, accept, Date.now() + 400)).rejects.toThrow("fetch failed");
+    await settle(failed);
     expect(load).toHaveBeenCalledTimes(1);
     expect(holderRetryStats.retries).toBe(0);
   });
