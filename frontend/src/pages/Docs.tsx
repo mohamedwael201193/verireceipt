@@ -5,9 +5,10 @@
 // (src/core/errors.ts, src/handlers/*). Every example is a REAL callable
 // request against the live base URL, and each one links to its live try-it
 // form on /receipts. No invented endpoints: only the routes the server
-// actually serves (GET /health + six GET /v1/* + the /receipts/:id routes)
-// are listed — the miner has no MCP route in this build, so none is
-// documented (r8: live 404 on GET and POST, 2026-11-21).
+// actually serves. This page documents six of the 63 GET /v1 routes the build
+// serves, plus /health and /receipts/:id; the full registered set is in
+// miner.yaml. The miner has no MCP route in this build, so none is documented
+// (GET /v1/mcp and POST /v1/tx both answer 404, re-checked 2026-12-06).
 //
 // Registration snippet uses the real repo and the real commit SHA of the
 // miner.yaml that is REGISTERED on Sepolia: pin, hash, registrationId and tx all
@@ -83,7 +84,7 @@ const ENDPOINTS: EndpointDoc[] = [
     path: '/v1/filings',
     intent: 'REGULATORY_FILING_MONITOR_GENERAL',
     description:
-      'Counts a company\'s filings on SEC EDGAR (data.sec.gov submissions, by filing date) in a period, optionally of one exact EDGAR form type, and returns entity, form_type, filing_count, the filing titles newest first, their URLs and a SHA-256 receipt. SEC EDGAR only: an unknown or ambiguous company or form is refused (422), never answered from another source or with an unfiltered count.',
+      'Counts a company\'s filings on SEC EDGAR (data.sec.gov submissions, by filing date) in a period, optionally of one exact EDGAR form type, and returns entity, form_type, filing_count, the filing titles newest first, their URLs and a SHA-256 receipt. SEC EDGAR only, never answered from another source. An ambiguous company is refused (422 AMBIGUOUS_ENTITY). A company EDGAR has no match for comes back with verdict no_data and no count asserted, which is not evidence it has no filings elsewhere. A form type the EDGAR index has never recorded is not refused: the answer says the form was ignored and counts every form, so read filing_count against the form_type you asked for.',
     params: [
       {
         name: 'entity',
@@ -141,12 +142,12 @@ const ENDPOINTS: EndpointDoc[] = [
     path: '/v1/route',
     intent: 'OPTIMAL_EXECUTION_ROUTE_GENERAL',
     description:
-      'Returns a block-pinned Ethereum mainnet execution quote for selling exactly 1 ETH for USDC, the best quote across Uniswap V2/V3, SushiSwap V2, as amount_out in USDC base units (6 decimals) with a SHA-256 receipt.',
+      'Returns a block-pinned Ethereum mainnet execution quote for selling exactly 1 ETH for USDC, the best quote across Uniswap V2/V3, SushiSwap V2, as amount_out in USDC base units (6 decimals) with a SHA-256 receipt. The typed contract is that pair at that size; the live build also answers the native pairs it names when it refuses a pair it cannot bind to a quote (ETH/USDT, DAI/USDC, USDT/USDC, DAI/USDT, WBTC/USDC, wstETH/ETH), and it honours an amount parameter: pair=ETH%2FUSDC&amount=2 comes back as a 2 ETH quote.',
     params: [
       {
         name: 'pair',
         type: 'string',
-        description: 'The swap to route. Only ETH/USDC (sell exactly 1 ETH for USDC on Ethereum mainnet). pair is the only input: there is no amount, slippage or recipient parameter, and the quote size is always exactly 1 ETH.',
+        description: 'The swap to route. The typed contract is ETH/USDC, selling exactly 1 ETH for USDC on Ethereum mainnet. A pair the build cannot bind to an on-chain quote is answered without a quote, and the answer lists the pairs it can quote.',
       },
     ],
     outputs: [{ name: 'amount_out', unit: 'USDC base units (6 decimals)' }],
@@ -205,43 +206,41 @@ const ENDPOINTS: EndpointDoc[] = [
   },
 ];
 
-const ERROR_ROWS: { status: number; code: string; meaning: string }[] = [
-  { status: 400, code: 'MISSING_PARAM', meaning: 'tx_hash and chain are required query parameters.' },
-  { status: 400, code: 'INVALID_TX_HASH', meaning: 'tx_hash is not a well-formed 0x-prefixed 64-hex hash.' },
-  { status: 400, code: 'UNSUPPORTED_CHAIN', meaning: 'chain is not one of ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia.' },
-  { status: 400, code: 'MISSING_ENTITY', meaning: 'Query parameter "entity" is required.' },
-  { status: 400, code: 'MISSING_PERIOD', meaning: 'Query parameter "period" is required.' },
-  { status: 400, code: 'MAX_PARAM_SIZE', meaning: 'Query parameter "entity" or "protocol" must not exceed 512 characters (miner.yaml MAX_PARAM_SIZE, machine-enforced).' },
-  { status: 400, code: 'INVALID_PERIOD', meaning: 'Unparseable period value.' },
-  { status: 400, code: 'MISSING_PROTOCOL', meaning: 'Query parameter "protocol" is required.' },
-  { status: 400, code: 'UNKNOWN_PARAM', meaning: 'A query parameter is not declared for that endpoint (for example index= on /v1/validator). Enforced on /v1/validator, /v1/filings and /v1/route (route takes only pair, so amount=, slippage= or recipient= is a 400, never a 1 ETH quote that looks like it honoured them); /v1/tx, /v1/tvl and /v1/grid-price currently ignore undeclared parameters.' },
-  { status: 400, code: 'INVALID_NODE', meaning: 'node_or_zone is required.' },
-  { status: 400, code: 'INVALID_INTERVAL', meaning: 'interval_start is required or is not a valid datetime.' },
-  { status: 400, code: 'INVALID_VALIDATOR_INDEX', meaning: 'validator_index is required and must be a canonical non-negative decimal digit string (no sign, no leading zeros except 0 itself).' },
-  { status: 400, code: 'MAX_PARAM_VALUE', meaning: 'validator_index is greater than 1000000000, the official intent maximum (miner.yaml MAX_PARAM_VALUE, machine-enforced).' },
-  { status: 422, code: 'INVALID_PAIR', meaning: 'pair must be ETH/USDC.' },
-  { status: 422, code: 'VALIDATOR_NOT_FOUND', meaning: 'At least two beacon sources return 404 and none returns the validator.' },
-  { status: 422, code: 'ENTITY_NOT_FOUND', meaning: 'No SEC EDGAR filer matches the query (there is no Federal Register fallback).' },
-  { status: 422, code: 'UNKNOWN_FORM', meaning: 'The form type is not one SEC EDGAR has ever recorded (closed vocabulary from the EDGAR full index).' },
-  { status: 422, code: 'AMBIGUOUS_ENTITY', meaning: 'The entity matches more than one candidate; refine it.' },
-  { status: 422, code: 'PROTOCOL_NOT_FOUND', meaning: 'Protocol slug not found in DeFiLlama; never fabricates $0.' },
-  { status: 422, code: 'UNSUPPORTED_ZONE', meaning: 'node_or_zone is not a supported pricing node/zone.' },
-  { status: 422, code: 'FUTURE_INTERVAL', meaning: 'Settlement interval has not finished yet. Includes retry_after_sec.' },
-  { status: 422, code: 'OFF_BOUNDARY_INTERVAL', meaning: 'interval_start is not on a settlement boundary.' },
-  { status: 502, code: 'GRID_CACHE_MISS', meaning: 'No cached price for that node at that interval.' },
-  { status: 502, code: 'GRID_CACHE_STALE', meaning: 'Cached price is older than the staleness bound; never served as verified.' },
-  { status: 502, code: 'SEC_UNAVAILABLE', meaning: 'SEC EDGAR upstream unreachable.' },
-  { status: 502, code: 'SEC_USER_AGENT_MISSING', meaning: 'SEC_USER_AGENT is not set on the server, so SEC EDGAR cannot be called.' },
-  { status: 504, code: 'SEC_TIMEOUT', meaning: 'SEC EDGAR did not answer in time; fails closed.' },
-  { status: 502, code: 'SEC_DOCUMENT_TOO_LARGE', meaning: 'An SEC EDGAR submissions document or history page exceeds the 8,000,000-character cap; fails closed.' },
-  { status: 500, code: 'RECEIPT_STORE_FAILED', meaning: 'The receipt could not be stored, so no verified answer (with a dead audit link) is served.' },
-  { status: 502, code: 'DEFILLAMA_UNAVAILABLE', meaning: 'DeFiLlama upstream unreachable.' },
-  { status: 502, code: 'DEFILLAMA_BAD_RESPONSE', meaning: 'DeFiLlama response has no usable TVL data.' },
-  { status: 502, code: 'RPC_CONFIG', meaning: 'Archive-RPC configuration unavailable.' },
-  { status: 502, code: 'ALL_QUOTERS_FAILED', meaning: 'All DEX quoters failed for the pinned block.' },
-  { status: 502, code: 'QUORUM_UNREACHABLE', meaning: 'Fewer than 2 sources answered in agreement (tx: archive RPCs; validator: beacon APIs); fails closed, no answer.' },
-  { status: 502, code: 'QUORUM_CONFLICT', meaning: 'Validator: a third beacon source answered differently from the agreeing pair; a 2-vs-1 split is not certified.' },
-  { status: 502, code: 'INTERNAL', meaning: 'Fallback for any other failure; never leaks a stack trace.' },
+// Response shapes, read off the live build on 2026-12-06. Most input problems are
+// answered rather than rejected: HTTP 200 with "measured": false and a
+// reason_code, or verdict "no_data". Only a request that is structurally invalid
+// before any lookup, or an upstream failure, is an HTTP error.
+const ERROR_ROWS: { status: string; code: string; meaning: string }[] = [
+  { status: '200', code: 'INVALID_TX_HASH', meaning: 'The hash is not 0x + 64 hex. tx_hash, chain, status, from, to, block_number and value_eth are null, measured is false, the verdict is unverified and receipt_stored is false: no transaction is attributed to the hash and no receipt is written.' },
+  { status: '200', code: 'UNSUPPORTED_CHAIN', meaning: 'The chain is not one this intent queries. The answer names the chains served: ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia, avalanche, bsc.' },
+  { status: '200', code: 'PROTOCOL_NOT_FOUND', meaning: 'The protocol or chain is not in the DeFiLlama lists this deployment holds; no TVL is read and none is invented.' },
+  { status: '200', code: 'INVALID_INTERVAL', meaning: 'interval_start could not be read as a settlement interval; the answer lists the accepted forms.' },
+  { status: '200', code: 'no_data (verdict)', meaning: 'The source answered and holds nothing for the query: an EDGAR company search with no match, or a validator index no beacon source returned. No count or balance is asserted.' },
+  { status: '400 / 200', code: 'MISSING_PARAM', meaning: 'A required field is absent: tx_hash or chain on /v1/tx, protocol on /v1/tvl, pair on /v1/route. /v1/route answers 400; /v1/tx and /v1/tvl answer 200 with measured false and the same reason_code.' },
+  { status: '400', code: 'MISSING_ENTITY', meaning: 'Query parameter "entity" is required.' },
+  { status: '400', code: 'MISSING_PERIOD', meaning: 'Query parameter "period" is required.' },
+  { status: '400', code: 'INVALID_PERIOD', meaning: 'The period could not be parsed.' },
+  { status: '400', code: 'FISCAL_PERIOD_UNSUPPORTED', meaning: 'A fiscal period was asked for. The endpoint takes a calendar year, a YYYY-MM-DD..YYYY-MM-DD range or "last N months".' },
+  { status: '400', code: 'MAX_PARAM_SIZE', meaning: 'entity or protocol is longer than 512 characters (miner.yaml MAX_PARAM_SIZE, machine-enforced).' },
+  { status: '400', code: 'INVALID_VALIDATOR_INDEX', meaning: 'validator_index is missing, or is not a canonical non-negative decimal digit string (no sign, no leading zeros except 0 itself).' },
+  { status: '400', code: 'MAX_PARAM_VALUE', meaning: 'validator_index is greater than 1000000000, the official intent maximum (miner.yaml MAX_PARAM_VALUE, machine-enforced).' },
+  { status: '422', code: 'AMBIGUOUS_ENTITY', meaning: 'The entity matches more than one EDGAR filer; refine it.' },
+  { status: '422', code: 'UNSUPPORTED_ZONE', meaning: 'node_or_zone is not a pricing node or zone any supported ISO feed covers.' },
+  { status: '422', code: 'OFF_BOUNDARY_INTERVAL', meaning: "interval_start is not on the market's settlement boundary (60 minutes for CAISO, 5 for NYISO, 15 for Elering); the message names the containing window." },
+  { status: '502', code: 'GRID_CACHE_MISS', meaning: 'No cached price for that node at that interval.' },
+  { status: '502', code: 'GRID_CACHE_STALE', meaning: 'Cached price is older than the staleness bound; never served as verified.' },
+  { status: '502', code: 'SEC_UNAVAILABLE', meaning: 'SEC EDGAR upstream unreachable.' },
+  { status: '502', code: 'SEC_USER_AGENT_MISSING', meaning: 'SEC_USER_AGENT is not set on the server, so SEC EDGAR cannot be called.' },
+  { status: '504', code: 'SEC_TIMEOUT', meaning: 'SEC EDGAR did not answer in time; fails closed.' },
+  { status: '502', code: 'SEC_DOCUMENT_TOO_LARGE', meaning: 'An SEC EDGAR submissions document or history page exceeds the 8,000,000-character cap; fails closed.' },
+  { status: '500', code: 'RECEIPT_STORE_FAILED', meaning: 'The receipt could not be stored, so no verified answer (with a dead audit link) is served.' },
+  { status: '502', code: 'DEFILLAMA_UNAVAILABLE', meaning: 'DeFiLlama upstream unreachable.' },
+  { status: '502', code: 'DEFILLAMA_BAD_RESPONSE', meaning: 'DeFiLlama response has no usable TVL data.' },
+  { status: '502', code: 'RPC_CONFIG', meaning: 'Archive-RPC configuration unavailable.' },
+  { status: '502', code: 'ALL_QUOTERS_FAILED', meaning: 'All DEX quoters failed for the pinned block.' },
+  { status: '502', code: 'QUORUM_UNREACHABLE', meaning: 'Fewer than 2 sources answered in agreement (tx: archive RPCs; validator: beacon APIs); fails closed, no answer.' },
+  { status: '502', code: 'QUORUM_CONFLICT', meaning: 'Validator: a third beacon source answered differently from the agreeing pair; a 2-vs-1 split is not certified.' },
+  { status: '502', code: 'INTERNAL', meaning: 'Fallback for any other failure; never leaks a stack trace.' },
 ];
 
 const MINER_YAML_SNIPPET = `id: 774921
@@ -471,10 +470,25 @@ export default function Docs() {
         <div className="vr-kicker">// fail-closed · never a guessed value</div>
         <h2 className="vr-h2">Error codes</h2>
         <p className="vr-muted">
-          Errors are JSON: <span className="vr-mono">{'{"error": "snake_case", "code": "CODE", "message": "…"}'}</span>
-          , plus <span className="vr-mono">retry_after_sec</span> where it applies (FUTURE_INTERVAL).
-          The miner fails closed — a bad input or a dead upstream is an error, never an invented
-          answer.
+          HTTP errors are JSON: <span className="vr-mono">{'{"error": "snake_case", "code": "CODE", "message": "…"}'}</span>
+          . An input this build cannot bind to a source is not an HTTP error: it comes back HTTP
+          200 with <span className="vr-mono">measured: false</span> and a{' '}
+          <span className="vr-mono">reason_code</span>, or with{' '}
+          <span className="vr-mono">verdict: &quot;no_data&quot;</span>, and the answer says what
+          was not measured. The miner fails closed — a bad input or a dead upstream never produces
+          an invented answer.
+        </p>
+        <p className="vr-muted vr-small">
+          Three inputs that used to be refused are now answered, and the answer says so: a pair
+          with no on-chain quote comes back with no <span className="vr-mono">amount_out</span>,
+          the pair named and the pairs this build can quote listed (HTTP 400 today, changing to a
+          200 limitation answer); a grid interval that has not finished comes back with the
+          nearest finished interval, <span className="vr-mono">interval_substitution:
+          &quot;latest_finished&quot;</span> and the requested interval in{' '}
+          <span className="vr-mono">requested_interval_start</span>; an EDGAR form type the index
+          has never recorded is ignored, and the answer says it was ignored and counts all forms.
+          Undeclared query parameters are not rejected either: /v1/tx, /v1/tvl, /v1/filings and
+          /v1/route ignore them, and /v1/validator names the parameter it did not use.
         </p>
         <div className="vr-tbl-wrap">
           <table className="vr-tbl">
@@ -592,9 +606,18 @@ curl "$BASE/v1/validator?validator_index=1"`}</pre>
       </section>
 
       <p className="vr-muted vr-small">
-        Only the routes on this page are served by this build. The design drafts also named an
-        MCP route and POST /v1/* paths — none of those exist in the server, so they are not
-        documented here.
+        These are six of the routes this build serves, not all of them. The build serves 63 GET
+        /v1 routes: the 57 in <span className="vr-mono">miner.yaml</span>, the file the registry
+        serves, plus <span className="vr-mono">/v1/crypto-transfer</span>,{' '}
+        <span className="vr-mono">/v1/fraud-detection</span>,{' '}
+        <span className="vr-mono">/v1/game-result</span>,{' '}
+        <span className="vr-mono">/v1/price</span>,{' '}
+        <span className="vr-mono">/v1/vessel-telemetry</span> and{' '}
+        <span className="vr-mono">/v1/weather</span>, which are not in that file. The design
+        drafts also named an MCP route and POST /v1/* paths; neither exists in the server —{' '}
+        <span className="vr-mono">GET /v1/mcp</span> and{' '}
+        <span className="vr-mono">POST /v1/tx</span> both answer 404 — so they are not documented
+        here.
       </p>
     </div>
   );

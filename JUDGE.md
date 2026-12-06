@@ -4,7 +4,7 @@ Verify every claim below against the live service at
 `https://verireceipt.onrender.com`. No account, no key, no login is needed.
 Each check is a single `curl`; the whole guide takes about two minutes.
 
-## 1. The six endpoints
+## 1. Six endpoints to call
 
 ```bash
 BASE=https://verireceipt.onrender.com
@@ -45,24 +45,35 @@ or future returns. At least two of four public beacon sources must agree;
 conflicting in-budget replies or fewer than two agreements fail closed (502).
 The receipt digest checks stored evidence bytes, not independent source truth.
 
-## 2. Refusal drills (fail-closed, never fabricated)
+## 2. Drills: nothing is invented
+
+Three of these four answer with HTTP 200 and a body that says no value was
+measured; only the last one is an HTTP error. Read the body, not just the status.
 
 ```bash
 BASE=https://verireceipt.onrender.com
 
-# 400 — malformed transaction hash (not 0x + 64 hex chars)
+# Malformed transaction hash (not 0x + 64 hex chars)
 curl -i "$BASE/v1/tx?tx_hash=not-a-hash&chain=ethereum"
-# Expect: HTTP 400, error body, no invented transaction.
+# Expect: HTTP 200 with nothing measured. tx_hash, chain, status, from, to,
+# block_number and value_eth are all null, "measured" is false, the verdict is
+# "unverified", reason_code is INVALID_TX_HASH and "receipt_stored" is false.
+# No transaction is attributed to the hash and no receipt is written.
 
-# 422 — wrong pair (only ETH/USDC is supported)
+# A pair this build cannot bind to an on-chain quote
 curl -i "$BASE/v1/route?pair=BTC%2FUSD"
-# Expect: HTTP 422, error body, no quote.
+# Expect: no amount_out. The body names the pair, says no verifiable route exists
+# for it, and lists the pairs this build can quote. The HTTP status on this path
+# is not stable (400 today); the refusal is what to check, not the code.
 
-# 422 — future grid interval (no settlement data exists yet)
+# Grid interval that has not finished yet
 curl -i "$BASE/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2999-01-01T00%3A00%3A00Z"
-# Expect: HTTP 422, error body, no invented price.
+# Expect: HTTP 200 carrying the nearest finished interval, with
+# "interval_substitution": "latest_finished", requested_interval_start set to the
+# interval you asked for, and an answer sentence saying the requested interval was
+# still in progress. No price is invented for the future interval.
 
-# 400 — noncanonical validator index (leading zero)
+# Noncanonical validator index (leading zero)
 curl -i "$BASE/v1/validator?validator_index=01"
 # Expect: HTTP 400 INVALID_VALIDATOR_INDEX, no invented balance.
 ```
@@ -110,8 +121,11 @@ Notes:
 - No language model is used anywhere in the answer path. The service is
   deterministic: the same upstream state yields the same answer.
 - No number in any response is estimated, interpolated, or backfilled. If
-  the source does not have the data, the endpoint refuses instead of
-  answering.
+  the source does not have the data, the answer says so (`measured: false`
+  with a `reason_code`, or `verdict: "no_data"`) instead of inventing a
+  value. Where the build answers with a different but finished interval than
+  the one asked for, it says so in `interval_substitution` and keeps the
+  requested interval in `requested_interval_start`.
 - `OPTIMAL_EXECUTION_ROUTE` is judgment-kind: its ranking depends on an
   evaluator whose criteria are not public, so no placement is guaranteed.
   The quote itself is block-pinned and receipted.
