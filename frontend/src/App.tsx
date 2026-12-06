@@ -12,6 +12,7 @@ import Buyer from "./pages/Buyer";
 import Research from "./pages/Research";
 import ResearchDesk from "./pages/ResearchDesk";
 import Try from "./pages/Try";
+import Run from "./pages/Run";
 
 /** App shell routes.
  *
@@ -66,6 +67,7 @@ export default function App() {
           <Route path="research-desk" element={<Navigate to="/research/desk" replace />} />
           <Route path="try" element={<Try />} />
           <Route path="buyer" element={<Buyer />} />
+          <Route path="run" element={<Run />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
