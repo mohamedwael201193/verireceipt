@@ -40,7 +40,6 @@ function fetchFixture(input: unknown): Promise<Response> {
   return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
 }
 const cases = [
-  { name: "holders", path: "/v1/token-holders?token=USDC&chain=ethereum", call: () => handleTokenHolders({ token: "USDC", chain: "ethereum" }), verdict: "verified" },
   { name: "FX", path: "/v1/fx?from_currency=USD&to_currency=EUR&amount=10", call: () => handleFx({ from_currency: "USD", to_currency: "EUR", amount: "10" }), verdict: "verified" },
   { name: "DNS positive", path: "/v1/dns?name=example.com&record_type=A", call: () => handleDns({ name: "example.com", record_type: "A" }), verdict: "verified" },
   { name: "DNS negative", path: "/v1/dns?name=example.com&record_type=A", call: () => handleDns({ name: "example.com", record_type: "A" }), verdict: "not_found" },
@@ -78,6 +77,55 @@ it("warning assertion rejects leaked storage diagnostics even inside a source ev
   expect(() => expectSafeSourceWarnings([[JSON.stringify({ event: "fx_source_failure", from: "USD", to: "EUR", reason: "transport_error", source: "vatcomply", detail: "synthetic-storage-diagnostic" })]])).toThrow();
   expect(() => expectSafeSourceWarnings([["synthetic-storage-diagnostic"]])).toThrow();
 });
+describe("holders", () => {
+  // The holder handler is the one place where our own failed write is answered rather than thrown:
+  // a 5xx body carries no answer field, and the read did happen, so the answer is a limitation that
+  // claims no count and names no source.
+  for (const reason of [new Error("synthetic-storage-diagnostic"), Object.assign(new Error("deadline"), { code: "STORAGE_TIMEOUT" }), "untyped persistence rejection"]) {
+    it(`answers a limitation, never a 5xx, when persistence fails (${String(reason)})`, async () => {
+      vi.mocked(saveReceipt).mockRejectedValueOnce(reason);
+      const result = await handleTokenHolders({ token: "USDC", chain: "ethereum" }) as Record<string, unknown>;
+      expect(saveReceipt).toHaveBeenCalledTimes(1);
+      expect(result.verdict).toBe("unverified");
+      expect(result.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+      expect(result.holders_count).toBeNull();
+      // The limitation envelope carries a local receipt document but says plainly it was not stored,
+      // and it carries no audit_url, so nothing points at a stored receipt that does not exist.
+      expect(result.receipt_stored).toBe(false);
+      expect((result.receipt as Record<string, unknown> | undefined)?.audit_url).toBeUndefined();
+      const prose = JSON.stringify(result);
+      expect(prose).not.toMatch(/blockscout|geckoterminal|indexer/i);
+      expect(prose).not.toContain("synthetic-storage-diagnostic");
+      expect(prose).not.toContain("STORAGE_TIMEOUT");
+      expectSafeSourceWarnings(vi.mocked(console.warn).mock.calls);
+    });
+  }
+  it("keeps the healthy result and exact receipted evidence hash", async () => {
+    const result = await handleTokenHolders({ token: "USDC", chain: "ethereum" });
+    expect(result.verdict).toBe("verified");
+    expect(saveReceipt).toHaveBeenCalledTimes(1);
+    const [receipt, evidence] = vi.mocked(saveReceipt).mock.calls[0];
+    expect(result.receipt).toEqual(receipt);
+    expect(receipt.raw_response_sha256).toBe(sha256Hex(evidence!));
+    expect(evidence).toBe(holderBody);
+  });
+  it("sends HTTP 200 with a limitation that names no source and carries no receipt link", async () => {
+    vi.mocked(saveReceipt).mockRejectedValue(new Error("synthetic-storage-diagnostic"));
+    const app = buildServer();
+    try {
+      const response = await app.inject({ method: "GET", url: "/v1/token-holders?token=USDC&chain=ethereum" });
+      expect(response.statusCode).toBe(200);
+      const body = response.json();
+      expect(body.verdict).toBe("unverified");
+      expect(body.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+      expect(body.holders_count).toBeNull();
+      expect(body.receipt_stored).toBe(false);
+      expect(body.receipt?.audit_url).toBeUndefined();
+      expect(response.body).not.toMatch(/blockscout|geckoterminal/i);
+      expect(response.body).not.toContain("synthetic-storage-diagnostic");
+    } finally { await app.close(); }
+  });
+});
 for (const item of cases) describe(item.name, () => {
   beforeEach(() => { negativeDns = item.name === "DNS negative"; });
   for (const reason of [new Error("synthetic-storage-diagnostic"), Object.assign(new Error("deadline"), { code: "STORAGE_TIMEOUT" }), "untyped persistence rejection"]) {
@@ -112,7 +160,10 @@ for (const item of cases) describe(item.name, () => {
 });
 it("permits a later healthy save without caching a false successful answer", async () => {
   vi.mocked(saveReceipt).mockRejectedValueOnce(new Error("storage unavailable"));
-  await expect(handleTokenHolders({ token: "USDC", chain: "ethereum" })).rejects.toMatchObject(expectedError);
+  const withheld = await handleTokenHolders({ token: "USDC", chain: "ethereum" }) as Record<string, unknown>;
+  expect(withheld.verdict).toBe("unverified");
+  expect(withheld.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+  expect(withheld.receipt_stored).toBe(false);
   const result = await handleTokenHolders({ token: "USDC", chain: "ethereum" });
   expect(result.verdict).toBe("verified");
   expect(saveReceipt).toHaveBeenCalledTimes(2);
