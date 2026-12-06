@@ -106,6 +106,22 @@ const EXTRA_SERIES: Record<string, { id: string; unit: string }> = {
   }
 };
 Object.assign(SERIES, EXTRA_SERIES);
+
+/**
+ * Indicators whose authoritative publisher is FRED, not the World Bank. Only
+ * series that answer without a key are listed (fredgraph.csv). A request outside
+ * a series' country scope is a disclosed limitation: rate_pct stays null, no
+ * substitute rate for another country is invented, and the observation is only
+ * ever labelled with the country it actually covers.
+ */
+export const FRED_SERIES: Record<string, { id: string; unit: string; scopeIso3: string; covers: string }> = {
+  "policy rate": {
+    id: "DFF",
+    unit: "% (effective federal funds rate, daily)",
+    scopeIso3: "USA",
+    covers: "the United States effective federal funds rate",
+  },
+};
 const CATALOG_TTL_MS = 60 * 60 * 1000;
 /** The catalog body is persisted under its own URL, like an observation; same 24h stale ceiling. */
 const CATALOG_URL = `${WB_BASE}/country?format=json&per_page=400`;
@@ -155,6 +171,13 @@ export function normalizeIndicator(input: string, exactOnly=false): string | nul
     "ny.gdp.mktp.kd.zg": "gdp growth", "current account": "current account",
     "bn.cab.xoka.gd.zs": "current account", "gdp per capita": "gdp per capita",
     "ny.gdp.pcap.cd": "gdp per capita", population: "population", "sp.pop.totl": "population",
+    // The policy rate has no World Bank WDI series; these names resolve to the FRED leg below.
+    // "policy interest rate" and "central bank policy rate" are deliberately absent: three base
+    // suites pin those phrases as unmapped catalog-only disclosures, and widening them is a product
+    // decision, not a silent one.
+    "policy rate": "policy rate", "key policy rate": "policy rate", "fed funds rate": "policy rate",
+    "federal funds rate": "policy rate", "effective federal funds rate": "policy rate",
+    dff: "policy rate", fedfunds: "policy rate",
   };
   for (const [name, series] of Object.entries(EXTRA_SERIES)) {
     for (const alias of [name, series.id, ...(name.includes('unemployment') ? [name+' rate', name+' rate modeled ilo estimate'] : [])]) {
@@ -428,6 +451,91 @@ async function warmMacroBoot(): Promise<void> {
   } catch { /* A source failure ends this bounded boot run. No invented cache entry. */ }
 }
 
+function parseFredCsv(body: string): Array<{ date: string; value: number }> {
+  const lines = body.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (lines.length === 0 || !/^observation_date\s*,/.test(lines[0])) {
+    throw upstreamUnavailable("FRED_UNAVAILABLE", "FRED returned an unexpected body shape");
+  }
+  const rows: Array<{ date: string; value: number }> = [];
+  for (const line of lines.slice(1)) {
+    const [date, raw] = line.split(",");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")) continue;
+    const text = (raw ?? "").trim();
+    if (text === "" || text === ".") continue;
+    const value = Number(text);
+    if (!Number.isFinite(value)) continue;
+    rows.push({ date, value });
+  }
+  return rows;
+}
+
+/**
+ * Policy rate. FRED DFF is the publisher: the World Bank WDI has no policy-rate
+ * series, so the alias map sends this indicator here instead of to a discovery
+ * search that could only ever answer "no mapping". A country FRED does not cover
+ * is a limitation, never a borrowed number.
+ */
+async function policyRateAnswer(
+  fred: { id: string; unit: string; scopeIso3: string; covers: string },
+  country: WbCountry,
+  indicatorInput: string,
+  requestedYear: number | undefined,
+  deadline: number,
+): Promise<Record<string, unknown>> {
+  const url = requestedYear === undefined
+    ? `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${fred.id}&cosd=${new Date().getUTCFullYear() - 1}-01-01`
+    : `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${fred.id}&cosd=${requestedYear}-01-01&coed=${requestedYear}-12-31`;
+  let rawText: string;
+  try {
+    rawText = await readMacroText(url, Math.min(deadline, Date.now() + 9500));
+  } catch (error) {
+    logMacroStage("fred_fetch", macroFetchClass(error));
+    throw upstreamUnavailable("FRED_UNAVAILABLE", "FRED series API is unreachable");
+  }
+  const rows = parseFredCsv(rawText);
+  const latest = rows.length > 0 ? rows[rows.length - 1] : undefined;
+  const inScope = country.iso3 === fred.scopeIso3;
+  const observed = inScope ? latest : undefined;
+  const ratePct = observed && observed.value >= 0 && observed.value <= 100 ? Math.round(observed.value * 1e6) / 1e6 : null;
+  const fetchedAt = new Date().toISOString();
+  const asOf = observed ? new Date(`${observed.date}T00:00:00Z`).toISOString() : fetchedAt;
+  const receiptDoc: Receipt = makeReceipt(INTENT, url, rawText, "1/1 authoritative source (FRED)");
+  receiptDoc.fetched_at = fetchedAt;
+  try {
+    await saveReceipt(receiptDoc, rawText);
+  } catch {
+    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+  }
+  const fields: Record<string, unknown> = {
+    rate_pct: ratePct,
+    value: observed ? observed.value : null,
+    unit: fred.unit,
+    indicator: "policy rate",
+    indicator_id: `FRED:${fred.id}`,
+    indicator_input: indicatorInput,
+    country: country.name,
+    country_iso3: country.iso3 || country.id,
+    year: observed ? Number(observed.date.slice(0, 4)) : requestedYear,
+    year_resolution: requestedYear === undefined ? "latest_published_nonempty" : "requested_year",
+    as_of: asOf,
+    fetched_at: fetchedAt,
+  };
+  if (!inScope) {
+    fields.data_status = "no_data";
+    fields.resolution_scope = `${fred.covers} is published for the United States only by the configured policy-rate source (FRED ${fred.id}); no policy-rate series for ${country.name} is configured, so no rate is asserted for ${country.name}.`;
+  }
+  const scopeNote = inScope ? "" : `${fred.covers} is published for the United States only; no policy rate for ${country.name} is configured, so rate_pct is null and no rate is asserted for ${country.name}. `;
+  const observationNote = !inScope ? ""
+    : observed ? `${country.name} observation for ${observed.date}: ${observed.value} ${fred.unit}. `
+    : `No ${fred.id} observation is published${requestedYear === undefined ? "" : ` for ${requestedYear}`}; rate_pct is null, not zero. `;
+  return withAnswerClass(envelope(INTENT, fields, receiptDoc, {
+    answer: `${scopeNote}Mapping: policy rate -> FRED ${fred.id} (${fred.covers}, daily). ${observationNote}${observed ? "This is the Federal Reserve's effective federal funds rate, not a policy rate for any other country. " : ""}`,
+    verdict: observed ? "verified" : "no_data",
+    confidence: observed ? 1.0 : 0,
+    source: "FRED (fred.stlouisfed.org, Federal Reserve Bank of St. Louis)",
+  }), INTENT, { alias_known: true, matched_series: `FRED:${fred.id}`, indicator_selection: "exact" });
+}
+
 export async function handleMacro(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -474,6 +582,9 @@ export async function handleMacro(
       `country not found in the World Bank catalog: ${countryRaw} (aggregate regions are not served)`,
     );
   }
+
+  const fred = indicator !== null ? FRED_SERIES[indicator] : undefined;
+  if (fred) return await policyRateAnswer(fred, country, indicatorInput!, requestedYear, deadline);
 
   if (!series) {
     if (!isMacroRequest(indicatorInput!)) {
