@@ -444,7 +444,9 @@ async function holderLookup(
 
   const receiptDoc: Receipt = makeReceipt(INTENT, url, info.rawBody, `1/1 indexer of record (${sourceName})${staleReason ? "; STALE DISCLOSED: source failure fallback; source observation " + asOf : ""}`);
   receiptDoc.fetched_at = bodyFetchedAt;
-  if (Date.now() >= deadlineAt) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its observation budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
+  // Our own budget overrun is not the indexer's timeout: no upstream class is attached, because the
+  // source neither timed out nor failed, and naming one would put our clock in its failure record.
+  if (Date.now() >= deadlineAt) return await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its own observation budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
   try {
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -461,7 +463,6 @@ async function holderLookup(
       { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }, WITHHELD_PHRASING);
   }
 
-  if (Date.now() >= startedAt + 8_000) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its total budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
   return envelope(INTENT, fields, receiptDoc, {
     answer: `${staleReason ? `STALE cached holder count acquired ${bodyFetchedAt}, cache age ${Math.floor((Date.now()-Date.parse(bodyFetchedAt))/1000)} seconds, upstream unavailable; not a fresh query. Not a current count. ` : ""}${symbol} (${contract}) on ${chain} has ${info.holdersCount} distinct holder addresses (${sourceName} indexer, as of ${asOf}).${staleReason ? " Upstream lookup failed (" + staleReason + "). This is the last real cached value observed at " + asOf + "; no count has been estimated or updated." : ""}`,
     verdict: staleReason ? "stale" : "verified",

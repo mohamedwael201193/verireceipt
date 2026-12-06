@@ -50,6 +50,14 @@ it('a persistence failure never blames the source and carries no upstream class'
   expect(answerDiagnostics(INTENT,out).answerClass).toBeUndefined();
 });
 
+it('no holder answer labels our own budget as the indexer timing out',async()=>{
+  setTokenHoldersFetchForTests(async()=>{throw Object.assign(new Error('budget'),{timeout:true});});
+  const out:any=await handleTokenHolders({token:USDC,chain:'ethereum'});
+  const cls=answerDiagnostics(INTENT,out).answerClass;
+  expect(cls?.upstream_failure).not.toBe('timeout');
+  expect(String(out.answer)).not.toMatch(/before a count was read/i);
+});
+
 it('the same call does carry an upstream class when the indexer is the thing that failed',async()=>{
   setTokenHoldersFetchForTests(async()=>{throw Error('reviewer simulated indexer transport failure');});
   const out:any=await handleTokenHolders({token:USDC,chain:'ethereum'});
