@@ -23,7 +23,7 @@ function projection(result:unknown,hash:string,options:ReceiptQuorumOptions):{ke
  return {key:JSON.stringify({hash:hash.toLowerCase(),blockHash:hex(r.blockHash,64),blockNumber:blockNumber.toString(),status,logCount:r.logs.length,...(legacy?{gasUsed:gas(r.gasUsed),cumulativeGasUsed:gas(r.cumulativeGasUsed)}:{})}),root};
 }
 /** Receipt-only recovery. One provider cannot vote twice across attempts. */
-export async function receiptQuorum(rpcs:string[],hash:string,read:(url:string)=>Promise<ReceiptRead>,options:ReceiptQuorumOptions={}):Promise<ReceiptQuorum>{
+export async function receiptQuorum(rpcs:string[],hash:string,read:(url:string)=>Promise<ReceiptRead>,options:ReceiptQuorumOptions={},deadline?:number):Promise<ReceiptQuorum>{
  const urls=[...new Set(rpcs)],bodies:Record<string,string>={};
  const disagreement=(message:string)=>Object.assign(upstreamUnavailable("RPC_QUORUM_DISAGREEMENT",message),{receiptEvidence:{...bodies}});
  let previousKey:string|undefined;
@@ -40,7 +40,11 @@ export async function receiptQuorum(rpcs:string[],hash:string,read:(url:string)=
    present.push({key,result:r.value.result as Record<string,unknown>});answered.push(url);
   }
   const keys=new Set(present.map(p=>p.key));if(roots.size>1||keys.size>1||(previousKey&&present.some(p=>p.key!==previousKey)))throw disagreement('receipt providers conflict on scored content or block identity');
-  if(present.length&&missing.length&&round===0){previousKey=present[0].key;eligible=answered;await new Promise(resolve=>setTimeout(resolve,1100));eligible=eligible.filter(admitRetry);continue;}
+  if(present.length&&missing.length&&round===0){
+   // Same rule as the transaction quorum: once the caller's budget is gone, do not spend 1100 ms recovering a
+   // grade we have already decided not to serve.
+   if(deadline!==undefined&&Date.now()>=deadline)break;
+   previousKey=present[0].key;eligible=answered;await new Promise(resolve=>setTimeout(resolve,1100));eligible=eligible.filter(admitRetry);continue;}
   if(present.length>=2)return {result:present[0].result,bodies,legs:answered.length,policy:POLICY};
   if(!present.length&&missing.length>=2&&!previousKey)return {result:null,bodies,legs:answered.length,policy:POLICY};
   if(present.length||previousKey)throw disagreement('receipt existence split remains without two matching present providers');

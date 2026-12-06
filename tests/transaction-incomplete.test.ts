@@ -32,7 +32,7 @@ it('an oversized description is answered with the limit disclosed, and the near 
  const at:any=await handleTransactionRisk({transaction:'a'.repeat(2000)});expect(at.reason_code).not.toBe('INVALID_TRANSACTION');
 });
 it.each(['outage','empty','malformed'])('address screening fails closed on SDN %s',async mode=>{
- vi.stubGlobal('fetch',async()=>{if(mode==='outage')throw Error('outage');return new Response(mode==='empty'?'':'<html>unavailable</html>');});await expect(handleTransactionRisk({transaction:listed})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();
+ vi.stubGlobal('fetch',async()=>{if(mode==='outage')throw Error('outage');return new Response(mode==='empty'?'':'<html>unavailable</html>');});expect(await handleTransactionRisk({transaction:listed})).toMatchObject({measured:false,reason_code:'SANCTIONS_UNAVAILABLE'});expect(saveReceipt).toHaveBeenCalled();
 });
 it('incomplete result fails closed when receipt persistence fails',async()=>{
  vi.mocked(saveReceipt).mockRejectedValueOnce(Error('storage'));await expect(handleTransactionRisk({transaction:'0x1234'})).rejects.toMatchObject({code:'RECEIPT_PERSIST_FAILED'});

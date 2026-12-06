@@ -45,6 +45,7 @@ import { saveReceipt } from "../core/storage";
 import { transactionQuorum } from "../core/transactionQuorum";
 import { receiptQuorum } from "../core/receiptQuorum";
 import { CHAIN_RPCS } from "../config/chains";
+import { budgetMsFor, startBudget } from "../core/requestBudget";
 import { assessPayment, formatPoints, PAYMENT_RUBRIC } from './paymentRisk';
 import { withAnswerClass } from '../core/answerClass';
 
@@ -54,8 +55,6 @@ const UA = "VeriReceipt/2.0 transaction-risk observer (+https://verireceipt.verc
 const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV";
 const LARGE_VALUE_WEI = 100n * 10n ** 18n;
 const PROBE_TIMEOUT_MS = 4000;
-/** Whole-request budget: the locator and both quorums must answer inside it, or the answer is the limitation. */
-const REQUEST_BUDGET_MS = 4500;
 /** Chains a bare hash is located on, in probe order. One configured RPC each, sequential. */
 export const PROBE_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon"] as const;
 const PROBED = PROBE_CHAINS.join(", ");
@@ -63,6 +62,9 @@ const PROBED = PROBE_CHAINS.join(", ");
 const NATIVE_UNIT: Record<string, string> = { ethereum: "ETH", base: "ETH", arbitrum: "ETH", optimism: "ETH", polygon: "POL" };
 
 export const INTENT = "TRANSACTION_RISK_GENERAL";
+/** Whole-request budget: the locator and both quorums must answer inside it, or the answer is the limitation. The
+ * number itself lives on the shared wrapper (src/core/requestBudget.ts) with the production latencies it came from. */
+const REQUEST_BUDGET_MS = budgetMsFor(INTENT);
 
 /** Negated, conditional and prospective wording; the scenario clause filter and the answer-class flag use this one pattern. */
 const NEGATION_RE = /\b(?:not|no|never|without|if|unless|would|could|may|might|will|should|maybe|possibly|whether)\b|\?/i;
@@ -320,18 +322,21 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
  const normalized=input.toLowerCase().replace(/^0x/,'');
  const address=/^[a-f0-9]{40}$/.test(normalized)?'0x'+normalized:null;
  let sdn:{addresses:string[];body:string}|null=null;
+ let sdnFailure=false;
  if(address){
   try{sdn=await fetchSdnAddresses();if(!sdn.addresses.length)throw Error('empty address corpus');}
-  catch{throw upstreamUnavailable('SANCTIONS_UNAVAILABLE','the OFAC SDN address list could not be validated; no screening result is guessed');}
+  // A screening we could not run is a limitation of this answer, not a refusal: a 502 scores nothing at the node and
+  // two in a row take the intent out, so the answer says the list could not be read and leaves the match null.
+  catch{sdn=null;sdnFailure=true;}
  }
  const matched=address&&sdn?sdn.addresses.includes(address):null;
  const notice='Hash lookup cannot run because the value is not a full 64-hex transaction hash. No transaction lookup or transaction risk level was inferred.';
- const summary=address?`Address-shaped input ${address}: ${matched?'exact match found':'no exact match found'} in ${sdn!.addresses.length} OFAC SDN Digital Currency Address entries. Address screening only, not a transaction assessment or a claim of safety. ${notice}`:notice;
+ const summary=address?sdnFailure?`Address-shaped input ${address}: the OFAC SDN address list could not be read, so this address was not screened. sanctions_match is null, not false: this is a limitation of the measurement, not a clean screening. ${notice}`:`Address-shaped input ${address}: ${matched?'exact match found':'no exact match found'} in ${sdn!.addresses.length} OFAC SDN Digital Currency Address entries. Address screening only, not a transaction assessment or a claim of safety. ${notice}`:notice;
  const now=new Date().toISOString();
  const evidence=JSON.stringify({mode:address?'address_screening':'incomplete_hash',input,address,sanctions_screened:!!sdn,sanctions_match:matched,sdn_address_count:sdn?.addresses.length??null,raw_bodies:{sdn:sdn?.body??null},notice,assessed_at:now});
  const receipt=makeReceipt(INTENT,address?SDN_URL:'local:transaction-risk-incomplete-hash',evidence,address?'Exact SDN address screening only; transaction risk unassessed':'No external lookup; incomplete transaction hash');receipt.fetched_at=now;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
+ return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched,...(sdnFailure?{measured:false,reason_code:'SANCTIONS_UNAVAILABLE',reason:'the OFAC SDN address list could not be read, so this address was not screened'}:{})},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
 }
 
 const MAX_TRANSACTION_CHARS = 2000;
@@ -387,25 +392,38 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   }
   // One budget for the whole request, started before the first source read: the sanctions leg, the five-chain
   // locator and both quorums all draw from it.
-  const startedAt = Date.now(), deadline = startedAt + REQUEST_BUDGET_MS;
+  const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
   const fetchedAt = new Date().toISOString();
   let sdn: { addresses: string[]; body: string };
   try {
     sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now()));
   } catch {
-    // A risk grade without the sanctions leg is incomplete; fail closed.
-    throw upstreamUnavailable("SANCTIONS_UNAVAILABLE", "the OFAC SDN list could not be fetched; a risk grade without sanctions screening is never served");
+    // A risk grade without the sanctions leg is incomplete, so nothing is graded - but an incomplete screening is a
+    // limitation of this measurement, not a refusal: a 502 here scores nothing at all and counts toward taking the
+    // intent out, which is a worse outcome than an answer that says plainly it could not screen.
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: 0, bodies: {} }, fetchedAt, startedAt);
+    return quorumLimitationAnswer(txHash, null, "SANCTIONS_UNAVAILABLE", null,
+      "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", { errors: 0, bodies: {} }, fetchedAt);
   }
   if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: 0, bodies: {} }, fetchedAt, startedAt);
   const probe = await probeChains(txHash, deadline);
-  if (probe.budgetCut) return budgetLimitationAnswer(txHash, null, "five-chain locator", probe, fetchedAt, startedAt);
+  if (probe.budgetCut) {
+    // A scan that was cut after it had already located the hash must say which chain it found: the chain is a fact
+    // this code established, and "no chain was settled" would be the same defect in the other direction - an answer
+    // asserting something the code did not establish. No quorum ran, so no grade is claimed either way.
+    const located = probe.hits.length === 1 ? probe.hits[0].chain : null;
+    return budgetLimitationAnswer(txHash, located, "five-chain locator", probe, fetchedAt, startedAt,
+      located ? ` (the hash had already been located on ${located}, but the remaining chains could not be scanned, so a second chain holding it is not excluded)` : "");
+  }
   if (probe.hits.length > 1) {
     throw unprocessable("AMBIGUOUS_CHAIN", `this hash resolves on more than one chain (${probe.hits.map((h) => h.chain).join(", ")}); the chain is never guessed`);
   }
   if (probe.hits.length === 0) {
     // A failed probe is unknown, not absence: only a clean all-null scan is a not-found.
-    if (probe.errors > 0) return incompleteProbeAssessment(txHash, probe, fetchedAt);
-    return notFoundAssessment(txHash, probe, fetchedAt);
+    const stage = probe.errors > 0 ? "incomplete probe" : "not found";
+    const answer = probe.errors > 0 ? await incompleteProbeAssessment(txHash, probe, fetchedAt) : await notFoundAssessment(txHash, probe, fetchedAt);
+    console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage, cut: false, chain: null }));
+    return answer;
   }
   return gradeHashOnChain(probe.hits[0].chain, txHash, sdn, probe, fetchedAt, deadline, startedAt);
 }
@@ -501,11 +519,11 @@ async function probeChains(hash: string, deadline: number): Promise<{ hits: { ch
 
 /** The request ran out of its own budget. Same shape as every other limitation answer, with the stage named, and one
  * structured log line per request so the budget can be judged from data instead of from judgement. */
-async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string, startedAt: number): Promise<Record<string, unknown>> {
+async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string, startedAt: number, note = ""): Promise<Record<string, unknown>> {
   const elapsed = Date.now() - startedAt;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: elapsed, stage, cut: true, chain }));
   return quorumLimitationAnswer(txHash, chain, "REQUEST_BUDGET_EXCEEDED", null,
-    `the ${REQUEST_BUDGET_MS} ms request budget expired while the ${stage} was still running (${elapsed} ms elapsed)`, probe, fetchedAt);
+    `the ${REQUEST_BUDGET_MS} ms request budget expired while the ${stage} was still running (${elapsed} ms elapsed)${note}`, probe, fetchedAt);
 }
 
 /** The hash was located on a chain and the 2-of-N quorum on that chain could not produce a grade. That is a
@@ -519,8 +537,16 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
     (found === false ? ` The sources that answered${where} did not confirm this transaction, so nothing is graded and nothing is called safe.` : "");
   const evidence = JSON.stringify({ transaction: txHash, chain, found, verdict: "unverified", risk_level: null, risk_score: null,
     reason_code: code, reason, probe_errors: probe.errors, probe_bodies: probe.bodies, rubric: RUBRIC, checked_at: now, fetched_at: fetchedAt,
-    scope: "the hash was located on this chain and the 2-of-N quorum could not produce a grade; nothing is asserted about this transaction" });
-  const receipt = makeReceipt(INTENT, `local:transaction-risk-quorum ${chain}`, evidence, `Located on ${chain}; the 2-of-N quorum did not produce a grade, so no risk level is served`);
+    scope: chain
+      ? "the hash was located on this chain and the 2-of-N quorum could not produce a grade; nothing is asserted about this transaction"
+      : `no chain was settled and no quorum produced a grade (${reason}); nothing is asserted about this transaction` });
+  // Nothing was located when the budget cut the sanctions leg or the locator, so the receipt must not claim a chain or
+  // a quorum that never ran: the same rule as the dangling receipt id, applied to the served text.
+  const receipt = makeReceipt(INTENT,
+    chain ? `local:transaction-risk-quorum ${chain}` : "local:transaction-risk-budget",
+    evidence,
+    chain ? `Located on ${chain}; the 2-of-N quorum did not produce a grade, so no risk level is served`
+          : `No grade was produced: ${reason}`);
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
@@ -532,7 +558,9 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
     assessment_mode: "hash_lookup", found, subject: txHash, subject_type: "transaction", chain,
     measured: false, reason_code: code, reason, receipt_status: receiptStatus,
   }, servedReceipt as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0,
-    source: `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}` }),
+    source: chain
+      ? `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}`
+      : `No chain was settled and no quorum produced a grade; fetched ${fetchedAt}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
 }
 
@@ -542,7 +570,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   const unit = NATIVE_UNIT[chain] ?? "native units";
   let tx: Awaited<ReturnType<typeof transactionQuorum>>;
   try {
-    tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], Math.max(200, Math.min(4000, deadline - Date.now()))));
+    tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], Math.max(200, Math.min(4000, deadline - Date.now()))), deadline);
   } catch (e) {
     // A leg that ran out of budget is a budget cut, not an unreachable quorum: the code must say which one happened.
     if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "transaction quorum", probe, fetchedAt, startedAt);
@@ -555,7 +583,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   // The pre-Byzantium root-only receipt rule is ethereum's fork at block 4370000; no other probed chain inherits it.
   let receipt: Awaited<ReturnType<typeof receiptQuorum>>;
   try {
-    receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],Math.max(200, Math.min(4000, deadline - Date.now()))), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {});
+    receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],Math.max(200, Math.min(4000, deadline - Date.now()))), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {}, deadline);
   } catch (e) {
     if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "receipt quorum", probe, fetchedAt, startedAt);
     const code = String((e as { code?: string })?.code ?? "");
