@@ -3,7 +3,7 @@ import {badRequest,upstreamUnavailable} from '../core/errors';
 import {envelope,makeReceipt} from '../core/receipt';
 import {withAnswerClass} from '../core/answerClass';
 import {saveReceipt} from '../core/storage';
-import {withinNewsDeadline,NewsItem,fetchIndex,hnSearchUrl,parseBbcRss,parseHn,parsedSource,rankHn,rankRecent,topicMatches} from './newsSources';
+import {withinNewsDeadline,NewsItem,fetchIndex,hnSearchUrl,parseBbcRss,parseHn,parsedSource,rankHn,rankRecent,topicMatches,gnewsSearchUrl,gdeltSearchUrl,parseGnewsRss,parseGdelt,GNEWS_INDEX,GDELT_INDEX} from './newsSources';
 import {BBC_CATEGORIES,headlineFeed,headlineKeywords,anyHeadlineKeyword} from './newsHeadlineFeeds';
 import {relaxedSearchHn,closeEnough,referenceSearchUrl,parseReferenceSearch,REFERENCE_INDEX,DISPATCH_INDEX} from './newsSearchFallback';
 export const INTENT='NEWS_SEARCH_GENERAL';
@@ -16,6 +16,28 @@ export function buildBrief(groups:BriefGroup[],maxBytes=256):string{
  const counts=groups.map(g=>`${g.label}: ${g.items.length}`).join(', '),suffix='. Named sources only.',top=groups.flatMap(g=>g.items)[0];let mid='';
  if(top){const pts=top.points!==null?` (${top.points} pts)`:'',fixed=new TextEncoder().encode(`${counts}. Top: ""${pts}${suffix}`).length,budget=maxBytes-fixed;if(budget>0)mid=`. Top: "${capBytes(top.title,budget)}"${pts}`;}
  return capBytes(counts+mid+suffix,maxBytes);
+}
+// A question is not a search string. "Who did NASA name to lead Armstrong Flight
+// Research Center, and which center was involved?" sent verbatim to a keyword
+// index matches nothing, which reads as "no news" for a subject that has news.
+// Strip the interrogative frame and search the subject it names. When nothing
+// survives the frame, the answer says so and no search is made: searching a
+// fragment would be a guess wearing the clothes of a result.
+const QUESTION_WORDS=new Set(['who','whom','whose','what','when','where','why','how','which','did','does','do','is','are','was','were','has','have','had','will','would','can','could','should','may','might','shall','say','said','says','tell','name','named','names','announce','announced','announces','report','reported','please','exactly','recently','latest','new','news','the','a','an','and','or','of','on','in','at','to','for','with','from','by','that','this','it','its','his','her','their','they','he','she','there','about','be','been','being']);
+export function questionSubject(raw:string):string{
+ return raw.replace(/[?!.;,]+/g,' ').split(/\s+/).map(w=>w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,'')).filter(w=>w.length>0&&!QUESTION_WORDS.has(w.toLowerCase())).join(' ').trim();
+}
+// Current-news coverage: GDELT is keyless and free, and it is the only index
+// here that carries what was published in the last days rather than what a
+// community board or a feed cache happened to hold. The window is disclosed.
+const GDELT_WINDOW_HOURS=168;
+async function noSubjectAnswer(rawQuery:string):Promise<Record<string,unknown>>{
+ const asOf=new Date().toISOString();
+ const evidence=JSON.stringify({query_length:rawQuery.length,as_of:asOf,searched:false,reason_code:'NO_SEARCHABLE_SUBJECT',source_policy:'No search was made: every word of the query is a question word or a stopword, so any result would describe a fragment rather than the subject asked for.'});
+ const receipt=makeReceipt(INTENT,'local:no-searchable-subject',evidence,'no named source was queried');
+ try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+ const answer=`No search was made: the query "${capBytes(rawQuery,80)}" carries no subject words beyond question words and stopwords, so a keyword search on it would describe a fragment, not what was asked. Ask with the subject's name (a person, organisation, place, product or event) and the named sources are searched.`;
+ return envelope(INTENT,{brief:'No search made.',result_count:0,sources:[],match_scope:'no search made',results:[],urls:[]},receipt,{answer,verdict:'unverified',confidence:0,source:'none: no named source was queried'});
 }
 const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const cp=(s:string)=>Array.from(s);
@@ -48,41 +70,44 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  const started=Date.now(),hnDeadline=started+2500,sourceDeadline=started+4500;
  const q=query.query?.trim();if(!q)throw badRequest('MISSING_PARAM','query is required');if(q.length>120)throw withAnswerClass(badRequest('QUERY_TOO_LONG','query must be at most120characters'),INTENT,{query_len_bucket:q.length<=256?'121-256':q.length<=1024?'257-1024':'>1024'});
  console.info(JSON.stringify({event:'news_search_query',query_length:q.length}));
- const now=Date.now(),fetchedAt=new Date(now).toISOString(),words=headlineKeywords(q),cutoff=new Date(now-365*86400000).toISOString();
- const strictUrl=hnSearchUrl(q,Math.floor(now/1000)-7*86400),referenceUrl=referenceSearchUrl(q),dispatchUrl=referenceSearchUrl(q,true);
+ const subject=questionSubject(q);if(!subject)return noSubjectAnswer(q);
+ const now=Date.now(),fetchedAt=new Date(now).toISOString(),words=headlineKeywords(subject),cutoff=new Date(now-365*86400000).toISOString();
+ const strictUrl=hnSearchUrl(subject,Math.floor(now/1000)-7*86400),referenceUrl=referenceSearchUrl(subject),dispatchUrl=referenceSearchUrl(subject,true),gnewsUrl=gnewsSearchUrl(subject),gdeltUrl=gdeltSearchUrl(subject,{windowHours:GDELT_WINDOW_HOURS,sort:'datedesc'});
  // Retry story search within its own2.5s budget while feeds and reference searches run.
- const [stories,reference,dispatch,feeds]=await Promise.all([
-  relaxedSearchHn(q,strictUrl,hnDeadline,now),
+ const [stories,reference,dispatch,feeds,gnews,gdelt]=await Promise.all([
+  relaxedSearchHn(subject,strictUrl,hnDeadline,now),
   fetchIndex(referenceUrl,sourceDeadline),fetchIndex(dispatchUrl,sourceDeadline),
   Promise.all(BBC_CATEGORIES.map(async category=>({category,...await headlineFeed(category,sourceDeadline)}))),
+  fetchIndex(gnewsUrl,sourceDeadline),fetchIndex(gdeltUrl,sourceDeadline),
  ]);
+ const gnewsItems=parsedSource(gnews,parseGnewsRss),gdeltItems=parsedSource(gdelt,parseGdelt);
  const referenceItems=parsedSource(reference,r=>parseReferenceSearch(r)),dispatchItems=parsedSource(dispatch,r=>parseReferenceSearch(r,true));
  const feedCaptures=feeds.map(f=>({...f,items:parsedSource(f.result,parseBbcRss)}));
  const eligible=(i:NewsItem)=>Number.isFinite(Date.parse(i.published))&&i.published>=cutoff&&Date.parse(i.published)<=now&&/^https?:\/\//.test(i.url);
- const feedItems=feedCaptures.flatMap(f=>(f.items??[]).map(i=>({...i,index:FEED_INDEX}))).filter(eligible);
+ const feedItems=[...feedCaptures.flatMap(f=>(f.items??[]).map(i=>({...i,index:FEED_INDEX}))),...(gnewsItems??[]).map(i=>({...i,index:GNEWS_INDEX})),...(gdeltItems??[]).map(i=>({...i,index:GDELT_INDEX}))].filter(eligible);
  const refs=(referenceItems??[]).filter(eligible),dispatches=(dispatchItems??[]).filter(eligible);
  const exactOther=rankRecent([...feedItems,...dispatches].filter(i=>words.length>0&&words.every(w=>anyHeadlineKeyword([w],i.title))));
  const exact=[...stories.exact.map(i=>({...i,index:SEARCH_INDEX})),...exactOther];
  const unique=(items:NewsItem[])=>{const seen=new Set<string>();return items.filter(i=>{if(seen.has(i.url))return false;seen.add(i.url);return true;});};
- let selected=unique(exact),scope='exact title keyword match in named sources';
+ let selected=unique(exact),scope='exact title keyword match in named sources; story search covers365days, GDELT covers the last'+GDELT_WINDOW_HOURS/24+'days, Google News RSS and BBC feeds are served as published at fetch time';
  if(!selected.length){
   // Relevance bar for closest items lives in closeEnough (newsSearchFallback): max(2,ceil(n/2)) shared words incl. one non-generic word.
   const sharesTwo=(i:NewsItem)=>closeEnough(words,i.title);
   const storyClosest=rankHn(stories.closest.filter(eligible)).map(i=>({...i,index:SEARCH_INDEX}));
   const overlap=rankRecent([...feedItems,...dispatches,...refs].filter(sharesTwo));
-  selected=unique([...storyClosest,...overlap]).slice(0,10);scope='closest match only: items sharing at least half of the query keywords (minimum two) including a non-generic one, story search widened to365days and ranked by points; current feeds and reference pages by date. Not an exact match';
+  selected=unique([...storyClosest,...overlap]).slice(0,10);scope='closest match only: items sharing at least half of the query keywords (minimum two) including a non-generic one, story search widened to365days and ranked by points; current feeds, GDELT (last'+GDELT_WINDOW_HOURS/24+'days) and reference pages by date. Not an exact match';
  }
  const storyOk=stories.captures.some(c=>parsedSource(c.result,parseHn)!==null);
  if(!storyOk&&referenceItems===null&&dispatchItems===null&&!feedCaptures.some(f=>f.items!==null))throw upstreamUnavailable('NEWS_INDEXES_UNREACHABLE','all named search sources failed; no answer is guessed');
- const unavailable=[...(!storyOk?[SEARCH_INDEX]:[]),...(referenceItems===null?[REFERENCE_INDEX]:[]),...(dispatchItems===null?[DISPATCH_INDEX]:[]),...feedCaptures.filter(f=>f.items===null).map(f=>FEED_INDEX+': '+f.category)];
- const indexes=[SEARCH_INDEX,REFERENCE_INDEX,DISPATCH_INDEX,FEED_INDEX];
+ const unavailable=[...(!storyOk?[SEARCH_INDEX]:[]),...(referenceItems===null?[REFERENCE_INDEX]:[]),...(dispatchItems===null?[DISPATCH_INDEX]:[]),...feedCaptures.filter(f=>f.items===null).map(f=>FEED_INDEX+': '+f.category),...(gnewsItems===null?[GNEWS_INDEX]:[]),...(gdeltItems===null?[GDELT_INDEX]:[])];
+ const indexes=[SEARCH_INDEX,REFERENCE_INDEX,DISPATCH_INDEX,FEED_INDEX,GNEWS_INDEX,GDELT_INDEX];
  const brief=makeBrief(selected,exact,q);
  const asOf=new Date().toISOString();
- const evidence=JSON.stringify({query:q,query_length:q.length,as_of:asOf,fetched_at:fetchedAt,indexes,unavailable_indexes:unavailable,match_scope:scope,hn_window_days:stories.captures.length>1?365:7,hn_matches:stories.exact,closest_hn_matches:stories.closest,reference_matches:refs,dispatch_matches:dispatches,selected_items:selected,story_captures:stories.captures,reference_capture:{url:referenceUrl,...reference},dispatch_capture:{url:dispatchUrl,...dispatch},feed_captures:feeds.map(f=>({category:f.category,acquired_at:f.acquiredAt,body:f.result.body})),source_policy:'Named sources only; current feeds may be cached60seconds; reference timestamps are page revision times, not news publication. Closest matches do not verify the whole query. No comprehensive news claim.'});
+ const evidence=JSON.stringify({query:q,query_length:q.length,as_of:asOf,fetched_at:fetchedAt,indexes,unavailable_indexes:unavailable,match_scope:scope,hn_window_days:stories.captures.length>1?365:7,hn_matches:stories.exact,closest_hn_matches:stories.closest,reference_matches:refs,dispatch_matches:dispatches,selected_items:selected,story_captures:stories.captures,reference_capture:{url:referenceUrl,...reference},dispatch_capture:{url:dispatchUrl,...dispatch},feed_captures:feeds.map(f=>({category:f.category,acquired_at:f.acquiredAt,body:f.result.body})),gnews_capture:{url:gnewsUrl,...gnews},gdelt_capture:{url:gdeltUrl,...gdelt},subject_used:subject,question_frame_stripped:subject!==q,source_policy:'Named sources only; current feeds may be cached60seconds; reference timestamps are page revision times, not news publication. Closest matches do not verify the whole query. No comprehensive news claim.'});
  const receipt=makeReceipt(INTENT,strictUrl,evidence,'named-source search with disclosed closest matches');receipt.fetched_at=fetchedAt;
  try{await withinNewsDeadline(saveReceipt(receipt,evidence),sourceDeadline+450);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const details=selected.map(i=>({title:i.title,url:i.url,date:i.published,date_kind:(i as NewsItem&{date_kind?:string}).date_kind??'source publication time',source:i.points!==null?SEARCH_INDEX:i.index,points:i.points}));
  const lead=selected.length?(exact.length?'Exact title keyword matches. ':'')+details.slice(0,3).map(i=>`"${i.title}" (${i.date}, ${i.source}, ${i.date_kind}) ${i.url}`).join('; ')+'.':'No usable keyword match found in the named sources. Sources searched: '+indexes.join('; ')+'; zero matches.';
- const answer=leadSentence(selected,exact,q)+' '+lead+' Scope: '+scope+'. Reference pages are background, not news articles. Feed cache up to60seconds; original acquisition times retained in receipt. Named sources only, never comprehensive news coverage.'+(unavailable.length?' Degraded: '+unavailable.join('; ')+' unavailable.':'');
+ const answer=leadSentence(selected,exact,q)+' '+lead+' Scope: '+scope+'. Reference pages are background, not news articles. Feed cache up to60seconds; original acquisition times retained in receipt. A subject with no item inside the stated coverage window is disclosed as no match, never as no news in the world. Named sources only, never comprehensive news coverage.'+(unavailable.length?' Degraded: '+unavailable.join('; ')+' unavailable.':'');
  return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:stories.captures.length>1?365:7,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:'verified',confidence:exact.length?0.8:0.5,source:indexes.join(' + ')});
 }
