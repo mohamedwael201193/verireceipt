@@ -53,6 +53,19 @@ function expectedWindow(hours: number): { max: number; min: number } {
   return { max: Math.max(...temps), min: Math.min(...temps) };
 }
 
+
+/** A source failure is answered, not refused: nothing measured, every declared field null, no result claimed. */
+function weatherLimitation(out: Record<string, unknown>) {
+  expect(out.measured).toBe(false);
+  expect(out.receipt_stored).toBe(false);
+  expect(out.verdict).toBe("unverified");
+  expect(out.confidence).toBe(0);
+  for (const f of ["location", "when", "temp_max_c", "temp_min_c", "precipitation_probability_pct", "condition"]) expect(out[f]).toBeNull();
+  expect(String(out.answer).startsWith("No value was measured: ")).toBe(true);
+  expect(String(out.answer)).not.toMatch(/high -?\d+°C/);
+  return out;
+}
+
 describe("WEATHER_FORECAST_GENERAL", () => {
   it("requests one extra forecast day so a 24h window after local midnight is coverable (live bug pin)", async () => {
     // Live on 2026-11-23 a 24h window 422'd: forecast_days=1 makes
@@ -113,11 +126,13 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     // 48h from 12:00 local exceeds the fixture's 48 half-used hours.
     await expect(handleWeatherForecast({ location: "30.06,31.25", window_hours: "40" })).rejects.toMatchObject({ status: 422, code: "FORECAST_WINDOW_UNCOVERED" });
   });
-  it("fails closed when the geocoder or the forecast API is down", async () => {
+  it("answers the limitation when the geocoder or the forecast API is down", async () => {
     stub({ geoDown: true });
-    await expect(handleWeatherForecast({ location: "Cairo, Egypt" })).rejects.toMatchObject({ status: 502 });
+    const geoOut = weatherLimitation(await handleWeatherForecast({ location: "Cairo, Egypt" }));
+    expect(geoOut.reason_code).toBe("FORECAST_SOURCES_UNAVAILABLE");
     stub({ fcDown: true });
-    await expect(handleWeatherForecast({ location: "30.06,31.25" })).rejects.toMatchObject({ status: 502 });
+    const fcOut = weatherLimitation(await handleWeatherForecast({ location: "30.06,31.25" }));
+    expect(fcOut.reason_code).toBe("FORECAST_SOURCES_UNAVAILABLE");
   });
   it("the receipt is persisted and evidence carries both upstream sha256s and the model-not-measurement note", async () => {
     stub();
@@ -230,7 +245,8 @@ describe('complete typed forecast window, not partial extrema',()=>{
  function altered(change:(d:any)=>void){const d=JSON.parse(FC_CAIRO);change(d);vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));}
  it.each([null,'30',61,-91])('rejects one invalid selected temperature %s instead of filtering it',async value=>{
   altered(d=>d.hourly.temperature_2m[12]=value);
-  await expect(handleWeatherForecast({location:'30.06,31.25'})).rejects.toMatchObject({code:'FORECAST_MALFORMED'});
+  const out=weatherLimitation(await handleWeatherForecast({location:'30.06,31.25'}));
+  expect(out.reason_code).toBe('FORECAST_UNUSABLE');
  });
  it.each(['units','offset','precip','codes','gap','duplicate','starts-late'])('rejects %s without fabricating a complete forecast',async mode=>{
   altered(d=>{
@@ -242,7 +258,10 @@ describe('complete typed forecast window, not partial extrema',()=>{
    if(mode==='duplicate')d.hourly.time[13]=d.hourly.time[12];
    if(mode==='starts-late'){for(const key of Object.keys(d.hourly))d.hourly[key]=d.hourly[key].slice(13);}
   });
-  await expect(handleWeatherForecast({location:'30.06,31.25'})).rejects.toMatchObject({code:mode==='starts-late'?'FORECAST_WINDOW_UNCOVERED':'FORECAST_MALFORMED'});
+  // A window the source cannot cover is the caller's question, not an outage: it stays a refusal.
+  if(mode==='starts-late'){await expect(handleWeatherForecast({location:'30.06,31.25'})).rejects.toMatchObject({code:'FORECAST_WINDOW_UNCOVERED'});return;}
+  const out=weatherLimitation(await handleWeatherForecast({location:'30.06,31.25'}));
+  expect(out.reason_code).toBe('FORECAST_UNUSABLE');
  });
  it('valid fixture extrema stay unchanged and actual forecast bytes are recoverable with matching hash',async()=>{
   stub();const out=await handleWeatherForecast({location:'30.06,31.25'});expect(out.temp_max_c).toBe(expectedWindow(24).max);

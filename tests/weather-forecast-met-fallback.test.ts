@@ -38,6 +38,20 @@ function stubMiami(opts: { met?: string | number; geoBody?: string } = {}): stri
 }
 async function run(q: Record<string, string>) { const p = handleWeatherForecast(q); const settled = p.then((v) => ({ ok: v }), (e) => ({ err: e })); await vi.advanceTimersByTimeAsync(2000); return settled; }
 
+
+/** A source failure is answered, not refused: nothing measured, every field null, no result claimed. */
+function limitation(out: Record<string, unknown>) {
+  expect(out.measured).toBe(false);
+  expect(out.receipt_stored).toBe(false);
+  expect(out.verdict).toBe("unverified");
+  expect(out.confidence).toBe(0);
+  for (const f of ["location", "when", "temp_max_c", "temp_min_c", "precipitation_probability_pct", "condition"]) expect(out[f]).toBeNull();
+  expect(String(out.answer).startsWith("No value was measured: ")).toBe(true);
+  expect(String(out.answer)).toContain("No result is claimed");
+  expect(String(out.answer)).not.toMatch(/high -?\d+°C/);
+  return out;
+}
+
 // Expected window computed independently from the captured MET body: hourly steps starting at 08:00Z.
 function expected(hours: number) {
   const d = JSON.parse(MET_MIAMI);
@@ -84,30 +98,36 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(out.answer as string).not.toContain("fallback");
   });
 
-  it("(c) both sources fail: 502 as before", async () => {
+  it("(c) both sources fail: answered as a limitation, not a 502", async () => {
     stubMiami({ met: 503 });
-    const r = await run({ location: "Miami", window_hours: "24" }) as { err?: { status: number; code: string } };
-    expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
+    const r = await run({ location: "Miami", window_hours: "24" }) as { ok?: Record<string, unknown>; err?: unknown };
+    expect(r.err).toBeUndefined();
+    const out = limitation(r.ok!);
+    expect(out.reason_code).toBe("FORECAST_SOURCES_UNAVAILABLE");
+    expect(String(out.answer)).toContain("neither the forecast source nor its fallback could be read");
   });
 
   it("(d) a gap inside the MET window is refused, nothing interpolated", async () => {
     const d = JSON.parse(MET_MIAMI);
     d.properties.timeseries = d.properties.timeseries.filter((r: { time: string }) => r.time !== "2026-11-28T12:00:00Z");
     stubMiami({ met: JSON.stringify(d) });
-    const r = await run({ location: "Miami", window_hours: "24" }) as { err?: { status: number; code: string } };
-    expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
+    const r = await run({ location: "Miami", window_hours: "24" }) as { ok?: Record<string, unknown>; err?: unknown };
+    expect(r.err).toBeUndefined();
+    limitation(r.ok!);
   });
 
   it("(e) a 120 h window that needs 6-hourly steps is refused", async () => {
     stubMiami();
-    const r = await run({ location: "Miami", window_hours: "120" }) as { err?: { status: number; code: string } };
-    expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
+    const r = await run({ location: "Miami", window_hours: "120" }) as { ok?: Record<string, unknown>; err?: unknown };
+    expect(r.err).toBeUndefined();
+    limitation(r.ok!);
   });
 
   it("direct coordinates have no timezone: fallback refuses, MET is not trusted for an offset", async () => {
     stubMiami();
-    const r = await run({ location: "25.77427,-80.19366", window_hours: "24" }) as { err?: { status: number; code: string } };
-    expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
+    const r = await run({ location: "25.77427,-80.19366", window_hours: "24" }) as { ok?: Record<string, unknown>; err?: unknown };
+    expect(r.err).toBeUndefined();
+    limitation(r.ok!);
   });
 
   it("a malformed primary body is not a fallback case", async () => {
@@ -118,8 +138,10 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
       if (u.includes("api.open-meteo.com")) return new Response("not json", { status: 200 });
       throw new Error("must not be reached");
     });
-    const r = await run({ location: "Miami", window_hours: "24" }) as { err?: { status: number; code: string } };
-    expect(r.err).toMatchObject({ status: 502, code: "FORECAST_MALFORMED" });
+    const r = await run({ location: "Miami", window_hours: "24" }) as { ok?: Record<string, unknown>; err?: unknown };
+    expect(r.err).toBeUndefined();
+    const out = limitation(r.ok!);
+    expect(out.reason_code).toBe("FORECAST_UNUSABLE");
     expect(requested.some((u) => u.includes("api.met.no"))).toBe(false);
   });
 });
