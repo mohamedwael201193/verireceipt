@@ -86,7 +86,7 @@ export const INTENT = "CORPORATE_REGISTRY_LOOKUP_GENERAL";
  * "nothing was read, and here is why" is an answer. Every graded field stays present and null, no source is asked,
  * and no receipt row is written.
  */
-function unreadableRegistry(code: string, reason: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+function unreadableRegistry(code: string, reason: string, extra: Record<string, unknown> = {}, phrasing?: { answerPrefix?: string; scope?: string }): Promise<Record<string, unknown>> {
   // Every field the US success path serves stays present and null here, so a limitation reads as
   // "this field has no value" rather than as a field the shape does not carry.
   return unmeasuredAnswer(INTENT, code, reason, {
@@ -94,7 +94,7 @@ function unreadableRegistry(code: string, reason: string, extra: Record<string, 
     registered_address: null, incorporated: null, lei: null, lookup_status: null, name_read: null,
     cik: null, ein: null, tickers: null, exchanges: null, last_filing_date: null,
     entity_type: null, state_of_incorporation: null, ...extra,
-  });
+  }, phrasing);
 }
 
 export async function handleCorporateRegistry(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -149,7 +149,11 @@ export async function handleCorporateRegistry(query: Record<string, string | und
   try {
     await saveReceipt(receipt, evidence);
   } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    // Our own failed write is not the registry's failure: the record was read and gave us a profile we
+    // could not evidence. The limitation names no source and claims no field.
+    return unreadableRegistry("RECEIPT_PERSIST_FAILED",
+      "the registry record was read but its evidence could not be stored, so no entity fields are claimed; every field is null, not absent",
+      {}, { answerPrefix: "No value is claimed", scope: "a value was read and is withheld: nothing is claimed about it" });
   }
   return envelope(INTENT, {
     legal_name: profile.legalName,

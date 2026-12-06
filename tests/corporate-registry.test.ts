@@ -80,6 +80,29 @@ describe("CORPORATE_REGISTRY_LOOKUP_GENERAL", () => {
     });
     expect(String(badJurisdiction.reason)).toBe("the jurisdiction sent is not an ISO 3166-1 country code or an English country name this intent recognises, so no registry record was read");
   });
+  it("a failed receipt write answers a limitation that names no source and claims no field", async () => {
+    stub();
+    const storage = await import("../src/core/storage");
+    const spy = vi.spyOn(storage, "saveReceipt").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      const out: any = await handleCorporateRegistry({ company: "AAPL", jurisdiction: "US" });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(out).not.toHaveProperty("status");
+      expect(out.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+      expect(out.measured).toBe(false);
+      expect(out.legal_name).toBeNull();
+      expect(out.cik).toBeNull();
+      expect(out.receipt_stored).toBe(false);
+      expect(out.receipt?.receipt_id).toBeUndefined();
+      expect(out.verdict).toBe("unverified");
+      // The registry was read; naming it for our failed write would report a source outage we did not have.
+      for (const field of ["answer", "reason", "source"]) expect(String(out[field])).not.toMatch(/edgar|sec\b|gleif/i);
+      expect(String(out.answer)).toMatch(/^No value is claimed/);
+      expect(String(out.answer)).not.toContain("No value was measured");
+      expect(JSON.stringify(out)).not.toContain("disk full");
+    } finally { spy.mockRestore(); }
+  });
+
   it("resolves a ticker and serves the real EDGAR profile with honest scoping", async () => {
     stub();
     const result = await handleCorporateRegistry({ company: "AAPL", jurisdiction: "US" });
