@@ -18,6 +18,11 @@ export function resetHolderCacheForTests(): void {
   if (pending) throw new Error("cannot reset an active holder queue");
   cache.clear(); inFlight.clear(); tail = Promise.resolve(); nextAllowed = 0; rateLimitedUntil = 0;
 }
+/** Test support: clear the queue even when an attempt is still settling. An answered outage returns
+ *  before its source attempt finishes, and a reset that refused then would poison the rest of a file. */
+export function forceResetHolderCacheForTests(): void {
+  cache.clear(); inFlight.clear(); tail = Promise.resolve(); nextAllowed = 0; rateLimitedUntil = 0; pending = 0;
+}
 export async function cachedHolderBody(url: string, load: (remainingMs: number) => Promise<string>, validate: (body: string) => void,
   deadlineAt = Date.now() + 7_500): Promise<HolderObservation> {
   const hit = cache.get(url);
@@ -95,7 +100,7 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
   tail = operation.then(() => undefined, () => undefined);
   inFlight.set(url, work);
   try { return await work; }
-  finally { if (queueTimer) clearTimeout(queueTimer); pending--; inFlight.delete(url); }
+  finally { if (queueTimer) clearTimeout(queueTimer); if (pending > 0) pending--; inFlight.delete(url); }
 }
 
 // A retry is still a source start and must respect/advance the same pacing gate.

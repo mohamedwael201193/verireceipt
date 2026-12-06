@@ -1,7 +1,7 @@
 import {queryFallback} from '../core/queryFallback';
 import {recordGeckoCall,geckoCallsLast60sBucket} from '../core/geckoCallCounter';
 import {markFailure,failureKind} from '../core/upstreamFailureDiagnostics';
-import {withAnswerClass} from '../core/answerClass';
+import {answerDiagnostics, withAnswerClass} from '../core/answerClass';
 // TOKEN_HOLDER_COUNT_GENERAL — GET /v1/token-holders?token=&chain=
 //
 // Zero-LLM. Answers the number of distinct addresses holding an ERC-20
@@ -21,7 +21,7 @@ import {withAnswerClass} from '../core/answerClass';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { cachedHolderBody, resetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
+import { cachedHolderBody, forceResetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
 import { recordUpstreamError } from "../core/upstreams";
 import { normalizeChain } from "./txLookup";
 import { unmeasuredAnswer } from "../core/params";
@@ -84,7 +84,9 @@ type FetchText = (url: string) => Promise<string>;
 let fetchImpl: FetchText | null = null;
 export function setTokenHoldersFetchForTests(impl: FetchText | null): void {
   fetchImpl = impl;
-  resetHolderCacheForTests();
+  // Clears the source cache even when an answered outage is still settling; a plain reset would
+  // throw on an active queue and poison the rest of a test file.
+  forceResetHolderCacheForTests();
   holderResults.clear();
 }
 
@@ -227,6 +229,24 @@ function parseGecko(rawBody: string, network: string, contract: string): Indexer
   return { holdersCount: count, symbol: a.symbol, rawBody, sourceUpdated: updated };
 }
 
+/** The caller's token echoed back only when it is short and plain. A long or control-laden value is
+ *  described instead of repeated, so a caller cannot bloat the answer or make it read as something
+ *  else; the verified symbols and addresses this route serves are all inside the plain charset. */
+function echoedToken(raw: string): string {
+  return /^[A-Za-z0-9._:+\- ]{1,64}$/.test(raw) ? raw : 'the supplied token';
+}
+
+/** The fixed class of an indexer failure for the limitation sentence: the HTTP status when the
+ *  indexer answered, otherwise a fixed label. Never the upstream body text. */
+function indexerFailureClass(err: unknown): string {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status === 'number' && status >= 400) return `HTTP ${status}`;
+  const message = err instanceof Error ? err.message : '';
+  const found = /\b[45]\d{2}\b/.exec(message);
+  if (found) return `HTTP ${found[0]}`;
+  return 'no response';
+}
+
 export async function handleTokenHolders(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   return holderLookup(query);
 }
@@ -299,8 +319,8 @@ async function holderLookup(
       }).join(", ") || "(none verified)";
       return holdersUnmeasured(
         "UNSUPPORTED_TOKEN",
-        `unsupported token: ${tokenRaw} on ${chain} is outside the verified contract map, so no holder count was measured; pass a 0x contract address or one of: ${served}`,
-        { chain, token_read: tokenRaw },
+        `unsupported token: ${echoedToken(tokenRaw)} on ${chain} is outside the verified contract map, so no holder count was measured; pass a 0x contract address or one of: ${served}`,
+        { chain, token_read: echoedToken(tokenRaw) },
       );
     }
     contract = lookedUp;
@@ -338,22 +358,43 @@ async function holderLookup(
         info=parseGecko(observation.body,'eth',contract);bodyFetchedAt=observation.fetchedAt;staleReason=observation.staleReason;
         url=fallbackUrl;sourceName='GeckoTerminal (Ethereum fallback after Blockscout unavailable)';
       }catch(fallbackError){
-        throw withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        const bothIndexesRefused = withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        // A body that answered but could not be read is carried through as an integrity refusal,
+        // so the outage answer below cannot swallow it.
+        if (failureKind(fallbackError) === 'bad_payload') markFailure(bothIndexesRefused, 'bad_payload');
+        throw bothIndexesRefused;
       }
     }else{
-      throw withAnswerClass(upstreamUnavailable(
+      const refused = withAnswerClass(upstreamUnavailable(
         "INDEXER_UNREACHABLE",
         `${sourceName} holder-count indexer failed for ${chain}: ${err instanceof Error ? err.message : String(err)}`,
       ),INTENT,{upstream_name:network?'geckoterminal':'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
+      if (failureKind(err) === 'bad_payload') markFailure(refused, 'bad_payload');
+      throw refused;
     }
   }
 
   }
   } catch(error) {
-    if(!prior || age<0 || Date.now()-Date.parse(prior.fetchedAt)>=RESULT_MAX_STALE_MS) throw error;
-    info=prior.info;url=prior.url;sourceName=prior.sourceName;bodyFetchedAt=prior.fetchedAt;
-    staleReason='upstream request failed; last validated holder observation, not a current count';
-
+    if(prior && age>=0 && Date.now()-Date.parse(prior.fetchedAt)<RESULT_MAX_STALE_MS) {
+      // The last real measured value, disclosed as stale: never invented, never updated.
+      info=prior.info;url=prior.url;sourceName=prior.sourceName;bodyFetchedAt=prior.fetchedAt;
+      staleReason='upstream request failed; last validated holder observation, not a current count';
+    } else {
+      // No last real value. An indexer outage is answered with the limitation envelope, because a
+      // 5xx body carries no answer field and scores zero; a body that answered but cannot be read,
+      // or a caller-shaped 4xx, is still an integrity refusal and is re-thrown.
+      let status: unknown;
+      try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
+      if (failureKind(error) === 'bad_payload' || (typeof status === 'number' && status >= 400 && status < 500)) throw error;
+      // The answered limitation keeps the upstream class, so the diagnostics a refusal carried are
+      // still logged for an answered outage.
+      const answered = await holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+      // The class computed where the failure happened is carried on the refusal; reuse it rather
+      // than re-deriving it from the wrapper error, which only knows the wrapper's status.
+      const carried = answerDiagnostics(INTENT, error).answerClass;
+      return withAnswerClass(answered, INTENT, carried ?? { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: failureKind(error), ...holderFailureClass(error, tokenRaw) });
+    }
   }
 
   // A symbol request must match the indexer's own symbol for the
@@ -385,7 +426,7 @@ async function holderLookup(
 
   const receiptDoc: Receipt = makeReceipt(INTENT, url, info.rawBody, `1/1 indexer of record (${sourceName})${staleReason ? "; STALE DISCLOSED: source failure fallback; source observation " + asOf : ""}`);
   receiptDoc.fetched_at = bodyFetchedAt;
-  if (Date.now() >= deadlineAt) throw upstreamUnavailable("HOLDER_DEADLINE", "holder lookup exceeded its 7.5s observation budget; no answer served");
+  if (Date.now() >= deadlineAt) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its observation budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
   try {
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -398,7 +439,7 @@ async function holderLookup(
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
 
-  if (Date.now() >= startedAt + 8_000) throw upstreamUnavailable("HOLDER_DEADLINE", "holder lookup exceeded its 8s total budget; no answer served");
+  if (Date.now() >= startedAt + 8_000) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its total budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
   return envelope(INTENT, fields, receiptDoc, {
     answer: `${staleReason ? `STALE cached holder count acquired ${bodyFetchedAt}, cache age ${Math.floor((Date.now()-Date.parse(bodyFetchedAt))/1000)} seconds, upstream unavailable; not a fresh query. Not a current count. ` : ""}${symbol} (${contract}) on ${chain} has ${info.holdersCount} distinct holder addresses (${sourceName} indexer, as of ${asOf}).${staleReason ? " Upstream lookup failed (" + staleReason + "). This is the last real cached value observed at " + asOf + "; no count has been estimated or updated." : ""}`,
     verdict: staleReason ? "stale" : "verified",

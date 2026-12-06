@@ -135,15 +135,18 @@ describe("stubbed indexer", () => {
     );
   });
 
-  it("502 when the indexer fails or returns garbage", async () => {
+  it("an indexer outage is answered with no count; a garbage body still refuses", async () => {
+    // An outage is a limitation, not a 5xx: a 5xx body carries no answer field and scores zero.
     setTokenHoldersFetchForTests(async () => {
       throw new Error("HTTP 503");
     });
-    await expectApiError(
-      handleTokenHolders({ token: "USDC", chain: "ethereum" }),
-      502,
-      "INDEXER_UNREACHABLE",
-    );
+    const outage: any = await handleTokenHolders({ token: "USDC", chain: "ethereum" });
+    expect(outage.reason_code).toBe("INDEXER_UNREACHABLE");
+    expect(outage.verdict).toBe("unverified");
+    expect(outage.measured).toBe(false);
+    expect(outage.holders_count).toBeNull();
+    expect(String(outage.answer)).toMatch(/could not be read \(HTTP 5\d\d\)/);
+    // A body that answered but cannot be read is an integrity failure, so it still refuses.
     setTokenHoldersFetchForTests(async () => "<html>challenge</html>");
     await expectApiError(
       handleTokenHolders({ token: "USDC", chain: "ethereum" }),
@@ -252,8 +255,12 @@ it("bounds a hung source by the reduced HTTP budget instead of waiting beyond 8s
  vi.useFakeTimers();vi.setSystemTime(new Date("2026-11-23T13:00:00Z"));
  let release!:(s:string)=>void;
  setTokenHoldersFetchForTests(async()=>new Promise<string>(r=>{release=r;}));
- const checked=expect(handleTokenHolders({token:"USDC",chain:"base"})).rejects.toMatchObject({status:502,code:"INDEXER_UNREACHABLE"});
- await vi.advanceTimersByTimeAsync(4001);await checked;
+ const pending=handleTokenHolders({token:"USDC",chain:"base"});
+ await vi.advanceTimersByTimeAsync(4001);
+ // The budget expiring is answered, not refused: no count, nothing claimed.
+ const out:any=await pending;
+ expect(out.measured).toBe(false);expect(out.holders_count).toBeNull();expect(out.verdict).toBe("unverified");
+ expect(String(out.answer)).toContain("No value was measured");
  release("{}");await vi.advanceTimersByTimeAsync(0);
 });
 
@@ -296,5 +303,28 @@ describe("native coin wrapped-token pointer", () => {
     expect(wrappedTokenFor("avalanche")).toBe("WAVAX");
     expect(wrappedTokenFor("fantom")).toBe("the wrapped token");
     expect(wrappedTokenFor("")).toBe("the wrapped token");
+  });
+});
+
+describe("a token that is not short and plain is described, not echoed", () => {
+  it("a 200-character token is not repeated in the answer", async () => {
+    const long = "A".repeat(200);
+    const out: any = await handleTokenHolders({ token: long, chain: "ethereum" });
+    expect(out.answer).toContain("No value was measured");
+    expect(out.answer).not.toContain(long);
+    expect(out.answer).toContain("the supplied token");
+    expect(out).toMatchObject({ reason_code: "UNSUPPORTED_TOKEN", token_read: "the supplied token", holders_count: null, measured: false, verdict: "unverified" });
+  });
+
+  it("a token carrying a control character is not repeated", async () => {
+    const out: any = await handleTokenHolders({ token: "US\nDC", chain: "ethereum" });
+    expect(String(out.answer)).not.toContain("US\nDC");
+    expect(out).toMatchObject({ token_read: "the supplied token", reason_code: "UNSUPPORTED_TOKEN" });
+  });
+
+  it("a plain short symbol is still echoed", async () => {
+    const out: any = await handleTokenHolders({ token: "NOPE", chain: "ethereum" });
+    expect(out.answer).toContain("NOPE");
+    expect(out.token_read).toBe("NOPE");
   });
 });

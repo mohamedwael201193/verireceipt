@@ -20,7 +20,7 @@ it("health names GeckoTerminal on 429 and never credits stale fallback as a fres
  const h=(await app.inject({method:"GET",url:"/health"})).json();
  expect(h.upstreams.geckoterminal.last_error).toBe("UPSTREAM_RATE_LIMITED");
  expect(h.upstreams.geckoterminal.last_ok).toBe(initial);expect(h.upstreams.blockscout).toBeUndefined();
- const noCache=await app.inject({method:"GET",url:"/v1/token-holders?token=USDC&chain=polygon"});expect(noCache.statusCode).toBe(502);
+ const noCache=await app.inject({method:"GET",url:"/v1/token-holders?token=USDC&chain=polygon"});expect(noCache.statusCode).toBe(200);expect(noCache.json()).toMatchObject({measured:false,reason_code:"INDEXER_UNREACHABLE",holders_count:null});
  expect(getUpstreamsSnapshot().blockscout).toBeUndefined();
  await app.close();rmSync(dir,{recursive:true,force:true});
 });

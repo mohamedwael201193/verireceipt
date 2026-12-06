@@ -41,13 +41,13 @@ it('a Gecko 200 whose holders field is stale logs 200_bad_shape and has_holders_
 it('a Gecko 5xx logs 5xx and keeps the numeric status',async()=>{
  setTokenHoldersFetchForTests(async()=>{throw Object.assign(new Error('HTTP 503'),{status:503});});
  const e=await handleTokenHolders({chain:'bsc',token:'USDT'}).catch(e=>e);
- expect(e.code).toBe('INDEXER_UNREACHABLE');
+ expect(e.reason_code).toBe('INDEXER_UNREACHABLE');
  expect(answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass).toMatchObject({upstream_name:'geckoterminal',upstream_failure:'unreachable',upstream_http_status:503,upstream_http_class:'5xx'});
 });
 it('a Gecko timeout logs timeout',async()=>{
  setTokenHoldersFetchForTests(async()=>{throw Object.assign(new Error('budget'),{timeout:true});});
  const e=await handleTokenHolders({chain:'bsc',token:'USDT'}).catch(e=>e);
- expect(e.code).toBe('INDEXER_UNREACHABLE');
+ expect(e.reason_code).toBe('INDEXER_UNREACHABLE');
  expect(answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass).toMatchObject({upstream_http_class:'timeout'});
  expect(answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass).not.toHaveProperty('upstream_http_status');
 });

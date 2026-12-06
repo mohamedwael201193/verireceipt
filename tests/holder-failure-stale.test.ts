@@ -17,6 +17,9 @@ it("replays a real capture, then discloses synthetic 503 with exact evidence and
  expect(stale.answer).toContain("Not a current count");expect(stale.answer).toContain("Upstream lookup failed");expect(stale.answer).not.toContain("HTTP 429");
  const receipt=stale.receipt as any;expect(receipt.fetched_at).toBe((first.receipt as any).fetched_at);expect(receipt.raw_response_sha256).toBe(sha256Hex(raw));
  const evidence=await getReceiptEvidence(receipt.receipt_id);expect(evidence.evidence!.toString()).toBe(raw);
- await vi.advanceTimersByTimeAsync(86400000);await expect(handleTokenHolders({chain:"base",token:"USDC"})).rejects.toMatchObject({code:"INDEXER_UNREACHABLE"});
+ await vi.advanceTimersByTimeAsync(86400000);
+ // Past the 24-hour window there is no last real value left, so the outage is answered with no count.
+ const gone:any=await handleTokenHolders({chain:"base",token:"USDC"});
+ expect(gone.reason_code).toBe("INDEXER_UNREACHABLE");expect(gone.holders_count).toBeNull();expect(gone.measured).toBe(false);
  rmSync(dir,{recursive:true,force:true});
 });
