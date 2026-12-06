@@ -81,6 +81,12 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
   fetchIndex(gnewsUrl,sourceDeadline),fetchIndex(gdeltUrl,sourceDeadline),
  ]);
  const gnewsItems=parsedSource(gnews,parseGnewsRss),gdeltItems=parsedSource(gdelt,parseGdelt);
+ // How far back the STORY search that actually produced these matches reached. The strict
+ // query is a 7-day cutoff and relaxedSearchHn widens to 365 only when it finds nothing, so
+ // this is 7 in the common branch where results exist. The scope sentence is built from this
+ // value, never asserted: a sentence claiming a year of coverage over a week of search is the
+ // same defect as a vacuous pin.
+ const hnWindowDays=stories.captures.length>1?365:7;
  const referenceItems=parsedSource(reference,r=>parseReferenceSearch(r)),dispatchItems=parsedSource(dispatch,r=>parseReferenceSearch(r,true));
  const feedCaptures=feeds.map(f=>({...f,items:parsedSource(f.result,parseBbcRss)}));
  const eligible=(i:NewsItem)=>Number.isFinite(Date.parse(i.published))&&i.published>=cutoff&&Date.parse(i.published)<=now&&/^https?:\/\//.test(i.url);
@@ -89,13 +95,13 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  const exactOther=rankRecent([...feedItems,...dispatches].filter(i=>words.length>0&&words.every(w=>anyHeadlineKeyword([w],i.title))));
  const exact=[...stories.exact.map(i=>({...i,index:SEARCH_INDEX})),...exactOther];
  const unique=(items:NewsItem[])=>{const seen=new Set<string>();return items.filter(i=>{if(seen.has(i.url))return false;seen.add(i.url);return true;});};
- let selected=unique(exact),scope='exact title keyword match in named sources; story search covers365days, GDELT covers the last'+GDELT_WINDOW_HOURS/24+'days, Google News RSS and BBC feeds are served as published at fetch time';
+ let selected=unique(exact),scope='exact title keyword match in named sources; story search covers'+hnWindowDays+'days, GDELT covers the last'+GDELT_WINDOW_HOURS/24+'days, Google News RSS and BBC feeds are served as published at fetch time';
  if(!selected.length){
   // Relevance bar for closest items lives in closeEnough (newsSearchFallback): max(2,ceil(n/2)) shared words incl. one non-generic word.
   const sharesTwo=(i:NewsItem)=>closeEnough(words,i.title);
   const storyClosest=rankHn(stories.closest.filter(eligible)).map(i=>({...i,index:SEARCH_INDEX}));
   const overlap=rankRecent([...feedItems,...dispatches,...refs].filter(sharesTwo));
-  selected=unique([...storyClosest,...overlap]).slice(0,10);scope='closest match only: items sharing at least half of the query keywords (minimum two) including a non-generic one, story search widened to365days and ranked by points; current feeds, GDELT (last'+GDELT_WINDOW_HOURS/24+'days) and reference pages by date. Not an exact match';
+  selected=unique([...storyClosest,...overlap]).slice(0,10);scope='closest match only: items sharing at least half of the query keywords (minimum two) including a non-generic one, story search widened to'+hnWindowDays+'days and ranked by points; current feeds, GDELT (last'+GDELT_WINDOW_HOURS/24+'days) and reference pages by date. Not an exact match';
  }
  const storyOk=stories.captures.some(c=>parsedSource(c.result,parseHn)!==null);
  if(!storyOk&&referenceItems===null&&dispatchItems===null&&!feedCaptures.some(f=>f.items!==null))throw upstreamUnavailable('NEWS_INDEXES_UNREACHABLE','all named search sources failed; no answer is guessed');
@@ -103,11 +109,11 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  const indexes=[SEARCH_INDEX,REFERENCE_INDEX,DISPATCH_INDEX,FEED_INDEX,GNEWS_INDEX,GDELT_INDEX];
  const brief=makeBrief(selected,exact,q);
  const asOf=new Date().toISOString();
- const evidence=JSON.stringify({query:q,query_length:q.length,as_of:asOf,fetched_at:fetchedAt,indexes,unavailable_indexes:unavailable,match_scope:scope,hn_window_days:stories.captures.length>1?365:7,hn_matches:stories.exact,closest_hn_matches:stories.closest,reference_matches:refs,dispatch_matches:dispatches,selected_items:selected,story_captures:stories.captures,reference_capture:{url:referenceUrl,...reference},dispatch_capture:{url:dispatchUrl,...dispatch},feed_captures:feeds.map(f=>({category:f.category,acquired_at:f.acquiredAt,body:f.result.body})),gnews_capture:{url:gnewsUrl,...gnews},gdelt_capture:{url:gdeltUrl,...gdelt},subject_used:subject,question_frame_stripped:subject!==q,source_policy:'Named sources only; current feeds may be cached60seconds; reference timestamps are page revision times, not news publication. Closest matches do not verify the whole query. No comprehensive news claim.'});
+ const evidence=JSON.stringify({query:q,query_length:q.length,as_of:asOf,fetched_at:fetchedAt,indexes,unavailable_indexes:unavailable,match_scope:scope,hn_window_days:hnWindowDays,hn_matches:stories.exact,closest_hn_matches:stories.closest,reference_matches:refs,dispatch_matches:dispatches,selected_items:selected,story_captures:stories.captures,reference_capture:{url:referenceUrl,...reference},dispatch_capture:{url:dispatchUrl,...dispatch},feed_captures:feeds.map(f=>({category:f.category,acquired_at:f.acquiredAt,body:f.result.body})),gnews_capture:{url:gnewsUrl,...gnews},gdelt_capture:{url:gdeltUrl,...gdelt},subject_used:subject,question_frame_stripped:subject!==q,source_policy:'Named sources only; current feeds may be cached60seconds; reference timestamps are page revision times, not news publication. Closest matches do not verify the whole query. No comprehensive news claim.'});
  const receipt=makeReceipt(INTENT,strictUrl,evidence,'named-source search with disclosed closest matches');receipt.fetched_at=fetchedAt;
  try{await withinNewsDeadline(saveReceipt(receipt,evidence),sourceDeadline+450);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const details=selected.map(i=>({title:i.title,url:i.url,date:i.published,date_kind:(i as NewsItem&{date_kind?:string}).date_kind??'source publication time',source:i.points!==null?SEARCH_INDEX:i.index,points:i.points}));
  const lead=selected.length?(exact.length?'Exact title keyword matches. ':'')+details.slice(0,3).map(i=>`"${i.title}" (${i.date}, ${i.source}, ${i.date_kind}) ${i.url}`).join('; ')+'.':'No usable keyword match found in the named sources. Sources searched: '+indexes.join('; ')+'; zero matches.';
  const answer=leadSentence(selected,exact,q)+' '+lead+' Scope: '+scope+'. Reference pages are background, not news articles. Feed cache up to60seconds; original acquisition times retained in receipt. A subject with no item inside the stated coverage window is disclosed as no match, never as no news in the world. Named sources only, never comprehensive news coverage.'+(unavailable.length?' Degraded: '+unavailable.join('; ')+' unavailable.':'');
- return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:stories.captures.length>1?365:7,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:'verified',confidence:exact.length?0.8:0.5,source:indexes.join(' + ')});
+ return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:hnWindowDays,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:'verified',confidence:exact.length?0.8:0.5,source:indexes.join(' + ')});
 }

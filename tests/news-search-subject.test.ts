@@ -114,6 +114,39 @@ it("a dead GDELT leg is named as unavailable and does not change a truthful zero
   expect(out.verdict).toBe("verified");
 });
 
+it("the stated story-search window is the window that produced the matches, never a constant", async () => {
+  // Strict HN query is a 7-day cutoff and only widens to 365 when it finds
+  // nothing, so a served exact match means a 7-day search. The scope sentence
+  // used to say 365 regardless, disagreeing with the envelope's own
+  // hn_window_days in the same answer.
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  const hit = {
+    objectID: "1",
+    title: "OpenAI ships a monitoring system",
+    url: "https://example.com/openai-monitor",
+    points: 10,
+    created_at: new Date(NOW.getTime() - 2 * 86400000).toISOString(),
+    created_at_i: Math.floor(NOW.getTime() / 1000) - 2 * 86400,
+  };
+  vi.stubGlobal("fetch", async (u: any) => {
+    const url = String(u);
+    if (url.includes("hn.algolia.com")) return new Response(JSON.stringify({ hits: [hit] }));
+    if (url.includes("api.gdeltproject.org")) throw new Error("down");
+    if (url.includes("wikipedia") || url.includes("wikinews")) return new Response('{"query":{"search":[]}}');
+    return new Response("<rss><channel></channel></rss>");
+  });
+  const out = await handleNewsSearch({ query: "openai" });
+  expect(out.result_count).toBeGreaterThan(0);
+  expect(out.hn_window_days).toBe(7);
+  expect(String(out.answer)).toContain("story search covers7days");
+  expect(String(out.answer)).not.toContain("covers365days");
+  // The sentence must carry the same number the envelope reports.
+  const stated = /story search covers(\d+)days/.exec(String(out.answer));
+  expect(stated).not.toBeNull();
+  expect(Number(stated![1])).toBe(out.hn_window_days);
+});
+
 it("questionSubject keeps names and drops only frame words", () => {
   expect(questionSubject("Who did NASA name to lead Armstrong Flight Research Center, and which center was involved?"))
     .toBe("NASA lead Armstrong Flight Research Center center involved");
