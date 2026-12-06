@@ -203,15 +203,32 @@ returned.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  caller[Caller or Telegraph engine] -->|GET /v1/...| srv[VeriReceipt miner<br/>Fastify, Node 20]
-  srv --> h[Intent handler]
-  h -->|fetch, with a per-source deadline| up[Upstream sources<br/>archive RPC quorum, SEC EDGAR,<br/>DeFiLlama, DEX pools, ISO and weather feeds]
-  up -->|raw bytes| h
-  h -->|SHA-256| store[(Receipt store<br/>SQLite on a mounted disk)]
-  h -->|answer + receipt| caller
-  store -->|stored bytes| judge[Judge recomputes sha256sum]
+```text
+caller or Telegraph engine
+  |
+  |  GET /v1/<endpoint>?<params>
+  v
+[ Fastify server ] --route--> [ intent handler ]
+                                     |
+                                     |  fetch, per-source deadline
+                                     v
+                            [ upstream sources ]
+                            archive RPC quorum, SEC EDGAR,
+                            DeFiLlama, DEX pools, ISO and weather feeds
+                                     |
+                                     |  raw bytes
+                                     v
+                            SHA-256 over those bytes
+                                     |
+                 +-------------------+-------------------+
+                 |                                       |
+                 v                                       v
+     answer + receipt to caller          [ receipt store ] SQLite on a mounted
+                                         disk, survives deploys
+                                                         |
+                                           GET /receipts/<id>/raw
+                                                         v
+                             judge: sha256sum == receipt.raw_response_sha256
 ```
 
 The pieces:
