@@ -30,7 +30,8 @@ export function forceResetHolderCacheForTests(): void {
 /** Test support: place the process in a provider cooldown without a real 429, so a cooldown that lands
  *  while another attempt is already in flight can be reproduced. */
 export function setRateLimitCooldownForTests(ms: number): void {
-  rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + ms);
+  if (!Number.isFinite(ms) || ms <= 0) throw new Error("cooldown must be a positive number of milliseconds");
+  rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + Math.min(ms, 60_000));
 }
 interface RetryMeta { status: number | undefined; retryAfterMs: number | undefined }
 /** A provider error may have throwing getters or proxy traps. Never replace it while reading retry metadata. */
@@ -149,7 +150,8 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
 
 // The slot-taking retry path (holderRetrySlot, used by callers outside this cache) is a source start and must
 // respect and advance the same pacing gate. The cache's own wait-free retry above takes no slot, never sleeps
-// and never advances nextAllowed; this gate governs only the slot-taking path.
+// and never advances nextAllowed, except to record a cooldown its own retry earned; this gate governs only
+// the slot-taking path.
 export async function holderRetrySlot(deadlineAt:number,canStart:()=>boolean):Promise<boolean>{
  const wait=Math.max(200,nextAllowed-Date.now());
  if(!canStart()||Date.now()+wait+100>=deadlineAt||Date.now()<rateLimitedUntil)return false;
