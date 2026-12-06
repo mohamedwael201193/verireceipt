@@ -189,25 +189,32 @@ function subjectNotAnAddress(subject: string): Record<string, unknown> {
 /** Codes that mean the pool trade source did not give us a measurement. None of them is a refusal: the intent
  * answers 200 with the limitation stated and nothing claimed, because a 5xx disqualifies the intent at the node
  * while a disclosed limitation keeps it qualified and tells the caller exactly what was not measured. */
-const SOURCE_LIMITATION_CODES = new Set(["UPSTREAM_RATE_LIMITED", "TRADE_SOURCE_UNREACHABLE", "INVALID_SOURCE_BODY", "WASH_DEADLINE"]);
+const SOURCE_LIMITATION_CODES = new Set(["UPSTREAM_RATE_LIMITED", "TRADE_SOURCE_UNREACHABLE", "INVALID_SOURCE_BODY", "WASH_DEADLINE", "RECEIPT_PERSIST_FAILED"]);
 function sourceLimitationAnswer(address: string, code: string, detail: string): Record<string, unknown> {
-  const reason = code === "UPSTREAM_RATE_LIMITED"
-    ? "the pool trade source rate limited this server, so no trades were read for this window"
-    : code === "TRADE_SOURCE_UNREACHABLE"
-      ? "the pool trade source did not answer, so no trades were read for this window"
-      : code === "INVALID_SOURCE_BODY"
-        ? "the pool trade source returned a body this reader could not parse, so no trades were read"
-        : "the lookup ran out of its time budget before the trades were read";
+  // A receipt that could not be stored withholds a measurement that was made. That is not the same as a source that
+  // gave us nothing, so the prose says the share is not claimed rather than that nothing was measured.
+  const notEvidenced = code === "RECEIPT_PERSIST_FAILED";
+  const reason = notEvidenced
+    ? "the measurement could not be evidenced because its receipt could not be stored, so no share is claimed"
+    : code === "UPSTREAM_RATE_LIMITED"
+      ? "the pool trade source rate limited this server, so no trades were read for this window"
+      : code === "TRADE_SOURCE_UNREACHABLE"
+        ? "the pool trade source did not answer, so no trades were read for this window"
+        : code === "INVALID_SOURCE_BODY"
+          ? "the pool trade source returned a body this reader could not parse, so no trades were read"
+          : "the lookup ran out of its time budget before the trades were read";
   const evidence = JSON.stringify({ reason_code: code, subject_address: address, checked_at: new Date().toISOString(), detail, scope: "nothing was measured; no wash-trading share is asserted" });
   const receipt = makeReceipt(INTENT, "local:" + code.toLowerCase(), evidence, "");
   const served: Record<string, unknown> = { ...receipt };
   delete served.audit_url;
   served.quorum_votes = null as unknown as string;
-  return envelope(INTENT, { subject: address, subject_address: address, wash_volume_pct: null, signals: [], summary: `No wash-trading share was measured: ${reason}.`, measured: false, reason_code: code, receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
-    answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
+  return envelope(INTENT, { subject: address, subject_address: address, wash_volume_pct: null, signals: [], summary: notEvidenced ? `No wash-trading share is claimed: ${reason}.` : `No wash-trading share was measured: ${reason}.`, measured: false, reason_code: code, receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: notEvidenced
+      ? `No wash-trading share is claimed for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`
+      : `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
     verdict: "inconclusive",
     confidence: 0,
-    source: code === "WASH_DEADLINE" ? "No measurement completed" : "pool trade source unavailable; nothing was measured",
+    source: notEvidenced ? "measurement withheld: its receipt could not be stored" : code === "WASH_DEADLINE" ? "No measurement completed" : "pool trade source unavailable; nothing was measured",
   });
 }
 
@@ -273,12 +280,12 @@ export async function handleWashTrading(query: Record<string, string | undefined
   const summary = `${verdict === "inconclusive" ? "Inconclusive" : verdict}: ${s.wash_volume_pct}% of the USD volume in the latest-300-trade window at most (${s.trades} priced trades used${computed.unpriced ? `, ${computed.unpriced} unpriced excluded` : ""}) of ${computed.poolName || computed.pool} on ${computed.network} is a matched round trip (same sender bought and sold within 2% of the same USD value). Proxy over a recent sample only; arbitrage and market-maker bots that round-trip similar sizes count as matched volume; sender is the transaction sender, so multi-wallet wash trading is not visible; not a legal finding.`;
   const receipt = makeReceipt(INTENT, computed.tradesUrl, computed.rawBody, "1/1 keyless trade source (GeckoTerminal); deterministic proxy, no model");
   receipt.fetched_at = computed.fetchedAt;
-  if (Date.now() - startedAt >= TOTAL_BUDGET_MS) throw upstreamUnavailable("WASH_DEADLINE", "wash-trading lookup exceeded its budget; no answer served");
+  if (Date.now() - startedAt >= TOTAL_BUDGET_MS) return sourceLimitationAnswer(address, "WASH_DEADLINE", "wash-trading lookup exceeded its budget; no answer served");
   try {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try { await Promise.race([saveReceipt(receipt, computed.rawBody), new Promise<never>((_r, rej) => { timer = setTimeout(() => rej(new Error("persist deadline")), Math.max(1, startedAt + 8_000 - Date.now())); })]); }
     finally { if (timer) clearTimeout(timer); }
-  } catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
+  } catch { return sourceLimitationAnswer(address, "RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer withheld"); }
   return envelope(INTENT, { subject, wash_volume_pct: s.wash_volume_pct, signals, summary }, receipt, {
     answer: `${verdict}: wash_volume_pct ${s.wash_volume_pct} (matched round-trip volume share over the latest ${s.trades} trades). ${computed.selection}.`,
     verdict, confidence: verdict === "inconclusive" ? 0.5 : 0.7,

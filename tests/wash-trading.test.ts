@@ -11,6 +11,11 @@ const SCRATCH_DIR = mkdtempSync(join(SCRATCH_PARENT, "wash-test-"));
 process.env.SQLITE_PATH = join(SCRATCH_DIR, "verireceipt.sqlite");
 afterAll(() => { rmSync(SCRATCH_DIR, { recursive: true, force: true }); });
 
+const persist = vi.hoisted(() => ({ fails: false }));
+vi.mock("../src/core/storage", async (orig) => {
+  const real: any = await orig();
+  return { ...real, saveReceipt: async (...a: any[]) => { if (persist.fails) throw new Error("disk full"); return real.saveReceipt(...a); } };
+});
 import { ApiError } from "../src/core/errors";
 import { FIELD_FORMAT, OUTPUT_MAPPING } from "../src/core/shapedFields";
 import { intentFor } from "../src/core/requestMetrics";
@@ -380,5 +385,45 @@ describe("a pool source that gives us no trades is a limitation of the answer, n
     expect(r.measured).toBe(false);
     expect(r.reason_code).toBe("INVALID_SOURCE_BODY");
     expect(String(r.answer)).toContain("could not parse");
+  });
+});
+
+// The two paths that used to answer a self-chosen 5xx on a judge-reachable intent: a lookup that runs past its budget,
+// and a measurement whose receipt could not be stored. A 5xx disqualifies the intent at the node; a 200 that states the
+// limitation keeps it qualified and tells the caller exactly what is missing.
+describe("no self-chosen 5xx: budget and receipt-persist failures answer the limitation", () => {
+  it("a lookup past its budget answers the limitation instead of a 502", async () => {
+    route({ search: S_POOL, trades: T_ORGANIC });
+    await handleWashTrading({ subject: POOL }); // warm the pool cache so the budget check is the only clock use that matters
+    const t0 = Date.now();
+    let calls = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => (calls++ === 0 ? t0 : t0 + 8_000));
+    const r: any = await handleWashTrading({ subject: POOL });
+    expect(r.reason_code).toBe("WASH_DEADLINE");
+    expect(r.measured).toBe(false);
+    expect(r.wash_volume_pct).toBeNull();
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("inconclusive");
+    expect(String(r.answer)).toContain("No wash-trading share was measured for " + POOL);
+    expect(String(r.answer)).toContain("ran out of its time budget");
+    expect(String(r.answer)).toContain("null (not zero)");
+    expect(String(r.answer)).not.toContain("is claimed for");
+    expect(String(r.source)).toBe("No measurement completed");
+  });
+  it("a receipt that cannot be stored withholds the share instead of answering a 502", async () => {
+    route({ search: S_POOL, trades: T_ORGANIC });
+    persist.fails = true;
+    const r: any = await handleWashTrading({ subject: POOL });
+    persist.fails = false;
+    expect(r.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+    expect(r.wash_volume_pct).toBeNull();
+    expect(r.measured).toBe(false);
+    expect(r.receipt_stored).toBe(false);
+    expect(r.verdict).toBe("inconclusive");
+    expect(String(r.answer)).toContain("No wash-trading share is claimed for " + POOL);
+    expect(String(r.answer)).toContain("could not be evidenced");
+    expect(String(r.answer)).not.toContain("No wash-trading share was measured");
+    expect(String(r.answer)).toContain("null (not zero)");
+    expect(String(r.source)).toBe("measurement withheld: its receipt could not be stored");
   });
 });
