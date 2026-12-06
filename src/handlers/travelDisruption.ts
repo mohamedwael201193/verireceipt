@@ -22,6 +22,7 @@ import {travelEndpoint,travelMetro} from '../data/travelMetros';
 // from the bundled US airport list, disclosed when resolved), or a
 // two-endpoint route. A flight number alone does not establish its origin.
 import {withAnswerClass} from '../core/answerClass';
+import {unmeasuredAnswer} from '../core/params';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -407,5 +408,17 @@ function travelInputClass(q:Record<string,string|undefined>):string {
 export async function handleTravelDisruption(q:Record<string,string|undefined>):Promise<Record<string,unknown>> {
  const cls={travel_input_class:travelInputClass(q)};
  try{return withAnswerClass(await handleTravelDisruptionInternal(q),INTENT,cls);}
- catch(error){if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,cls);throw error;}
+ catch(error){
+   // Our own failed write is answered here, at the boundary the caller sees. The FAA read happened and
+   // gave us a status we could not evidence, so the answer claims nothing and names no source: a 5xx
+   // body carries no answer at all, and "unavailable" would blame a feed that answered.
+   if(error!==null&&typeof error==='object'&&(error as {code?:unknown}).code==='RECEIPT_PERSIST_FAILED'){
+     return withAnswerClass(await unmeasuredAnswer(INTENT,'RECEIPT_PERSIST_FAILED',
+       'the disruption read completed but its evidence could not be stored, so no disruption status is claimed; disrupted is null, not false',
+       {disrupted:null,route_or_flight:null,flight_context:null,airport_statuses:null,status:'unverified',delay_minutes:null,reason:null},
+       {answerPrefix:'No value is claimed',scope:'a value was read and is withheld: nothing is claimed about it'}),INTENT,cls);
+   }
+   if(error!==null&&typeof error==='object')withAnswerClass(error,INTENT,cls);
+   throw error;
+ }
 }
