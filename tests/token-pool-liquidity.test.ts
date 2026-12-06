@@ -145,6 +145,50 @@ describe('answer from the real fixture', () => {
     expect(getUpstreamsSnapshot().geckoterminal?.last_ok).toBeTruthy();
   });
 
+  it('a failed receipt write answers a limitation that names no source and records no upstream failure', async () => {
+    const storage = await import('../src/core/storage');
+    const spy = vi.spyOn(storage, 'saveReceipt').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      stub(() => new Response(RAW, { status: 200 }));
+      const out: any = await handleTvl({ protocol: QUERY });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(out).not.toHaveProperty('status');
+      expect(out.measured).toBe(false);
+      expect(out.reason_code).toBe('RECEIPT_PERSIST_FAILED');
+      expect(out.reason_code_detail).toBe('persist');
+      expect(out.token_liquidity_usd).toBeNull();
+      expect(out.tvl_usd).toBeNull();
+      expect(out.top_pool).toBeNull();
+      expect(out.price_usd).toBeNull();
+      expect(out.receipt_stored).toBe(false);
+      expect(out.receipt?.audit_url).toBeUndefined();
+      expect(out.verdict).toBe('unverified');
+      // The aggregator was read; naming it for our failed write would report a source outage we did not have.
+      // liquidity_scope names the aggregator on purpose (it says what the metric means), so it is excluded here.
+      for (const field of ['answer', 'reason', 'source']) expect(String(out[field])).not.toMatch(/geckoterminal/i);
+      expect(JSON.stringify(out)).not.toContain('disk full');
+      // Our disk is not the source's failure, so no upstream error may be recorded for it.
+      expect(getUpstreamsSnapshot().geckoterminal?.last_error ?? null).toBeNull();
+      expect(logs.join('\n')).toContain('"stage":"persist"');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('a withheld write is not cached: the next call reads and answers the value', async () => {
+    const storage = await import('../src/core/storage');
+    const spy = vi.spyOn(storage, 'saveReceipt').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      stub(() => new Response(RAW, { status: 200 }));
+      const withheld: any = await handleTvl({ protocol: QUERY });
+      expect(withheld.reason_code).toBe('RECEIPT_PERSIST_FAILED');
+      const out: any = await handleTvl({ protocol: QUERY });
+      expect(out.verdict).toBe('verified');
+      expect(out.token_liquidity_usd).toBe(101270596.23);
+      // The read itself is reused; what is not reused is the withheld answer.
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(await getReceiptEvidence(out.receipt.receipt_id)).toBeTruthy();
+    } finally { spy.mockRestore(); }
+  });
+
   it('three parallel calls and a later retry cost one read', async () => {
     stub(async () => { await new Promise((r) => setTimeout(r, 20)); return new Response(RAW, { status: 200 }); });
     const outs = await Promise.all([1, 2, 3].map(() => handleTvl({ protocol: QUERY })));

@@ -65,6 +65,31 @@ export function resetTokenLiquidityForTests(): void {
 }
 
 type Stage = 'backoff' | 'budget' | 'http_429' | 'http_403' | 'http_401' | 'http_4xx' | 'http_5xx' | 'timeout' | 'transport' | 'body_read' | 'parse' | 'not_found' | 'persist';
+/**
+ * Our own failed write, answered as a limitation rather than as a source outage. The aggregator was read
+ * and gave us a reserve we then failed to evidence, so naming GeckoTerminal here would tell the caller the
+ * source could not be read, and recording an upstream error would count our disk as the source's failure.
+ */
+function persistFailed(req: TokenLiquidityRequest): Record<string, unknown> {
+  logStage('persist');
+  const reason = 'the liquidity value was read but its evidence could not be stored, so no value is claimed; token_liquidity_usd and tvl_usd are null, not zero';
+  const evidence = JSON.stringify({ reason_code: 'RECEIPT_PERSIST_FAILED', stage: 'persist', token_address: req.address, chain: req.chain, checked_at: new Date().toISOString(), scope: 'nothing is claimed; the value that was read is withheld' });
+  const receipt = makeReceipt(INTENT, 'local:receipt_persist_failed', evidence, reason);
+  const served: Record<string, unknown> = { ...receipt };
+  delete served.audit_url;
+  return envelope(INTENT, {
+    protocol_or_chain: req.address, token_address: req.address, chain: req.chain, symbol: null,
+    token_liquidity_usd: null, tvl_usd: null, tvl_usd_scope: TVL_USD_SCOPE, top_pool: null, price_usd: null,
+    as_of: null, source_url: null, liquidity_scope: TOKEN_LIQUIDITY_SENTENCE,
+    measured: false, reason_code: 'RECEIPT_PERSIST_FAILED', reason_code_detail: 'persist', reason, receipt_stored: false,
+  }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: `No liquidity value is claimed for ${req.address} on ${req.chain}: ${reason}. No pool or chain was substituted for it, and no receipt was written for this answer.`,
+    verdict: 'unverified',
+    confidence: 0,
+    source: `no verified value; stage RECEIPT_PERSIST_FAILED at ${new Date().toISOString()}`,
+  });
+}
+
 function logStage(stage: Stage): void {
   try { console.info(JSON.stringify({ event: 'token_liquidity_stage_failed', stage })); } catch { /* logging never changes a response */ }
 }
@@ -176,7 +201,7 @@ export async function handleTokenPoolLiquidity(req: TokenLiquidityRequest): Prom
   const symbol = a.symbol.slice(0, 40);
   const receipt = makeReceipt(INTENT, url, body.raw, '1/1 primary source');
   receipt.fetched_at = asOf;
-  try { await saveReceipt(receipt, body.raw); } catch { logStage('persist'); return unavailable(req, 'persist'); }
+  try { await saveReceipt(receipt, body.raw); } catch { return persistFailed(req); }
   const fields = {
     protocol_or_chain: req.address,
     token_address: req.address,
