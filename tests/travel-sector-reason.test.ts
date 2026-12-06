@@ -55,11 +55,18 @@ it('a partial weather response names the station read and the one that was not',
   expect(r.weather_stations_read).toEqual(['EGLL']);
   expect(r.weather_stations_missing).toEqual(['KJFK']);
 });
-it('a failed weather-receipt save is refused rather than served without its evidence',async()=>{
+it('a failed weather-receipt save answers an honest limitation, never a value without its evidence',async()=>{
   const storage=await import('../src/core/storage');
   run(metarQuiet);const orig=storage.saveReceipt;
   const spy=vi.spyOn(storage,'saveReceipt').mockImplementation(async (r:any,e:any)=>{if(String(e).includes('metar_stations'))throw new Error('disk full');return orig(r,e);});
-  try{await expect(handleTravelDisruption({route_or_flight:'AA100 on 2026-12-02'})).rejects.toMatchObject({code:'RECEIPT_PERSIST_FAILED'});}finally{spy.mockRestore();}
+  try{
+    const out:any=await handleTravelDisruption({route_or_flight:'AA100 on 2026-12-02'});
+    expect(out.reason_code).toBe('RECEIPT_PERSIST_FAILED');
+    expect(out.disrupted).toBeNull();
+    expect(out.status).toBe('unverified');
+    expect(out.receipt_stored).toBe(false);
+    expect(String(out.answer).startsWith('No value is claimed')).toBe(true);
+  }finally{spy.mockRestore();}
 });
 it('a flight-only dated input is answered for the sector its callsign resolves to, with the route source disclosed',async()=>{
   run(metarQuiet);const r:any=await handleTravelDisruption({route_or_flight:'AA100 on 2026-12-02'});

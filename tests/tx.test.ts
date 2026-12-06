@@ -304,10 +304,14 @@ async function expectQuorumLimitation(promise: Promise<Record<string, unknown>>,
   expect(out.tx_hash).toBe(CONFIRMED_TX);
   expect(out.chain).toBeNull();
   // Every limitation answer carries a receipt object, and it is never a stored one.
+  // An unstored receipt carries no id and no audit URL: this pin used to accept an
+  // id in exactly this shape while receipt_stored was false and no receipt was ever
+  // written, so the answer handed out a reference that resolves to nothing. That is
+  // the defect unstoredReceipt() exists to prevent, so the id must be absent here.
   expect(out.receipt).toMatchObject({ intent: expect.any(String), upstream_url: expect.any(String) });
-  expect(String(out.receipt.receipt_id)).toMatch(/^rcpt_[A-Z0-9]{26}$/);
-  expect(String(out.receipt.raw_response_sha256)).toMatch(/^[0-9a-f]{64}$/);
+  expect(out.receipt.receipt_id).toBeUndefined();
   expect(out.receipt.audit_url).toBeUndefined();
+  expect(String(out.receipt.raw_response_sha256)).toMatch(/^[0-9a-f]{64}$/);
   return out;
 }
 
