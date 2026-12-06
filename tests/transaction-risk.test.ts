@@ -88,9 +88,15 @@ describe("TRANSACTION_RISK_GENERAL", () => {
     stub({ sdn: "ERR" });
     await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 502, code: "SANCTIONS_UNAVAILABLE" });
   });
-  it("RPC outage is a 502 and an unknown hash is an assessed negative", async () => {
+  it("an RPC outage is a limitation answer and an unknown hash is an assessed negative", async () => {
     stub({ rpc: "down" });
-    await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ status: 502, code: "RPC_QUORUM_UNREACHABLE" });
+    const outage = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    expect(outage.risk_level).toBeNull();
+    expect(outage.risk_score).toBeNull();
+    expect(outage.found).toBeNull();
+    expect(outage.measured).toBe(false);
+    expect(outage.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(String(outage.answer)).toContain("No chain answered");
     vi.unstubAllGlobals();
     stub({ rpc: "notfound" });
     const out = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
@@ -166,7 +172,12 @@ it('null-vs-found receipt recovery preserves actual risk and all attempts in sto
 });
 it('RPC error envelopes never masquerade as null not-found quorum',async()=>{
  vi.stubGlobal('fetch',async(u:unknown)=>new Response(String(u).includes('ofac.treas.gov')?sdnWithout:JSON.stringify({jsonrpc:'2.0',id:1,error:{code:-32029,message:'synthetic rate limit'}})));
- await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({status:502,code:'RPC_QUORUM_UNREACHABLE'});
+ const out=(await handleTransactionRisk({transaction:TX_HASH})) as Record<string,any>;
+ // A rate-limit envelope is unknown, never a null result: no negative, no grade, the limitation named.
+ expect(out.found).toBeNull();expect(out.risk_level).toBeNull();expect(out.risk_score).toBeNull();
+ expect(out.measured).toBe(false);expect(out.reason_code).toBe('RPC_PROBE_INCOMPLETE');
+ expect(String(out.answer)).not.toContain('every probe answered cleanly');
+ expect(String(out.answer)).toContain('absence from the probed chains is not established');
 });
 
 it.each(['','<html>unavailable</html>','transaction data unavailable','"123","entity","no currency addresses"'])('200invalid corpus never means sanctions clear: %s',async body=>{stub({sdn:body});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});});
