@@ -38,10 +38,13 @@ export function wrappedTokenFor(chain: string): string {
 
 /** A shape we can read but cannot measure: the request is echoed, every value is null,
  * no receipt is written, and the receipt's vote slot stays empty. */
-async function holdersUnmeasured(code: string, reason: string, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
+// A withheld value was read; saying nothing was measured would contradict the reason beside it.
+const WITHHELD_PHRASING = { answerPrefix: 'No value is claimed', scope: 'a value was read and is withheld: nothing is claimed about it' };
+
+async function holdersUnmeasured(code: string, reason: string, extra: Record<string, unknown>, phrasing?: { answerPrefix?: string; scope?: string }): Promise<Record<string, unknown>> {
   const answer = await unmeasuredAnswer(INTENT, code, reason, {
     token: null, chain: null, holders_count: null, token_symbol: null, as_of: null, fetched_at: null, stale: false, ...extra,
-  });
+  }, phrasing);
   const receipt = answer.receipt as Record<string, unknown> | undefined;
   if (receipt) receipt.quorum_votes = null;
   return answer;
@@ -396,8 +399,8 @@ async function holderLookup(
       const ourFailure = error instanceof ApiError ? String((error as { code?: unknown }).code ?? '') : '';
       if (ourFailure === 'RECEIPT_PERSIST_FAILED') {
         return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
-          'the holder count was read but its evidence could not be stored, so no count is claimed; the count is null, not zero',
-          { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+          'the holder count was read but its evidence could not be stored; the count is null, not zero',
+          { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }, WITHHELD_PHRASING);
       }
       const unreadable = failureKind(error) === 'bad_payload';
       // The answered limitation keeps the upstream class, so the diagnostics a refusal carried are
@@ -454,8 +457,8 @@ async function holderLookup(
     // withholds the count. It is our own failure, not the source's: the answer names no indexer, because
     // the indexer was read and gave us a count we could not evidence.
     return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
-      'the holder count was read but its evidence could not be stored, so no count is claimed; the count is null, not zero',
-      { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+      'the holder count was read but its evidence could not be stored; the count is null, not zero',
+      { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }, WITHHELD_PHRASING);
   }
 
   if (Date.now() >= startedAt + 8_000) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its total budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });

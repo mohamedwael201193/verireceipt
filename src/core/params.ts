@@ -139,12 +139,16 @@ export async function unmeasuredAnswer(
   reasonCode: string,
   reason: string,
   emptyFields: Record<string, unknown>,
+  // A caller whose value was read and then withheld cannot say nothing was measured: that sentence
+  // contradicts the reason it is prefixed to. It passes its own prefix and scope instead.
+  phrasing?: { answerPrefix?: string; scope?: string },
 ): Promise<Record<string, unknown>> {
+  const answerPrefix = phrasing?.answerPrefix ?? "No value was measured";
   const evidence = JSON.stringify({
     reason_code: reasonCode,
     reason,
     checked_at: new Date().toISOString(),
-    scope: "nothing was measured: the request could not be read as a question this intent answers",
+    scope: phrasing?.scope ?? "nothing was measured: the request could not be read as a question this intent answers",
   });
   const receipt = makeReceipt(intent, `local:${reasonCode.toLowerCase()}`, evidence, reason);
   const servedReceipt: Record<string, unknown> = { ...receipt };
@@ -154,7 +158,7 @@ export async function unmeasuredAnswer(
     { ...emptyFields, measured: false, reason_code: reasonCode, reason, receipt_stored: false },
     servedReceipt as unknown as typeof receipt,
     {
-      answer: `No value was measured: ${reason}. No result is claimed, and no receipt was written for this answer.`,
+      answer: `${answerPrefix}: ${reason}. No result is claimed, and no receipt was written for this answer.`,
       verdict: "unverified",
       confidence: 0,
       source: `no verified value; stage ${reasonCode} at ${new Date().toISOString()}`,

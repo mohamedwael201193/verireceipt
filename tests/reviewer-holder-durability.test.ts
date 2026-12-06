@@ -41,6 +41,10 @@ it('a persistence failure never blames the source and carries no upstream class'
   expect(prose).not.toMatch(/geckoterminal/i);
   expect(prose).not.toMatch(/indexer could not be read/i);
   expect(prose).toContain('could not be stored');
+  // The prefix must not contradict the reason it is prefixed to: a count WAS read, then withheld.
+  expect(String(out.answer)).not.toContain('No value was measured');
+  expect(String(out.answer)).toMatch(/^No value is claimed: the holder count was read/);
+
   // Two-sided: the class is carried where an upstream actually failed, and absent where only our own
   // disk failed. The old single-sided toBeUndefined() passed even with the class mechanism deleted.
   expect(answerDiagnostics(INTENT,out).answerClass).toBeUndefined();
