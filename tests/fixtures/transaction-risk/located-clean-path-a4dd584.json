@@ -1,0 +1,20 @@
+{
+  "answer": "Tx 0x3c3c3c3c… on base: risk LOW (score 0). Signals: no rubric signal fired. Only an exact OFAC SDN address match is ground truth; the rest are disclosed heuristics, and LOW means no listed signal fired, not that the transaction is safe.",
+  "checked_at": "<ts>",
+  "confidence": 0.9,
+  "receipt": {
+    "audit_url": "https://verireceipt.onrender.com/receipts/<receipt_id>",
+    "fetched_at": "<ts>",
+    "intent": "TRANSACTION_RISK_GENERAL",
+    "quorum_votes": "2-of-N RPC quorum (txLookup doctrine) + OFAC SDN exact address screening; rubric published in evidence",
+    "raw_response_sha256": "<sha256>",
+    "receipt_id": "<receipt_id>",
+    "upstream_url": "base RPC quorum + https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV"
+  },
+  "risk_level": "LOW",
+  "risk_score": 0,
+  "signals": [],
+  "source": "base RPC quorum (https://base-mainnet.public.blastapi.io, https://base.drpc.org, https://mainnet.base.org) + OFAC SDN https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV; located by sequential single-probe scan over ethereum, base, arbitrum, optimism, polygon; fetched <ts>",
+  "summary": "Tx 0x3c3c3c3c… on base: risk LOW (score 0). Signals: no rubric signal fired. Only an exact OFAC SDN address match is ground truth; the rest are disclosed heuristics, and LOW means no listed signal fired, not that the transaction is safe.",
+  "verdict": "verified"
+}

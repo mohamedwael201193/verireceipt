@@ -134,7 +134,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     expect(result.risk_score).toBe(0.4);
     expect(result.risk_level).toBe("MEDIUM");
   });
-  it("legacy root before fork means effective success; missing status and root refuses", async () => {
+  it("legacy root before fork means effective success; a receipt with neither status nor root is never read as success", async () => {
     const byzantine = { ...receiptResult, blockNumber: "0xb443" };
     delete (byzantine as Record<string, unknown>).status;
     (byzantine as Record<string, unknown>).root = "0x" + "ab".repeat(32);
@@ -157,7 +157,14 @@ describe("transaction-risk follow-ups (reviewer)", () => {
       const method = JSON.parse(String(init?.body ?? "{}")).method;
       return new Response(rpcBody(method === "eth_getTransactionReceipt" ? noRoot : txResult), { status: 200 });
     });
-    await expect(handleTransactionRisk({ transaction: TX_HASH })).rejects.toMatchObject({ code: "RPC_QUORUM_DISAGREEMENT" });
+    // Updated with the quorum-limitation fix: a receipt the quorum will not read is a limitation answer now, not a
+    // refusal. The intent is unchanged - nothing is called success - but it leaves as 200 with nothing graded and the
+    // quorum's own code carried through, because a non-2xx here scores nothing at the node.
+    const unreadable = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    expect(unreadable.measured).toBe(false);
+    expect(unreadable.reason_code).toBe("RPC_QUORUM_DISAGREEMENT");
+    expect(unreadable.risk_level).toBeNull();
+    expect(unreadable.risk_score).toBeNull();
   });
 });
 
@@ -181,7 +188,7 @@ it('RPC error envelopes never masquerade as null not-found quorum',async()=>{
 });
 
 it.each(['','<html>unavailable</html>','transaction data unavailable','"123","entity","no currency addresses"'])('200invalid corpus never means sanctions clear: %s',async body=>{stub({sdn:body});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});});
-it.each(['blockHash','blockNumber'])('cross-binds independent tx/receipt quorum %s',async field=>{stub();const base=fetch;vi.stubGlobal('fetch',async(u:unknown,o:any)=>{const method=o?.body?JSON.parse(String(o.body)).method:null;if(method==='eth_getTransactionReceipt'){const r=structuredClone(receiptResult);r[field]=field==='blockHash'?'0x'+'a'.repeat(64):'0x123';return new Response(rpcBody(r));}return base(u as string,o);});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'TX_RECEIPT_BLOCK_MISMATCH'});});
+it.each(['blockHash','blockNumber'])('cross-binds independent tx/receipt quorum %s',async field=>{stub();const base=fetch;vi.stubGlobal('fetch',async(u:unknown,o:any)=>{const method=o?.body?JSON.parse(String(o.body)).method:null;if(method==='eth_getTransactionReceipt'){const r=structuredClone(receiptResult);r[field]=field==='blockHash'?'0x'+'a'.repeat(64):'0x123';return new Response(rpcBody(r));}return base(u as string,o);});const out=(await handleTransactionRisk({transaction:TX_HASH})) as Record<string,any>;expect(out.measured).toBe(false);expect(out.reason_code).toBe('TX_RECEIPT_BLOCK_MISMATCH');expect(out.risk_level).toBeNull();});
 it('oversized sanctions body refuses rather than grading LOW',async()=>{stub({sdn:sdnWithout+' '.repeat(12000001)});await expect(handleTransactionRisk({transaction:TX_HASH})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});});
 it('sanctions hard deadline covers a source ignoring abort',async()=>{vi.useFakeTimers();try{vi.stubGlobal('fetch',()=>new Promise(()=>{}));const p=handleTransactionRisk({transaction:TX_HASH}).catch(e=>e);await vi.advanceTimersByTimeAsync(15101);expect(await p).toMatchObject({code:'SANCTIONS_UNAVAILABLE'});}finally{vi.useRealTimers();}});
 

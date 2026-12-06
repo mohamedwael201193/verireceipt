@@ -488,6 +488,30 @@ async function probeChains(hash: string): Promise<{ hits: { chain: string; body:
   return { hits, errors, bodies, failed };
 }
 
+/** The hash was located on a chain and the 2-of-N quorum on that chain could not produce a grade. That is a
+ * limitation of the measurement, not a finding and not a refusal: a non-2xx here counts at the node as no answer at
+ * all, and two of them in a row take the intent out. One shape, one place, with a reason code that says which of the
+ * causes it was so the four remain distinguishable in the answer and in the logs. */
+async function quorumLimitationAnswer(txHash: string, chain: string, code: string, found: boolean | null, reason: string, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const answer = `Transaction risk was not assessed: ${reason}. risk_level and risk_score are null, not low: this is a limitation of the measurement on ${chain}, not a finding about this transaction.` +
+    (found === false ? ` The sources that answered on ${chain} did not confirm this transaction, so nothing is graded and nothing is called safe.` : "");
+  const evidence = JSON.stringify({ transaction: txHash, chain, found, verdict: "unverified", risk_level: null, risk_score: null,
+    reason_code: code, reason, probe_errors: probe.errors, probe_bodies: probe.bodies, rubric: RUBRIC, checked_at: now, fetched_at: fetchedAt,
+    scope: "the hash was located on this chain and the 2-of-N quorum could not produce a grade; nothing is asserted about this transaction" });
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-quorum ${chain}`, evidence, `Located on ${chain}; the 2-of-N quorum did not produce a grade, so no risk level is served`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer,
+    assessment_mode: "hash_lookup", found, subject: txHash, subject_type: "transaction", chain,
+    measured: false, reason_code: code, reason, receipt_status: receiptStatus,
+  }, receipt, { answer, verdict: "unverified", confidence: 0,
+    source: `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
+}
+
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
 async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string): Promise<Record<string, unknown>> {
   const rpcs = CHAIN_RPCS[chain];
@@ -496,16 +520,23 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   try {
     tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], 4000));
   } catch (e) {
-    if ((e as { code?: string })?.code === "TX_NOT_FOUND") {
-      throw unprocessable("TX_NOT_FOUND", `the probe located this hash on ${chain}, but the 2-of-N quorum on ${chain} did not confirm it; no grade is served`);
-    }
-    throw e;
+    // The quorum leg is a measurement, not a refusal: a non-2xx here counts at the node as no answer at all, and
+    // "two agreeing sources could not be reached" is not the same fact as "not found".
+    const code = String((e as { code?: string })?.code ?? "");
+    if (code === "TX_NOT_FOUND") return quorumLimitationAnswer(txHash, chain, code, false, `the 2-of-N quorum on ${chain} did not confirm this transaction, which the probe had located there`, probe, fetchedAt);
+    return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N transaction quorum on ${chain} could not be read`, probe, fetchedAt);
   }
   // The pre-Byzantium root-only receipt rule is ethereum's fork at block 4370000; no other probed chain inherits it.
-  const receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],4000), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {});
-  if(!receipt.result)throw unprocessable("TX_NOT_FOUND","receipt not found by two-source agreement");
+  let receipt: Awaited<ReturnType<typeof receiptQuorum>>;
+  try {
+    receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],4000), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {});
+  } catch (e) {
+    const code = String((e as { code?: string })?.code ?? "");
+    return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N receipt quorum on ${chain} could not be read`, probe, fetchedAt);
+  }
+  if(!receipt.result) return quorumLimitationAnswer(txHash, chain, "TX_RECEIPT_NOT_FOUND", null, `no two receipt sources on ${chain} returned a receipt for this transaction`, probe, fetchedAt);
   const sameBlock=typeof tx.result.blockHash==='string'&&typeof receipt.result.blockHash==='string'&&tx.result.blockHash.toLowerCase()===receipt.result.blockHash.toLowerCase()&&typeof tx.result.blockNumber==='string'&&typeof receipt.result.blockNumber==='string'&&BigInt(tx.result.blockNumber)===BigInt(receipt.result.blockNumber);
-  if(!sameBlock)throw upstreamUnavailable('TX_RECEIPT_BLOCK_MISMATCH','transaction and receipt quorum observations do not identify the same mined block; risk is unassessed');
+  if(!sameBlock) return quorumLimitationAnswer(txHash, chain, "TX_RECEIPT_BLOCK_MISMATCH", null, `the transaction and receipt quorums on ${chain} do not identify the same mined block`, probe, fetchedAt);
   const from = String(tx.result.from ?? "").toLowerCase();
   const to = tx.result.to === null || tx.result.to === undefined ? null : String(tx.result.to).toLowerCase();
   const valueWei = BigInt(String(tx.result.value ?? "0x0"));
@@ -547,11 +578,12 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     raw_bodies: { tx: tx.bodies, receipt: receipt.bodies, sdn: sdn.body }, fetched_at: fetchedAt });
   const receipt_ = makeReceipt(INTENT, `${chain} RPC quorum + ${SDN_URL}`, evidence, "2-of-N RPC quorum (txLookup doctrine) + OFAC SDN exact address screening; rubric published in evidence");
   receipt_.fetched_at = fetchedAt;
-  try {
-    await saveReceipt(receipt_, evidence);
-  } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
-  }
+  // A storage failure is not a measurement failure. The quorum read succeeded and the grade is real, so this follows
+  // the not-found and incomplete-probe paths in this file: serve the measurement, and disclose that the receipt was
+  // not stored instead of turning the whole answer into a 502 that scores nothing at the node.
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt_, evidence); }
+  catch { receiptStatus = "persist_failed"; }
   const signalText = signals.length
     ? signals.map((s) => `${s.signal} (${s.evidence})`).join("; ")
     : "no rubric signal fired";
@@ -562,7 +594,9 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     risk_score: score,
     signals: signals.map((s) => `${s.signal}: ${s.evidence}`),
     summary,
-  }, receipt_, { answer: summary, verdict: "verified", confidence: 0.9,
-    source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}` }),
+    // Present only on the degraded path: the clean answer keeps the field set it has always served.
+    ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),
+  }, receipt_, { answer: summary, verdict: "verified", confidence: receiptStatus === "stored" ? 0.9 : 0.85,
+    source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
 }
