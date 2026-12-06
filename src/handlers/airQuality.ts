@@ -24,6 +24,7 @@
 // concentrations are served as numbers with their units named.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
+import { unmeasuredAnswer } from "../core/params";
 import { saveReceipt } from "../core/storage";
 import {aqiCategory,particulateSummary} from "./airQualityParticulate";
 import {readAirSensors} from "./airQualitySensors";
@@ -131,7 +132,15 @@ export async function handleAirQuality(query: Record<string, string | undefined>
   try {
     await saveReceipt(receipt, evidence);
   } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    // Our own failed write, answered rather than thrown: the API was read and gave us a reading we could
+    // not evidence, so nothing is claimed and no source is named. A 5xx body carries no answer at all.
+    return await unmeasuredAnswer(INTENT, "RECEIPT_PERSIST_FAILED",
+      "the air-quality reading was read but its evidence could not be stored, so no AQI is claimed; the value is null, not zero",
+      { aqi: null, aqi_category: null, dominant_pollutant: null, particulate_snapshot_equivalent: null,
+        observed: null, observed_status: null, acceptable: null, european_aqi: null, pm2_5_ugm3: null,
+        pm10_ugm3: null, nitrogen_dioxide_ugm3: null, ozone_ugm3: null, carbon_monoxide_ugm3: null,
+        latitude: null, longitude: null, upstream_hour: null },
+      { answerPrefix: "No value is claimed", scope: "a value was read and is withheld: nothing is claimed about it" });
   }
   const answer =
     `Current US AQI ${r.us_aqi} (EPA scale) at grid cell ${r.grid_latitude}, ${r.grid_longitude}` +

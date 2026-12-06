@@ -25,6 +25,28 @@ describe("AIR_QUALITY_INDEX_GENERAL", () => {
     await expect(handleAirQuality({ lat: "91", lon: "31" })).rejects.toMatchObject({ status: 400, code: "BAD_COORDINATE" });
     await expect(handleAirQuality({ lat: "abc", lon: "31" })).rejects.toMatchObject({ status: 400, code: "BAD_COORDINATE" });
   });
+  it("a failed receipt write answers a limitation that names no source", async () => {
+    stub();
+    const storage = await import("../src/core/storage");
+    const spy = vi.spyOn(storage, "saveReceipt").mockRejectedValueOnce(new Error("disk full"));
+    try {
+      const out: any = await handleAirQuality({ lat: "30.05", lon: "31.25" });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(out.reason_code).toBe("RECEIPT_PERSIST_FAILED");
+      expect(out.measured).toBe(false);
+      expect(out.aqi).toBeNull();
+      expect(out.acceptable).toBeNull();
+      expect(out.observed).toBeNull();
+      expect(out.receipt_stored).toBe(false);
+      expect(out.receipt?.receipt_id).toBeUndefined();
+      expect(out.verdict).toBe("unverified");
+      // Open-Meteo answered; naming it for our failed write would report an outage we did not have.
+      for (const field of ["answer", "reason", "source"]) expect(String(out[field])).not.toMatch(/open-meteo|open_meteo/i);
+      expect(String(out.answer)).toMatch(/^No value is claimed/);
+      expect(JSON.stringify(out)).not.toContain("disk full");
+    } finally { spy.mockRestore(); }
+  });
+
   it("serves the real current reading with honest model-blend scoping", async () => {
     stub();
     const result = await handleAirQuality({ lat: "30.0444", lon: "31.2357" });
