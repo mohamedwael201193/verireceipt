@@ -127,7 +127,9 @@ export async function handleStockPrice(query: Record<string, string | undefined>
     // The upstream class computed where the failure happened rides the answered payload, so the
     // fixed label (http_403, http_429, http_5xx, timeout, parse) is still logged for an outage.
     const carried = answerDiagnostics(INTENT, error).answerClass;
-    return carried ? withAnswerClass(answered, INTENT, carried) : answered;
+    // Every transport class is carried the same way, including a body that arrived and could not be read.
+    const klass = carried ?? (error instanceof ApiError && error.code === "YAHOO_BAD_BODY" ? { upstream_failure: "parse" } : undefined);
+    return klass ? withAnswerClass(answered, INTENT, klass) : answered;
   }
 }
 

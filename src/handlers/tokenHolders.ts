@@ -18,7 +18,7 @@ import {answerDiagnostics, withAnswerClass} from '../core/answerClass';
 // optimism retain Blockscout as indexer of record. BSC, Polygon, Base and
 // Arbitrum use GeckoTerminal's token-info holders aggregate. The named
 // per-chain source and source update time (when present) are disclosed.
-import { badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { cachedHolderBody, forceResetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
@@ -389,6 +389,14 @@ async function holderLookup(
       // a 5xx body carries no answer field and scores zero, and a null that says "unknown" is a different
       // claim from a count of zero.
       if (isCallerRefusal(error)) throw error;
+      // Our own failed write is not the source's failure. Naming the indexer for it would tell the caller
+      // the source could not be read when it was read and gave us a count we then failed to evidence.
+      const ourFailure = error instanceof ApiError ? String((error as { code?: unknown }).code ?? '') : '';
+      if (ourFailure === 'RECEIPT_PERSIST_FAILED') {
+        return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
+          `the holder count was read from the ${sourceName} indexer but its evidence could not be stored, so no count is claimed; the count is null, not zero`,
+          { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+      }
       const unreadable = failureKind(error) === 'bad_payload';
       // The answered limitation keeps the upstream class, so the diagnostics a refusal carried are
       // still logged for an answered outage.

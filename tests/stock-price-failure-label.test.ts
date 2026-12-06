@@ -81,13 +81,13 @@ describe("an upstream failure answers a limitation and carries its class", () =>
     expect(yahooFailureLabel(null)).toBe("other");
     expect(yahooFailureLabel("boom")).toBe("other");
   });
-  it("a body we cannot read is answered as YAHOO_BODY_UNREADABLE and gets no upstream label", async () => {
+  it("a body we cannot read is answered as YAHOO_BODY_UNREADABLE and carries the parse class", async () => {
     vi.stubGlobal("fetch", async () => new Response("{not json", { status: 200 }));
     const out = await call();
     answeredNothing(out);
     expect(out.reason_code).toBe("YAHOO_BODY_UNREADABLE");
     expect(String(out.answer)).toContain("body shape rejected");
-    expect(label(out) ?? {}).not.toHaveProperty("upstream_failure");
+    expect(label(out)).toEqual({ upstream_failure: "parse" });
   });
   it("a caller-shaped refusal still refuses and is never dressed as an answer", async () => {
     const f = vi.fn(async () => new Response(null, { status: 200 })); vi.stubGlobal("fetch", f);

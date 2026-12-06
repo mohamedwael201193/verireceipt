@@ -32,7 +32,7 @@ it('a Gecko 200 with no holders field logs 200_bad_shape and has_holders_field f
  const e=await handleTokenHolders({chain:'bsc',token:'USDT'});
  expect(e.reason_code).toBe('HOLDER_BODY_UNREADABLE');
  expect(answerDiagnostics('TOKEN_HOLDER_COUNT_GENERAL',e).answerClass).toEqual({upstream_name:'geckoterminal',upstream_failure:'bad_payload',token_class:'symbol',upstream_http_class:'200_bad_shape',has_holders_field:false});
- expect(JSON.stringify(e)).not.toContain('challenge');
+ expect(JSON.stringify(e)).not.toContain('attributes');expect(JSON.stringify(e)).not.toContain('0xdeadbeef');
 });
 it('a Gecko 200 whose holders field is stale logs 200_bad_shape and has_holders_field true',async()=>{
  setTokenHoldersFetchForTests(async()=>geckoBody({holders:{count:5,last_updated:'2020-01-01T00:00:00Z'}}));
