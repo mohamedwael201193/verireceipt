@@ -7,16 +7,27 @@
 // full time?" is exactly that case. This module selects a market from an event whose title names the
 // subject the question says wins.
 //
+// KNOWN LIMIT, deliberately recorded rather than fixed here: the rule is reached only for a question
+// that carries a label in front of it (a colon clause), because the handler strips that label before
+// searching. The colon-free form of the same sentence still returns unresolved. This recovers part of
+// the intent, not all of it.
+//
 // It never invents a fixture. Every candidate comes from the search body the handler already fetched,
-// a candidate must be closed and UMA-resolved, and the market must be a clean two-outcome market whose
-// own question date agrees with its end date - a market that disagrees with itself is dropped rather
-// than resolved. When the search holds more than one closed fixture for the subject and the question
-// carries no date, the most recent closed fixture is selected, ordered by when it closed (a rescheduled
-// fixture can start later and settle earlier, so kickoff is the wrong key) and named in the answer
-// (stated rule, 2026-12-06). Two closed fixtures on the same date have no defensible tiebreak, so they
-// are reported as an ambiguity and never picked. When another closed fixture for the same subject
-// resolved the other way, the answer says so: a reader who knows the other fixture exists must not be
-// able to take a bare "Augsburg won" for the wrong match.
+// a candidate must be closed, UMA-resolved and a clean two-outcome market with a definite 1/0 result
+// (an unclear pair is skipped, never resolved and never turned into a refusal), and the market must
+// agree with itself about which fixture it is - the date its question names must equal the date it
+// ends on. A market that disagrees with itself is not used, and if such a market settled later than
+// the one that would be chosen, nothing is selected at all: resolving a staler fixture while the prose
+// claims the most recent one would be worse than answering nothing.
+//
+// When the search holds more than one closed fixture for the subject and the question carries no date,
+// the most recent closed fixture is selected, ordered by when it closed (a rescheduled fixture can
+// start later and settle earlier, so kickoff is the wrong key) and named in the answer (stated rule,
+// 2026-12-06). Anything tied at the top - two fixtures that settled at the same moment, or two on the
+// same date - has no defensible tiebreak and is reported as an ambiguity, never picked, whatever the
+// outcomes say. When another closed fixture for the same subject resolved the other way, the answer
+// says so: a reader who knows the other fixture exists must not be able to take a bare "Augsburg won"
+// for the wrong match.
 import { unprocessable } from "../core/errors";
 import type { PmMarket } from "./eventOutcome";
 
@@ -66,6 +77,7 @@ function settledAt(m: PmMarket): string {
   }
   return "";
 }
+/** A definite 1/0 pair, or "unknown": a half-priced or malformed pair is never a resolution. */
 function outcomeOf(m: PmMarket): FixtureOutcome {
   if (m.prices[0] === "1" && m.prices[1] === "0") return "yes";
   if (m.prices[0] === "0" && m.prices[1] === "1") return "no";
@@ -74,8 +86,8 @@ function outcomeOf(m: PmMarket): FixtureOutcome {
 
 /**
  * Select a market for a question that names a subject and a win predicate when no market question
- * text matches. Returns null when the rule does not apply; throws AMBIGUOUS_EVENT only when two
- * closed fixtures share the same date.
+ * text matches. Returns null when the rule does not apply; throws AMBIGUOUS_EVENT when the search
+ * holds no defensible single answer.
  */
 export function eventTitleMatch(markets: PmMarket[], query: string): TitleMatch | null {
   const q = words(query);
@@ -86,6 +98,7 @@ export function eventTitleMatch(markets: PmMarket[], query: string): TitleMatch 
   const dateInQuery = day(query) || null;
 
   const candidates: { market: PmMarket; event: string; date: string; settled: string }[] = [];
+  const dropped: { question: string; askedDate: string; endDate: string; settled: string }[] = [];
   for (const market of markets) {
     if (!market.event) continue;
     if (!contains(words(market.event), subject)) continue;
@@ -94,11 +107,17 @@ export function eventTitleMatch(markets: PmMarket[], query: string): TitleMatch 
     if (!question.includes("win") && !question.includes("wins")) continue;
     if (!market.closed || market.umaStatus !== "resolved") continue;
     if (market.outcomes.length !== 2 || market.prices.length !== 2) continue;
-    // The market must agree with itself about which fixture it is: the date its question names and the
-    // date it ends on. A market that disagrees is dropped, never resolved against either date.
+    // A pair that is not a clean 1/0 is not a result. Skip it, so the handler's fallback chain still
+    // runs: refusing here would turn an unclear market into a 422 where the base build answered 200.
+    if (outcomeOf(market) === "unknown") continue;
     const askedDate = day(market.question);
     const endDate = day(market.endDate);
-    if (!askedDate || !endDate || askedDate !== endDate) continue;
+    if (!askedDate || !endDate || askedDate !== endDate) {
+      // The market disagrees with itself about which fixture it is. It is never resolved against either
+      // date, but it is remembered: if it settled later than whatever gets chosen, nothing is chosen.
+      dropped.push({ question: market.question, askedDate, endDate, settled: settledAt(market) });
+      continue;
+    }
     if (dateInQuery && askedDate !== dateInQuery) continue;
     const settled = settledAt(market);
     if (!settled) continue;
@@ -108,14 +127,25 @@ export function eventTitleMatch(markets: PmMarket[], query: string): TitleMatch 
 
   const newest = candidates.map((c) => c.settled).sort().at(-1)!;
   const top = candidates.filter((c) => c.settled === newest);
-  const sameDay = [...new Set(top.map((c) => c.date))];
-  if (sameDay.length > 1) {
+  const dates = candidates.map((c) => c.date);
+  const repeatedDate = dates.find((d, i) => dates.indexOf(d) !== i);
+  if (top.length > 1 || repeatedDate) {
+    const why = top.length > 1
+      ? `${top.length} closed fixtures are equally recent (${top.map((c) => `"${c.market.question}" settled ${c.settled}`).join("; ")})`
+      : `more than one closed fixture falls on ${repeatedDate} (${candidates.filter((c) => c.date === repeatedDate).map((c) => `"${c.market.question}"`).join("; ")})`;
     throw unprocessable("AMBIGUOUS_EVENT",
-      `the search holds ${top.length} closed fixtures that settled at the same time on ${sameDay.join(" and ")} for this question (${top.map((c) => `"${c.market.question}"`).join("; ")}); ask the question with its date so one fixture is selected`);
+      `the search holds ${why}, so no single fixture can be selected for this question; ask the question with its date so one fixture is selected`);
   }
   const chosen = top[0];
+  // A closed fixture that settled later than the chosen one but cannot be used is not silently dropped:
+  // the choice would look like the most recent fixture when it is not.
+  const laterDropped = dropped.filter((d) => d.settled && d.settled > chosen.settled);
+  if (laterDropped.length) {
+    throw unprocessable("AMBIGUOUS_EVENT",
+      `a closed fixture that settled later than the selected one cannot be used because its question date and its end date disagree (${laterDropped.map((d) => `"${d.question}" names ${d.askedDate || "no date"} and ends ${d.endDate || "no date"}`).join("; ")}), so no fixture is selected rather than an older one presented as the most recent`);
+  }
   const others = candidates
-    .filter((c) => c.date !== chosen.date)
+    .filter((c) => c !== chosen)
     .map((c) => ({ date: c.date, outcome: outcomeOf(c.market) }));
   return {
     market: chosen.market,

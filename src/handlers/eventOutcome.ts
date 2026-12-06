@@ -232,16 +232,20 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
         if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
       }
     }
-    // No market question matches the sentence, but the markets are dated ("Will FC Augsburg win on
-    // 2026-12-05?"), so a question that names the fixture and the winner and no date cannot match by
-    // text. The body the question's own search returned is used to select a market from an event whose
-    // title names the subject. Nothing here invents a fixture: candidates are closed, UMA-resolved
-    // markets in that body, the most recent closed one is named in the answer, and two closed fixtures
-    // on the same date are reported as an ambiguity rather than picked.
-    if(!market&&stripped&&titleBody){
-      const byFixture=eventTitleMatch(parseSearch(titleBody),stripped.query);
-      if(byFixture){market=byFixture.market;fixture=byFixture;url=titleUrl;body=titleBody;}
-    }
+  }
+  // The fixture rule sits above the unavailable gate on purpose: when the raw search is the one that
+  // failed, the stripped search has still returned the body that holds the evidence, and discarding it
+  // would answer with the fix's own evidence in hand.
+  //
+  // No market question matches the sentence, but the markets are dated ("Will FC Augsburg win on
+  // 2026-12-05?"), so a question that names the fixture and the winner and no date cannot match by
+  // text. The body the question's own search returned is used to select a market from an event whose
+  // title names the subject. Nothing here invents a fixture: candidates are closed, UMA-resolved
+  // markets with a definite result in that body, the most recent closed one is named in the answer,
+  // and anything tied at the top is reported as an ambiguity rather than picked.
+  if(!market&&stripped&&titleBody){
+    const byFixture=eventTitleMatch(parseSearch(titleBody),stripped.query);
+    if(byFixture){market=byFixture.market;fixture=byFixture;url=titleUrl;body=titleBody;}
   }
   if(!market){
     const unavailableSources:string[]=unavailable?['Polymarket']:[];
