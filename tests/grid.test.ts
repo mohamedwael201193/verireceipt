@@ -208,6 +208,13 @@ describe("handleGridPrice validation", () => {
     expect(res.interval_start).toBe(served);
     expect(res.requested_interval_start).toBe(started);
     expect(String(res.answer)).toContain("latest finished interval starting " + served);
+    // This is the started-but-unsettled branch, which is a different
+    // statement from an interval that has not been published yet: the
+    // window has begun and its price is not final. Both sides are pinned
+    // so the two wordings cannot collapse into one.
+    expect(String(res.answer)).toContain("was still in progress");
+    expect(String(res.answer)).not.toContain("is not yet published");
+    expect(res.interval_substitution).toBe("latest_finished");
   });
 
   // Edited by the ERCOT packet (2026-11-23): "HB_NORTH" swapped for
