@@ -168,6 +168,7 @@ describe("QA-06 retry metadata", () => {
     expect(await run({ filing_count: 0 })).toBe("FAIL");
     expect(await run({ filings: ["x"] })).toBe("FAIL");
     expect(await run({ verdict: "verified" })).toBe("FAIL");
+    expect(await run({ receipt_stored: true })).toBe("FAIL");
   });
 
   it("F02 passes on a 200 that measures nothing, and fails a 200 that invents a count", async () => {
