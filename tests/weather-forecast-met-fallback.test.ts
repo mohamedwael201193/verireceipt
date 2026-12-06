@@ -107,7 +107,7 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(String(out.answer)).toContain("neither the forecast source nor its fallback could be read");
   });
 
-  it("(d) a gap inside the MET window is refused, nothing interpolated", async () => {
+  it("(d) a gap inside the MET window is answered as unmeasured, nothing interpolated", async () => {
     const d = JSON.parse(MET_MIAMI);
     d.properties.timeseries = d.properties.timeseries.filter((r: { time: string }) => r.time !== "2026-11-28T12:00:00Z");
     stubMiami({ met: JSON.stringify(d) });
@@ -116,14 +116,14 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     limitation(r.ok!);
   });
 
-  it("(e) a 120 h window that needs 6-hourly steps is refused", async () => {
+  it("(e) a 120 h window that needs 6-hourly steps is answered as unmeasured", async () => {
     stubMiami();
     const r = await run({ location: "Miami", window_hours: "120" }) as { ok?: Record<string, unknown>; err?: unknown };
     expect(r.err).toBeUndefined();
     limitation(r.ok!);
   });
 
-  it("direct coordinates have no timezone: fallback refuses, MET is not trusted for an offset", async () => {
+  it("direct coordinates have no timezone: no fallback is served, MET is not trusted for an offset", async () => {
     stubMiami();
     const r = await run({ location: "25.77427,-80.19366", window_hours: "24" }) as { ok?: Record<string, unknown>; err?: unknown };
     expect(r.err).toBeUndefined();
