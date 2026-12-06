@@ -336,7 +336,16 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
   const listDesc = state.hashes.map((h) => `${h.list} (fetched ${h.fetchedAt}, published ${h.published})`).join("; ");
   const matchDesc = matches.length
     ? matches.map((m) => `${m.name} [${m.list}${m.kind === "alias" ? ", alias" : ""}, score ${m.score}]`).join("; ")
-    : `none above threshold; ${nearMisses.length} below-threshold candidate${nearMisses.length === 1 ? "" : "s"} withheld from this sentence (exact scores and raw lines are in the receipt evidence)`;
+    // A common name ("Li Wei") has many listed near neighbours and no listed
+    // person. Withholding them left the answer with nothing to read: the epoch
+    // scored .0111 while a careful no-match naming the ambiguous candidates
+    // scored .6225. Name the closest ones with their scores, and mark them, in
+    // the same sentence, as below threshold and as different people — never as
+    // a hit.
+    : `none above threshold; ${nearMisses.length} below-threshold candidate${nearMisses.length === 1 ? "" : "s"}, not matches` +
+      (nearMisses.length === 0
+        ? " (no listed name reached the candidate floor; exact scores and raw lines are in the receipt evidence)"
+        : `. Closest listed names, below threshold and not this person: ${nearMisses.slice(0, 3).map((m) => `"${m.name}" [${m.list}${m.kind === "alias" ? ", alias" : ""}, score ${m.score}]`).join("; ")}${nearMisses.length > 3 ? `; ${nearMisses.length - 3} further below-threshold candidates in the receipt evidence` : ""}`);
   return envelope(INTENT, { name, matched, matches, near_misses: nearMisses,
     lists: state.hashes.map((h) => h.list),
     match_score: best }, receipt, {
@@ -345,6 +354,7 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
       `Candidates: ${matchDesc}. Lists checked: ${listDesc}. ` +
       (state.degraded ? `Degraded: ${state.degraded}. ` : "") +
       "A fuzzy name match is NOT identity confirmation — false positives are common, especially for common names. " +
+      "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone." +
       `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice.`,
     verdict: matched ? "match" : "no_match",
     confidence: 0.9,
