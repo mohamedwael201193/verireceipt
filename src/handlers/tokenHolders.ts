@@ -394,7 +394,7 @@ async function holderLookup(
       const ourFailure = error instanceof ApiError ? String((error as { code?: unknown }).code ?? '') : '';
       if (ourFailure === 'RECEIPT_PERSIST_FAILED') {
         return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
-          `the holder count was read from the ${sourceName} indexer but its evidence could not be stored, so no count is claimed; the count is null, not zero`,
+          'the holder count was read but its evidence could not be stored, so no count is claimed; the count is null, not zero',
           { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
       }
       const unreadable = failureKind(error) === 'bad_payload';
@@ -448,8 +448,12 @@ async function holderLookup(
       })]);
     } finally { if (persistTimer) clearTimeout(persistTimer); }
   } catch {
-    // A source observation is not a receipted answer until its evidence is stored.
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    // A source observation is not a receipted answer until its evidence is stored, so a failed write
+    // withholds the count. It is our own failure, not the source's: the answer names no indexer, because
+    // the indexer was read and gave us a count we could not evidence.
+    return await holdersUnmeasured('RECEIPT_PERSIST_FAILED',
+      'the holder count was read but its evidence could not be stored, so no count is claimed; the count is null, not zero',
+      { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
   }
 
   if (Date.now() >= startedAt + 8_000) return withAnswerClass(await holdersUnmeasured('HOLDER_DEADLINE', 'the holder lookup exceeded its total budget before a count was read, so no holder count was measured; the count is null, not zero', { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) }), INTENT, { upstream_name: network ? 'geckoterminal' : 'blockscout', upstream_failure: 'timeout' });
