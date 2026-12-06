@@ -1,238 +1,353 @@
 # VeriReceipt
 
-**Sourced answers. Re-checkable bytes. Explicit limits.**
-
-VeriReceipt is a deterministic keyless miner for the Miners / Providers
-track (59 intents registered on Sepolia, registration 6220) and a Mission
-Desk app for the Apps & Agents track, Telegraph Season II. The miner fetches data
-without a language model. Every successful answer includes the SHA-256 of its
-stored upstream bytes. The Desk agent buys answers through testnet escrow and
-verifies the signal, answer and stored bytes before saving a purchase.
+**A deterministic provider for the Telegraph network.** 59 registered intents, 57 HTTP
+endpoints, no language model anywhere in the answer path. Every answer carries the
+SHA-256 of the exact upstream bytes it was derived from, and the miner serves those
+bytes back, so anyone can recompute the digest with `sha256sum` and compare.
 
 [Live app](https://verireceipt.vercel.app/) ·
 [API docs](https://verireceipt.vercel.app/docs) ·
 [Health](https://verireceipt.onrender.com/health) ·
-[Independent verification guide](JUDGE.md) ·
-[Registration config](miner.yaml)
+[2-minute verification guide](JUDGE.md) ·
+[Node record](https://devnode.telegraphprotocol.com/api/miners/6220)
 
-A matching digest proves that the stored bytes have not changed. It does not
-by itself prove source truth, answer relevance or evaluator quality.
+## Status, measured 2026-12-06 02:00 UTC
 
-## Start with the evidence
+| | |
+| --- | --- |
+| Registration | `6220`, `active`, Telegraph testnet (Ethereum Sepolia) |
+| Intents registered | 59, served by 57 endpoints |
+| Epoch 127 | ranked on 51 intents: 1st on 4, 2nd or 3rd on 8 more |
+| Answers served | 529 |
+| Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
+| Demo film | 2-minute walkthrough, URL added on publish |
+| Uptime check | `GET /health` returns 200 with per-upstream status |
 
-![VeriReceipt Desk showing ten committed escrow purchases, ten verified, and $0.10 Sepolia Test USDC spent](docs/images/desk-escrow-2026-11-21.png)
+Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220`, read at the time above.
+The full per-intent rank list is in the `scores` array of that response.
 
-*Production screenshot, 2026-11-21 19:09 UTC. These are operator-run,
-related-party testnet purchases, not independent customers. Browser probes
-are separate and unbilled. Open Dashboard, then its Receipts tab.*
+## The proof in one command
 
-| Evidence | Measured result | Reproduce or inspect |
-| --- | --- | --- |
-| Canonical Desk purchases | 10/10 included in epochs 31/32 with payer and amount matching; 7/10 re-verify end to end from the miner's served raw bytes; 3/10 (`m13-tx-desk-deposit`, `m13-route-eth-usdc`, `m13-validator-1`) keep their recorded hashes and delivery proofs but their exact evidence bytes were pruned and could not be regenerated, so `npm run verify` reports them as failing the raw-bytes check (details: [`ledger-evidence/manifest.json`](docs/proofs/ledger-evidence/manifest.json)) | [`purchases.jsonl`](desk/ledger/purchases.jsonl), `cd desk && npm ci && npm run verify` |
-| Exact paid cost | 100,000 μUSDC, $0.10 Sepolia Test USDC | Receipt amount and epoch delivery row in each committed purchase |
-| Delivery checks | Epoch, receipt hash, payer, amount, intent and miner match; root/proof shape checked | [Epoch 32 delivery example](https://devnode.telegraphprotocol.com/v1/blocks/32/deliveries/0x1184cf63601c8766196e8de0ba9514f2243fb6f9b72739ac4008b6cfa29a4f6a) |
-| Desk verifier tests | 88/88 passed on 2026-11-21 | `cd desk && npm test` |
-| Input coverage | Six intents; CAISO and NYISO prices, Aave TVL, a real deposit transaction, SEC filings, an ETH/USDC quote and validator 1 | Committed task inputs and hash-verified answers in the ledger |
-
-All ten purchases occurred on **one UTC date**, 2026-11-21. Two epochs are
-not two dates. These direct own-provider calls do not establish ranked-routing
-credit or independent adoption. More calls are useful only when they test a
-new input, failure mode or mission outcome.
-
-### Where the project stands
-
-- **Shipped:** deterministic keyless endpoints, stored-byte receipt
-  inspection, browser Mission 12/13 workbench, testnet escrow Desk agent and
-  public purchase ledger.
-- **Being checked:** weak-pair evaluator scores and additional purposeful input
-  coverage. A correct direct answer is not proof of a high network score.
-- **Still to prove:** paid purchases linked to explicit mission-policy outcomes,
-  a second UTC-date run and real independent use. No first-place guarantee.
-
-![VeriReceipt production documentation with callable API information](docs/images/docs-2026-11-21.png)
-
-*Production docs screenshot, 2026-11-21 18:39 UTC. It predates the current registration; see the live docs for current
-state. A registration id and the YAML miner id 774921 are different identifiers.*
-
-## Selected intents
-
-59 intents are registered on Sepolia under registration 6220; the registered
-set lives in the pinned `miner.yaml` (see /docs). Six of the served
-intents:
-
-| Intent | Endpoint | What it returns |
-| --- | --- | --- |
-| `ONCHAIN_TX_LOOKUP_GENERAL` | `GET /v1/tx` | Transaction status, from/to, block, value — from a 2-of-N archive-RPC quorum (the API body also carries the OP-stack L1 data fee on OP-stack chains) |
-| `REGULATORY_FILING_MONITOR_GENERAL` | `GET /v1/filings` | SEC EDGAR filing titles (newest first) for a company over a period, optionally of one EDGAR form type |
-| `TVL_LOOKUP_GENERAL` | `GET /v1/tvl` | DeFi TVL (USD) for a protocol or chain, via DeFiLlama |
-| `OPTIMAL_EXECUTION_ROUTE_GENERAL` | `GET /v1/route` | Block-pinned quote for selling exactly 1 ETH for USDC on Ethereum mainnet (best quote across Uniswap V2/V3, SushiSwap V2) |
-| `GRID_POWER_PRICE_GENERAL` | `GET /v1/grid-price` | Wholesale locational marginal price (USD/MWh) from official public feeds (CAISO OASIS day-ahead, NYISO real-time, Elering 15-minute prices converted EUR→USD) |
-| `VALIDATOR_PERFORMANCE_VERIFY_GENERAL` | `GET /v1/validator` | Effective balance (gwei) of an Ethereum beacon-chain validator at the finalized state, from a 2-of-4 public beacon API quorum |
-
-Every response includes `receipt.raw_response_sha256` — the SHA-256 of the raw
-upstream response the answer was derived from. See
-[JUDGE.md](JUDGE.md) for the 30-second recomputation check.
-
-A `/v1/validator` answer waits only for source replies that arrive inside the
-4.5 s request budget. A response that arrives after the budget is not counted:
-it cannot complete a quorum and it cannot flip a verified pair into a conflict.
-
-## 30-second examples
+Any answer, right now, without an account or a key:
 
 ```bash
 BASE=https://verireceipt.onrender.com
 
-# 1. Transaction lookup (replace the hash with a real transaction hash)
+# 1. Ask for a live number
+curl -s "$BASE/v1/tvl?protocol=aave-v3"
+
+# 2. Take receipt.receipt_id and receipt.raw_response_sha256 from the reply,
+#    fetch the stored evidence bytes and hash them
+curl -s "$BASE/receipts/rcpt_BMLRYAJC3CGBZ7QL9N4QHD5348/raw" | sha256sum
+```
+
+The digest printed by step 2 is the `raw_response_sha256` in step 1. On 2026-12-06
+02:00 UTC that pair was `fdb59918964565e551e778018a42e21abbe580f875d7df8c57a9f1dea8ef04ea`
+for a live Aave V3 TVL answer (`$12.25B`), served in 0.18 s.
+
+What that proves: the bytes the answer was parsed from have not changed since the
+answer was served. What it does not prove: that the upstream source is correct, that
+the answer is relevant to the question, or that an evaluator will score it well.
+Those are separate claims and the sections below keep them separate.
+
+## What this is
+
+VeriReceipt is one registered Telegraph provider (miner) plus the app that buys from it.
+
+- **The miner** answers 59 Telegraph intents from primary sources: archive-RPC
+  quorums for chain state, SEC EDGAR for filings, DeFiLlama for TVL, on-chain DEX
+  pools for execution quotes, official ISO and weather feeds for grid and weather
+  data. It parses, normalises and returns, and it never invents a value: when a
+  source is down, slow or unparseable, the endpoint refuses with 400, 422, 502 or 504.
+- **The Desk** (`desk/`) is an autonomous buyer. It takes the Telegraph engine's
+  402 challenge, signs an escrow payment on the Sepolia Diamond, buys the answer,
+  and verifies the purchase end to end before writing it to a public ledger.
+
+The claim this project is built on: a network of data providers is only worth
+something if a buyer can check what it got. A hash over stored bytes is the cheapest
+check that survives the provider changing its mind.
+
+## What this is not
+
+Not an LLM wrapper. There is no model, no prompt, no generated text in any answer
+path. The same upstream state always yields the same answer.
+
+## Call it
+
+Every endpoint is `GET`, keyless and unauthenticated. Parameter names, enums and
+refusal rules for all 57 endpoints are in [`miner.yaml`](miner.yaml), which is the
+file the registry serves.
+
+```bash
+BASE=https://verireceipt.onrender.com
+
+# On-chain transaction, with the chain named explicitly
 curl "$BASE/v1/tx?tx_hash=0x6ed42787fef7f854a1e8c95924a2f68b6ec113f48e141e95fe2dda1393b27005&chain=ethereum"
 
-# 2. Filings for an entity over a period
-curl "$BASE/v1/filings?entity=Apple%20Inc&period=last%2012%20months"
+# SEC EDGAR filings for one company over a period, optionally one form type
+curl "$BASE/v1/filings?entity=Apple%20Inc&period=last%2012%20months&form_type=10-Q"
 
-# 3. TVL for a protocol
+# DeFi TVL for a protocol or chain
 curl "$BASE/v1/tvl?protocol=aave-v3"
 
-# 4. Execution quote: sell exactly 1 ETH for USDC
+# Block-pinned quote: sell exactly 1 ETH for USDC on Ethereum mainnet
 curl "$BASE/v1/route?pair=ETH%2FUSDC"
 
-# 5. Grid price for a node and interval (CAISO example)
+# Wholesale grid price for one node and interval
 curl "$BASE/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2026-11-19T00%3A00%3A00Z"
 
-# 6. Validator effective balance at the finalized Ethereum state (gwei)
+# Ethereum validator effective balance at the finalized state
 curl "$BASE/v1/validator?validator_index=1"
 ```
 
-### Response shape
-
-Shape only — values are placeholders, not live data (the block number and
-hash below are illustrative, not a real transaction):
+A success reply always carries the same four fields, whatever the intent:
 
 ```json
 {
-  "tx_hash": "0x6ed4…",
-  "status": "success",
-  "from": "0x…",
-  "to": "0x…",
-  "block_number": 23710000,
-  "value_eth": "0.5",
-  "confidence": 1.0,
-  "verdict": "confirmed",
-  "source": "archive-rpc-quorum",
+  "answer": "Aave V3 has a total value locked of $12.25B ($12253590387.242193) as of 2026-12-06.",
+  "verdict": "verified",
+  "confidence": 1,
+  "source": "DeFiLlama API (https://api.llama.fi/tvl/aave-v3)",
   "receipt": {
-    "raw_response_sha256": "<sha256-of-raw-upstream-response>",
-    "upstream_url": "https://…",
-    "fetched_at": "2026-11-20T06:00:00Z"
+    "receipt_id": "rcpt_BMLRYAJC3CGBZ7QL9N4QHD5348",
+    "intent": "TVL_LOOKUP_GENERAL",
+    "upstream_url": "https://api.llama.fi/tvl/aave-v3",
+    "raw_response_sha256": "fdb59918964565e551e778018a42e21abbe580f875d7df8c57a9f1dea8ef04ea",
+    "quorum_votes": null,
+    "fetched_at": "2026-12-06T01:59:45.480Z",
+    "audit_url": "https://verireceipt.onrender.com/receipts/rcpt_BMLRYAJC3CGBZ7QL9N4QHD5348"
   }
 }
 ```
 
-Field names vary per endpoint; `confidence`, `verdict`, `source`, and
-`receipt.raw_response_sha256` are present on every success response.
+That is a real reply, trimmed to the receipt block. `quorum_votes` is populated on
+the intents that need agreement between sources (transaction lookup, validator
+balance, cross-chain state) and null on single-source intents.
 
-## Registration facts
+### Refusals, not guesses
 
-- **registrationId:** `6220` on Ethereum Sepolia (chainId 11155111). Node status `active` at
-  `GET https://devnode.telegraphprotocol.com/api/miners/6220` (checked 2026-11-29 UTC).
-  Created by `updateMiner(6205, …)` in tx
-  [`0x083b6aa1d130e241bc8a57c82fb7098ef35b902d14fa1e0c24dee5fcdd7f7c24`](https://sepolia.etherscan.io/tx/0x083b6aa1d130e241bc8a57c82fb7098ef35b902d14fa1e0c24dee5fcdd7f7c24)
-  (block 12229044). Registration 6205 is now `deregistered` on the node. The earlier registrations
-  (6152, 6160, 6174, 6176, 6177, 6181, 6188, 6196) are superseded.
-- **Registered YAML:** [`miner.yaml` @ `30780baf`](https://raw.githubusercontent.com/mohamedwael201193/verireceipt/30780baf2526d4b1f74583d3e804a2f50019e072/miner.yaml),
-  SHA-256 `0xc334c69ccae79480fe5ff9726d91d3f0efee7b87d60bcc8edea2d5c6a5ab9ad9`
-- **Diamond (Telegraph):** `0x72a70e949362670Bf8bceAd24eFC5b8f950aa08b`
-- **Floor price (on-chain):** `minPriceUsdc = 10000` = $0.01, the protocol minimum (`min_price_usdc` on the node record for 6220).
-  Telegraph docs (using/api-keys.md): a request costs "usually about $0.01" per miner call.
-- **Bond (on-chain):** $5.30 Test USDC = `minerBond(6220)` = `quoteMinerBond(59)` = 5,300,000 base units
-  ($1.00 first intent + 8 × $0.10 + 50 × $0.07, per `minerBondParams()`), read 2026-11-28.
-- **Miner id / slug:** `774921` / `verireceipt`
+| Input | Response |
+| --- | --- |
+| Malformed transaction hash | 400, no invented transaction |
+| Route pair other than ETH/USDC | 422, no quote |
+| Grid interval with no settlement data yet | 422, no price |
+| Validator index written non-canonically (`01`) | 400 `INVALID_VALIDATOR_INDEX` |
+| Required upstream down, slow or unparseable | 502, naming the failed upstream |
+| Upstream slower than the request budget | 504 for that request, never a stale value presented as fresh |
+
+A judge can test the first four directly. The 502 and 504 paths cannot be triggered
+from outside, because they depend on third-party sources; the contract is stated in
+[JUDGE.md](JUDGE.md) so it can be checked in code instead.
+
+## The receipt
+
+A receipt is three things: a hash, the bytes it hashes, and a pointer to where those
+bytes came from.
+
+| Field | Meaning |
+| --- | --- |
+| `receipt_id` | Handle for the stored evidence. `GET /receipts/{id}` returns the receipt, `GET /receipts/{id}/raw` returns the exact bytes |
+| `raw_response_sha256` | 64 lowercase hex characters, no `0x`, SHA-256 over those bytes |
+| `upstream_url` | Where the bytes came from. Provenance, not a second source of truth |
+| `fetched_at` | When the fetch happened |
+| `quorum_votes` | Per-source agreement, on intents that require a quorum |
+
+Verification is deliberately boring:
+
+```bash
+curl -s "$BASE/receipts/$RECEIPT_ID/raw" | sha256sum
+# compare with receipt.raw_response_sha256
+```
+
+Re-fetching `upstream_url` is not the check. Live sources change between calls; the
+point of storing the bytes is that the check gives the same answer tomorrow. The raw
+response also carries an `x-raw-sha256` header with the same digest.
+
+Evidence survives deploys. Receipts live in a mounted disk at `SQLITE_PATH`
+(`/var/data/verireceipt.sqlite`), and the original bytes for the ledger purchases are
+committed under [`docs/proofs/`](docs/proofs) with a manifest that records, for each
+one, whether it is a byte-identical fixture, a hash-verified rebuild, or not
+recoverable.
+
+## The 59 intents
+
+Registered set, grouped by what the data is. Every intent maps to exactly one
+endpoint except the three FX pairs, which share `/v1/fx-now`.
+
+| Domain | Intents | Endpoints |
+| --- | --- | --- |
+| Chain and on-chain state | `ONCHAIN_TX_LOOKUP_GENERAL`, `GAS_PRICE_GENERAL`, `WALLET_BALANCE_CHECK_GENERAL`, `TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL`, `TOKEN_HOLDER_COUNT_GENERAL`, `ONCHAIN_METRIC_VERIFY_GENERAL`, `CROSS_CHAIN_STATE_VERIFY_GENERAL`, `LIQUIDITY_DEPTH_VERIFY_GENERAL`, `ASSET_RESERVE_ATTESTATION_GENERAL`, `VALIDATOR_PERFORMANCE_VERIFY_GENERAL` | `/v1/tx`, `/v1/gas-price`, `/v1/balance`, `/v1/token-supply`, `/v1/token-holders`, `/v1/onchain-metric`, `/v1/cross-chain-state`, `/v1/liquidity`, `/v1/reserve-attestation`, `/v1/validator` |
+| Markets and execution | `CRYPTO_PRICE_USD`, `CRYPTO_YIELD_RATE_GENERAL`, `OPTIMAL_EXECUTION_ROUTE_GENERAL`, `WASH_TRADING_DETECTION_GENERAL`, `MINING_HASHPRICE_VERIFY_GENERAL`, `TVL_LOOKUP_GENERAL`, `STOCK_PRICE_US_EQUITY`, `FINANCIAL_DATA_GENERAL`, `MACRO_ECONOMIC_INDICATOR_GENERAL`, `CURRENCY_EXCHANGE_CONVERT`, `FX_NOW_CAD`, `FX_NOW_EUR`, `FX_NOW_SEK` | `/v1/crypto-price`, `/v1/yield`, `/v1/route`, `/v1/wash-trading`, `/v1/mining-hashprice`, `/v1/tvl`, `/v1/stock-price`, `/v1/financial-data`, `/v1/macro`, `/v1/fx`, `/v1/fx-now` |
+| Filings, registry, corporate | `REGULATORY_FILING_MONITOR_GENERAL`, `CORPORATE_REGISTRY_LOOKUP_GENERAL`, `VENDOR_VERIFY_GENERAL`, `PAYMENT_METHOD_VERIFY_GENERAL`, `RETURN_POLICY_VERIFY_GENERAL` | `/v1/filings`, `/v1/corporate-registry`, `/v1/vendor-verify`, `/v1/payment-method`, `/v1/return-policy` |
+| Security and risk | `CVE_LOOKUP_CVSS`, `VULNERABILITY_TRIAGE_GENERAL`, `MALWARE_DETECTION_HASH`, `THREAT_INTELLIGENCE_INDICATOR`, `URL_SCAN_VERDICT`, `URL_SAFE_GENERAL`, `EMAIL_SECURITY_GENERAL`, `SSL_VERIFICATION_CERT`, `DNS_RECORD_LOOKUP_GENERAL`, `SECURITY_REVIEW_GENERAL`, `SANCTIONS_SCREENING_MATCH_GENERAL`, `TRANSACTION_RISK_GENERAL`, `CODE_PATCH_VERIFY_GENERAL`, `API_HEALTH_CHECK_GENERAL`, `SERVER_UPTIME_MONITOR_GENERAL`, `SLA_COMPLIANCE_GENERAL` | `/v1/cve`, `/v1/vulnerability-triage`, `/v1/malware-hash`, `/v1/threat-indicator`, `/v1/url-scan`, `/v1/url-safe`, `/v1/email-security`, `/v1/ssl`, `/v1/dns`, `/v1/security-review`, `/v1/sanctions-screen`, `/v1/transaction-risk`, `/v1/code-patch`, `/v1/api-health`, `/v1/server-uptime`, `/v1/sla-compliance` |
+| Power, weather, physical | `GRID_POWER_PRICE_GENERAL`, `WEATHER_FORECAST_GENERAL`, `WEATHER_FORECAST_VERIFY_GENERAL`, `WEATHER_CHECK_TEMPERATURE`, `AIR_QUALITY_INDEX_GENERAL`, `STORM_ALERT_GENERAL`, `SENSOR_TELEMETRY_VERIFY_GENERAL` | `/v1/grid-price`, `/v1/weather-forecast`, `/v1/weather-history`, `/v1/weather-check`, `/v1/air-quality`, `/v1/storm-alert`, `/v1/sensor-telemetry` |
+| News, research, places, events | `NEWS_HEADLINES_GENERAL`, `NEWS_SEARCH_GENERAL`, `ACADEMIC_SEARCH_GENERAL`, `IP_GEOLOCATION_GENERAL`, `ROUTE_ETA_GENERAL`, `TRAVEL_DISRUPTION_GENERAL`, `SPORTS_SCORE_GENERAL`, `EVENT_OUTCOME_RESOLUTION_GENERAL` | `/v1/news-headlines`, `/v1/news-search`, `/v1/academic-search`, `/v1/ip-geolocation`, `/v1/route-eta`, `/v1/travel-disruption`, `/v1/sports-score`, `/v1/event-outcome` |
+
+Some intents are answered from more than one source rather than copied from one:
+transaction lookup and validator balance need a quorum, cross-chain state needs two
+chains, and the risk and security intents combine a feed with a rule set. On those,
+the receipt hashes the aggregated evidence and `quorum_votes` records what each leg
+returned.
 
 ## How it works
 
-1. A request hits one of the deterministic endpoints.
-2. The server queries the official upstream source(s) directly — archive
-   RPCs, SEC EDGAR, DeFiLlama, on-chain DEX pools,
-   official ISO price feeds. No language model is involved anywhere.
-3. The raw upstream response is hashed (SHA-256) and the hash is returned
-   as `receipt.raw_response_sha256` alongside the parsed answer.
-4. If an upstream is down, slow, or returns something unparseable, the
-   endpoint fails closed with an error — it never invents a value.
+```mermaid
+flowchart LR
+  caller[Caller or Telegraph engine] -->|GET /v1/...| srv[VeriReceipt miner<br/>Fastify, Node 20]
+  srv --> h[Intent handler]
+  h -->|fetch, with a per-source deadline| up[Upstream sources<br/>archive RPC quorum, SEC EDGAR,<br/>DeFiLlama, DEX pools, ISO and weather feeds]
+  up -->|raw bytes| h
+  h -->|SHA-256| store[(Receipt store<br/>SQLite on a mounted disk)]
+  h -->|answer + receipt| caller
+  store -->|stored bytes| judge[Judge recomputes sha256sum]
+```
 
-## Limits (honest)
+The pieces:
 
-- **Execution routing is judgment-kind.** `OPTIMAL_EXECUTION_ROUTE` is scored
-  by an evaluator whose exact criteria are not public. A block-pinned quote
-  is not a promise of the network's top score or global route optimality.
-- **Grid prices vary epoch to epoch.** `GRID_POWER_PRICE` scores depend on
-  which ISO feeds are reachable and fresh in a given epoch; availability of
-  individual feeds can change between epochs.
-- **Timeline.** Season II closes Dec 1, 23:59 UTC; verification/judging Dec 2–8 (planned) — see the [rules page](https://hackathon.telegraphprotocol.com/rules).
-- **Desk access.** Browser Desk checks call the miner's keyless endpoints
-  directly and unbilled; no per-IP limit is enforced yet. Paid calls go
-  through the Telegraph engine's escrow rail (see the Desk section below);
-  escrow sponsorship of visitor checks is not shipped.
+| Path | What lives there |
+| --- | --- |
+| `src/server.ts` | Fastify app, route table, health, receipt read endpoints |
+| `src/handlers/` | One handler per intent, 149 files: fetch, parse, refuse, receipt |
+| `src/core/` | Receipt store, evidence pins and restore, RPC helpers, deadlines, errors |
+| `src/data/` | Reference data: chains, sources, category maps |
+| `src/buyer/`, `src/visitor/` | The in-app buyer and the browser probe path |
+| `desk/` | The autonomous Desk agent: escrow, policy, verification, ledger |
+| `frontend/` | The Vercel app: landing, dashboard, receipts, benchmarks, status, docs, try, research |
+| `docs/` | Design notes and committed proof bytes, one file per hard decision |
+| `tests/` | 464 Vitest files |
 
-## Desk (Apps & Agents): escrow-paid purchases
+Deploy: the miner runs on Render from `render.yaml` (build `npm ci && npm run build`,
+start `node dist/server.js`, health check `/health`, 1 GB disk at `/var/data`). The
+frontend deploys to Vercel from `main`. Secrets (`DESK_PAYER_PRIVATE_KEY`,
+`SEC_USER_AGENT`) are set in the Render dashboard and never in the repo.
 
-`desk/` is the VeriReceipt Desk agent (its own package; it touches no miner
-file). Run once, it buys answers on its own through the Telegraph engine,
-paid from the operator's escrow on the Sepolia Diamond (testnet only):
+## Telegraph integration
 
-1. reads the escrow balance (`GET /v1/ledger/account/{address}`);
-2. takes the node's 402 challenge for `POST /engine/v1/ask/774921` and
-   refuses to sign unless it pays the Sepolia Diamond for one flat call
-   (10000 μUSDC), within the Desk's daily cap and the escrow's `available`;
-3. signs the escrow template with EIP-191 and resends with `X-PAYMENT`;
-4. verifies the purchase end to end: the escrow receipt
-   (`X-PAYMENT-RESPONSE`) matches what was signed, `keccak256` of the node's
-   signal payload (`GET /engine/v1/signal/{signal_hash}`) re-derives the
-   signal hash, the engine's value equals the miner's answer, and
-   `sha256` of the miner's stored bytes (`/receipts/{id}/raw`) equals the
-   receipt's `raw_response_sha256`;
-5. appends the record to `desk/ledger/purchases.jsonl`, which the dashboard
-   shows under Receipts › Escrow Purchases.
+Everything below is on Telegraph testnet, Ethereum Sepolia (chainId 11155111).
+
+| | |
+| --- | --- |
+| Registration | `6220`, created by `updateMiner(6205, ...)` in [tx `0x083b6a…7c24`](https://eth-sepolia.blockscout.com/tx/0x083b6aa1d130e241bc8a57c82fb7098ef35b902d14fa1e0c24dee5fcdd7f7c24), block 12229044, 2026-11-28 08:54 UTC |
+| Owner and fee address | `0xf76e6B0920e9332fF4410f6dD53F01722AbC71a3` |
+| Diamond | `0x72a70e949362670Bf8bceAd24eFC5b8f950aa08b` |
+| Registered YAML | [`miner.yaml` @ `30780baf`](https://raw.githubusercontent.com/mohamedwael201193/verireceipt/30780baf2526d4b1f74583d3e804a2f50019e072/miner.yaml), SHA-256 `c334c69c…a9ad9`, the same `yaml_hash` the node reports |
+| Floor price | `min_price_usdc = 10000`, the protocol minimum |
+| Bond | $5.30 Test USDC, read 2026-11-28 (`quoteMinerBond(59)` = 5,300,000 base units) |
+| Miner id / slug | `774921` / `verireceipt` |
+
+`updateMiner` keeps the owner, fee address, project name and YAML id, closes the
+previous registration and issues a new one. Registrations 6152 through 6205 are
+superseded; 6220 is the live one.
+
+Two identifiers are easy to confuse: `6220` is the network registration, `774921` is
+the YAML miner id inside `miner.yaml`. They are not the same number and neither is a
+slug.
+
+## The Desk: buying through Telegraph escrow
+
+`desk/` is a separate package with its own lockfile. It touches no miner file and it
+buys from the miner the same way any outside caller would, through the network.
+
+One run:
+
+1. Reads the escrow balance (`GET /v1/ledger/account/{address}`).
+2. Takes the node's 402 challenge for `POST /engine/v1/ask/774921`.
+3. Refuses to sign unless the payment matches one flat call (10,000 μUSDC) and stays
+   inside the Desk's daily cap and the escrow's `available`.
+4. Signs the escrow template with EIP-191 and resends with `X-PAYMENT`.
+5. Verifies the purchase: `X-PAYMENT-RESPONSE` matches what was signed, `keccak256`
+   of the node's signal payload re-derives the signal hash, the engine's value equals
+   the miner's answer, and `sha256` of `/receipts/{id}/raw` equals the receipt's
+   `raw_response_sha256`.
+6. Appends the row to `desk/ledger/purchases.jsonl`, which the dashboard shows under
+   Receipts, Escrow Purchases.
 
 ```bash
 cd desk && npm ci
 npm test                                             # unit tests
-DESK_SECRETS_FILE=/path/to/env.txt npm run purchase  # real escrow purchases (testnet)
+DESK_SECRETS_FILE=/path/to/env.txt npm run purchase  # real escrow purchases, testnet
 npm run verify                                       # re-verify the ledger from public data
 npm run export                                       # copy the ledger into the frontend
 ```
 
-Escrow has no per-call transaction: each call is billed once in its epoch's
-ledger root. `npm run verify -- --write` records the epoch delivery proof
-(`GET /v1/blocks/{epoch}/deliveries/{receipt_hash}`) once the node has
-recorded that epoch's block. The official response also includes a Merkle `proof` and `deliveries_root`; we store the root and the proof length (`proof_nodes`) and shape-check the live proof (an array of 32-byte hex hashes plus the root). The leaf/node hash algorithm is not documented in the official docs, so we do not invent a proof walker. The receipt_hash ↔ signal binding comes from the paid X-PAYMENT-RESPONSE and is not re-derivable from public endpoints; a swap of receipt_hash and delivery_proof between two of our own same-intent rows, or substitution of another of our same-epoch, same-intent, same-amount deliveries (including a manual probe, `0x2a9181c9…95a1`), is not detectable. The committed `engine.result` on the three epoch-31 rows was backfilled from the captured paid replies (not fully public); ok numeric fields are re-checked against the live signal payload.
+The ten rows in the ledger are all 2026-11-21 and were run by the operator against
+this miner, so the file itself shows both the date and the payer.
 
-Second run (epoch 32, 2026-11-21 17:36–17:37 UTC): seven escrow-paid tasks
-covering all six intents (GRID CAISO NP15 + NYISO Zone J, TVL aave-v3, TX
-of the Desk's own Sepolia deposit, FILINGS Apple Form 10-Q in calendar 2025,
-ROUTE ETH/USDC, VALIDATOR index 1), each VERIFIED. The ledger keeps one
-purchase per task per epoch. On this run the node shaped most text fields
-itself (`field_status` ok); an ok text field must equal the hash-verified raw
-answer at its mapped path. FILINGS text fields were still `unavailable` and are
-recovered from raw. The VALIDATOR reply reused the receipt the miner had cached
-for the same finalized state root from an unpaid probe about 3 minutes
-earlier (same `receipt_id`); its bytes still hash to the receipt. Epoch 32
-is now recorded: all seven purchases have matching delivery rows, refreshed
-2026-11-21 19:06 UTC. All ten canonical purchases pass live re-verification.
-The ledger's actual receipt miner for these seven is superseded registration
-6152, not 6160. New experimental calls served by 6160 are kept separately and
-are not added to this ten-purchase catalog.
+Escrow has no per-call transaction: each call is billed once in its epoch's ledger
+root. `npm run verify -- --write` records the epoch delivery proof
+(`GET /v1/blocks/{epoch}/deliveries/{receipt_hash}`) once the node has that epoch's
+block. The official response also carries a Merkle `proof` and `deliveries_root`; the
+ledger stores the root and the proof length and shape-checks the live proof. The
+leaf hash algorithm is not documented officially, so there is no proof walker here:
+inventing one would be worse than saying so.
 
-## Running locally
+## What is measured, and what is claimed
+
+| Claim | Status | Where to check |
+| --- | --- | --- |
+| 59 intents registered and active | Measured 2026-12-06 | Node record 6220 |
+| 57 endpoints, one per intent except `/v1/fx-now` | Measured | `miner.yaml` |
+| 529 answers served | Measured 2026-12-06 | Node record 6220 |
+| Ranked on 51 intents in epoch 127, 1st on 4 | Measured 2026-12-05 23:17 to 2026-12-06 01:05 UTC | Node record `scores` |
+| A live receipt recomputes to its digest | Measured 2026-12-06 | Command above |
+| 10 escrow purchases, all 2026-11-21, $0.10 testnet | Measured | `desk/ledger/purchases.jsonl` |
+| 7 of those 10 re-verify from stored bytes | Measured | `docs/proofs/ledger-evidence/manifest.json` |
+| A top network score | Not guaranteed | Scores move every epoch |
+
+About the ranks: a rank is relative to whoever else answered that intent in the epoch,
+and the score beside it is the evaluator's quality measure. Several intents rank us
+1st at a low score because every provider scored low there. Read the two columns
+together, not the rank alone.
+
+## Limits
+
+- **`OPTIMAL_EXECUTION_ROUTE` is judgment-kind.** The quote is block-pinned and
+  receipted. The evaluator's criteria are not public, so a placement is not promised.
+- **Feed-dependent intents move.** Grid, weather, air quality and storm scores follow
+  which feeds are reachable and fresh in that epoch.
+- **Direct calls are unbilled and not rate-limited per IP today.** Paid calls go
+  through the Telegraph engine's escrow rail. Sponsoring free checks for outside
+  visitors is designed but not shipped.
+
+## Run it locally
 
 ```bash
 npm ci
 npm run build
-npm start
+npm start          # Fastify on PORT, default 10000
+npm test           # 464 Vitest files
+npm run typecheck
 ```
 
-> **Node version for local tests:** run tests with Node 24 (the default
-> `node`, v24.22.1). The prebuilt `better-sqlite3` binding targets Node 24;
-> under Node 20 the grid tests fail at `new Database` (binding compiled for
-> NODE_MODULE_VERSION 137, Node 20 needs 115). Production is unaffected:
-> Render runs `npm ci` at deploy and rebuilds the binding natively for its
-> own Node version. Do not run `npm rebuild better-sqlite3` locally — other
-> test runs depend on the Node 24 binding.
+Run the tests on Node 24. The prebuilt `better-sqlite3` binding in the lockfile
+targets Node 24; under Node 20 the grid tests fail at `new Database` with a
+`NODE_MODULE_VERSION` mismatch. Production is unaffected: Render rebuilds the binding
+natively for its own Node version during `npm ci`. Do not run
+`npm rebuild better-sqlite3` locally, other test runs depend on the Node 24 binding.
 
-See [`JUDGE.md`](JUDGE.md) for the independent 2-minute verification guide.
+Environment, all optional for local runs:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | Listen port |
+| `SQLITE_PATH` | local file | Receipt store |
+| `TELEGRAPH_NODE_URL` | `https://devnode.telegraphprotocol.com` | Node used by the Desk |
+| `TELEGRAPH_DIAMOND` | `0x72a70e…08b` | Escrow contract |
+| `DESK_PAYER_PRIVATE_KEY` | none | Desk signer. Render dashboard only, never in the repo |
+| `SEC_USER_AGENT` | none | Required by SEC EDGAR fair-access policy |
+
+## Evidence index
+
+| What | Where |
+| --- | --- |
+| Independent verification guide | [`JUDGE.md`](JUDGE.md) |
+| Design notes, one per hard decision | [`docs/`](docs) |
+| Committed proof bytes and manifest | [`docs/proofs/`](docs/proofs) |
+| Desk purchase ledger | [`desk/ledger/purchases.jsonl`](desk/ledger/purchases.jsonl) |
+| Desk policy and gate rules | [`desk/POLICY.md`](desk/POLICY.md), [`desk/GATE.md`](desk/GATE.md) |
+| Committed evaluator pair sets | [`data/eval-pairs/`](data/eval-pairs) |
+| Registered provider file | [`miner.yaml`](miner.yaml) |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
