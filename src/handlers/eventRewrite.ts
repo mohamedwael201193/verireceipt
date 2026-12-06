@@ -48,3 +48,17 @@ export function sameContent(query: string, question: string): boolean {
   if (start < 0) return false;
   return [...long.slice(0, start), ...long.slice(start + short.length)].every((w) => STOP.has(w));
 }
+/** A label in front of the question ("Does the condition hold: <question>") is not part of what the
+ * market asks. Its words swamp a public search, so the markets that come back answer something else
+ * entirely. This returns the question after the last colon with the trailing question mark dropped, or
+ * null when the text carries no such label, so a caller can tell "nothing to strip" from "stripped".
+ * A strip is a retrieval aid only: it never selects a market by itself, and the caller keeps the raw
+ * sentence as the fallback and in the evidence. */
+export function stripWrapper(event: string): { query: string; rule: 'wrapper_clause' } | null {
+  const text = event.trim();
+  const colon = text.lastIndexOf(':');
+  if (colon <= 0) return null;
+  const query = text.slice(colon + 1).trim().replace(/[?.!\s]+$/, '').trim();
+  if (query.split(/\s+/).filter(Boolean).length < 2) return null;
+  return { query, rule: 'wrapper_clause' };
+}
