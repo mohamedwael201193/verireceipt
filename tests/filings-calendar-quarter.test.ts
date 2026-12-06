@@ -54,9 +54,9 @@ describe('calendar quarter-ending periods, original isolated grammar coverage', 
   });
 
   it.each([
-    'quarter ending 2024-02-29', 'quarter ending April 30, 2024',
+    // A valid date that is not a calendar quarter end is no longer refused here: it is read as the three months
+    // ending on that date (tests/filings-trailing-quarter.test.ts). Only malformed dates stay in this list.
     'quarter ending 2024-06-31', 'quarter ending 2024-09-31',
-    'quarter ending 2024-03-30', 'quarter ending 2024-12-30',
     'quarter ending 2024-3-31', 'quarter ending 03/31/2024',
     'quarter ending March 31', 'quarter ending 30 September',
     'quarter ending March 31th, 2024', 'quarter ending 30st June 2024',
@@ -123,7 +123,6 @@ describe('calendar quarter-ending periods, original isolated grammar coverage', 
   });
 
   it.each([
-    ['quarter ending 2024-04-30', 'INVALID_PERIOD'],
     ['fiscal quarter ending 2024-06-30', 'FISCAL_PERIOD_UNSUPPORTED'],
   ])('refuses %s before source transport or receipt writes', async (period, code) => {
     const fetchFixture = vi.fn(async () => new Response('{}'));
