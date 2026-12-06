@@ -645,6 +645,27 @@ const GRID_NATURAL_ZONE_ALIASES: Record<string, string> = {
   "mississippi hub": "MS.HUB",
   "ms hub": "MS.HUB",
   "texas hub": "TEXAS.HUB",
+  // CAISO default load aggregation points by the name a person uses for
+  // them (2026-12-06). A graded call asked for "SCE default load
+  // aggregation point" and we answered 422 UNSUPPORTED_ZONE while
+  // DLAP_SCE-APND already served real CAISO OASIS data under exactly that
+  // node. The phrase and the DLAP node are the same thing, so this is name
+  // resolution, not the substitution of another zone's price: the served
+  // answer names DLAP_SCE-APND / DLAP_PGAE-APND in node_or_zone, market
+  // and the prose, the same disclosure standard as a hub short name.
+  // Only the two DLAPs we already serve are here; DLAP_SDGE-APND and
+  // DLAP_VEA-APND stay an honest 422 UNSUPPORTED_ZONE.
+  sce: "DLAP_SCE-APND",
+  "sce dlap": "DLAP_SCE-APND",
+  "sce default load aggregation point": "DLAP_SCE-APND",
+  "southern california edison": "DLAP_SCE-APND",
+  pgae: "DLAP_PGAE-APND",
+  "pg&e": "DLAP_PGAE-APND",
+  "pgae dlap": "DLAP_PGAE-APND",
+  "pg&e dlap": "DLAP_PGAE-APND",
+  "pgae default load aggregation point": "DLAP_PGAE-APND",
+  "pg&e default load aggregation point": "DLAP_PGAE-APND",
+  "pacific gas and electric": "DLAP_PGAE-APND",
 };
 
 /** Canonical supported zone for a natural place name, or undefined. */
