@@ -103,9 +103,20 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     });
   });
 
-  it("a probe that errors is unknown, never absence: 502, not 422", async () => {
+  it("a probe that errors is unknown, never absence: the limitation answer, not a 422 and not the LOW floor", async () => {
     stub({ holds: [], errorOn: ["polygon"] });
-    await expect(handleTransactionRisk({ transaction: HASH })).rejects.toMatchObject({ status: 502, code: "RPC_QUORUM_UNREACHABLE" });
+    const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
+    // The refusal became an answer, but the honesty it carried stays: this is not a negative and not a grade.
+    expect(out.found).toBeNull();
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(out.probe_chains_failed).toEqual(["polygon"]);
+    expect(String(out.answer)).toContain("did not answer on 1 of 5 chains (polygon)");
+    expect(String(out.answer)).toContain("absence from the probed chains is not established");
+    expect(String(out.answer)).not.toContain("every probe answered cleanly");
+    expect(out.verdict).not.toBe("low_risk");
   });
 });
 
@@ -247,7 +258,7 @@ describe("amendment: a JSON object with vendor + numeric amount is payment conte
 });
 
 describe("pins: unknown probe bodies and unread wallet state are never turned into facts", () => {
-  it("a probe that answers with a different hash counts as unknown, so the scan is 502 and never a hit", async () => {
+  it("a probe that answers with a different hash counts as unknown, so the scan serves the limitation and never a hit", async () => {
     const calls: Call[] = [];
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
@@ -258,10 +269,16 @@ describe("pins: unknown probe bodies and unread wallet state are never turned in
       if (method === "eth_getTransactionByHash") return new Response(rpcBody(chainOf(u) === "base" ? { ...TX, hash: "0x" + "5d".repeat(32) } : null));
       return new Response(rpcBody(null));
     });
-    await expect(handleTransactionRisk({ transaction: HASH })).rejects.toMatchObject({
-      status: 502, code: "RPC_QUORUM_UNREACHABLE",
-      message: expect.stringContaining("absence of this transaction is not established"),
-    });
+    const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
+    // Unknown is not absence: no grade, no LOW floor, and the limitation is named once.
+    expect(out.found).toBeNull();
+    expect(out.risk_level).toBeNull();
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(out.probe_chains_failed).toEqual(["base"]);
+    expect(String(out.answer)).toContain("did not answer on 1 of 5 chains (base)");
+    expect(String(out.answer)).toContain("absence from the probed chains is not established");
+    expect(String(out.answer)).not.toContain("every probe answered cleanly");
     // the mismatched chain is unknown: never graded, never quorum-polled, no receipt read
     expect(calls.filter((c) => c.method === "eth_getTransactionByHash")).toHaveLength(PROBE_CHAINS.length);
     expect(calls.some((c) => c.method === "eth_getTransactionReceipt")).toBe(false);

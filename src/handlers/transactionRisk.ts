@@ -397,9 +397,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   }
   if (probe.hits.length === 0) {
     // A failed probe is unknown, not absence: only a clean all-null scan is a not-found.
-    if (probe.errors > 0) {
-      throw upstreamUnavailable("RPC_QUORUM_UNREACHABLE", `chain probe failed on ${probe.errors} of ${PROBE_CHAINS.length} chains; absence of this transaction is not established`);
-    }
+    if (probe.errors > 0) return incompleteProbeAssessment(txHash, probe, fetchedAt);
     return notFoundAssessment(txHash, probe, fetchedAt);
   }
   return gradeHashOnChain(probe.hits[0].chain, txHash, sdn, probe, fetchedAt);
@@ -438,23 +436,56 @@ async function notFoundAssessment(txHash: string, probe: { bodies: Record<string
     INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
 }
 
+/**
+ * A scan in which at least one chain could not be read is neither a not-found nor a refusal. The intent asks for a
+ * risk assessment and a 502 scores nothing at all, which the node counts as no answer for the epoch; but a partial
+ * scan cannot claim the hash is absent either. So this answers with the limitation named once, null in every field
+ * that would assert a grade, and found null - "could not look", never "looked and did not find".
+ */
+async function incompleteProbeAssessment(txHash: string, probe: { bodies: Record<string, string>; errors: number; failed: string[] }, fetchedAt: string): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const answered = PROBE_CHAINS.filter((c) => !probe.failed.includes(c));
+  const failing = probe.failed.join(", ");
+  const answer = `Transaction risk was not assessed: the chain probe did not answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
+    (answered.length ? `The chains that answered cleanly returned no such transaction: ${answered.join(", ")}. ` : `No chain answered. `) +
+    `risk_level and risk_score are null, not low: a partial scan cannot tell a hash that exists nowhere from one that exists on a chain that could not be read. This is not an assessment of this transaction.`;
+  const evidence = JSON.stringify({ transaction: txHash, found: null, verdict: "unverified", risk_level: null, risk_score: null,
+    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; ${probe.errors} of ${PROBE_CHAINS.length} chains did not answer`,
+    probe_errors: probe.errors, probe_failed_chains: probe.failed, probe_answered_chains: answered, probe_bodies: probe.bodies,
+    rubric: RUBRIC, limitation: "a chain that could not be read is unknown, never absence, so no grade and no absence claim is served",
+    checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); }
+  catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer,
+    assessment_mode: "hash_lookup", found: null, subject: txHash, subject_type: "transaction",
+    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing})`,
+    probe_errors: probe.errors, probe_chains_failed: probe.failed, chains_answered: answered, receipt_status: receiptStatus,
+  }, receipt, { answer, verdict: "unverified", confidence: 0,
+    source: `Sequential single-probe scan over ${PROBED}; ${probe.errors} of ${PROBE_CHAINS.length} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), probe_errors_bucket: "1+" });
+}
+
 /** Probe phase: ONE eth_getTransactionByHash per chain, sequential, 4s each. A non-null body that is not this transaction is unknown, never a hit. */
-async function probeChains(hash: string): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string> }> {
-  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {};
+async function probeChains(hash: string): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string>; failed: string[] }> {
+  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {}, failed: string[] = [];
   let errors = 0;
   for (const chain of PROBE_CHAINS) {
     const url = CHAIN_RPCS[chain]?.[0];
-    if (!url) { errors++; continue; }
+    if (!url) { errors++; failed.push(chain); continue; }
     try {
       const { body, result } = await rpcCall(url, "eth_getTransactionByHash", [hash], PROBE_TIMEOUT_MS);
       bodies[chain] = body;
       if (result === null) continue;
       const hashField = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).hash : undefined;
       if (typeof hashField === "string" && hashField.toLowerCase() === hash.toLowerCase()) hits.push({ chain, body });
-      else errors++;
-    } catch { errors++; }
+      else { errors++; failed.push(chain); }
+    } catch { errors++; failed.push(chain); }
   }
-  return { hits, errors, bodies };
+  return { hits, errors, bodies, failed };
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
