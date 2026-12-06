@@ -53,6 +53,21 @@ function stubClean() {
   });
 }
 
+/** The probe locates the hash on base and then every quorum leg on that chain is unreachable. */
+function stubQuorumOutage() {
+  const seen: Record<string, number> = {};
+  vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+    const u = String(url);
+    if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+    const method = JSON.parse(String(init?.body ?? "{}")).method as string;
+    const chain = chainOf(u) ?? "";
+    if (chain !== "base") return new Response(rpcBody(null));
+    seen[chain] = (seen[chain] ?? 0) + 1;
+    if (seen[chain] === 1 && method === "eth_getTransactionByHash") return new Response(rpcBody(TX));
+    throw new Error("synthetic quorum outage");
+  });
+}
+
 function sortKeys(v: any): any {
   if (Array.isArray(v)) return v.map(sortKeys);
   if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys(v[k])]));
@@ -92,11 +107,38 @@ describe("the located-hash branch: storage failure and the untouched clean path"
     expect(out.summary).toBe(captured.summary);
     // The storage fault is disclosed, in the field the file's other degraded paths already use.
     expect(out.receipt_status).toBe("persist_failed");
+    // A receipt that was never written must not be quoted: no id and no audit link that would resolve to nothing.
+    expect((out.receipt as Record<string, unknown>).receipt_id).toBeUndefined();
+    expect((out.receipt as Record<string, unknown>).audit_url).toBeUndefined();
+    expect(JSON.stringify(out)).not.toMatch(/rcpt_[A-Z0-9]{26}/);
     expect(String(out.source)).toContain("could not be persisted");
     expect(out.confidence).toBe(0.85);
     // And it is not dressed up as a limitation or a refusal.
     expect(out.measured).toBeUndefined();
     expect(out.reason_code).toBeUndefined();
     expect(String(out.answer)).not.toContain("was not assessed");
+  });
+
+  it("a limitation answer whose own receipt could not be stored quotes no id and no audit link", async () => {
+    state.persistFails = true;
+    stubQuorumOutage();
+    const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("RPC_QUORUM_UNREACHABLE");
+    expect(out.risk_level).toBeNull();
+    expect(out.receipt_status).toBe("persist_failed");
+    expect((out.receipt as Record<string, unknown>).receipt_id).toBeUndefined();
+    expect((out.receipt as Record<string, unknown>).audit_url).toBeUndefined();
+    expect(JSON.stringify(out)).not.toMatch(/rcpt_[A-Z0-9]{26}/);
+  });
+
+  it("the same limitation answer keeps its stored receipt id when the save succeeds", async () => {
+    state.persistFails = false;
+    stubQuorumOutage();
+    const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
+    expect(out.reason_code).toBe("RPC_QUORUM_UNREACHABLE");
+    expect(out.receipt_status).toBe("stored");
+    expect(String((out.receipt as Record<string, unknown>).receipt_id)).toMatch(/^rcpt_[A-Z0-9]{26}$/);
+    expect(String((out.receipt as Record<string, unknown>).audit_url)).toContain(String((out.receipt as Record<string, unknown>).receipt_id));
   });
 });

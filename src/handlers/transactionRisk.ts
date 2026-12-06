@@ -503,11 +503,14 @@ async function quorumLimitationAnswer(txHash: string, chain: string, code: strin
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
+  // A receipt that was never written carries no id and no audit link: an id that resolves to nothing is exactly what
+  // unstoredReceipt() exists to prevent, and it is what the other limitation answers in this repo serve.
+  const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
   return withAnswerClass(envelope(INTENT, {
     risk_level: null, risk_score: null, signals: [], summary: answer,
     assessment_mode: "hash_lookup", found, subject: txHash, subject_type: "transaction", chain,
     measured: false, reason_code: code, reason, receipt_status: receiptStatus,
-  }, receipt, { answer, verdict: "unverified", confidence: 0,
+  }, servedReceipt as unknown as typeof receipt, { answer, verdict: "unverified", confidence: 0,
     source: `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
 }
@@ -584,6 +587,9 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   let receiptStatus = "stored";
   try { await saveReceipt(receipt_, evidence); }
   catch { receiptStatus = "persist_failed"; }
+  // Same rule on the graded path: when the save failed, the answer must not quote an id or an audit link that would
+  // resolve to nothing. The clean path keeps the receipt exactly as it has always served it.
+  const servedReceipt = receiptStatus === "stored" ? receipt_ : unstoredReceipt(receipt_);
   const signalText = signals.length
     ? signals.map((s) => `${s.signal} (${s.evidence})`).join("; ")
     : "no rubric signal fired";
@@ -596,7 +602,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     summary,
     // Present only on the degraded path: the clean answer keeps the field set it has always served.
     ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),
-  }, receipt_, { answer: summary, verdict: "verified", confidence: receiptStatus === "stored" ? 0.9 : 0.85,
+  }, servedReceipt as unknown as typeof receipt_, { answer: summary, verdict: "verified", confidence: receiptStatus === "stored" ? 0.9 : 0.85,
     source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
 }
