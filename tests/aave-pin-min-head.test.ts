@@ -70,8 +70,11 @@ it('three legs on three different safe heads read the lowest head and agree ther
     expect(raw.block_pin.pinned_block).toBe('26569806');
     expect(raw.block_pin.pinned_block_timestamp).toBe(new Date(blockTs * 1000).toISOString());
     expect(raw.block_pin.legs.map((l: any) => l.head)).toEqual(['26569867', '26569806', '26569837']);
-    expect(obs.value.components).toContain(new Date(blockTs * 1000).toISOString());
-    expect(obs.value.components).toContain('26569867/26569806/26569837');
+    // Graded text carries the pinned number only: the block timestamp is already
+    // stated as the observation time, and the per-leg heads live in the evidence.
+    expect(obs.value.components.endsWith('; pinned block 26569806')).toBe(true);
+    expect(obs.value.components).not.toContain(blockTs.toString());
+    expect(obs.value.components).not.toContain('26569867');
 });
 
 it('a leg that cannot report a head is lost and the pin is the lowest reporting head', async () => {
@@ -82,7 +85,7 @@ it('a leg that cannot report a head is lost and the pin is the lowest reporting 
     expect(raw.rpc_quorum).toBe(2);
     expect(raw.block_pin.legs[1].head).toBeNull();
     expect(String(raw.block_pin.legs[1].note)).toContain('safe head');
-    expect(obs.value.components).toContain('26569867/lost/26569837');
+    expect(obs.value.components.endsWith('; pinned block 26569837')).toBe(true);
 });
 
 it('a third leg disagreeing at the pinned block does not block the two-leg quorum', async () => {
