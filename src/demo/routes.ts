@@ -2,13 +2,14 @@
 // loads no key, database or runtime while off. Every response is HTTP 200 with
 // an explicit status, so a judge never meets a refusal status on this surface:
 // a bad input, a spent cap and a failed escrow call each come back as a body
-// that says which one happened.
+// that says which one happened. A server where the demo is switched off or
+// misconfigured answers the same way, with DEMO_UNAVAILABLE, rather than 404.
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { dirname, isAbsolute, join } from 'node:path';
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { DEMO, clientKey, demoInput, type DemoInput } from './contracts';
 import { DemoRefusal, DemoStore } from './store';
-import type { DemoRuntime } from './runtimeTypes';
+import type { DemoPurchase, DemoRuntime } from './runtimeTypes';
 
 const REFUSAL: Record<string, string> = {
   IP_LIMIT: `This visitor has used the ${DEMO.perIpDaily} purchases a visitor may make in one UTC day. The cap resets at midnight UTC.`,
@@ -18,6 +19,13 @@ const REFUSAL: Record<string, string> = {
   STORAGE: 'The demo could not record this request, so it did not spend anything.',
   INVALID_INPUT: 'That input is not a DNS name and record type this demo can buy.',
 };
+
+// Fixed bodies, never an interpolated error: an error message can carry a
+// filesystem path, and this surface is public.
+const NOT_ENABLED = 'The live demo is not switched on for this deployment, so no purchase can be made here. Nothing else on this miner is affected.';
+const NOT_READY = 'The live demo is switched on but is not ready on this server, so no purchase can be made here right now. Nothing was signed and nothing was spent.';
+const UNRECORDED_BOUGHT = 'The purchase above is real and the receipt is the purchase, but this server could not store a record of the request. A repeat of this question will be bought again rather than answered from the record.';
+const UNRECORDED_OTHER = 'This server could not store a record of the request. Nothing above is stored, and nothing was reused.';
 
 function loadRuntime(): DemoRuntime {
   return (require(join(__dirname, '..', 'demo-runtime.cjs')) as { runtime: DemoRuntime }).runtime;
@@ -86,11 +94,24 @@ class Slots {
 
 const bounded = (text: string): string => text.replace(/\s+/g, ' ').trim().slice(0, 400);
 
+/** The three demo routes, answering one explicit unavailable body. */
+function registerUnavailable(app: FastifyInstance, message: string): void {
+  const body = { status: 'refused', code: 'DEMO_UNAVAILABLE', message };
+  app.get('/v1/demo/dns', async () => body);
+  app.post('/v1/demo/dns', async () => body);
+  app.get<{ Params: { id: string } }>('/v1/demo/dns/:id', async () => body);
+}
+
 export function registerDemo(
   app: FastifyInstance,
-  options: { enabled?: boolean; runtime?: DemoRuntime; store?: DemoStore } = {},
+  options: { enabled?: boolean; runtime?: DemoRuntime; store?: DemoStore; queueWaitMs?: number } = {},
 ): void {
-  if (!(options.enabled ?? process.env.DEMO_ENABLED === '1')) return;
+  if (!(options.enabled ?? process.env.DEMO_ENABLED === '1')) {
+    // A missing or misspelled flag must not turn a judge-reachable route into a
+    // 404. Nothing is loaded here: no key, no database, no runtime.
+    registerUnavailable(app, NOT_ENABLED);
+    return;
+  }
 
   // A misconfigured demo must never take the miner down with it: the whole
   // surface then answers 200 with an explicit unavailable status instead.
@@ -100,16 +121,25 @@ export function registerDemo(
     config = runtime.assertConfiguration();
     store = options.store ?? new DemoStore(databasePath());
   } catch (error) {
-    const message = bounded(`The demo is not configured on this server: ${(error as Error).message}`);
-    const unavailable = { status: 'refused', code: 'DEMO_UNAVAILABLE', message };
-    app.get('/v1/demo/dns', async () => unavailable);
-    app.post('/v1/demo/dns', async () => unavailable);
-    app.get<{ Params: { id: string } }>('/v1/demo/dns/:id', async () => unavailable);
+    // The reason is for the operator's log, never for the public body.
+    app.log.error({ err: (error as Error).message }, 'demo unavailable');
+    registerUnavailable(app, NOT_READY);
     return;
   }
-  const slots = new Slots(DEMO.maxInFlight, DEMO.maxQueued, DEMO.queueWaitMs);
+  const slots = new Slots(DEMO.maxInFlight, DEMO.maxQueued, options.queueWaitMs ?? DEMO.queueWaitMs);
 
   app.addHook('onClose', async () => store.close());
+
+  /** A store write that fails after the escrow call must not become a 5xx. */
+  const settleQuietly = (id: string, state: 'bought' | 'failed', result: unknown, amountUusdc: string | null, reason: string | null): boolean => {
+    try {
+      store.settle(id, state, result, amountUusdc, reason);
+      return true;
+    } catch (error) {
+      app.log.error({ err: (error as Error).message, request_id: id }, 'demo settle failed');
+      return false;
+    }
+  };
 
   app.get('/v1/demo/dns', async () => ({
     enabled: true,
@@ -119,8 +149,8 @@ export function registerDemo(
     price_uusdc: DEMO.callUusdc,
     daily_cap_uusdc: DEMO.dailyUusdc,
     per_visitor_daily: DEMO.perIpDaily,
-    recent_answer_window_hours: DEMO.retentionHours,
     record_types: DEMO.recordTypes,
+    recent_answer_window_hours: DEMO.retentionHours,
     payer: config.payer,
     ...store.today(),
   }));
@@ -134,11 +164,18 @@ export function registerDemo(
       return reply.send({ status: 'refused', code: 'INVALID_INPUT', message: (error as Error).message });
     }
 
-    // A repeat of an input already bought inside the retention window signs
-    // nothing: the earlier receipt comes back labelled as earlier. Past that
-    // window the answer may have changed, so the demo buys again rather than
-    // serving a stale receipt as a fresh one.
-    const prior = store.recent(input);
+    // A repeat of a question already bought inside the retention window is
+    // answered from the stored purchase: no slot, no reservation, no signature.
+    // Past that window the answer may have changed, so it is bought again
+    // rather than serving a stale receipt as a fresh one.
+    let prior: { id: string; created_at: number; result: unknown } | null = null;
+    let reuseCheckFailed = false;
+    try {
+      prior = store.recent(input);
+    } catch (error) {
+      reuseCheckFailed = true;
+      request.log.warn({ err: (error as Error).message }, 'demo reuse lookup failed, buying again');
+    }
     if (prior) {
       const boughtAt = new Date(prior.created_at).toISOString();
       return reply.send({
@@ -151,24 +188,49 @@ export function registerDemo(
       });
     }
 
-    let id: string;
-    try {
-      id = store.reserve(clientKey(clientAddress(request), config.payer), input);
-    } catch (error) {
-      const code = error instanceof DemoRefusal ? error.code : 'STORAGE';
-      return reply.send({ status: 'refused', code, message: REFUSAL[code] });
-    }
-
+    // A slot is taken before anything is reserved, and a refused slot takes no
+    // reservation with it: a request that bought nothing must not spend the
+    // visitor's daily count or the demo's daily ceiling.
     let release: () => void;
     try {
       release = await slots.acquire();
     } catch {
-      store.settle(id, 'failed', null, null, 'BUSY');
-      return reply.send({ status: 'refused', request_id: id, code: 'BUSY', message: REFUSAL.BUSY });
+      return reply.send({ status: 'refused', code: 'BUSY', message: REFUSAL.BUSY });
     }
 
     try {
-      const purchase = await runtime.buy(input);
+      let id: string;
+      try {
+        id = store.reserve(clientKey(clientAddress(request), config.payer), input);
+      } catch (error) {
+        const code = error instanceof DemoRefusal ? error.code : 'STORAGE';
+        return reply.send({ status: 'refused', code, message: REFUSAL[code] });
+      }
+
+      let purchase: DemoPurchase;
+      try {
+        purchase = await runtime.buy(input);
+      } catch (error) {
+        const reason = bounded(`The purchase could not run: ${(error as Error).message}`);
+        settleQuietly(id, 'failed', null, null, reason);
+        return reply.send({
+          status: 'failed',
+          request_id: id,
+          input,
+          network: DEMO.network,
+          intent: DEMO.intent,
+          price_uusdc: DEMO.callUusdc,
+          ok: false,
+          charge: { status: 'not_signed', amount_uusdc: null, maximum_uusdc: DEMO.callUusdc },
+          receipt: null,
+          answer: null,
+          evidence: null,
+          checks: [],
+          verified: false,
+          reason,
+        });
+      }
+
       const payload = {
         request_id: id,
         input,
@@ -177,31 +239,13 @@ export function registerDemo(
         price_uusdc: DEMO.callUusdc,
         ...purchase,
       };
-      if (purchase.ok) {
-        store.settle(id, 'bought', payload, purchase.charge.amount_uusdc, null);
-        return reply.send({ status: 'bought', ...payload, spent_this_request: true });
-      }
-      store.settle(id, 'failed', payload, purchase.charge.amount_uusdc, purchase.reason);
-      return reply.send({ status: 'failed', ...payload });
-    } catch (error) {
-      const reason = bounded(`The purchase could not run: ${(error as Error).message}`);
-      store.settle(id, 'failed', null, null, reason);
-      return reply.send({
-        status: 'failed',
-        request_id: id,
-        input,
-        network: DEMO.network,
-        intent: DEMO.intent,
-        price_uusdc: DEMO.callUusdc,
-        ok: false,
-        charge: { status: 'not_signed', amount_uusdc: null, maximum_uusdc: DEMO.callUusdc },
-        receipt: null,
-        answer: null,
-        evidence: null,
-        checks: [],
-        verified: false,
-        reason,
-      });
+      const recorded = settleQuietly(id, purchase.ok ? 'bought' : 'failed', payload, purchase.charge.amount_uusdc, purchase.ok ? null : purchase.reason);
+      const extras = {
+        ...(recorded ? {} : { record_note: purchase.ok ? UNRECORDED_BOUGHT : UNRECORDED_OTHER }),
+        ...(reuseCheckFailed ? { reuse_check_failed: true } : {}),
+      };
+      if (purchase.ok) return reply.send({ status: 'bought', ...payload, spent_this_request: true, ...extras });
+      return reply.send({ status: 'failed', ...payload, ...extras });
     } finally {
       release();
     }
@@ -209,14 +253,28 @@ export function registerDemo(
 
   app.get<{ Params: { id: string } }>('/v1/demo/dns/:id', async (request, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const row = store.read(request.params.id);
+    let row;
+    try {
+      row = store.read(request.params.id);
+    } catch (error) {
+      app.log.error({ err: (error as Error).message }, 'demo read failed');
+      return reply.send({ status: 'refused', code: 'STORAGE', message: REFUSAL.STORAGE });
+    }
     if (!row) return reply.send({ status: 'refused', code: 'NOT_FOUND', message: REFUSAL.NOT_FOUND });
+    let stored: Record<string, unknown> = {};
+    try {
+      stored = row.result ? (JSON.parse(row.result) as Record<string, unknown>) : {};
+    } catch {
+      stored = {};
+    }
     return reply.send({
       status: row.state === 'reserved' ? 'running' : row.state,
       request_id: row.id,
       input: { name: row.name, record_type: row.record_type },
       created_at: new Date(row.created_at).toISOString(),
-      ...(row.result ? JSON.parse(row.result) : {}),
+      reused: false,
+      ...(row.state === 'bought' ? { bought_at: new Date(row.created_at).toISOString(), spent_this_request: true } : {}),
+      ...stored,
       ...(row.reason ? { reason: row.reason } : {}),
     });
   });

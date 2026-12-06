@@ -110,6 +110,7 @@ export async function buy(input: DemoInput): Promise<DemoPurchase> {
     valueField: DEMO.valueField,
     engineResult: body.result ?? {},
     intent: DEMO.intent,
+    params: { name: input.name, record_type: input.record_type },
     fieldStatus: body.field_status as never,
     minerBaseUrl: MINER_BASE_URL,
   });

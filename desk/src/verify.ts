@@ -140,6 +140,13 @@ export interface VerifyInput {
   intent: string;
   /** Node field_status from the paid reply (needed to reconcile shaped fields). */
   fieldStatus?: Record<string, FieldStatus>;
+  /**
+   * The question asked, exactly as the engine records it in the signal's
+   * request line. When given, the signal's params must equal these: a receipt
+   * for a different question is not evidence for this one. Omitted by the Desk
+   * ledger path, whose committed rows already pin params separately.
+   */
+  params?: Record<string, string>;
 }
 
 export interface VerifyOutput {
@@ -500,6 +507,15 @@ export async function verifyPurchase(input: VerifyInput, f: Fetch = fetch): Prom
   // An unparsable payload.request must fail the signal intent check (not only params later).
   const intentOk = intentId === input.intent && parsed !== null && parsed.intentId === input.intent;
   add("signal intent", intentOk, intentId ?? "no intent_id");
+  // Failure-only when params are supplied: the Desk ledger path omits them, so
+  // its happy-path check list stays the eight checks its committed rows carry.
+  if (input.params) {
+    add(
+      "signal request params match the question",
+      paramsEqual(input.params, requestParams),
+      requestParams ? JSON.stringify(requestParams).slice(0, 200) : "the signal carries no parsable request line",
+    );
+  }
 
   const response = sig.payload?.response ?? {};
   payloadResponse = response;

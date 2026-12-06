@@ -53,6 +53,8 @@ interface Purchase {
   bought_at?: string;
   spent_this_request?: boolean;
   note?: string;
+  record_note?: string;
+  reuse_check_failed?: boolean;
 }
 
 const usdc = (uusdc: string | undefined): string =>
@@ -182,6 +184,7 @@ export default function Run() {
           )}
           {result && result.status === 'bought' && (
             <>
+              {result.record_note && <p className="run-alert">{result.record_note}</p>}
               {result.reused && (
                 <p className="run-reused">
                   <strong>This answer was already bought.</strong>{' '}
@@ -206,7 +209,7 @@ export default function Run() {
                   <strong>{String(receipt?.epoch_id ?? '—')}</strong>
                 </div>
                 <div>
-                  <span>Charged</span>
+                  <span>{result.reused ? 'Charged at that purchase' : 'Charged'}</span>
                   <strong>{result.charge?.amount_uusdc ? usdc(result.charge.amount_uusdc) : '—'}</strong>
                 </div>
                 <div>

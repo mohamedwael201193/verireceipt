@@ -33,12 +33,13 @@ const failed = (reason: string, status: DemoPurchase['charge']['status']): DemoP
 async function setup(
   behaviour: (name: string) => Promise<DemoPurchase> = async (name) => bought(name),
   clock: () => number = Date.now,
+  queueWaitMs?: number,
 ) {
   const app = Fastify();
   apps.push(app);
   const store = new DemoStore(':memory:', clock);
   const runtime: DemoRuntime = { assertConfiguration: () => ({ payer }), buy: vi.fn(async (input) => behaviour(input.name)) };
-  registerDemo(app, { enabled: true, runtime, store });
+  registerDemo(app, { enabled: true, runtime, store, queueWaitMs });
   await app.ready();
   return { app, runtime, store };
 }
@@ -51,13 +52,26 @@ afterEach(async () => {
 });
 
 describe('visitor demo purchase route', () => {
-  it('is absent by default and loads no runtime or key', async () => {
+  it('answers 200 with an explicit unavailable status when disabled, and loads no runtime or key', async () => {
     const app = Fastify();
     apps.push(app);
-    const runtime = { assertConfiguration: vi.fn(() => { throw new Error('must not load'); }) } as unknown as DemoRuntime;
+    const runtime = {
+      assertConfiguration: vi.fn(() => {
+        throw new Error('must not load');
+      }),
+      buy: vi.fn(),
+    } as unknown as DemoRuntime;
     registerDemo(app, { enabled: false, runtime });
-    expect((await app.inject({ url: '/v1/demo/dns' })).statusCode).toBe(404);
+    for (const url of ['/v1/demo/dns', '/v1/demo/dns/00000000-0000-4000-8000-000000000000']) {
+      const res = await app.inject({ url });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ status: 'refused', code: 'DEMO_UNAVAILABLE' });
+    }
+    const posted = await post(app, { name: 'example.org', record_type: 'A' });
+    expect(posted.statusCode).toBe(200);
+    expect(posted.json()).toMatchObject({ status: 'refused', code: 'DEMO_UNAVAILABLE' });
     expect(runtime.assertConfiguration).not.toHaveBeenCalled();
+    expect(runtime.buy).not.toHaveBeenCalled();
   });
 
   it('buys one answer for a fresh name and returns the receipt, evidence and checks', async () => {
@@ -126,13 +140,16 @@ describe('visitor demo purchase route', () => {
   it('keeps the miner up and the surface honest when the demo is misconfigured', async () => {
     const app = Fastify();
     apps.push(app);
-    const runtime = { assertConfiguration: () => { throw new Error('Demo payer key required'); }, buy: vi.fn() } as unknown as DemoRuntime;
+    const runtime = { assertConfiguration: () => { throw new Error('/var/data/demo.sqlite: EACCES: permission denied'); }, buy: vi.fn() } as unknown as DemoRuntime;
     registerDemo(app, { enabled: true, runtime });
     await app.ready();
     for (const url of ['/v1/demo/dns', '/v1/demo/dns/abc']) {
       const res = await app.inject({ url });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ status: 'refused', code: 'DEMO_UNAVAILABLE' });
+      const message = res.json().message as string;
+      expect(message).not.toMatch(/\/(var|tmp|home|data)\b/);
+      expect(message).not.toContain('EACCES');
     }
     expect((await post(app, { name: 'example.org', record_type: 'A' })).json().code).toBe('DEMO_UNAVAILABLE');
     expect(runtime.buy).not.toHaveBeenCalled();
@@ -181,5 +198,78 @@ describe('repeat input', () => {
     const other = (await post(app, { name: 'example.org', record_type: 'TXT' })).json() as Record<string, any>;
     expect(other.reused).toBeUndefined();
     expect((runtime.buy as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(2);
+  });
+});
+
+describe('caps are spent only by purchases that happened', () => {
+  const ip = (n: number): string => `10.0.${Math.floor(n / 250)}.${n % 250}`;
+
+  it('a burst of 200 concurrent posts spends only the slots that ran, never the refusals', async () => {
+    // A purchase that takes a few milliseconds, so the burst really overlaps.
+    const { app, store, runtime } = await setup(async (name) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return bought(name);
+    });
+    const bodies = await Promise.all(
+      Array.from({ length: 200 }, (_, n) => post(app, { name: `burst${n}.org`, record_type: 'A' }, ip(n))),
+    );
+    const parsed = bodies.map((b) => b.json() as Record<string, any>);
+    const boughtRows = parsed.filter((b) => b.status === 'bought');
+    const busy = parsed.filter((b) => b.code === 'BUSY');
+    expect(boughtRows.length).toBeGreaterThan(0);
+    expect(busy.length).toBeGreaterThan(0);
+    // Every busy refusal is a slot refusal with no reservation behind it.
+    for (const b of busy) expect(b.request_id).toBeUndefined();
+    // The whole point: 200 requests, and the day's counters read only what bought.
+    const today = store.today();
+    expect(today.requests).toBe(boughtRows.length);
+    expect(today.spent_uusdc).toBe(String(boughtRows.length * Number(DEMO.callUusdc)));
+    expect((runtime.buy as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(boughtRows.length);
+    expect(boughtRows.length).toBeLessThanOrEqual(DEMO.maxInFlight + DEMO.maxQueued);
+  });
+
+  it('a queued request that waits too long is refused without spending a reservation', async () => {
+    const slow = () => new Promise<DemoPurchase>((resolve) => setTimeout(() => resolve(bought('example.org')), 400));
+    const { app, store } = await setup(async () => slow(), Date.now, 30);
+    const first = post(app, { name: 'held.org', record_type: 'A' }, ip(1));
+    await new Promise((r) => setTimeout(r, 60));
+    const queued = await post(app, { name: 'waited.org', record_type: 'A' }, ip(2));
+    expect(queued.statusCode).toBe(200);
+    expect(queued.json()).toMatchObject({ status: 'refused', code: 'BUSY' });
+    expect((queued.json() as Record<string, any>).request_id).toBeUndefined();
+    expect(store.today().requests).toBe(1);
+    expect((await first).json().status).toBe('bought');
+  });
+
+  it('serves a purchase the store could not record at 200, with a note, never a 5xx', async () => {
+    const app = Fastify();
+    apps.push(app);
+    const store = new DemoStore(':memory:');
+    (store as unknown as { settle: () => never }).settle = () => {
+      throw new Error('database is locked');
+    };
+    const runtime: DemoRuntime = { assertConfiguration: () => ({ payer }), buy: vi.fn(async (name) => bought(name.name)) };
+    registerDemo(app, { enabled: true, runtime, store });
+    await app.ready();
+    const res = await post(app, { name: 'example.org', record_type: 'A' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Record<string, any>;
+    expect(body.status).toBe('bought');
+    expect(body.receipt.receipt_hash).toBe('0x' + 'ab'.repeat(32));
+    expect(body.record_note).toMatch(/could not store/);
+    expect(body.spent_this_request).toBe(true);
+  });
+
+  it('a stored purchase re-read by id carries reused, bought_at and spent_this_request', async () => {
+    const { app } = await setup();
+    const first = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    const res = await app.inject({ url: `/v1/demo/dns/${first.request_id}` });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Record<string, any>;
+    expect(body.status).toBe('bought');
+    expect(body.reused).toBe(false);
+    expect(body.spent_this_request).toBe(true);
+    expect(typeof body.bought_at).toBe('string');
+    expect(body.receipt.receipt_hash).toBe(first.receipt.receipt_hash);
   });
 });
