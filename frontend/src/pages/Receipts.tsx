@@ -1360,7 +1360,7 @@ export default function Receipts() {
         ))}
       </div>
       <p className="vr-muted vr-small" style={{ marginTop: 18 }}>
-        Miner <span className="vr-mono">774921 · verireceipt</span> · auth: none · these
+        Miner <span className="vr-mono">6220 · verireceipt</span> · auth: none · these
         sample endpoints are GET — the forms above call the live API through the same-origin{' '}
         <span className="vr-mono">/api</span> proxy. Failed calls (e.g. a future grid interval, an
         unknown protocol) return the real error — nothing is fabricated.

@@ -390,7 +390,7 @@ export default function Status() {
           <dt>base URL</dt>
           <dd className="vr-mono">{API_BASE_URL}</dd>
           <dt>miner id / slug</dt>
-          <dd className="vr-mono">774921 · verireceipt</dd>
+          <dd className="vr-mono">6220 · verireceipt</dd>
           <dt>auth</dt>
           <dd>none</dd>
           <dt>bond (on-chain)</dt>
