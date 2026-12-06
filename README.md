@@ -2,7 +2,8 @@
 
 **A deterministic provider for the Telegraph network.** 59 intents registered, 32
 approved on the network's own registration probes, 51 carrying a rank in the current
-epoch, 57 HTTP endpoints, no language model anywhere in the answer path. Every answer
+epoch, 57 HTTP endpoints, no language model in the answer path (every host the miner can
+reach is enumerated in [`docs/answer-path-hosts.md`](docs/answer-path-hosts.md)). Every answer
 carries the SHA-256 of the exact upstream bytes it was derived from, and the miner
 serves those bytes back, so anyone can recompute the digest with `sha256sum` and
 compare.
@@ -82,8 +83,12 @@ check that survives the provider changing its mind.
 
 ## What this is not
 
-Not an LLM wrapper. There is no model, no prompt, no generated text in any answer
-path. The same upstream state always yields the same answer.
+Not an LLM wrapper. There is no model, no prompt and no generated text in any answer
+path, and the reachable set is enumerated rather than asserted: the miner's source names 145
+fixed upstream hosts, plus 39 status pages and the host named in the question for five
+intents, and none of them is a model, inference or embedding endpoint. The list, with the
+grep that reproduces it, is in [`docs/answer-path-hosts.md`](docs/answer-path-hosts.md). The
+same upstream state always yields the same answer.
 
 ## Call it
 
@@ -181,10 +186,10 @@ response also carries an `x-raw-sha256` header with the same digest.
 Evidence survives deploys. Receipts live in a mounted disk at `SQLITE_PATH`
 (`/var/data/verireceipt.sqlite`), and the original bytes for the ledger purchases are
 committed under [`docs/proofs/`](docs/proofs) with a manifest that records, for each
-one, whether it is a byte-identical fixture, a hash-verified rebuild, or not
-recoverable.
+one, whether it is a byte-identical fixture, a hash-verified rebuild, or not recoverable.
+All seven recoverable sets were re-hashed against that manifest on 2026-12-06 and match.
 
-![The Receipts Ledger page: one receipt collected in the session, a Sepolia transaction row with its timestamp, and the API status badge](docs/images/03-receipts-ledger.png)
+![The Receipts Ledger page: three receipts collected in this browser session, each a transaction lookup with its timestamp, an API live badge and the service health panel below](docs/images/03-receipts-ledger.png)
 
 ## The 59 intents
 
@@ -266,13 +271,14 @@ Everything below is on Telegraph testnet, Ethereum Sepolia (chainId 11155111).
 | Owner and fee address | `0xf76e6B0920e9332fF4410f6dD53F01722AbC71a3` |
 | Diamond | `0x72a70e949362670Bf8bceAd24eFC5b8f950aa08b` |
 | Registered YAML | [`miner.yaml` @ `30780baf`](https://raw.githubusercontent.com/mohamedwael201193/verireceipt/30780baf2526d4b1f74583d3e804a2f50019e072/miner.yaml), SHA-256 `c334c69c…a9ad9`, the same `yaml_hash` the node reports |
-| Floor price | `min_price_usdc = 10000`, the protocol minimum |
+| Floor price | `min_price_usdc = 10000`, the protocol minimum (node record, `GET /api/miners/6220`) |
 | Bond | $5.30 Test USDC: `minerBond(6220)` = 5,300,000 base units, read on chain 2026-12-06; `quoteMinerBond(59)` returns the same |
 | Miner id / slug | `774921` / `verireceipt` |
 
 `updateMiner` keeps the owner, fee address, project name and YAML id, closes the
-previous registration and issues a new one. Registrations 6152 through 6205 are
-superseded; 6220 is the live one.
+previous registration and issues a new one. This wallet has twelve registrations: 6150,
+6152, 6160, 6171, 6174, 6176, 6177, 6181, 6188, 6196 and 6205 are all `deregistered`, and
+6220 is the active one.
 
 Two identifiers are easy to confuse: `6220` is the network registration, `774921` is
 the YAML miner id inside `miner.yaml`. They are not the same number and neither is a
@@ -280,8 +286,9 @@ slug.
 
 ## The Desk: buying through Telegraph escrow
 
-`desk/` is a separate package with its own lockfile. It touches no miner file and it
-buys from the miner the same way any outside caller would, through the network.
+`desk/` is a separate package with its own lockfile. It shares two helpers with the miner
+(`src/core/shapedFields`, `src/config/chains`) and otherwise buys from it the way any outside
+caller would, through the network.
 
 ![The Mission Desk: mission tabs for the seven claimed missions, one-click scenarios, and the live execution stream panel](docs/images/04-mission-desk.png)
 
@@ -315,8 +322,8 @@ root. `npm run verify -- --write` records the epoch delivery proof
 (`GET /v1/blocks/{epoch}/deliveries/{receipt_hash}`) once the node has that epoch's
 block. The official response also carries a Merkle `proof` and `deliveries_root`; the
 ledger stores the root and the proof length and shape-checks the live proof. The
-leaf hash algorithm is not documented officially, so there is no proof walker here:
-inventing one would be worse than saying so.
+leaf hash algorithm is not in the protocol documentation we read, so there is no proof
+walker here: inventing one would be worse than saying so.
 
 ## What is measured, and what is claimed
 
@@ -329,7 +336,8 @@ inventing one would be worse than saying so.
 | Ranked on 51 intents in epoch 127, 1st on 4 | Measured 2026-12-05 23:17 to 2026-12-06 01:05 UTC | Node record `scores` |
 | A live receipt recomputes to its digest | Measured 2026-12-06 | Command above |
 | 10 escrow purchases, all 2026-11-21, $0.10 testnet | Measured | `desk/ledger/purchases.jsonl` |
-| 7 of those 10 re-verify from stored bytes | Measured | `docs/proofs/ledger-evidence/manifest.json` |
+| 7 of those 10 re-verify from stored bytes | Re-hashed 2026-12-06 | `docs/proofs/ledger-evidence/manifest.json`, bytes beside it |
+| No model endpoint in the answer path | Enumerated 2026-12-06 | `docs/answer-path-hosts.md` |
 | A top network score | Not guaranteed | Scores move every epoch |
 
 About the ranks: a rank is relative to whoever else answered that intent in the epoch,
@@ -367,7 +375,7 @@ Environment, all optional for local runs:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `3000` | Listen port |
+| `PORT` | `10000` | Listen port |
 | `SQLITE_PATH` | local file | Receipt store |
 | `TELEGRAPH_NODE_URL` | `https://devnode.telegraphprotocol.com` | Node used by the Desk |
 | `TELEGRAPH_DIAMOND` | `0x72a70e…08b` | Escrow contract |
@@ -380,6 +388,7 @@ Environment, all optional for local runs:
 | --- | --- |
 | Independent verification guide | [`JUDGE.md`](JUDGE.md) |
 | Design notes, one per hard decision | [`docs/`](docs) |
+| Every outbound host the miner can reach | [`docs/answer-path-hosts.md`](docs/answer-path-hosts.md) |
 | Committed proof bytes and manifest | [`docs/proofs/`](docs/proofs) |
 | Desk purchase ledger | [`desk/ledger/purchases.jsonl`](desk/ledger/purchases.jsonl) |
 | Desk policy and gate rules | [`desk/POLICY.md`](desk/POLICY.md), [`desk/GATE.md`](desk/GATE.md) |
