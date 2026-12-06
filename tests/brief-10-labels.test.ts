@@ -8,7 +8,7 @@ process.env.SQLITE_PATH = mkdtempSync("/tmp/brief10-") + "/db";
 import { handleBalance } from "../src/handlers/walletBalance";
 import { resetWalletBudgetForTests } from "../src/handlers/walletPinnedRpc";
 import { handleWeatherCheck, resetWeatherSourcesForTests, weatherParseReason } from "../src/handlers/weatherCheck";
-import { CHAIN_RPCS } from "../src/config/chains";
+import { CHAIN_RPCS, WALLET_QUORUM_SPARES } from "../src/config/chains";
 
 const warns = (event: string): Array<Record<string, unknown>> => vi.mocked(console.warn).mock.calls
   .map((c) => { try { return JSON.parse(String(c[0])); } catch { return undefined; } })
@@ -28,17 +28,24 @@ const address = "0x1111111111111111111111111111111111111111";
 const hash = "0x" + "a".repeat(64);
 type Leg = "ok" | "http503" | "garbage" | "diff" | "transport";
 /** `legs[i]` is the behaviour of rpc i for balance reads; finalized-head reads always answer unless `heads` says otherwise. */
-function walletStub(legs: Leg[], opts: { heads?: boolean[]; chain?: string; erc20Garbage?: boolean } = {}): void {
-  const urls = CHAIN_RPCS[opts.chain ?? "ethereum"];
+function walletStub(legs: Leg[], opts: { heads?: boolean[]; chain?: string; erc20Garbage?: boolean; spares?: Leg[] } = {}): void {
+  const chain = opts.chain ?? "ethereum";
+  const primaries = CHAIN_RPCS[chain];
+  // The handler can now try this chain's spare endpoints when a primary is throttled or hung (2026-12-06).
+  // The spares are real URLs, so the harness models them: an unrecognised URL used to fall through to "ok",
+  // which let a test meaning "these legs fail" reach a spare that answered and turn the pinned 502 into a 200.
+  // A spare nobody asked about is unreachable here, and a test that wants a spare to answer says so.
+  const urls = [...primaries, ...(WALLET_QUORUM_SPARES[chain] ?? [])];
+  const headHex = (i: number): string => ["0x70", "0x68", "0x66"][i] ?? "0x70";
   vi.stubGlobal("fetch", async (u: unknown, init?: { body?: unknown }) => {
     const q = JSON.parse(String(init?.body));
     const n = urls.indexOf(String(u));
     const ok = (result: unknown) => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
     if (q.method === "eth_getBlockByNumber") {
       if (opts.heads && !opts.heads[n]) throw new TypeError("fetch failed");
-      return ok({ number: q.params[0] === "finalized" ? ["0x70", "0x68", "0x66"][n] : q.params[0], hash });
+      return ok({ number: q.params[0] === "finalized" ? headHex(n) : q.params[0], hash });
     }
-    const mode = legs[n] ?? "ok";
+    const mode: Leg = n < 0 ? "transport" : n < primaries.length ? (legs[n] ?? "ok") : (opts.spares?.[n - primaries.length] ?? "transport");
     if (mode === "http503") return new Response("down", { status: 503 });
     if (mode === "garbage") return new Response("<html>not json</html>", { status: 200 });
     if (mode === "transport") throw new TypeError("fetch failed");
@@ -51,13 +58,16 @@ const callBalance = (extra: Record<string, string> = {}, chain = "ethereum"): Pr
   handleBalance({ chain, address, ...extra }).then(() => undefined, (e) => e);
 
 describe("wallet_quorum_failed", () => {
-  it("pin stage: one valid head, pin_failed, QUORUM_UNREACHABLE unchanged, no leg classes claimed", async () => {
+  it("pin stage: one valid head, pin_failed, QUORUM_UNREACHABLE unchanged, the refusal's own leg counts", async () => {
     walletStub(["ok", "ok", "ok"], { heads: [true, false, false] });
     const err = await callBalance();
     expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
     const l = only("wallet_quorum_failed");
+    // The pin refusal now carries the counts it measured (2026-12-06): one head answered and every other
+    // candidate failed in a way no fixed class covers, which is what "other" means here. The old pin could
+    // only assert null because the pin had no per-leg counts to report.
     expect(l).toEqual({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_unavailable", chain_class: "ethereum",
-      leg_count: 3, answered_count: null, leg_classes: null, elapsed_ms_bucket: "le_4000", is_native: true });
+      leg_count: 3, answered_count: 1, leg_classes: { other: 4 }, elapsed_ms_bucket: "le_4000", is_native: true });
     expectClosed(l);
   });
   it("pin stage: heads below the minimum block number give head_too_low", async () => {
@@ -67,7 +77,7 @@ describe("wallet_quorum_failed", () => {
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { number: "0x3", hash } }));
     });
     expect(await callBalance()).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
-    expect(only("wallet_quorum_failed")).toMatchObject({ stage: "pin", pin_failure: "head_too_low", answered_count: null, leg_classes: null });
+    expect(only("wallet_quorum_failed")).toMatchObject({ stage: "pin", pin_failure: "head_too_low", answered_count: 3, leg_classes: null });
   });
   it("transport errors carrying a system code (cause) count as transport", async () => {
     const urls = CHAIN_RPCS.ethereum;
@@ -78,7 +88,9 @@ describe("wallet_quorum_failed", () => {
       throw Object.assign(new Error("boom"), { cause: Object.assign(new Error("x"), { code: "ECONNRESET" }) }); // synthetic
     });
     await callBalance();
-    expect(only("wallet_quorum_failed")).toMatchObject({ leg_classes: { transport: 3 } });
+    // Five legs, not three: a dead socket earns a spare, and this stub throws for every URL, so both
+    // spares fail the same way. leg_count stays the three primaries the caller declared.
+    expect(only("wallet_quorum_failed")).toMatchObject({ leg_classes: { transport: 5 } });
   });
   it("disagreement with exactly 2 answers and 1 failed leg is still a disagreement", async () => {
     walletStub(["diff", "diff", "http503"]);
@@ -105,11 +117,12 @@ describe("wallet_quorum_failed", () => {
   it("transport failures count as transport; ERC-20 path sets is_native false", async () => {
     walletStub(["transport", "transport", "transport"]);
     await callBalance();
-    expect(only("wallet_quorum_failed")).toMatchObject({ answered_count: 0, leg_classes: { transport: 3 }, reason: "below_quorum" });
+    expect(only("wallet_quorum_failed")).toMatchObject({ answered_count: 0, leg_classes: { transport: 5 }, reason: "below_quorum" });
     vi.mocked(console.warn).mockClear();
     walletStub(["ok", "ok", "ok"], { erc20Garbage: true });
     const err = await callBalance({ token: "0x" + "2".repeat(40) });
     expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    // Garbage is not a throttle or a timeout, so no spare is earned here: three legs tried, three garbage.
     expect(only("wallet_quorum_failed")).toMatchObject({ is_native: false, leg_classes: { garbage: 3 }, answered_count: 0 });
   });
   it("chain_class is the closed chain on another supported chain", async () => {
@@ -130,7 +143,8 @@ describe("wallet_quorum_failed", () => {
     const p = callBalance();
     await vi.advanceTimersByTimeAsync(30000);
     expect(await p).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
-    expect(only("wallet_quorum_failed")).toMatchObject({ leg_classes: { http_other: 2, timeout: 1 }, answered_count: 0, elapsed_ms_bucket: "le_10000" });
+    // This stub answers 503 on every URL except the hanging leg, so the two spares it now reaches are 503 too.
+    expect(only("wallet_quorum_failed")).toMatchObject({ leg_classes: { http_other: 4, timeout: 1 }, answered_count: 0, elapsed_ms_bucket: "le_10000" });
   });
   it("a throwing logger leaves the 502 untouched; success logs nothing", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("x"); });
