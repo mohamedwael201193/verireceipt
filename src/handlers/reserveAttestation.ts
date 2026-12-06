@@ -449,11 +449,16 @@ export async function handleReserveAttestation(query: Record<string, string | un
     raw_bodies: { decimals: dec.bodies, round: round.bodies }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, `ethereum RPC quorum, Chainlink PoR ${feed.proxy}`, evidence, "Chainlink Proof of Reserve via 2-of-N RPC quorum; micro-unit derivation disclosed");
   receipt.fetched_at = fetchedAt;
+  // A storage failure must not turn a reserve we did read into a 5xx: the number is the answer, and the receipt is its
+  // evidence. Serve the number with receipt_status persist_failed and no receipt id, exactly as the limitation path
+  // and the other handlers in this repo do - an id that resolves to nothing is worse than no id at all.
+  let receiptStatus = "stored";
   try {
     await saveReceipt(receipt, evidence);
   } catch {
-    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    receiptStatus = "persist_failed";
   }
+  const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
   const answer = `${feed.asset} attested reserve: ${exactReserveText(data.answer, decimals)} ${reserveUnit} (${micro.toString()} micro-units) per the Chainlink ${feed.feedName} feed${feed.issuer ? ` (issuer ${feed.issuer})` : ""}, round ${data.roundId}, attested ${updatedIso} (${Math.floor(ageS / 3600)}h ago${stale ? `, OLDER than the ${heartbeat / 3600}h heartbeat` : ""}). ` +
     `${ethereumSupply === null ? "Ethereum total supply unavailable; no ratio asserted. " : `Ethereum total supply ${ethereumSupply} ${feed.asset}; reserve versus Ethereum-only supply ${ethereumRatio}%. `}This is not a global collateral ratio; collateral_ratio_pct is null. ${token ? "The reserve feed covers wider issuance and other native chains are excluded from the supply denominator. " : "No verified Ethereum issuance token binding is configured for this asset. "} Supply is read at latest while the reserve is the timestamped feed attestation, not a time-matched solvency audit. ` +
     `Read on ethereum mainnet through the RPC quorum; this is the feed's own attestation, not an independent audit.${remainder ? ` Micro-unit remainder floored: ${remainder}.` : ""}${feed.note ? ` ${feed.note}` : ""}`;
@@ -465,10 +470,11 @@ export async function handleReserveAttestation(query: Record<string, string | un
     supply_scope: "Ethereum native ERC20 issuance only, excludes other chains",
     round_id: data.roundId.toString(), updated_at: updatedIso, feed_age_seconds: ageS, heartbeat_seconds: heartbeat,
     block: `round ${data.roundId}, attested ${updatedIso}`,
+    receipt_status: receiptStatus,
     // The contract's off-chain field is named "source"; the envelope
     // reserves that key, so it is served as source_feed and mapped in
     // the evidence.
     source_feed: `Chainlink ${feed.feedName} feed ${feed.proxy} via ethereum RPC quorum; fetched ${fetchedAt}`,
-  }, receipt, { answer, verdict: "verified", confidence: 0.9,
-    source: `Chainlink ${feed.feedName} ${feed.proxy} via ethereum RPC quorum (${rpcs.join(", ")}); fetched ${fetchedAt}` }), INTENT, {asset_known:true,source_kind:"por_feed",numeric_vs_null:"numeric",reserve_asset_bucket:["WBTC","cbBTC","TUSD"].includes(feed.asset)?feed.asset:"other"});
+  }, servedReceipt as unknown as ReturnType<typeof makeReceipt>, { answer, verdict: "verified", confidence: 0.9,
+    source: `Chainlink ${feed.feedName} ${feed.proxy} via ethereum RPC quorum (${rpcs.join(", ")}); fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }), INTENT, {asset_known:true,source_kind:"por_feed",numeric_vs_null:"numeric",reserve_asset_bucket:["WBTC","cbBTC","TUSD"].includes(feed.asset)?feed.asset:"other"});
 }

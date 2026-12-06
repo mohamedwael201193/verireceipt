@@ -401,11 +401,14 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     // A risk grade without the sanctions leg is incomplete, so nothing is graded - but an incomplete screening is a
     // limitation of this measurement, not a refusal: a 502 here scores nothing at all and counts toward taking the
     // intent out, which is a worse outcome than an answer that says plainly it could not screen.
-    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: 0, bodies: {} }, fetchedAt, startedAt);
+    // No locator probe ran on this path, so the probe fields are null rather than zero: zero is a count of errors in
+    // a measurement that never happened.
+    const noProbe = { errors: null, bodies: {} };
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", noProbe, fetchedAt, startedAt);
     return quorumLimitationAnswer(txHash, null, "SANCTIONS_UNAVAILABLE", null,
-      "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", { errors: 0, bodies: {} }, fetchedAt);
+      "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", noProbe, fetchedAt);
   }
-  if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: 0, bodies: {} }, fetchedAt, startedAt);
+  if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
   const probe = await probeChains(txHash, deadline);
   if (probe.budgetCut) {
     // A scan that was cut after it had already located the hash must say which chain it found: the chain is a fact
@@ -519,18 +522,18 @@ async function probeChains(hash: string, deadline: number): Promise<{ hits: { ch
 
 /** The request ran out of its own budget. Same shape as every other limitation answer, with the stage named, and one
  * structured log line per request so the budget can be judged from data instead of from judgement. */
-async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string, startedAt: number, note = ""): Promise<Record<string, unknown>> {
+async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: { errors: number | null; bodies: Record<string, string> }, fetchedAt: string, startedAt: number, note = "", quorumRan = false): Promise<Record<string, unknown>> {
   const elapsed = Date.now() - startedAt;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: elapsed, stage, cut: true, chain }));
   return quorumLimitationAnswer(txHash, chain, "REQUEST_BUDGET_EXCEEDED", null,
-    `the ${REQUEST_BUDGET_MS} ms request budget expired while the ${stage} was still running (${elapsed} ms elapsed)${note}`, probe, fetchedAt);
+    `the ${REQUEST_BUDGET_MS} ms request budget expired while the ${stage} was still running (${elapsed} ms elapsed)${note}`, probe, fetchedAt, quorumRan);
 }
 
 /** The hash was located on a chain and the 2-of-N quorum on that chain could not produce a grade. That is a
  * limitation of the measurement, not a finding and not a refusal: a non-2xx here counts at the node as no answer at
  * all, and two of them in a row take the intent out. One shape, one place, with a reason code that says which of the
  * causes it was so the four remain distinguishable in the answer and in the logs. */
-async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string): Promise<Record<string, unknown>> {
+async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: { errors: number | null; bodies: Record<string, string> }, fetchedAt: string, quorumRan = true): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const where = chain ? ` on ${chain}` : "";
   const answer = `Transaction risk was not assessed: ${reason}. risk_level and risk_score are null, not low: this is a limitation of the measurement${where}, not a finding about this transaction.` +
@@ -545,8 +548,13 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
   const receipt = makeReceipt(INTENT,
     chain ? `local:transaction-risk-quorum ${chain}` : "local:transaction-risk-budget",
     evidence,
-    chain ? `Located on ${chain}; the 2-of-N quorum did not produce a grade, so no risk level is served`
-          : `No grade was produced: ${reason}`);
+    // The receipt line has to match what actually happened: a quorum that ran and produced nothing is a different
+    // fact from a scan that was cut before any quorum started, and only one of them is "did not produce a grade".
+    chain
+      ? quorumRan
+        ? `Located on ${chain}; the 2-of-N quorum did not produce a grade, so no risk level is served`
+        : `Located on ${chain}; the request was cut before any quorum ran, so no risk level is served and no quorum is claimed`
+      : `No grade was produced: ${reason}`);
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
@@ -561,7 +569,9 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
     source: chain
       ? `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}`
       : `No chain was settled and no quorum produced a grade; fetched ${fetchedAt}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain,
+      // A stage that never ran has no error count, and "0 errors" is a claim about a measurement that did not happen.
+      ...(probe.errors === null ? {} : { probe_errors_bucket: probe.errors > 0 ? "1+" : "0" }) });
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
@@ -573,7 +583,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     tx = await transactionQuorum(rpcs, txHash, url => rpcCall(url, "eth_getTransactionByHash", [txHash], Math.max(200, Math.min(4000, deadline - Date.now()))), deadline);
   } catch (e) {
     // A leg that ran out of budget is a budget cut, not an unreachable quorum: the code must say which one happened.
-    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "transaction quorum", probe, fetchedAt, startedAt);
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "transaction quorum", probe, fetchedAt, startedAt, "", true);
     // The quorum leg is a measurement, not a refusal: a non-2xx here counts at the node as no answer at all, and
     // "two agreeing sources could not be reached" is not the same fact as "not found".
     const code = String((e as { code?: string })?.code ?? "");
@@ -585,7 +595,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   try {
     receipt = await receiptQuorum(rpcs,txHash,url=>rpcCall(url,"eth_getTransactionReceipt",[txHash],Math.max(200, Math.min(4000, deadline - Date.now()))), chain === "ethereum" ? { legacyRootBeforeBlock: 4370000n } : {}, deadline);
   } catch (e) {
-    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "receipt quorum", probe, fetchedAt, startedAt);
+    if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, chain, "receipt quorum", probe, fetchedAt, startedAt, "", true);
     const code = String((e as { code?: string })?.code ?? "");
     return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N receipt quorum on ${chain} could not be read`, probe, fetchedAt);
   }

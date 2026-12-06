@@ -232,7 +232,9 @@ describe('verified additional reserve feeds',()=>{
       legStub(f, (leg) => (leg.url.includes("drpc") ? bump(leg.round.raw, "1") : leg.round.raw));
       expect(await handleReserveAttestation({ asset: "BGBTC" })).toMatchObject({ attested_reserve: 1419999837 });
       legStub(f, (leg) => (leg.url.includes("drpc") ? bump(leg.round.raw, "1") : leg.url.includes("mevblocker") ? bump(leg.round.raw, "2") : leg.round.raw));
-      await expect(handleReserveAttestation({ asset: "BGBTC" })).rejects.toMatchObject({ status: 502 });
+      // The expectation moved with the behaviour: three legs that disagree answer the 200 limitation with a null
+      // reserve, not a 502. A 502 here scores nothing at the node and counts toward taking the intent out.
+      expect(await handleReserveAttestation({ asset: "BGBTC" })).toMatchObject({ attested_reserve: null, measured: false, reason_code: "RPC_QUORUM_DISAGREEMENT" });
     } finally { vi.useRealTimers(); }
   });
   it("old feeds keep serving stale data with staleness stated (no behaviour change)", async () => {
