@@ -76,17 +76,32 @@ describe("a question that names the fixture and the winner, and no date", () => 
     // recent: nothing is selected instead.
     const inconsistent = markets.map((m) => m.question === "Will FC Augsburg win on 2026-12-05?"
       ? { ...m, endDate: "2026-12-04T14:30:00Z" } : m);
-    expect(() => eventTitleMatch(inconsistent, BARE_Q)).toThrowError(/cannot be used because its question date/);
+    expect(() => eventTitleMatch(inconsistent, BARE_Q)).toThrowError(/settled later than the one that would be selected/);
   });
   it("skips a pair that is not a clean 1/0 instead of resolving it or refusing", () => {
     const unclear = markets.map((m) => m.question === "Will FC Augsburg win on 2026-12-05?"
       ? { ...m, prices: ["0.5", "0.5"] } : m);
     expect(eventTitleMatch(unclear, BARE_Q)!.fixtureDate).toBe("2026-02-27");
   });
-  it("reports two closed fixtures on the same date even when they settled at different times", () => {
+  it("reports two closed fixtures on the same date when they resolved differently", () => {
     const sameDate = markets.map((m) => m.question === "Will FC Augsburg win on 2026-02-27?"
+      ? { ...m, question: "Will FC Augsburg win on 2026-12-05?", endDate: "2026-12-05T14:30:00Z", prices: ["0", "1"] } : m);
+    expect(() => eventTitleMatch(sameDate, BARE_Q)).toThrowError(/did not resolve the same way/);
+  });
+  it("does not refuse two fixtures on the same date that agree, or one fixture listed twice", () => {
+    const agree = markets.map((m) => m.question === "Will FC Augsburg win on 2026-02-27?"
       ? { ...m, question: "Will FC Augsburg win on 2026-12-05?", endDate: "2026-12-05T14:30:00Z" } : m);
-    expect(() => eventTitleMatch(sameDate, BARE_Q)).toThrowError(/more than one closed fixture falls on 2026-12-05/);
+    expect(eventTitleMatch(agree, BARE_Q)!.fixtureDate).toBe("2026-12-05");
+    const listed = markets.find((m) => m.question === "Will FC Augsburg win on 2026-12-05?")!;
+    const twice = [...markets, { ...listed }];
+    expect(eventTitleMatch(twice, BARE_Q)!.market.question).toBe("Will FC Augsburg win on 2026-12-05?");
+  });
+  it("counts a skipped unclear fixture in the note instead of claiming the body held one", () => {
+    const unclear = markets.map((m) => m.question === "Will FC Augsburg win on 2026-12-05?"
+      ? { ...m, prices: ["0.5", "0.5"] } : m);
+    const note = fixtureNote(eventTitleMatch(unclear, BARE_Q)!);
+    expect(note).toContain("the search holds 2 closed fixtures");
+    expect(note).toContain("not a clean yes/no");
   });
   it("an open fixture is never selected", () => {
     const openOnly = markets.filter((m) => !m.closed);
@@ -94,7 +109,7 @@ describe("a question that names the fixture and the winner, and no date", () => 
   });
   it("two closed fixtures that settled at the same time are reported, never picked", () => {
     const sameMoment = markets.map((m) => (m.closed ? { ...m, closedTime: "2026-12-05 16:38:23+00" } : m));
-    expect(() => eventTitleMatch(sameMoment, BARE_Q)).toThrowError(/equally recent/);
+    expect(() => eventTitleMatch(sameMoment, BARE_Q)).toThrowError(/settled at the same moment/);
   });
   it("a question with no win predicate is not matched this way", () => {
     expect(eventTitleMatch(markets, "Does the condition hold: will it rain tomorrow?")).toBeNull();
@@ -137,6 +152,70 @@ describe("the graded shape end to end", () => {
     const out: any = await handleEventOutcome({ event: WRAPPER_Q });
     expect(out.outcome).toBe("yes");
     expect(out.event).toBe("Will FC Augsburg win on 2026-12-05?");
+  });
+});
+
+// The body below is the real gamma public-search response for "Wolfsburg", retrieved 2026-12-06. It
+// carries one closed Wolfsburg fixture (2026-05-09) and twenty-two closed mayoral-election markets
+// whose event title and question both contain the town's name but whose question carries no date at
+// all. Those are not fixtures that contradict themselves, and they must not be able to block the one
+// fixture that answers the question.
+const wolfsburgBody = readFileSync(join(__dirname, "fixtures/event-outcome/wolfsburg-short-subject-search.json"), "utf8");
+const SHORT_Q = "Wolfsburg wins this match outright at full time";
+const LONG_Q = "VfL Wolfsburg wins this match outright at full time";
+
+describe("a subject named without its club prefix, on a body full of undated markets", () => {
+  const markets = parseSearch(wolfsburgBody);
+  it("the recorded body is what this file claims", () => {
+    expect(markets.length).toBe(28);
+    const closed = markets.filter((m) => m.closed && m.umaStatus === "resolved");
+    expect(closed.length).toBe(25);
+    expect(closed.filter((m) => /mayoral election/.test(m.question)).length).toBe(22);
+  });
+  it("resolves the short form instead of refusing on the undated election markets", () => {
+    const match = eventTitleMatch(markets, SHORT_Q)!;
+    expect(match).not.toBeNull();
+    expect(match.event).toBe("VfL Wolfsburg vs. FC Bayern München");
+    expect(match.fixtureDate).toBe("2026-05-09");
+    expect(match.market.question).toBe("Will VfL Wolfsburg win on 2026-05-09?");
+    expect(match.outcome).toBe("no");
+    expect(match.fixtures).toBe(1);
+    expect(match.excluded).toBe(0);
+  });
+  it("resolves the long form the same way", () => {
+    const match = eventTitleMatch(markets, LONG_Q)!;
+    expect(match.fixtureDate).toBe("2026-05-09");
+    expect(match.outcome).toBe("no");
+  });
+  it("the served note names the fixture and does not enumerate the rest", () => {
+    const note = fixtureNote(eventTitleMatch(markets, SHORT_Q)!);
+    expect(note).toContain("the search holds one closed fixture");
+    expect(note).toContain("2026-05-09");
+    expect(note).not.toContain("mayoral");
+  });
+});
+
+// The reviewer's regression, end to end: the raw search returns a junk body, the stripped search
+// returns the real Wolfsburg body, and the short form must answer rather than refuse.
+describe("the short subject form answers through the handler", () => {
+  it("serves NO for 2026-05-09 instead of an ambiguity naming the election markets", async () => {
+    const wrapped = "Does the condition hold: Wolfsburg wins this match outright at full time?";
+    const stripped = "Wolfsburg wins this match outright at full time";
+    vi.stubGlobal("fetch", async (input: any) => {
+      const url = String(typeof input === "string" ? input : input.url);
+      const q = new URL(url).searchParams.get("q") ?? "";
+      if (q === stripped) return new Response(wolfsburgBody, { status: 200 });
+      if (q === wrapped) return new Response(wrapperBody, { status: 200 });
+      throw new Error(`unexpected upstream call in this test: ${url}`);
+    });
+    const out: any = await handleEventOutcome({ event: wrapped });
+    expect(out.outcome).toBe("no");
+    expect(out.resolved_yes).toBe(false);
+    expect(out.verdict).toBe("verified");
+    expect(out.event).toBe("Will VfL Wolfsburg win on 2026-05-09?");
+    expect(String(out.answer)).toContain("2026-05-09");
+    expect(String(out.answer)).toContain("VfL Wolfsburg vs. FC Bayern M");
+    expect(String(out.answer)).not.toContain("mayoral");
   });
 });
 
