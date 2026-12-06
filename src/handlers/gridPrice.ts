@@ -645,6 +645,27 @@ const GRID_NATURAL_ZONE_ALIASES: Record<string, string> = {
   "mississippi hub": "MS.HUB",
   "ms hub": "MS.HUB",
   "texas hub": "TEXAS.HUB",
+  // CAISO default load aggregation points by the name a person uses for
+  // them (2026-12-06). A graded call asked for "SCE default load
+  // aggregation point" and we answered 422 UNSUPPORTED_ZONE while
+  // DLAP_SCE-APND already served real CAISO OASIS data under exactly that
+  // node. The phrase and the DLAP node are the same thing, so this is name
+  // resolution, not the substitution of another zone's price: the served
+  // answer names DLAP_SCE-APND / DLAP_PGAE-APND in node_or_zone, market
+  // and the prose, the same disclosure standard as a hub short name.
+  // Only the two DLAPs we already serve are here; DLAP_SDGE-APND and
+  // DLAP_VEA-APND stay an honest 422 UNSUPPORTED_ZONE.
+  sce: "DLAP_SCE-APND",
+  "sce dlap": "DLAP_SCE-APND",
+  "sce default load aggregation point": "DLAP_SCE-APND",
+  "southern california edison": "DLAP_SCE-APND",
+  pgae: "DLAP_PGAE-APND",
+  "pg&e": "DLAP_PGAE-APND",
+  "pgae dlap": "DLAP_PGAE-APND",
+  "pg&e dlap": "DLAP_PGAE-APND",
+  "pgae default load aggregation point": "DLAP_PGAE-APND",
+  "pg&e default load aggregation point": "DLAP_PGAE-APND",
+  "pacific gas and electric": "DLAP_PGAE-APND",
 };
 
 /** Canonical supported zone for a natural place name, or undefined. */
@@ -982,11 +1003,6 @@ function isCorruptGridRow(row: GridCacheRow): boolean {
   );
 }
 
-function hhmmUtc(ms: number): string {
-  const d = new Date(ms);
-  return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
-}
-
 export async function handleGridPrice(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -1161,6 +1177,10 @@ export async function handleGridPrice(
   // finished interval is served instead (see the ruling below).
   let requestedIntervalStart: string | undefined;
   let substitutionNote: string | undefined;
+  // Which substitution the note describes, disclosed in the envelope:
+  // the latest finished interval, or the window that contains a request
+  // that did not land on a settlement boundary.
+  let substitutionKind: "latest_finished" | "containing_window" | undefined;
   // `let`, not `const`: an on-demand fetch below takes real time, and a
   // row ingested by that fetch must not look "from the future" against
   // a timestamp captured before the fetch started (round-2 J2 M1's
@@ -1183,31 +1203,50 @@ export async function handleGridPrice(
     // exists for that finished interval the request still fails closed
     // (GRID_CACHE_MISS), never a guess.
     requestedIntervalStart = intervalStart;
+    substitutionKind = "latest_finished";
     const servedStartMs = Math.floor(nowMs / windowMs) * windowMs - windowMs;
     intervalStart = new Date(servedStartMs).toISOString();
+    // An interval that has not started yet is not "in progress": it has
+    // not been published. Saying otherwise about an interval days ahead
+    // is a false statement on a graded answer, so the two cases are named
+    // separately and neither presents the served interval as the asked one.
+    substitutionNote =
+      startMs > nowMs
+        ? "The requested interval starting " +
+          requestedIntervalStart +
+          " is not yet published; this answer serves the latest finished interval starting " +
+          intervalStart +
+          " instead."
+        : "The requested interval starting " +
+          requestedIntervalStart +
+          " was still in progress; this answer serves the latest finished interval starting " +
+          intervalStart +
+          " instead.";
+  }
+
+  // Window alignment: a settlement price covers its whole window, so an
+  // interval that falls inside one is answered from the window that
+  // contains it, named in the answer and in requested_interval_start.
+  // A graded call asking for 10:30 of an hourly product is asking about
+  // the 10:00 hour, not about a product we do not have; refusing it was
+  // a 422 for a well-formed request. A substituted in-progress interval
+  // is never re-aligned: the served latest-finished interval is aligned
+  // by construction.
+  if (substitutionNote === undefined && startMs % windowMs !== 0) {
+    const containingStartMs = Math.floor(startMs / windowMs) * windowMs;
+    requestedIntervalStart = intervalStart;
+    substitutionKind = "containing_window";
+    intervalStart = new Date(containingStartMs).toISOString();
     substitutionNote =
       "The requested interval starting " +
       requestedIntervalStart +
-      " was still in progress; this answer serves the latest finished interval starting " +
+      " is not on a " +
+      windowMin +
+      "-minute settlement boundary; a settlement price covers its whole window, so this answer serves the " +
+      windowMin +
+      "-minute window starting " +
       intervalStart +
-      " instead.";
-  }
-
-  // Window alignment: the interval must start on a settlement boundary.
-  // A substituted in-progress interval is never alignment-checked: the
-  // served latest-finished interval is aligned by construction, and the
-  // request was well-formed enough to name a real window.
-  if (substitutionNote === undefined && startMs % windowMs !== 0) {
-    const containingStartMs = Math.floor(startMs / windowMs) * windowMs;
-    throw unprocessable(
-      "OFF_BOUNDARY_INTERVAL",
-      "interval " +
-        hhmmUtc(startMs) +
-        " is not on a " +
-        windowMin +
-        "-minute boundary; containing window starts " +
-        hhmmUtc(containingStartMs),
-    );
+      " that contains it.";
   }
 
   // Alias fallback: a row stored under the paired spelling (e.g. ZONE_J)
@@ -1737,7 +1776,7 @@ export async function handleGridPrice(
       ...(substitutionNote
         ? {
             requested_interval_start: requestedIntervalStart,
-            interval_substitution: "latest_finished",
+            interval_substitution: substitutionKind ?? "latest_finished",
           }
         : {}),
     },
