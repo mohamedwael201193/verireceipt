@@ -217,7 +217,6 @@ describe("GeckoTerminal holder coverage", () => {
       (d: any) => { d.data.attributes.holders.count = -1; },
       (d: any) => { d.data.attributes.holders.last_updated = "2099-01-01T00:00:00Z"; },
       (d: any) => { d.data.attributes.symbol = ""; },
-      (d: any) => { d.data.attributes.holders.count = null; },
       (d: any) => { d.data.attributes.holders.count = 1.5; },
       (d: any) => { d.data.attributes.holders.count = 10000000001; },
       (d: any) => { d.data.attributes.holders.last_updated = "2000-01-01T00:00:00Z"; },
@@ -233,6 +232,20 @@ describe("GeckoTerminal holder coverage", () => {
       expect(out.verdict).toBe("unverified");
       expect(String(out.answer)).toContain("unknown, not zero");
     }
+  });
+  // A null count is not an unreadable body: gecko read fine and published no count for the token, so the
+  // answer says exactly that, under its own code. Base then asks its second index (see
+  // holder-base-second-index.test.ts); here both indexes answer the same body, so nothing is served.
+  it("a null count is named as a source that published no count, not as an unreadable body", async () => {
+    const body = JSON.parse(readFileSync(join(__dirname, "fixtures/holder-gecko/base-usdc.json"), "utf8"));
+    body.data.attributes.holders.count = null;
+    vi.useFakeTimers(); vi.setSystemTime(new Date(Date.parse(body.data.attributes.holders.last_updated) + 1000));
+    setTokenHoldersFetchForTests(async () => JSON.stringify(body));
+    const out: any = await handleTokenHolders({ chain: "base", token: "USDC" });
+    expect(out.reason_code).toBe("HOLDER_COUNT_NOT_PUBLISHED");
+    expect(out.holders_count).toBeNull();
+    expect(out.verdict).toBe("unverified");
+    expect(String(out.answer)).toContain("unknown, not zero");
   });
 });
 
@@ -260,15 +273,18 @@ it("deduplicated Gecko requests each persist the original body with provider as_
 
 it("bounds a hung source by the reduced HTTP budget instead of waiting beyond 8s", async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date("2026-11-23T13:00:00Z"));
- let release!:(s:string)=>void;
- setTokenHoldersFetchForTests(async()=>new Promise<string>(r=>{release=r;}));
+ // Every attempt the handler makes is held open here, including the second index's one bounded attempt.
+ const releases:((s:string)=>void)[]=[];
+ setTokenHoldersFetchForTests(async()=>new Promise<string>(r=>{releases.push(r);}));
  const pending=handleTokenHolders({token:"USDC",chain:"base"});
- await vi.advanceTimersByTimeAsync(4001);
+ // The hung primary spends its own 3s source budget, then the second base index gets one bounded 2s
+ // attempt. Both waits are bounded and the whole answer still lands inside the handler's 7.5s budget.
+ await vi.advanceTimersByTimeAsync(5001);
  // The budget expiring is answered, not refused: no count, nothing claimed.
  const out:any=await pending;
  expect(out.measured).toBe(false);expect(out.holders_count).toBeNull();expect(out.verdict).toBe("unverified");
  expect(String(out.answer)).toContain("No value was measured");
- release("{}");await vi.advanceTimersByTimeAsync(0);
+ releases.forEach(r=>r("{}"));await vi.advanceTimersByTimeAsync(0);
 });
 
 
