@@ -1,6 +1,6 @@
 import {markFailure,failureKind,combineFailures,metricUpstream,type FailureClass} from '../core/upstreamFailureDiagnostics';
 import {answerDiagnostics,withAnswerClass} from "../core/answerClass";
-import { envelope, makeReceipt } from '../core/receipt';
+import { envelope, makeReceipt, unstoredReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { CHAIN_RPCS } from '../config/chains';
 import { normalizeChain } from './txLookup';
@@ -315,8 +315,7 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
     const limitation = (reasonCode: string, status: string, notice: string, fields: Record<string, unknown>, evidenceExtra: Record<string, unknown>, refusalReason?: string) => {
         const evidence = JSON.stringify({chain, address: address.toLowerCase(), block: block.toString(), metric, reason_code: reasonCode, ...evidenceExtra});
         const receipt = makeReceipt(INTENT, `local:${reasonCode.toLowerCase()}`, evidence, notice);
-        const served: Record<string, unknown> = {...receipt};
-        delete served.audit_url;
+        const served = unstoredReceipt(receipt);
         return withAnswerClass(envelope(INTENT,
             noValue({address, chain, block: block.toString(), block_source: blockSource, metric, measured: false,
                 status, reason_code: reasonCode, reason: notice, receipt_stored: false, ...fields}),

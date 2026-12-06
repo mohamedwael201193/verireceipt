@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {withAnswerClass} from '../core/answerClass';
 import {unmeasuredAnswer} from '../core/params';
 // ONCHAIN_TX_LOOKUP_GENERAL — GET /v1/tx?tx_hash=&chain=
@@ -963,8 +964,7 @@ function txQuorumLimitationAnswer(err: TxQuorumLimitation): Record<string, unkno
     : buildTxEvidence(err.evidence.txResult, err.evidence.receiptResult);
   const upstreamUrl = err.evidence === null ? `local:${err.reasonCode.toLowerCase()}` : err.evidence.rpcUrl;
   const rawReceipt = makeReceipt(INTENT, upstreamUrl, evidence, err.votes ?? "no settled quorum");
-  const servedReceipt: Record<string, unknown> = { ...rawReceipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(rawReceipt);
   return withAnswerClass(envelope(INTENT, {
     intent: INTENT, tx_hash: echoHash, chain: null, status: null, from: null, to: null,
     block_number: null, value_eth: null, measured: false, reason_code: err.reasonCode,

@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 // SANCTIONS_SCREENING_MATCH_GENERAL — GET /v1/sanctions-screen?name=<name>
 //
 // Zero-LLM. Screens a person or entity name against three keyless
@@ -274,8 +275,7 @@ function unscreenedNameAnswer(nameLength: number): Record<string, unknown> {
     scope: "nothing was screened: no list entry was compared with this name, and the name was neither truncated nor sent to any source",
   });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   // No list was read for this request, so the field that means "how many sources
   // agreed" is null, never the reason sentence.
   servedReceipt.quorum_votes = null as unknown as string;

@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {withAnswerClass,answerDiagnostics} from '../core/answerClass';
 // SLA_COMPLIANCE_GENERAL — GET /v1/sla-compliance?service=<alias>&period=<Nd>
 //
@@ -117,8 +118,7 @@ function slaLimitationAnswer(service: string | null, period: string | null, limi
   const answer = `${service ?? "this service"}: ${limitation.reason}. No uptime figure, SLA target or compliance verdict is claimed, and unknown is not zero.`;
   const evidence = JSON.stringify({ service, period, reason_code: limitation.reasonCode, reason: limitation.reason, scope: "nothing was measured or nothing could be evidenced", checked_at: new Date().toISOString() });
   const receipt = makeReceipt(INTENT, `local:${limitation.reasonCode.toLowerCase()}`, evidence, limitation.reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   return envelope(INTENT, {
     service, period, period_days: null, uptime_pct: null, sla_target_pct: null, compliant: null,
     status: "unavailable", measured: false, reason_code: limitation.reasonCode, reason: limitation.reason, receipt_stored: false,

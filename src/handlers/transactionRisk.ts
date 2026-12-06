@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 // TRANSACTION_RISK_GENERAL — GET /v1/transaction-risk?transaction=<0x…>
 //
 // Zero-LLM. A deterministic, fully-disclosed risk read of an ethereum
@@ -346,8 +347,7 @@ function unmeasuredTransactionAnswer(raw: string): Record<string, unknown> {
     : "the transaction text carries control characters and this intent reads printable text only";
   const evidence = JSON.stringify({ reason_code: "INVALID_TRANSACTION", reason, transaction_length: raw.length, transaction_limit: MAX_TRANSACTION_CHARS, control_characters: !tooLong, checked_at: new Date().toISOString(), scope: "nothing was assessed: no source was read, no rubric was applied, and the text was neither shortened nor echoed" });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   // No source was read, so the field that means "how many sources agreed" is null.
   served.quorum_votes = null as unknown as string;
   const answer = `No transaction was assessed: ${reason}. The text was not shortened to fit - a shortened description is a different transaction - so risk_level and risk_score are null (not low), no source was read, and no receipt was written for this answer. This is not an assessment of this transaction.`;

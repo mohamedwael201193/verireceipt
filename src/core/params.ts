@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import { envelope, makeReceipt } from "./receipt";
 
 // Query-parameter name aliasing.
@@ -87,8 +88,7 @@ export async function missingParamAnswer(
   // The receipt is never stored, so it carries no audit_url, and the key is
   // removed rather than set to undefined so it is absent in-process too: a served
   // link that cannot resolve is worse than no link.
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     intent,
     {
@@ -151,8 +151,7 @@ export async function unmeasuredAnswer(
     scope: phrasing?.scope ?? "nothing was measured: the request could not be read as a question this intent answers",
   });
   const receipt = makeReceipt(intent, `local:${reasonCode.toLowerCase()}`, evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     intent,
     { ...emptyFields, measured: false, reason_code: reasonCode, reason, receipt_stored: false },

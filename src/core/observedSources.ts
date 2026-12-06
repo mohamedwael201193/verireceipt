@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {answerDiagnostics,withAnswerClass} from './answerClass';
 import {dateAgeBucket} from './dateAgeBucket';
 import {publicSourceFailure} from './publicSource';
@@ -136,8 +137,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
         const reason='no current identity-matching observation from a source with reviewed terms or scoped owner risk acceptance'+(failed.length?`; sources tried: ${failed.join(', ')}`:' (no source is approved to be contacted)');
         const evidence=JSON.stringify({reason_code:'NO_APPROVED_SOURCE_OBSERVATION',identity:policy.identity(query),reason,sources_tried:failed,scope:'nothing was measured: no approved source returned a current identity-matching observation',checked_at:new Date().toISOString()});
         const receipt=makeReceipt(policy.intent,'local:no-approved-source',evidence,reason);
-        const servedReceipt:Record<string,unknown>={...receipt};
-        delete servedReceipt.audit_url;
+        const servedReceipt = unstoredReceipt(receipt);
         const payload=tag(envelope(policy.intent,{...policy.emptyFields(query),measured:false,reason_code:'NO_APPROVED_SOURCE_OBSERVATION',reason,sources_tried:failed,receipt_stored:false},servedReceipt as unknown as ReturnType<typeof makeReceipt>,{answer:`No value was measured: ${reason}. No value is claimed, nothing was substituted, and no receipt was written for this answer.`,verdict:'unverified',confidence:0,source:'source policy only; no approved source returned a current observation'}),'unavailable');
         // Same closed class labels the refusal carried, on the answered payload.
         if(liquidityClass)withAnswerClass(payload,policy.intent,liquidityClass);

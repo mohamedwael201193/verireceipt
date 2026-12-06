@@ -1,5 +1,5 @@
 import { badRequest } from '../core/errors';
-import { envelope, makeReceipt, type Receipt } from '../core/receipt';
+import { envelope, makeReceipt, type Receipt, unstoredReceipt } from '../core/receipt';
 import { answerDiagnostics } from '../core/answerClass';
 import { observeFromSources, type ObservationSource } from '../core/observedSources';
 import type { StationObservation, DailyArchiveResult } from './weatherObservations';
@@ -43,8 +43,7 @@ export function placeUnresolvedAnswer(location: string, date: string, reason: st
     scope: 'nothing was measured: the location could not be bound to one place, so no source was read',
   });
   const receipt = makeReceipt('WEATHER_FORECAST_VERIFY_GENERAL', 'local:location-unresolved', evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     'WEATHER_FORECAST_VERIFY_GENERAL',
     { location, date, temp_max_c: null, temp_min_c: null, precipitation_mm: null, condition: null, data_status: 'location_unresolved', measured: false, reason_code: 'LOCATION_UNRESOLVED', reason, receipt_stored: false },

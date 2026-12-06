@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import { gridDemoDeadline } from '../jobs/gridDemoDeadline';
 import {withAnswerClass} from '../core/answerClass';
 import { plainDecimal } from "../core/plainDecimal";
@@ -323,10 +324,9 @@ function gridUnreadableIntervalAnswer(raw: string, nodeOrZone: string): Record<s
     scope: "nothing was measured: the request named no readable settlement interval",
   });
   const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:unreadable-interval", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  // Never stored, so it carries no audit_url: a served link that cannot
-  // resolve is worse than no link.
-  delete servedReceipt.audit_url;
+  // Never stored, so it carries no receipt_id and no audit_url: a served id or link that cannot
+  // resolve is worse than none.
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
@@ -476,8 +476,7 @@ function gridUnreadableNodeAnswer(
     scope: "nothing was measured: the request named no settlement node and its market has more than one",
   });
   const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:market-without-node", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
@@ -524,8 +523,7 @@ function gridCacheStaleAnswer(
     scope: "nothing was measured: no cached price was served and no source confirmed one for this interval",
   });
   const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:grid-cache-stale", evidence, detail);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {

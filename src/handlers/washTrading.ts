@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 // WASH_TRADING_DETECTION_GENERAL — GET /v1/wash-trading?subject=
 //
 // Zero-LLM, deterministic. Reads the latest trades of ONE DEX pool from the keyless
@@ -173,8 +174,7 @@ function subjectNotAnAddress(subject: string): Record<string, unknown> {
   const what = echo ? `"${echo}" is not a pool or token contract address` : "the subject you sent is not a pool or token contract address";
   const evidence = JSON.stringify({ reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", subject_bytes: Buffer.byteLength(subject), checked_at: new Date().toISOString(), scope: "no pool or token contract address was found in the subject; no source was read and no pool was substituted" });
   const localReceipt = makeReceipt(INTENT, "local:subject-not-an-address", evidence, "");
-  const served: Record<string, unknown> = { ...localReceipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(localReceipt);
   // Nothing was measured, so no quorum agreed on anything.
   served.quorum_votes = null as unknown as string;
   return envelope(INTENT, { subject: echo, subject_address: null, wash_volume_pct: null, signals: [], summary: `${what}, so nothing was measured`, measured: false, reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
@@ -200,8 +200,7 @@ function sourceLimitationAnswer(address: string, code: string, detail: string): 
         : "the lookup ran out of its time budget before the trades were read";
   const evidence = JSON.stringify({ reason_code: code, subject_address: address, checked_at: new Date().toISOString(), detail, scope: "nothing was measured; no wash-trading share is asserted" });
   const receipt = makeReceipt(INTENT, "local:" + code.toLowerCase(), evidence, "");
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   served.quorum_votes = null as unknown as string;
   return envelope(INTENT, { subject: address, subject_address: address, wash_volume_pct: null, signals: [], summary: `No wash-trading share was measured: ${reason}.`, measured: false, reason_code: code, receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
     answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
@@ -254,8 +253,7 @@ export async function handleWashTrading(query: Record<string, string | undefined
     const echoSubject = gatedSubjectEcho(subject);
     const evidence = JSON.stringify({ reason_code: "CHAIN_MISMATCH", subject_address: address, chain_named: named, pool_network: poolNetwork, checked_at: new Date().toISOString(), scope: "nothing is asserted about the chain the caller named; no other pool is substituted" });
     const mismatchReceipt = makeReceipt(INTENT, "local:chain-mismatch", evidence, "");
-    const served: Record<string, unknown> = { ...mismatchReceipt };
-    delete served.audit_url;
+    const served = unstoredReceipt(mismatchReceipt);
     // Nothing was measured, so no quorum agreed on anything.
     served.quorum_votes = null as unknown as string;
     return envelope(INTENT, { subject: echoSubject, subject_address: address, chain_named: named, pool_network: poolNetwork, wash_volume_pct: null, signals: [], summary: reason, measured: false, reason_code: "CHAIN_MISMATCH", receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {

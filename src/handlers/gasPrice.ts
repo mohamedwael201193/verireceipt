@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import { chainClass } from "../core/refusalClass";
 import {feeContext} from './gasFeeContext';
 // GAS_PRICE_GENERAL — GET /v1/gas-price?chain=
@@ -251,8 +252,7 @@ export async function handleGasPrice(
     const reason = `gas price for ${label} is not served by any reviewed quorum, so no quote was made`;
     const evidence = JSON.stringify({ reason_code: "CHAIN_NOT_SERVED", chain_requested: label, served_chains: SUPPORTED_CHAINS, checked_at: new Date().toISOString(), scope: "nothing was measured: no reviewed quorum covers this chain and no other chain's value is substituted" });
     const receipt = makeReceipt(INTENT, "local:chain-not-served", evidence, reason);
-    const servedReceipt: Record<string, unknown> = { ...receipt };
-    delete servedReceipt.audit_url;
+    const servedReceipt = unstoredReceipt(receipt);
     // Nothing was measured, so no quorum agreed on anything: the field that means "how many sources agreed" is null,
     // never the reason sentence.
     servedReceipt.quorum_votes = null as unknown as string;

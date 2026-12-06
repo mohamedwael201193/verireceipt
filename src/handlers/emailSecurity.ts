@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {queryFallback,firstHostname} from '../core/queryFallback';
 // EMAIL_SECURITY_GENERAL means observed DNS status, not email safety or record presence.
 // Same source-evidence receipt and envelope as the other VeriReceipt handlers.
@@ -160,8 +161,7 @@ function unmeasuredEmailAnswer(
     scope: "nothing was measured: no DNS lookup status was read for this request",
   });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   // No lookup was read, so no resolver agreed on anything: the field that means
   // "how many sources agreed" is null, never the reason sentence.
   servedReceipt.quorum_votes = null as unknown as string;

@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {sportsPair,sportsHistory} from './sportsHistory';
 import {readPublicBody} from "../core/publicSource";
 // SPORTS_SCORE_GENERAL — GET /v1/sports-score?game=<free text>
@@ -169,8 +170,7 @@ function unmeasuredGameAnswer(gameLength: number): Record<string, unknown> {
   const reason = `the game text is ${gameLength} characters and this intent reads team names within at most ${MAX_GAME_CHARS} characters`;
   const evidence = JSON.stringify({ reason_code: "INVALID_GAME", reason, game_length: gameLength, game_limit: MAX_GAME_CHARS, checked_at: new Date().toISOString(), scope: "nothing was measured: no scoreboard or schedule was read, and the text was neither shortened nor sent to any source" });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   // No scoreboard was read, so the field that means "how many sources agreed" is null.
   served.quorum_votes = null as unknown as string;
   const answer = `No score was measured: ${reason}. The text was not shortened to fit - a shortened request names different teams - so found is null (not false), no scoreboard or schedule was read, and no receipt was written for this answer. Send the two team names, e.g. "Hurricanes at Rangers". This is not a result: no game was checked.`;

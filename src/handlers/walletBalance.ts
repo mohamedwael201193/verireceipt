@@ -1,3 +1,4 @@
+import { unstoredReceipt } from '../core/receipt';
 import {walletRpc as rpcCall,pinWalletBlock} from './walletPinnedRpc';
 // WALLET_BALANCE_CHECK_GENERAL — GET /v1/balance?address=&chain=&token=
 //
@@ -250,8 +251,7 @@ function unmeasuredWalletAnswer(
     scope: "nothing was measured: the request named a chain, address or token this intent cannot read",
   });
   const receipt = makeReceipt(INTENT, "local:unmeasurable-request", evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     INTENT,
     {

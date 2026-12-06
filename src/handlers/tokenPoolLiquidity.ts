@@ -3,7 +3,7 @@
 // One GeckoTerminal read per token and network, shared by the cache and in-flight coalescing.
 // No second source. The value is as of fetch time; the upstream exposes no observation timestamp.
 import { PublicBodyCache, StartBudget, readPublicBody, publicSourceFailure, publicSourceStatus, retryAfterBucket, limitScope } from '../core/publicSource';
-import { envelope, makeReceipt } from '../core/receipt';
+import { envelope, makeReceipt, unstoredReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { unprocessable, upstreamUnavailable } from '../core/errors';
 import { recordGeckoCall, logGecko429 } from '../core/geckoCallCounter';
@@ -75,8 +75,7 @@ function persistFailed(req: TokenLiquidityRequest): Record<string, unknown> {
   const reason = 'the liquidity value was read but its evidence could not be stored, so no value is claimed; token_liquidity_usd and tvl_usd are null, not zero';
   const evidence = JSON.stringify({ reason_code: 'RECEIPT_PERSIST_FAILED', stage: 'persist', token_address: req.address, chain: req.chain, checked_at: new Date().toISOString(), scope: 'nothing is claimed; the value that was read is withheld' });
   const receipt = makeReceipt(INTENT, 'local:receipt_persist_failed', evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   return envelope(INTENT, {
     protocol_or_chain: req.address, token_address: req.address, chain: req.chain, symbol: null,
     token_liquidity_usd: null, tvl_usd: null, tvl_usd_scope: TVL_USD_SCOPE, top_pool: null, price_usd: null,
@@ -142,8 +141,7 @@ function unavailable(req: TokenLiquidityRequest, stage: Stage): Record<string, u
   const reason = `GeckoTerminal token liquidity is unavailable (${stage}); ${retry}`;
   const evidence = JSON.stringify({ reason_code: 'TOKEN_LIQUIDITY_UNAVAILABLE', stage, token_address: req.address, chain: req.chain, checked_at: new Date().toISOString(), scope: 'nothing was measured; no liquidity value is asserted' });
   const receipt = makeReceipt(INTENT, `local:token_liquidity_${stage}`, evidence, reason);
-  const served: Record<string, unknown> = { ...receipt };
-  delete served.audit_url;
+  const served = unstoredReceipt(receipt);
   return envelope(INTENT, {
     protocol_or_chain: req.address, token_address: req.address, chain: req.chain, symbol: null,
     token_liquidity_usd: null, tvl_usd: null, tvl_usd_scope: TVL_USD_SCOPE, top_pool: null, price_usd: null,

@@ -38,7 +38,7 @@ import { coinpaprikaPriceSource, dexScreenerLiquiditySource, type PoolBinding, t
 import { coinGeckoPriceSource, coinMarketCapPriceSource, type CmcTickerBinding, type GeckoTickerBinding } from './keyedMarketSources';
 import { MAINNET_RPCS } from '../config/chains';
 import { aaveYieldSource, type AaveReserveBinding } from './aaveYieldSource';
-import { envelope, makeReceipt, type Receipt } from '../core/receipt';
+import { envelope, makeReceipt, type Receipt, unstoredReceipt } from '../core/receipt';
 import { missingParamAnswer } from '../core/params';
 
 /** Presence-only pointer to the owner's trusted-channel instruction described in
@@ -152,8 +152,7 @@ export function yieldUnreadableAnswer(
     scope: 'nothing was measured: no reviewed reading covers the protocol, asset or chain the caller named',
   });
   const receipt = makeReceipt(YIELD_INTENT, 'local:unreviewed-pool', evidence, reason);
-  const servedReceipt: Record<string, unknown> = { ...receipt };
-  delete servedReceipt.audit_url;
+  const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     YIELD_INTENT,
     { ...fields, supply_apy: null, yield_components: null, measured: false, reason_code: reasonCode, reason, reviewed_readings: reviewed, receipt_stored: false },
