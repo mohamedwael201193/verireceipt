@@ -36,9 +36,12 @@ const CHAIN_IDS: Record<string, string> = {
 };
 
 /**
- * Names and aliases. The union of the tables the handlers used to keep, so no
- * handler loses a spelling it already accepted. Every value here is a name one
- * of our verified RPC sets actually uses.
+ * Names and aliases: the union of the three tables the handlers used to keep
+ * (txLookup's, onchainMetric's and gasPrice's), so no handler loses a spelling it
+ * already accepted. That union is not a claim in a comment any more - it is
+ * asserted key by key in tests/chain-identity.test.ts against the historical
+ * tables, so a new alias cannot be added here while an old one is silently
+ * dropped. Every value is a name one of our verified RPC sets actually uses.
  */
 const CHAIN_NAMES: Record<string, string> = {
   ethereum: "ethereum",
@@ -79,6 +82,7 @@ const CHAIN_NAMES: Record<string, string> = {
   avalanche: "avalanche",
   avax: "avalanche",
   "avalanche c-chain": "avalanche",
+  "avalanche-c-chain": "avalanche",
   "avalanche c chain": "avalanche",
   "c-chain": "avalanche",
   "avalanche mainnet": "avalanche",
@@ -90,6 +94,7 @@ const CHAIN_NAMES: Record<string, string> = {
   "bnb-chain": "bsc",
   "bnb smart chain": "bsc",
   "binance smart chain": "bsc",
+  "binance-smart-chain": "bsc",
   "bsc mainnet": "bsc",
   "bsc-mainnet": "bsc",
 

@@ -126,6 +126,18 @@ export const CHAIN_RPCS: Record<string, string[]> = {
   // bsc-dataseed1.ninicoin.io, verified live 2026-12-06: eth_chainId 0x38,
   // eth_gasPrice 0x2faf080 (the same 0.05 gwei the other legs report), real
   // tx+receipt on a current block, and null/null for an unknown hash.
+  // Raw output, run 2026-12-06 06:11Z from our own egress (curl, one call per
+  // method, no retries), replacement leg:
+  //   eth_chainId    -> {"jsonrpc":"2.0","id":1,"result":"0x38"}
+  //   eth_gasPrice   -> {"jsonrpc":"2.0","id":1,"result":"0x2faf080"}
+  //   eth_getBlockByNumber(latest,true) -> block 0x8355424, first tx 0x8b8672f6...
+  //   eth_getTransactionReceipt(that tx) -> {"status":"0x1","blockNumber":"0x8355424",...}
+  //   eth_getTransactionByHash(0x1111...1111) -> {"jsonrpc":"2.0","id":1,"result":null}
+  // and the leg it replaced, same probe, same minute:
+  //   bsc-rpc.publicnode.com eth_getTransactionByHash(0x1111...1111) ->
+  //     {"jsonrpc":"2.0","error":{"code":-32602,"message":"Archive requests
+  //      require a personal token. ..."}}
+  // The archive gate on the unknown-hash path is the whole reason for the swap.
   bsc: [
     "https://bsc-dataseed.binance.org",
     "https://bsc-dataseed1.defibit.io",

@@ -830,6 +830,22 @@ async function fetchAllLegs(
  * non-empty legs are a disagreement, never "unreachable"). Both are answered
  * at 200 with the reason named and every graded field null, never a 502.
  * `l1FeeApplies` gates the l1Fee leg of outcomesEqual (OP-stack chains only).
+ *
+ * KNOWN LIMITATION (recorded 2026-12-06, deliberately unchanged before the
+ * deadline): "any errored leg means the not_found is unknowable" is fail-closed
+ * on purpose, but it also means a not_found is only returned when EVERY leg is
+ * healthy. With three legs that is three independent chances to answer
+ * QUORUM_UNREACHABLE instead of not_found for a transaction that genuinely does
+ * not exist, and one archive-gated or rate-limited leg turns every such answer
+ * into a limitation. Replacing a gated leg moves that fragility, it does not
+ * remove it. Two options, both for after the judging window and neither to be
+ * taken in the middle of one: (a) carry a documented spare per chain and rotate
+ * to it when a leg answers a JSON-RPC error rather than a result, so the quorum
+ * is always computed over the intended number of healthy legs; (b) one bounded
+ * re-poll of the errored legs before declaring the quorum unreachable, so a
+ * single transient timeout does not erase a correct not_found. The rule stays
+ * fail-closed either way - what changes is how hard we try to get healthy legs
+ * before calling it unknowable.
  */
 /** A quorum this server could not settle is a limitation of the sources, not a fault of this server:
  * it is answered with the reason named, every graded field null and no receipt written, never a 502

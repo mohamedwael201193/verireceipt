@@ -53,6 +53,59 @@ describe("canonicalChain resolves the shapes the request builder sends", () => {
     expect(canonicalChain("")).toBe("");
   });
 
+  /**
+   * The historical tables, verbatim, from 0b3a65b: txLookup's CHAIN_ALIASES,
+   * onchainMetric's CHAIN_ALIASES and gasPrice's GAS_ALIASES. Every spelling any
+   * handler accepted before the shared table existed must still resolve to the
+   * same chain. This is the guard the module comment points at: a new alias
+   * cannot be added while an old one is silently dropped, because the union is
+   * asserted here key by key rather than described in a comment.
+   */
+  it("every spelling from the three historical tables still resolves as it did", () => {
+    const historical: Record<string, Record<string, string>> = {
+      txLookup: {
+        ethereum: "ethereum", eth: "ethereum", mainnet: "ethereum",
+        "ethereum mainnet": "ethereum", "eth mainnet": "ethereum",
+        "1": "ethereum", "eip155:1": "ethereum",
+        base: "base",
+        gnosis: "gnosis", "gnosis chain": "gnosis", xdai: "gnosis",
+        "100": "gnosis", "eip155:100": "gnosis",
+        arbitrum: "arbitrum", "arbitrum one": "arbitrum", "arbitrum-one": "arbitrum", arb: "arbitrum",
+        optimism: "optimism", "op mainnet": "optimism", "op-mainnet": "optimism",
+        polygon: "polygon", "polygon pos": "polygon", "polygon-pos": "polygon", matic: "polygon",
+        sepolia: "sepolia", "base-sepolia": "base-sepolia",
+        avalanche: "avalanche", avax: "avalanche", "avalanche c-chain": "avalanche",
+        "avalanche c chain": "avalanche", "c-chain": "avalanche",
+        bsc: "bsc", "bnb smart chain": "bsc", "bnb chain": "bsc", "binance smart chain": "bsc",
+      },
+      onchainMetric: {
+        ethereum: "ethereum", eth: "ethereum", mainnet: "ethereum",
+        "ethereum-mainnet": "ethereum", "eth-mainnet": "ethereum", erc20: "ethereum",
+        polygon: "polygon", matic: "polygon", "polygon-mainnet": "polygon", "polygon-pos": "polygon",
+        arbitrum: "arbitrum", arb: "arbitrum", "arbitrum-one": "arbitrum", "arbitrum-mainnet": "arbitrum",
+        base: "base", "base-mainnet": "base",
+        optimism: "optimism", op: "optimism", "op-mainnet": "optimism", "optimism-mainnet": "optimism",
+        bsc: "bsc", bnb: "bsc", "bnb-chain": "bsc", "binance-smart-chain": "bsc", "bsc-mainnet": "bsc",
+        avalanche: "avalanche", avax: "avalanche", "avalanche-c-chain": "avalanche", "avalanche-mainnet": "avalanche",
+        gnosis: "gnosis", xdai: "gnosis", "gnosis-chain": "gnosis", "gnosis-mainnet": "gnosis",
+      },
+      gasPrice: {
+        "optimism mainnet": "optimism", op: "optimism", "base mainnet": "base", bnb: "bsc",
+        "linea mainnet": "linea", "scroll mainnet": "scroll",
+        zksync: "zksync-era", "zksync era": "zksync-era", "zksync-era": "zksync-era",
+        "zksync era mainnet": "zksync-era", "mantle mainnet": "mantle",
+      },
+    };
+    const dropped: string[] = [];
+    for (const [source, table] of Object.entries(historical)) {
+      for (const [spelling, expected] of Object.entries(table)) {
+        const got = canonicalChain(spelling);
+        if (got !== expected) dropped.push(`${source}: "${spelling}" -> ${String(got)}, expected ${expected}`);
+      }
+    }
+    expect(dropped).toEqual([]);
+  });
+
   it("every canonical name round-trips through the table", () => {
     for (const name of CANONICAL_CHAIN_NAMES) expect(canonicalChain(name)).toBe(name);
   });
