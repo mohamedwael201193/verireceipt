@@ -88,7 +88,7 @@ export function washVerdict(s: WashStats): "wash_trading" | "likely_wash_trading
   return "inconclusive";
 }
 
-interface Computed { unpriced: number; network: string; pool: string; poolName: string; selection: string; stats: WashStats; rawBody: string; tradesUrl: string; fetchedAt: string }
+interface Computed { rowsReturned: number; windowRows: number; span: { oldest: string | null; newest: string | null }; unpriced: number; network: string; pool: string; poolName: string; selection: string; stats: WashStats; rawBody: string; tradesUrl: string; fetchedAt: string }
 
 async function get(url: string, timeoutMs: number): Promise<string> {
   if (fetchImpl) return fetchImpl(url, timeoutMs);
@@ -132,7 +132,8 @@ async function compute(subject: string, deadlineAt: number): Promise<Computed> {
   if (!Array.isArray(rows)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "trades source returned no data array; no answer is guessed");
   let unpriced = 0;
   const trades: Trade[] = [];
-  for (const r of rows.slice(0, 300)) {
+  const window = rows.slice(0, 300);
+  for (const r of window) {
     const a = r?.attributes;
     if (!a || (a.kind !== "buy" && a.kind !== "sell") || !ADDR.test(String(a.tx_from_address)) || !Number.isInteger(a.block_number) || typeof a.tx_hash !== "string" || typeof a.block_timestamp !== "string")
       throw upstreamUnavailable("INVALID_SOURCE_BODY", "a trade row is malformed; no answer is guessed");
@@ -142,10 +143,19 @@ async function compute(subject: string, deadlineAt: number): Promise<Computed> {
     if (!Number.isFinite(usd) || usd < 0) throw upstreamUnavailable("INVALID_SOURCE_BODY", "a trade row is malformed; no answer is guessed");
     trades.push({ kind: a.kind, sender: String(a.tx_from_address).toLowerCase(), usd, block: a.block_number, tx: a.tx_hash, ts: a.block_timestamp, anomalous: typeof a.is_anomalous === "boolean" ? a.is_anomalous : null });
   }
+  // The span comes from the sampled rows themselves: stats.oldest/newest are built from PRICED trades, so on an
+  // all-unpriced or zero-volume window they are empty strings and a span claim built on them would print "..".
+  const span = window.length
+    ? {
+      oldest: window.reduce((m: string, r: any) => (String(r.attributes.block_timestamp) < m ? String(r.attributes.block_timestamp) : m), String(window[0].attributes.block_timestamp)),
+      newest: window.reduce((m: string, r: any) => (String(r.attributes.block_timestamp) > m ? String(r.attributes.block_timestamp) : m), String(window[0].attributes.block_timestamp)),
+    }
+    : { oldest: null, newest: null };
   const stats = washStats(trades);
-  if (stats.trades === 0 || stats.total_usd <= 0) throw unprocessable("NO_RECENT_TRADES", "the pool has no priced trades in the source's latest window; no verdict is guessed");
+  // An empty or unpriced window is not refused here: the caller answers it as a limitation with its own sentence,
+  // because the reason differs by case and a single string would name a cause that did not happen.
   const poolName = typeof chosen.attributes.name === "string" ? chosen.attributes.name.slice(0, 80) : "";
-  return { unpriced, network, pool, poolName, selection, stats, rawBody: JSON.stringify({ search_url: searchUrl, search_source_raw_body: searchRaw, trades_url: tradesUrl, trades_source_raw_body: tradesRaw }), tradesUrl, fetchedAt: new Date().toISOString() };
+  return { rowsReturned: rows.length, windowRows: window.length, span, unpriced, network, pool, poolName, selection, stats, rawBody: JSON.stringify({ search_url: searchUrl, search_source_raw_body: searchRaw, trades_url: tradesUrl, trades_source_raw_body: tradesRaw }), tradesUrl, fetchedAt: new Date().toISOString() };
 }
 
 const FAILURE_CLASSES = new Set(["http_403", "http_429", "http_4xx", "http_5xx", "transport", "timeout"]);
@@ -185,6 +195,38 @@ function subjectNotAnAddress(subject: string): Record<string, unknown> {
   });
 }
 
+
+/** The window was read and held nothing this endpoint can measure. That is a limitation of the measurement, not a
+ * finding: the share stays null rather than zero, and the sentence names which of the three cases happened, because
+ * "no trades in the window", "trades that carried no USD price" and "trades priced at zero" are three different
+ * facts and one string covering all of them would be false for at least two. */
+function noRecentTradesAnswer(address: string, computed: Computed): Record<string, unknown> {
+  const priced = computed.stats.trades;
+  const reason = computed.rowsReturned === 0
+    ? "the pool trade source returned no trades at all for this pool, so its latest window was empty and there was nothing in it to measure"
+    : priced === 0
+      ? `the pool trade source returned ${computed.rowsReturned} trades in this pool's latest window and none of them carried a USD volume, so the window was read and every trade in it was excluded as unpriced`
+      : `the pool trade source returned ${computed.rowsReturned} trades in this pool's latest window, every one of them readable and priced at a USD volume of zero, so no share of volume can be formed`;
+  const evidence = JSON.stringify({ reason_code: "NO_RECENT_TRADES", subject_address: address, pool: computed.pool, network: computed.network,
+    trades_url: computed.tradesUrl, rows_returned: computed.rowsReturned, sampled_rows: computed.windowRows, priced_rows: priced,
+    unpriced_rows: computed.unpriced, span_oldest: computed.span.oldest, span_newest: computed.span.newest,
+    total_usd: computed.stats.total_usd, checked_at: new Date().toISOString(),
+    scope: "the window was read and held no priced trade to form a share from; no wash-trading share is asserted and none is assumed to be zero" });
+  const receipt = makeReceipt(INTENT, computed.tradesUrl, computed.rawBody, "1/1 keyless trade source (GeckoTerminal); no priced trade in the window, so no share is formed");
+  const served = unstoredReceipt(receipt);
+  served.quorum_votes = null as unknown as string;
+  return envelope(INTENT, {
+    subject: address, subject_address: address, wash_volume_pct: null, signals: [], summary: `No wash-trading share was measured: ${reason}.`,
+    measured: false, reason_code: "NO_RECENT_TRADES", reason, trades_url: computed.tradesUrl,
+    rows_returned: computed.rowsReturned, sampled_rows: computed.windowRows, priced_rows: priced, unpriced_rows: computed.unpriced,
+    span_oldest: computed.span.oldest, span_newest: computed.span.newest, receipt_stored: false,
+  }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
+    verdict: "inconclusive",
+    confidence: 0,
+    source: `GeckoTerminal pool trades (${computed.tradesUrl}, keyless); the window was read and held no priced trade to measure`,
+  });
+}
 
 /** Codes that mean the pool trade source did not give us a measurement. None of them is a refusal: the intent
  * answers 200 with the limitation stated and nothing claimed, because a 5xx disqualifies the intent at the node
@@ -231,8 +273,12 @@ export async function handleWashTrading(query: Record<string, string | undefined
         inflight.set(key, flight);
       }
       computed = await flight;
-      if (cache.size >= 64) cache.delete(cache.keys().next().value!);
-      cache.set(key, { at: Date.now(), value: computed });
+      // A window with nothing priced in it is not cached: a cached limitation would be re-served later as if it
+      // were the result of a fresh read, and the second call must be a read of its own.
+      if (computed.stats.trades > 0 && computed.stats.total_usd > 0) {
+        if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+        cache.set(key, { at: Date.now(), value: computed });
+      }
     } catch (e) {
       // A source that will not give us trades is a limitation of this answer, not a refusal of it.
       const code = String((e as any)?.code ?? "");
@@ -263,6 +309,7 @@ export async function handleWashTrading(query: Record<string, string | undefined
       source: "pool identity from the source only; no trades were read for the chain named",
     });
   }
+  if (computed.stats.trades === 0 || computed.stats.total_usd <= 0) return noRecentTradesAnswer(address, computed);
   const s = computed.stats, verdict = washVerdict(s);
   const signals = [
     `matched_round_trip_volume_pct=${s.wash_volume_pct}`, `matched_round_trip_pairs=${s.pairs}`, `trades_sampled=${s.trades}`, `unpriced_trades_excluded=${computed.unpriced}`, `zero_volume_trades_counted=${s.zero_volume}`, `distinct_senders=${s.senders}`,

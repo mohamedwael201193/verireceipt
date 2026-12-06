@@ -168,7 +168,7 @@ describe("handleWashTrading", () => {
     route({ search: "{}", trades: T_ORGANIC });
     await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: S_POOL, trades: synth([]) });
-    await err(handleWashTrading({ subject: POOL }), 422, "NO_RECENT_TRADES");
+    await limitation(handleWashTrading({ subject: POOL }), "NO_RECENT_TRADES");
   });
   it("a search row whose id ends with the subject but whose pool address differs is not an exact match", async () => {
     const row = JSON.parse(S_POOL).data[0]; row.attributes.address = "0x" + "cd".repeat(20);
@@ -195,9 +195,9 @@ describe("unpriced, oversized and flagged rows (SYNTHETIC)", () => {
     const r: any = await handleWashTrading({ subject: POOL });
     expect(r.verdict).toBe("wash_trading"); expect(r.signals).toContain("unpriced_trades_excluded=1");
   });
-  it("all rows unpriced is a refusal, not a verdict", async () => {
+  it("all rows unpriced is a limitation, not a verdict", async () => {
     route({ search: S_POOL, trades: synth([nullRow(1, null), nullRow(2, "")]) });
-    await err(handleWashTrading({ subject: POOL }), 422, "NO_RECENT_TRADES");
+    await limitation(handleWashTrading({ subject: POOL }), "NO_RECENT_TRADES");
   });
   for (const [label, v] of [["negative", "-5"], ["non-numeric", "abc"], ["boolean", true], ["NaN number", "NaN"]] as const) {
     it(`${label} volume is a malformed row and answers 200 with nothing claimed`, async () => {
