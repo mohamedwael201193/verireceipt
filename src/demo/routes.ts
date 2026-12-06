@@ -119,6 +119,7 @@ export function registerDemo(
     price_uusdc: DEMO.callUusdc,
     daily_cap_uusdc: DEMO.dailyUusdc,
     per_visitor_daily: DEMO.perIpDaily,
+    recent_answer_window_hours: DEMO.retentionHours,
     record_types: DEMO.recordTypes,
     payer: config.payer,
     ...store.today(),
@@ -131,6 +132,23 @@ export function registerDemo(
       input = demoInput(request.body);
     } catch (error) {
       return reply.send({ status: 'refused', code: 'INVALID_INPUT', message: (error as Error).message });
+    }
+
+    // A repeat of an input already bought inside the retention window signs
+    // nothing: the earlier receipt comes back labelled as earlier. Past that
+    // window the answer may have changed, so the demo buys again rather than
+    // serving a stale receipt as a fresh one.
+    const prior = store.recent(input);
+    if (prior) {
+      const boughtAt = new Date(prior.created_at).toISOString();
+      return reply.send({
+        ...(prior.result as Record<string, unknown>),
+        status: 'bought',
+        reused: true,
+        bought_at: boughtAt,
+        spent_this_request: false,
+        note: `This answer was bought earlier, at ${boughtAt}, for the same name and record type. This request signed nothing and spent nothing: the receipt below is that earlier purchase, not a new one.`,
+      });
     }
 
     let id: string;
@@ -161,7 +179,7 @@ export function registerDemo(
       };
       if (purchase.ok) {
         store.settle(id, 'bought', payload, purchase.charge.amount_uusdc, null);
-        return reply.send({ status: 'bought', ...payload });
+        return reply.send({ status: 'bought', ...payload, spent_this_request: true });
       }
       store.settle(id, 'failed', payload, purchase.charge.amount_uusdc, purchase.reason);
       return reply.send({ status: 'failed', ...payload });

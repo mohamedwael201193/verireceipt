@@ -30,10 +30,13 @@ const failed = (reason: string, status: DemoPurchase['charge']['status']): DemoP
   reason,
 });
 
-async function setup(behaviour: (name: string) => Promise<DemoPurchase> = async (name) => bought(name)) {
+async function setup(
+  behaviour: (name: string) => Promise<DemoPurchase> = async (name) => bought(name),
+  clock: () => number = Date.now,
+) {
   const app = Fastify();
   apps.push(app);
-  const store = new DemoStore(':memory:');
+  const store = new DemoStore(':memory:', clock);
   const runtime: DemoRuntime = { assertConfiguration: () => ({ payer }), buy: vi.fn(async (input) => behaviour(input.name)) };
   registerDemo(app, { enabled: true, runtime, store });
   await app.ready();
@@ -98,8 +101,8 @@ describe('visitor demo purchase route', () => {
 
   it('refuses a fourth purchase from one visitor on the same day, still at 200', async () => {
     const { app, runtime } = await setup();
-    for (let n = 0; n < DEMO.perIpDaily; n += 1) expect((await post(app, { name: 'example.org', record_type: 'A' })).json().status).toBe('bought');
-    const fourth = await post(app, { name: 'example.org', record_type: 'A' });
+    for (let n = 0; n < DEMO.perIpDaily; n += 1) expect((await post(app, { name: `example${n}.org`, record_type: 'A' })).json().status).toBe('bought');
+    const fourth = await post(app, { name: 'example9.org', record_type: 'A' });
     expect(fourth.statusCode).toBe(200);
     expect(fourth.json()).toMatchObject({ status: 'refused', code: 'IP_LIMIT' });
     expect(runtime.buy).toHaveBeenCalledTimes(DEMO.perIpDaily);
@@ -107,9 +110,9 @@ describe('visitor demo purchase route', () => {
 
   it('counts each visitor separately', async () => {
     const { app } = await setup();
-    for (let n = 0; n < DEMO.perIpDaily; n += 1) await post(app, { name: 'example.org', record_type: 'A' }, '198.51.100.4');
-    expect((await post(app, { name: 'example.org', record_type: 'A' }, '198.51.100.4')).json().code).toBe('IP_LIMIT');
-    expect((await post(app, { name: 'example.org', record_type: 'A' }, '198.51.100.5')).json().status).toBe('bought');
+    for (let n = 0; n < DEMO.perIpDaily; n += 1) await post(app, { name: `example${n}.org`, record_type: 'A' }, '198.51.100.4');
+    expect((await post(app, { name: 'example9.org', record_type: 'A' }, '198.51.100.4')).json().code).toBe('IP_LIMIT');
+    expect((await post(app, { name: 'example9.org', record_type: 'A' }, '198.51.100.5')).json().status).toBe('bought');
   });
 
   it('reports today real remaining headroom without spending', async () => {
@@ -140,5 +143,43 @@ describe('visitor demo purchase route', () => {
     const res = await app.inject({ url: '/v1/demo/dns/00000000-0000-4000-8000-000000000000' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ status: 'refused', code: 'NOT_FOUND' });
+  });
+});
+
+describe('repeat input', () => {
+  it('returns the earlier receipt and signs nothing', async () => {
+    const { app, runtime } = await setup();
+    const first = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    const second = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    expect(first.status).toBe('bought');
+    expect(first.reused).toBeUndefined();
+    expect(second.status).toBe('bought');
+    expect(second.reused).toBe(true);
+    expect(second.spent_this_request).toBe(false);
+    expect(second.request_id).toBe(first.request_id);
+    expect(second.receipt.receipt_hash).toBe(first.receipt.receipt_hash);
+    expect(typeof second.bought_at).toBe('string');
+    expect(second.note).toMatch(/bought earlier/);
+    expect((runtime.buy as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
+  });
+
+  it('buys again once the retention window has passed', async () => {
+    let now = 1_796_561_452_000;
+    const { app, runtime } = await setup(async (name) => bought(name), () => now);
+    const first = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    now += (DEMO.retentionHours + 1) * 3_600_000;
+    const second = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    expect(second.reused).toBeUndefined();
+    expect(second.spent_this_request).toBe(true);
+    expect(second.request_id).not.toBe(first.request_id);
+    expect((runtime.buy as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(2);
+  });
+
+  it('treats a different record type as a different question', async () => {
+    const { app, runtime } = await setup();
+    await post(app, { name: 'example.org', record_type: 'A' });
+    const other = (await post(app, { name: 'example.org', record_type: 'TXT' })).json() as Record<string, any>;
+    expect(other.reused).toBeUndefined();
+    expect((runtime.buy as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(2);
   });
 });

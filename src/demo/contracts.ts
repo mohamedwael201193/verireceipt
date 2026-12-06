@@ -19,8 +19,8 @@ export const DEMO = Object.freeze({
   valueField: 'has_record',
   /** One flat call at the protocol minimum; the client refuses to sign more. */
   callUusdc: '10000',
-  /** Global UTC-day ceiling, in micro test-USDC (0.30 USDC = 30 calls). */
-  dailyUusdc: '300000',
+  /** Global UTC-day ceiling, in micro test-USDC (2.00 USDC = 200 calls). */
+  dailyUusdc: '2000000',
   /** Per visitor (client address) UTC-day count. */
   perIpDaily: 3,
   /** Refuse to sign when the demo wallet's escrow balance is below this. */

@@ -49,6 +49,10 @@ interface Purchase {
   evidence?: Evidence | null;
   checks?: { name: string; ok: boolean; detail: string }[];
   verified?: boolean;
+  reused?: boolean;
+  bought_at?: string;
+  spent_this_request?: boolean;
+  note?: string;
 }
 
 const usdc = (uusdc: string | undefined): string =>
@@ -178,8 +182,18 @@ export default function Run() {
           )}
           {result && result.status === 'bought' && (
             <>
+              {result.reused && (
+                <p className="run-reused">
+                  <strong>This answer was already bought.</strong>{' '}
+                  {result.bought_at
+                    ? `The purchase shown below happened at ${result.bought_at}`
+                    : 'The purchase shown below happened earlier'}
+                  , for this same name and record type. Nothing was signed or spent for this request: you are
+                  looking at that earlier purchase, not a new one.
+                </p>
+              )}
               <h2>
-                Purchased{' '}
+                {result.reused ? 'Already bought' : 'Purchased'}{' '}
                 <small>{String(result.answer?.has_record) === 'true' ? 'record exists' : 'no record of that type'}</small>
               </h2>
               <div className="run-grid">

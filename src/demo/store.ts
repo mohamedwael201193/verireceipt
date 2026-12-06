@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS demo_requests(
 );
 CREATE INDEX IF NOT EXISTS demo_requests_created ON demo_requests(created_at);
 CREATE INDEX IF NOT EXISTS demo_requests_client ON demo_requests(client_key, created_at);
+CREATE INDEX IF NOT EXISTS demo_requests_input ON demo_requests(name, record_type, created_at);
 `;
 
 const DAY = 86_400_000;
@@ -84,6 +85,22 @@ export class DemoStore {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return null;
     const row = this.db.prepare('SELECT id,name,record_type,created_at,state,amount_uusdc,result,reason FROM demo_requests WHERE id = ?').get(id) as DemoRow | undefined;
     return row ?? null;
+  }
+
+  /**
+   * The newest purchase already made for this exact input inside the retention
+   * window, or null. A repeat inside the window is answered from here and signs
+   * nothing; past the window the answer may have changed, so it is bought again.
+   */
+  recent(input: DemoInput): { id: string; created_at: number; result: unknown } | null {
+    const since = this.clock() - DEMO.retentionHours * 3_600_000;
+    const row = this.db
+      .prepare(
+        "SELECT id, created_at, result FROM demo_requests WHERE name = ? AND record_type = ? AND state = 'bought' AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(input.name, input.record_type, since) as { id: string; created_at: number; result: string | null } | undefined;
+    if (!row || !row.result) return null;
+    return { id: row.id, created_at: row.created_at, result: JSON.parse(row.result) };
   }
 
   /** Today's usage, so the page can state the real remaining headroom. */

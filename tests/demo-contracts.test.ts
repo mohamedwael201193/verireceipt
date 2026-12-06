@@ -52,10 +52,13 @@ describe('visitor demo input contract', () => {
     }
   });
 
-  it('prices one call at the protocol minimum and caps the day well below any wallet', () => {
+  it('prices one call at the protocol minimum and caps the day inside the funded wallet', () => {
     expect(DEMO.callUusdc).toBe('10000');
     expect(Number(DEMO.dailyUusdc)).toBeGreaterThanOrEqual(Number(DEMO.callUusdc));
-    expect(Number(DEMO.dailyUusdc)).toBeLessThanOrEqual(30 * Number(DEMO.callUusdc));
+    // 2.00 test USDC a day: 200 calls, and still under the 5 USDC the demo
+    // wallet holds, so one UTC day can never spend the wallet dry.
+    expect(Number(DEMO.dailyUusdc)).toBeLessThanOrEqual(200 * Number(DEMO.callUusdc));
+    expect(Number(DEMO.dailyUusdc)).toBeLessThanOrEqual(5_000_000);
     expect(DEMO.network).toBe('eip155:11155111');
   });
 
