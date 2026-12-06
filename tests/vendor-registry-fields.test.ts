@@ -19,7 +19,9 @@ it('a unique GLEIF exact legal-name match fills registered_name and registered_a
  expect(out.vat_number).toBeNull();
  expect(out.valid).toBeNull();
  expect(String(out.answer)).toContain('GLEIF exact legal-name match');
- expect(String(out.answer)).toContain('not VAT validity');
+ expect(String(out.answer)).toContain('VAT validity was not established because no VAT number was supplied');
+ expect(out.verdict).toBe('identity_verified');
+ expect(out.vat_status).toBe('not_established');
  const evidence=JSON.parse(vi.mocked(saveReceipt).mock.calls[0][1] as string);
  expect(evidence.registered_name).toBe('Apple Inc.');
  expect(evidence.registered_address).toContain('Glendale');
@@ -38,6 +40,8 @@ it('two distinct exact legal names assert no registered name or address',async()
  expect(out.registered_address).toBeNull();
  expect(String(out.answer)).toContain('distinct exact legal-name matches');
  expect(out.valid).toBeNull();
+ expect(out.verdict).toBe('no_data');
+ expect(out.vat_status).toBeUndefined();
 });
 
 it('a name with no exact registry match asserts neither field',async()=>{
