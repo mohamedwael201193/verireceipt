@@ -1206,12 +1206,22 @@ export async function handleGridPrice(
     requestedIntervalStart = intervalStart;
     const servedStartMs = Math.floor(nowMs / windowMs) * windowMs - windowMs;
     intervalStart = new Date(servedStartMs).toISOString();
+    // An interval that has not started yet is not "in progress": it has
+    // not been published. Saying otherwise about an interval days ahead
+    // is a false statement on a graded answer, so the two cases are named
+    // separately and neither presents the served interval as the asked one.
     substitutionNote =
-      "The requested interval starting " +
-      requestedIntervalStart +
-      " was still in progress; this answer serves the latest finished interval starting " +
-      intervalStart +
-      " instead.";
+      startMs > nowMs
+        ? "The requested interval starting " +
+          requestedIntervalStart +
+          " is not yet published; this answer serves the latest finished interval starting " +
+          intervalStart +
+          " instead."
+        : "The requested interval starting " +
+          requestedIntervalStart +
+          " was still in progress; this answer serves the latest finished interval starting " +
+          intervalStart +
+          " instead.";
   }
 
   // Window alignment: the interval must start on a settlement boundary.

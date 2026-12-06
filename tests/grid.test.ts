@@ -188,7 +188,10 @@ describe("handleGridPrice validation", () => {
     expect(res.interval_start).toBe(served);
     expect(res.requested_interval_start).toBe(requested);
     expect(res.interval_substitution).toBe("latest_finished");
-    expect(String(res.answer)).toContain("still in progress");
+    // A future interval has not been published, which is not the same
+    // statement as one that has started and not settled.
+    expect(String(res.answer)).toContain("is not yet published");
+    expect(String(res.answer)).not.toContain("still in progress");
     expect(String(res.answer)).toContain(served);
     // The served interval is never presented as the asked one.
     expect(String(res.answer)).toContain(requested);
