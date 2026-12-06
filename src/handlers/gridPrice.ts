@@ -1006,6 +1006,9 @@ export async function handleGridPrice(
     );
   }
   let nodeOrZone = query.node_or_zone ?? fromQuestion.nodeOrZone;
+  // True only when the request named neither a node nor a market and the CAISO system default was
+  // applied; the answer states it in prose.
+  let defaultedZone = false;
   // A4: only an ABSENT param used to be 400 INVALID_NODE — an explicitly empty
   // or whitespace-only value is an empty-ish CAISO system request (resolved
   // below). A market-only request (market with no node) is a shape callers
@@ -1022,6 +1025,14 @@ export async function handleGridPrice(
       } else {
         return gridUnreadableNodeAnswer(marketRaw, []);
       }
+    } else if (param(query, ...GRID_INTERVAL_PARAM_NAMES) !== undefined) {
+      // A request that names only the settlement interval (an explicit interval_start-family param)
+      // is answered for the CAISO system's conventional hub rather than refused: node_or_zone,
+      // market and the answer prose all state which node was used, and the price is the real
+      // day-ahead NP15 LMP for that interval. A request with no interval at all still gets the
+      // field-named refusal, because there is nothing to price.
+      nodeOrZone = "";
+      defaultedZone = true;
     } else {
       return missingParamAnswer(
         "GRID_POWER_PRICE_GENERAL",
@@ -1705,7 +1716,10 @@ export async function handleGridPrice(
         ". " + measuredAnswer
       : measuredAnswer) +
     (substitutionNote ? " " + substitutionNote : "") +
-    (intervalNote ? " " + intervalNote.trim() : "");
+    (intervalNote ? " " + intervalNote.trim() : "") +
+    (defaultedZone
+      ? " No node_or_zone or market was supplied, so this is the CAISO NP15 trading hub (TH_NP15_GEN-APND) day-ahead LMP, the conventional CAISO price, and the answer is reported for that node."
+      : "");
   return envelope(
     "GRID_POWER_PRICE_GENERAL",
     {
