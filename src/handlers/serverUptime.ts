@@ -62,8 +62,13 @@ export async function handleServerUptime(query: Record<string, string | undefine
     try{const m=await measureGet(target,TIMEOUT_MS,UA);probes.push({checked_at:at,reachable_now:true,http_status:m.status,latency_ms:m.latency_ms,error:null});}
     catch(e){probes.push({checked_at:at,reachable_now:false,http_status:null,latency_ms:null,error:e instanceof Error&&e.name==='AbortError'?'timeout':'connect-failure'});}
   }
-  const last=probes[probes.length-1],status=last.http_status,latency=last.latency_ms,reachableNow=last.reachable_now,errorClass=last.error;
+  const last=probes[probes.length-1],errorClass=last.error;
   const successful=probes.filter(p=>p.reachable_now),latencies=successful.map(p=>p.latency_ms!).sort((a,b)=>a-b);
+  // The answer must not contradict its own probes. A host that answered any of them is reachable now, and the
+  // status and latency served are those of the last probe that answered, not the last probe attempted: a 2-of-3
+  // host whose third probe timed out is up, with a known status, and its failure is named once in the prose.
+  const answered=[...probes].reverse().find(p=>p.reachable_now);
+  const reachableNow=successful.length>0,status=answered?answered.http_status:null,latency=answered?answered.latency_ms:null;
   const median=latencies.length?latencies.length%2?latencies[Math.floor(latencies.length/2)]:(latencies[latencies.length/2-1]+latencies[latencies.length/2])/2:null;
   const sample={probe_count:3,probe_successes:successful.length,median_latency_ms:median,sample_started_at:checkedAt,sample_ended_at:new Date().toISOString(),sample_scope:'short-window sample from one server vantage; successes mean HTTP response, including error status; median is successful-probe header latency only; not an SLA, uptime percentage or history'};
   const evidence = JSON.stringify({ host: target.hostname, checked_at: checkedAt,
@@ -81,8 +86,15 @@ export async function handleServerUptime(query: Record<string, string | undefine
   // The intent asks whether the host is up. Lead with that word and the observation behind it,
   // then the probe detail: the same claims, in the order a reader asks for them.
   const statusWord=sample.probe_successes===0?'DOWN':sample.probe_successes===3?'UP':'PARTIALLY UP';
-  const healthNote=reachableNow&&status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
-  const answer=`${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms on the last probe that answered, ${sample.probe_successes} of 3 spaced probes, sampled ${sample.sample_started_at} through ${sample.sample_ended_at}`:`the last probe did not answer within ${TIMEOUT_MS/1000}s (${errorClass}); the host may be up and reachable from elsewhere`}.${healthNote} Success means an HTTP response, including error statuses; median successful-probe header latency ${median===null?'unknown':median+' ms'}. This is not an uptime percentage or history, and not an SLA. One server vantage, no historical availability claim.`;
+  // Keyed to the last status that actually answered, so a host that answers 500 keeps the note even when a later
+  // probe fails and the served status still comes from that answered probe.
+  const healthNote=status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
+  const failures=3-successful.length;
+  const failureNote=answered&&failures>0?`; ${failures===1?'one probe':`${failures} probes`} did not answer within ${TIMEOUT_MS/1000}s`:'';
+  const observation=answered
+    ?`HTTP ${status} in ${latency} ms on the last probe that answered, ${sample.probe_successes} of 3 spaced probes${failureNote}, sampled ${sample.sample_started_at} through ${sample.sample_ended_at}`
+    :`the last probe did not answer within ${TIMEOUT_MS/1000}s (${errorClass}); the host may be up and reachable from elsewhere`;
+  const answer=`${target.hostname} (port ${target.port}) is ${statusWord}: ${observation}.${healthNote} Success means an HTTP response, including error statuses; median successful-probe header latency ${median===null?'unknown':median+' ms'}. This is not an uptime percentage or history, and not an SLA. One server vantage, no historical availability claim.`;
   return envelope(INTENT, {
     host: target.hostname,
     ...sample,
