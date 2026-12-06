@@ -1440,6 +1440,10 @@ export interface PairSpec {
    * backstops, and the buy token's decimals come from the directory or
    * on-chain metadata. Fixed registry pairs may specify buyDecimals without enabling generic mode. */
   generic?: true;
+  /** Sell-token decimals when they are known exactly (generic pairs and
+   * amount-overridden quotes). Never derived from the amount: 0.5 ETH is 18
+   * decimals whatever the amount's digit count happens to be. */
+  sellDecimals?: number;
   buyDecimals?: number;
   /** 2-hop connectors for generic pairs with no direct pool: an extra
    * getAmountsOut([sell, connector, buy]) venue per V2 router per
@@ -2012,6 +2016,9 @@ export async function handleRoute(
  * without a wrapper; the wrapper always supplies all three.
  */
 interface RouteRequestContext {
+  /** An explicit amount to quote for. Applied to the spec, never ignored:
+   * a one-unit quote handed back for amount=2 is the wrong number. */
+  amountOverride?: AmountOverride;
   includeAggregator?: boolean;
   signal?: AbortSignal;
   startedAtMs?: number;
@@ -2272,6 +2279,7 @@ export function buildGenericSpec(
         ? "Uniswap V3 direct (fees 100/500/3000/10000), Uniswap V2 and SushiSwap V2 direct"
         : "Uniswap V3 direct (fees 100/500/3000/10000), Uniswap V2 and SushiSwap V2 direct and via WETH",
     generic: true,
+    sellDecimals: sell.decimals,
     buyDecimals: buy.decimals,
     // 2-hop via WETH covers pairs with no direct pool but real liquidity
     // on both legs (e.g. SHIB/LINK). Not useful when a side IS WETH.
@@ -2495,23 +2503,92 @@ function logQuorumFailure(
 // the answer is not the same as refusing it: a caller who sends amount=2 and gets a one-unit quote
 // back has been handed the wrong number with a footnote. Other undeclared keys stay ignored and
 // disclosed, because there an extra key can only lose an answer.
-const ROUTE_MEANING_CHANGING = new Set(["amount", "amount_in", "slippage", "recipient", "token", "chain"]);
+//
+// Round 12: `amount` and `amount_in` are no longer refused, because refusing them is a guaranteed
+// zero on a request the caller meant. They are APPLIED: the quote is made for the requested quantity,
+// so the number in the answer is the number that was asked for. The keys below cannot be applied
+// (slippage, a recipient, a different token, a different chain change the meaning of the answer
+// itself) and stay refused.
+const ROUTE_MEANING_CHANGING = new Set(["slippage", "recipient", "token", "chain"]);
+export interface AmountOverride { kind: "tokens" | "base_units"; text: string; }
+const TOKEN_AMOUNT_RE = /^\d{1,24}(\.\d{1,24})?$/;
+const BASE_UNITS_RE = /^\d{1,78}$/;
+/** Parse the requested quantity. Both spellings are accepted and echoed back,
+ * so the caller can see which reading was applied; neither is guessed. */
+export function parseAmountOverride(query: Record<string, string | undefined>): AmountOverride | undefined {
+  const tokens = query.amount?.trim(), base = query.amount_in?.trim();
+  if (tokens !== undefined && tokens !== "" && base !== undefined && base !== "") {
+    throw badRequest("AMBIGUOUS_AMOUNT", "supply amount (whole sell tokens) or amount_in (sell-token base units), not both");
+  }
+  if (tokens !== undefined && tokens !== "") {
+    if (!TOKEN_AMOUNT_RE.test(tokens)) {
+      throw unprocessable("INVALID_AMOUNT", "amount must be a positive decimal number of whole sell tokens, e.g. 2 or 0.5");
+    }
+    if (!/[1-9]/.test(tokens)) throw unprocessable("INVALID_AMOUNT", "amount must be greater than zero");
+    return { kind: "tokens", text: tokens };
+  }
+  if (base !== undefined && base !== "") {
+    if (!BASE_UNITS_RE.test(base)) {
+      throw unprocessable("INVALID_AMOUNT", "amount_in must be a positive integer number of sell-token base units, e.g. 2000000000000000000");
+    }
+    if (!/[1-9]/.test(base)) throw unprocessable("INVALID_AMOUNT", "amount_in must be greater than zero");
+    return { kind: "base_units", text: base };
+  }
+  return undefined;
+}
+/** Quote for the requested quantity: the spec's one-unit amount and its
+ * plausibility bounds are scaled to it, and the label the answer speaks with
+ * names that quantity. The bounds are scale-only backstops, so scaling them
+ * keeps their meaning; a fractional amount scales them down, never up. */
+export function applyAmountOverride(spec: PairSpec, ov: AmountOverride): PairSpec {
+  const one = spec.amountIn;
+  const digits = one.toString();
+  const decimals = /^1(0+)$/.test(digits) ? digits.length - 1 : 0;
+  let amountIn: bigint;
+  if (ov.kind === "base_units") {
+    amountIn = BigInt(ov.text);
+  } else {
+    const [whole, frac = ""] = ov.text.split(".");
+    if (frac.length > decimals) {
+      throw unprocessable("AMOUNT_TOO_PRECISE", `the sell token has ${decimals} decimals; amount ${ov.text} cannot be represented in base units`);
+    }
+    amountIn = BigInt((whole + frac.padEnd(decimals, "0")).replace(/^0+(?=\d)/, ""));
+  }
+  if (amountIn <= 0n) throw unprocessable("INVALID_AMOUNT", "amount must be greater than zero");
+  const uint256Max = (1n << 256n) - 1n;
+  if (amountIn > uint256Max) {
+    throw unprocessable("AMOUNT_UNREPRESENTABLE", "amount exceeds the uint256 base-unit limit; no liquidity conclusion was made");
+  }
+  const scale = (v: bigint): bigint => (one === 0n ? v : (v * amountIn) / one);
+  const symbol = spec.sellLabel.trim().split(/\s+/).slice(-1)[0] ?? "sell token";
+  const label = ov.kind === "base_units" ? `${ov.text} base units of ${symbol}` : `${ov.text} ${symbol}`;
+  const maxOut = scale(spec.plausibleMaxOut);
+  return {
+    ...spec,
+    amountIn,
+    sellLabel: label,
+    sellDecimals: decimals,
+    plausibleMinOut: scale(spec.plausibleMinOut),
+    plausibleMaxOut: maxOut > uint256Max ? uint256Max : maxOut,
+  };
+}
 async function handleRouteInner(
   query: Record<string, string | undefined>,
   rpcUrls: string[],
   ctx: RouteRequestContext = {},
 ): Promise<Record<string, unknown>> {
   for (const key of Object.keys(query)) {
-    if (key === "pair") continue;
+    if (key === "pair" || key === "amount" || key === "amount_in") continue;
     if (ROUTE_MEANING_CHANGING.has(key.toLowerCase())) {
       throw badRequest(
         "UNKNOWN_PARAM",
-        `Query parameter "${key}" changes what the quote means and /v1/route does not apply it; /v1/route takes only pair`,
+        `Query parameter "${key}" changes what the quote means and /v1/route does not apply it; /v1/route takes pair, amount (whole sell tokens) and amount_in (base units)`,
       );
     }
   }
-  const { kept, ignored } = splitQuery(query, new Set(["pair"]));
-  return withIgnoredKeys(await handleRouteCore(kept, rpcUrls, ctx), ignored);
+  const amountOverride = parseAmountOverride(query);
+  const { kept, ignored } = splitQuery(query, new Set(["pair", "amount", "amount_in"]));
+  return withIgnoredKeys(await handleRouteCore(kept, rpcUrls, { ...ctx, amountOverride }), ignored);
 }
 
 async function handleRouteCore(
@@ -2522,7 +2599,7 @@ async function handleRouteCore(
   const requestedPair = query.pair;
   // Accept only explicit one-unit language; do not silently change quantities.
   const pair = normalizeRoutePhrase(requestedPair);
-  const pairNormalization = pair !== requestedPair ? `Requested "${requestedPair}" resolved explicitly to ${pair}; quotes sell exactly one unit of the first token, never reverse the direction. ` : "";
+  const pairNormalization = pair !== requestedPair ? `Requested "${requestedPair}" resolved explicitly to ${pair}; the quote sells the first token, never the reverse direction${ctx.amountOverride === undefined ? ", exactly one unit of it" : " for the requested amount"}. ` : "";
   if (pair === undefined) {
     throw badRequest("MISSING_PARAM", `pair is required; supported pairs: ${SUPPORTED_PAIRS.join(", ")}`);
   }
@@ -2532,9 +2609,18 @@ async function handleRouteCore(
   // uses the HTTP400 unavailable envelope only after its evidence is saved.
   const resolution = classifyPair(pair);
   let spec: PairSpec | undefined;
+  // An explicit amount is applied at the first point a spec exists, so every
+  // later path (including the no-usable-header limitation, which returns
+  // before the venue phase) describes the quantity that was asked for.
+  let amountApplied = false;
+  const applyAmount = (s: PairSpec): PairSpec => {
+    if (amountApplied || ctx.amountOverride === undefined) return s;
+    amountApplied = true;
+    return applyAmountOverride(s, ctx.amountOverride);
+  };
   let genericSides: { sell: GenericPairSide; buy: GenericPairSide } | null = null;
   if (resolution.kind === "registered") {
-    spec = resolution.spec;
+    spec = applyAmount(resolution.spec);
   } else {
     if (!noRouteEnvelopeEnabled()) {
       throw unprocessable(
@@ -2935,7 +3021,7 @@ async function handleRouteCore(
       }
       throw await refuseGenericMetadata(pair, genericSides, ctx);
     }
-    spec = buildGenericSpec(genericMeta.sell, genericMeta.buy);
+    spec = applyAmount(buildGenericSpec(genericMeta.sell, genericMeta.buy));
   }
   if (spec === undefined) {
     // Unreachable: classification assigns spec or throws; the guard keeps
@@ -3025,7 +3111,7 @@ async function handleRouteCore(
   // waits are different mechanisms with different purposes, and the
   // grace is bounded at 1 s and deadline-aware, not 4.5 s.
   const aggregatorPending = ctx.includeAggregator && remainingBudgetMs(ctx) > 1500
-    ? observeVelora(blockNumber, ctx.signal, { sellToken: spec.sellToken, buyToken: spec.buyToken, amountIn: spec.amountIn, sellDecimals: spec.amountIn.toString().length - 1, buyDecimals: spec.buyDecimals ?? (spec.buyToken.toLowerCase() === USDC.toLowerCase() || spec.buyToken.toLowerCase() === USDT.toLowerCase() ? 6 : spec.buyToken.toLowerCase() === WBTC.toLowerCase() ? 8 : 18) }) : null;
+    ? observeVelora(blockNumber, ctx.signal, { sellToken: spec.sellToken, buyToken: spec.buyToken, amountIn: spec.amountIn, sellDecimals: spec.sellDecimals ?? spec.amountIn.toString().length - 1, buyDecimals: spec.buyDecimals ?? (spec.buyToken.toLowerCase() === USDC.toLowerCase() || spec.buyToken.toLowerCase() === USDT.toLowerCase() ? 6 : spec.buyToken.toLowerCase() === WBTC.toLowerCase() ? 8 : 18) }) : null;
   const venueResults = await Promise.allSettled(
     venueAttempts.map((attempt) =>
       tryVenue(rotatedOrder(attempt.offset), blockHex, attempt.quoter, ctx.signal),
