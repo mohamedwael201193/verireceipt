@@ -28,6 +28,7 @@ import {
   resetMacroCachesForTests,
   resolveCountry,
 } from "../src/handlers/macroEconomic";
+import {expectSourceUnavailable} from './macro-unmeasured';
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -239,9 +240,11 @@ describe("handleMacro answers (stubbed World Bank)", () => {
     await expectApiError(handleMacro({ indicator: "unemployment rate", country: "Egypt", year: " " }), 400, "INVALID_YEAR");
   });
 
-  it("maps a malformed row collection to an explicit upstream failure", async () => {
+  it("answers a malformed row collection as unmeasured, never as a 502", async () => {
     stubWorldBank({ catalog: catalogJson(), indicator: JSON.stringify([{}, {}]) });
-    await expectApiError(handleMacro({ indicator: "unemployment rate", country: "Egypt" }), 502, "WORLD_BANK_UNAVAILABLE");
+    const out = await handleMacro({ indicator: "unemployment rate", country: "Egypt" });
+    expectSourceUnavailable(out);
+    expect(out.answer).toContain("cannot read as a series observation");
   });
 
   it("answers a country's rate with 6-decimal rounding and a raw-bytes receipt", async () => {
@@ -275,22 +278,19 @@ describe("handleMacro answers (stubbed World Bank)", () => {
     expect(out.answer).toContain("no data");
   });
 
-  it("502 WORLD_BANK_UNAVAILABLE when the catalog call fails", async () => {
+  it("answers a catalog outage as unmeasured and names the outage", async () => {
     stubWorldBank({ catalog: "ERR" });
-    await expectApiError(
-      handleMacro({ indicator: "unemployment rate", country: "Egypt", year: "2023" }),
-      502,
-      "WORLD_BANK_UNAVAILABLE",
-    );
+    const out = await handleMacro({ indicator: "unemployment rate", country: "Egypt", year: "2023" });
+    expectSourceUnavailable(out);
+    expect(out.answer).toContain("catalog is unreachable");
   });
 
-  it("502 WORLD_BANK_UNAVAILABLE when the indicator call fails", async () => {
+  it("answers an indicator outage as unmeasured and names the outage", async () => {
     stubWorldBank({ catalog: catalogJson(), indicator: "ERR" });
-    await expectApiError(
-      handleMacro({ indicator: "unemployment rate", country: "Egypt", year: "2023" }),
-      502,
-      "WORLD_BANK_UNAVAILABLE",
-    );
+    const out = await handleMacro({ indicator: "unemployment rate", country: "Egypt", year: "2023" });
+    expectSourceUnavailable(out);
+    expect(out.answer).toContain("indicator API is unreachable");
+    expect(out.indicator_id).toBe("SL.UEM.TOTL.ZS");
   });
 
   it("discloses an out-of-range value without filling rate_pct", async () => {

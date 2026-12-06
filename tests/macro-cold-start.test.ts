@@ -4,6 +4,7 @@ vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
 import {handleMacro,resetMacroCachesForTests,startMacroBootWarm,stopMacroBootWarm,resetMacroBootWarmForTests} from '../src/handlers/macroEconomic';
 import {sha256Hex} from '../src/core/receipt';
+import {expectSourceUnavailable} from './macro-unmeasured';
 const dir='tests/fixtures/macro-coverage/';
 const catalog=readFileSync('tests/fixtures/macro-fuzzy/countries.json','utf8');
 const raw=readFileSync(dir+'SL.UEM.1524.ZS-observation.json','utf8');
@@ -31,7 +32,7 @@ it('shutdown prevents country timeout retry in background',async()=>{
  vi.useFakeTimers();const f=vi.fn(async(_u:any,o:any)=>new Promise((_,reject)=>o.signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted'),{name:'AbortError'})))));vi.stubGlobal('fetch',f);startMacroBootWarm();await vi.advanceTimersByTimeAsync(1000);stopMacroBootWarm();await vi.advanceTimersByTimeAsync(120000);expect(f).toHaveBeenCalledTimes(1);
 });
 it.each([429,404])('cold country HTTP%s never retries',async(status)=>{
- const f=vi.fn(async()=>new Response('unavailable',{status}));vi.stubGlobal('fetch',f);await expect(handleMacro({indicator:'youth unemployment',country:'US'})).rejects.toMatchObject({status:502});expect(f).toHaveBeenCalledTimes(1);expect(saveReceipt).not.toHaveBeenCalled();
+ const f=vi.fn(async()=>new Response('unavailable',{status}));vi.stubGlobal('fetch',f);expectSourceUnavailable(await handleMacro({indicator:'youth unemployment',country:'US'}));expect(f).toHaveBeenCalledTimes(1);expect(saveReceipt).not.toHaveBeenCalled();
 });
 
 it('boot country repeated timeouts use exactly two underlying attempts, never nested four',async()=>{

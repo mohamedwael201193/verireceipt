@@ -14,6 +14,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 import { handleMacro, macroSeriesKey, resetMacroCachesForTests } from "../src/handlers/macroEconomic";
 import { resetMacroSourceCacheForTests } from "../src/handlers/macroSourceCache";
 import { getMacroCacheRow, saveMacroCacheRow } from "../src/core/db";
+import {expectSourceUnavailable} from './macro-unmeasured';
 
 const raw = readFileSync("tests/fixtures/macro-series/NE.TRD.GNFS.ZS-observation.json", "utf8");
 const catalog = JSON.stringify([{}, [{ id: "USA", iso2Code: "US", name: "United States", region: { value: "North America" } }]]);
@@ -92,8 +93,9 @@ describe("an indicator_fetch failure may serve the stored observation for its ow
     saveMacroCacheRow(LATEST, raw, ago(1 * HOUR));
     resetMacroSourceCacheForTests();
     down();
-    await expect(handleMacro({ indicator: "trade", country: "US", year: "2022" }))
-      .rejects.toMatchObject({ status: 502, code: "WORLD_BANK_UNAVAILABLE" });
+    const out = await handleMacro({ indicator: "trade", country: "US", year: "2022" });
+    expectSourceUnavailable(out);
+    expect(out.stale).toBeNull();
   });
 
   it("a stored explicit-year body never answers a latest request", async () => {
@@ -101,15 +103,17 @@ describe("an indicator_fetch failure may serve the stored observation for its ow
     saveMacroCacheRow(YEAR_2022, raw, ago(1 * HOUR));
     resetMacroSourceCacheForTests();
     down();
-    await expect(handleMacro({ indicator: "trade", country: "US" }))
-      .rejects.toMatchObject({ status: 502, code: "WORLD_BANK_UNAVAILABLE" });
+    const out = await handleMacro({ indicator: "trade", country: "US" });
+    expectSourceUnavailable(out);
+    expect(out.stale).toBeNull();
   });
 
-  it("no stored observation for the selector is an honest 502", async () => {
+  it("no stored observation for the selector is an honest unmeasured answer", async () => {
     resetMacroCachesForTests();
     down();
-    await expect(handleMacro({ indicator: "trade", country: "US", year: "2022" }))
-      .rejects.toMatchObject({ status: 502, code: "WORLD_BANK_UNAVAILABLE" });
+    const out = await handleMacro({ indicator: "trade", country: "US", year: "2022" });
+    expectSourceUnavailable(out);
+    expect(out.year).toBe(2022);
     expect(getMacroCacheRow(YEAR_2022)).toBeNull();
   });
 
@@ -118,8 +122,9 @@ describe("an indicator_fetch failure may serve the stored observation for its ow
     saveMacroCacheRow(YEAR_2022, raw, ago(25 * HOUR));
     resetMacroSourceCacheForTests();
     down();
-    await expect(handleMacro({ indicator: "trade", country: "US", year: "2022" }))
-      .rejects.toMatchObject({ status: 502, code: "WORLD_BANK_UNAVAILABLE" });
+    const out = await handleMacro({ indicator: "trade", country: "US", year: "2022" });
+    expectSourceUnavailable(out);
+    expect(out.stale).toBeNull();
   });
 
   it("the persisted serve logs a fixed label and no request values", async () => {
@@ -140,7 +145,7 @@ describe("an indicator_fetch failure may serve the stored observation for its ow
 });
 
 describe("a stored body that holds no value for the requested year is not a value", () => {
-  it("a null year in the stored body is an honest 502, never a no_data answer", async () => {
+  it("a null year in the stored body is answered unmeasured, never as no_data", async () => {
     resetMacroCachesForTests();
     // DERIVED from the recorded fixture: the same single row, dated 2021, value null.
     const nullYear = JSON.parse(raw);
@@ -149,7 +154,8 @@ describe("a stored body that holds no value for the requested year is not a valu
     saveMacroCacheRow(macroSeriesKey("USA", "NE.TRD.GNFS.ZS", 2021), JSON.stringify(nullYear), ago(1 * HOUR));
     resetMacroSourceCacheForTests();
     down();
-    await expect(handleMacro({ indicator: "trade", country: "US", year: "2021" }))
-      .rejects.toMatchObject({ status: 502, code: "WORLD_BANK_UNAVAILABLE" });
+    const out = await handleMacro({ indicator: "trade", country: "US", year: "2021" });
+    expectSourceUnavailable(out);
+    expect(out.data_status).not.toBe("no_data");
   });
 });

@@ -5,6 +5,7 @@ import {saveReceipt} from '../src/core/storage';
 import {handleMacro,normalizeIndicator,resetMacroCachesForTests} from '../src/handlers/macroEconomic';
 import {macroInputDiagnostic} from '../src/handlers/macroSeriesDiscovery';
 import {sha256Hex} from '../src/core/receipt';
+import {expectSourceUnavailable} from './macro-unmeasured';
 const dir='tests/fixtures/macro-coverage/';
 const read=(file:string)=>readFileSync(dir+file,'utf8');
 const catalog=readFileSync('tests/fixtures/macro-fuzzy/countries.json','utf8');
@@ -47,13 +48,14 @@ it('unknown macro returns receipted catalog-only coverage limitation without cla
  expect(f.mock.calls.some(([u])=>String(u).includes('/country/US/indicator/'))).toBe(false);
  expect((out.receipt as any).raw_response_sha256).toBe(sha256Hex(read('catalog.json')));
 });
-it.each(['incomplete','malformed','mislabeled-source'])('catalog %s fails closed, never no-data',async mode=>{
+it.each(['incomplete','malformed','mislabeled-source'])('catalog %s answers unmeasured, never no-data',async mode=>{
  let raw=read('catalog.json');if(mode==='malformed')raw='bad';else{const data=JSON.parse(raw);if(mode==='incomplete')data[0].pages=2;else data[1][0].source.id='99';raw=JSON.stringify(data);}
- discoveryFetch(raw);await expect(handleMacro({indicator:UNMAPPED,country:'US'})).rejects.toMatchObject({status:502,code:'WORLD_BANK_UNAVAILABLE'});
+ discoveryFetch(raw);const out=await handleMacro({indicator:UNMAPPED,country:'US'});
+ expectSourceUnavailable(out);expect(out.data_status).not.toBe('no_data');expect(out.indicator_id).toBeNull();expect(out.answer).toContain('catalog');
 });
-it('catalog fetch failure never becomes no-data',async()=>{vi.stubGlobal('fetch',async(url:unknown)=>{if(String(url).includes('source=2'))throw Error('down');return new Response(catalog);});await expect(handleMacro({indicator:UNMAPPED,country:'US'})).rejects.toMatchObject({code:'WORLD_BANK_UNAVAILABLE'});});
+it('catalog fetch failure never becomes no-data',async()=>{vi.stubGlobal('fetch',async(url:unknown)=>{if(String(url).includes('source=2'))throw Error('down');return new Response(catalog);});const out=await handleMacro({indicator:UNMAPPED,country:'US'});expectSourceUnavailable(out);expect(out.data_status).not.toBe('no_data');expect(out.answer).toContain('could not be read');});
 it('no-data catalog receipt persistence is mandatory',async()=>{discoveryFetch();vi.mocked(saveReceipt).mockRejectedValueOnce(Error('disk'));await expect(handleMacro({indicator:UNMAPPED,country:'US'})).rejects.toMatchObject({code:'RECEIPT_PERSIST_FAILED'});});
-it.each(['series','country'])('new-series mismatched %s never serves a number',async field=>{const raw=JSON.parse(read('NE.EXP.GNFS.ZS-observation.json'));if(field==='series')raw[1][0].indicator.id='NE.TRD.GNFS.ZS';else raw[1][0].countryiso3code='DEU';discoveryFetch(undefined,JSON.stringify(raw));await expect(handleMacro({indicator:'exports',country:'US',year:'2022'})).rejects.toMatchObject({code:'WORLD_BANK_UNAVAILABLE'});});
+it.each(['series','country'])('new-series mismatched %s never serves a number',async field=>{const raw=JSON.parse(read('NE.EXP.GNFS.ZS-observation.json'));if(field==='series')raw[1][0].indicator.id='NE.TRD.GNFS.ZS';else raw[1][0].countryiso3code='DEU';discoveryFetch(undefined,JSON.stringify(raw));const out=await handleMacro({indicator:'exports',country:'US',year:'2022'});expectSourceUnavailable(out);expect(out.answer).toContain('does not bind');});
 it.each(['FM.LBL.BMNY.GD.ZS','Broad money (% of GDP)'])('exact official catalog name/code %s serves only its bound measure',async indicator=>{
  const raw=read('FM.LBL.BMNY.GD.ZS-observation.json'),row=JSON.parse(raw)[1][0];discoveryFetch(undefined,raw);
  const out=await handleMacro({indicator,country:'US',year:'2022'});expect(out.indicator_id).toBe('FM.LBL.BMNY.GD.ZS');expect(out.indicator).toBe('Broad money (% of GDP)');expect(out.value).toBe(row.value);expect(out.answer).toContain('Broad money');expect(out.answer).not.toContain('Closest series');expect(out.rate_pct).toBeNull();

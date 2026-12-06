@@ -25,6 +25,7 @@ import {getMacroCache,saveMacroCache} from '../core/storage';
 import {withAnswerClass} from "../core/answerClass";
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
+import { unmeasuredAnswer } from "../core/params";
 import { saveReceipt } from "../core/storage";
 
 export const INTENT = "MACRO_ECONOMIC_INDICATOR_GENERAL";
@@ -536,6 +537,45 @@ async function policyRateAnswer(
   }), INTENT, { alias_known: true, matched_series: `FRED:${fred.id}`, indicator_selection: "exact" });
 }
 
+/**
+ * Every field a caller reads for a macro result, present and null. A leg that
+ * did not answer keeps this shape: a field that vanishes looks like a different
+ * contract, and a reader who cannot see a null cannot tell it from a zero.
+ */
+const MACRO_UNMEASURED_FIELDS: Record<string, unknown> = {
+  rate_pct: null, value: null, unit: null,
+  indicator: null, indicator_id: null, indicator_input: null,
+  country: null, country_iso3: null, year: null, year_resolution: null,
+  as_of: null, fetched_at: null, stale: null,
+};
+
+/**
+ * A World Bank leg that did not answer is answered, not refused. The publisher
+ * being down, or serving something we cannot bind to the series, is a fact about
+ * the source and not about the economy; a 502 says it by saying nothing, which
+ * costs the intent its qualification while telling the caller less than a null
+ * does. Every result field stays present and null, the outage is named, and no
+ * value is claimed. A 5xx stays only where answering would have to assert a
+ * value we do not have.
+ */
+async function macroSourceUnavailable(
+  reasonCode: string,
+  reason: string,
+  fields: Record<string, unknown>,
+  answerClass: Record<string, unknown>,
+  subject: string,
+): Promise<Record<string, unknown>> {
+  const answered = await unmeasuredAnswer(INTENT, reasonCode, reason, {
+    ...MACRO_UNMEASURED_FIELDS,
+    ...fields,
+    data_status: "source_unavailable",
+  }, {
+    answerPrefix: `No value was measured for ${subject}`,
+    scope: `the World Bank source was contacted and returned no usable observation (stage ${reasonCode}); the series is unmeasured and no rate is claimed`,
+  });
+  return withAnswerClass(answered, INTENT, answerClass);
+}
+
 export async function handleMacro(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -568,11 +608,16 @@ export async function handleMacro(
   try {
     countries = await loadCatalog(deadline);
   } catch (err) {
-    if (err instanceof Error && err.name === "ApiError") throw err;
-    logMacroStage("catalog",macroFetchClass(err));
-    throw upstreamUnavailable(
+    if (err instanceof Error && err.name === "ApiError" && (err as { code?: string }).code !== "WORLD_BANK_UNAVAILABLE") throw err;
+    // A catalog ApiError already logged its own stage inside parseCatalog; logging
+    // it again here would report a 5xx class for a body that was never a 5xx.
+    if (!(err instanceof Error && err.name === "ApiError")) logMacroStage("catalog",macroFetchClass(err));
+    return await macroSourceUnavailable(
       "WORLD_BANK_UNAVAILABLE",
-      "World Bank country catalog is unreachable",
+      "the World Bank country catalog is unreachable, so the requested country could not be resolved against it",
+      { indicator, indicator_input: indicatorInput, year: requestedYear ?? null },
+      { alias_known: indicator !== null, indicator_selection: indicator !== null ? (closest ? 'closest' : 'exact') : 'unresolved' },
+      `${indicatorInput ?? "the requested indicator"} for the requested country`,
     );
   }
   const country = resolveCountry(countries, countryRaw);
@@ -591,7 +636,22 @@ export async function handleMacro(
       throw withAnswerClass(unprocessable('UNSUPPORTED_INDICATOR', 'No supported macro indicator mapping; no default is substituted.'), INTENT,
         {alias_known:false,indicator_selection:'rejected',indicator_rejection:'unsupported_or_qualified',...Object.fromEntries(macroCandidateIds(indicatorInput!).map((id,i)=>['candidate_series_'+(i+1),id]))});
     }
-    const discovery = await discoverMacroSeries(indicatorInput!, deadline);
+    let discovery: Awaited<ReturnType<typeof discoverMacroSeries>>;
+    try {
+      discovery = await discoverMacroSeries(indicatorInput!, deadline);
+    } catch (err) {
+      // The indicator catalog is the same publisher as the observation leg and
+      // is answered the same way: an unreadable catalog is a named outage, not
+      // a refused request. Any other ApiError keeps its own status.
+      if (err instanceof Error && err.name === "ApiError" && (err as { code?: string }).code !== "WORLD_BANK_UNAVAILABLE") throw err;
+      return await macroSourceUnavailable(
+        "WORLD_BANK_UNAVAILABLE",
+        "the World Bank indicator catalog could not be read, so no series could be bound to the requested indicator",
+        { indicator, indicator_input: indicatorInput, country: country.name, country_iso3: country.iso3 || country.id, year: requestedYear ?? null },
+        { alias_known: false, indicator_selection: 'unresolved' },
+        `${indicatorInput ?? "the requested indicator"} for ${country.name}`,
+      );
+    }
     if (!discovery.series) {
       const receiptDoc = makeReceipt(INTENT, discovery.url, discovery.raw, 'World Bank WDI indicator catalog: no unique exact series mapping; not an observation');
       receiptDoc.fetched_at=discovery.fetchedAt;
@@ -619,6 +679,13 @@ export async function handleMacro(
   let observation: { fetchedAt: string; stale?: boolean };
   let servedPersisted = false;
   const seriesKey = macroSeriesKey(country.iso3 || country.id, series.id, requestedYear);
+  const wbFields = {
+    indicator, indicator_id: series.id, indicator_input: indicatorInput,
+    country: country.name, country_iso3: country.iso3 || country.id,
+    unit: series.unit, year: requestedYear ?? null,
+  };
+  const wbClass = { alias_known: true, matched_series: series.id, indicator_selection: closest ? 'closest' : 'exact' };
+  const wbSubject = `${country.name} ${indicator}${requestedYear === undefined ? '' : ` in ${requestedYear}`}`;
   try {
     const result=await observeMacro(url,deadline,requestedYear);rawText=result.body;observation=result;
   } catch (fetchError) {
@@ -633,7 +700,18 @@ export async function handleMacro(
       observation = { fetchedAt: persisted.fetchedAt, stale: true };
       servedPersisted = true;
     } else {
-      throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank indicator API is unreachable");
+      // A body the validator could not read is a different fact from a publisher
+      // that did not answer, and the two strings are the only place that error
+      // is minted (observeMacro, above). Naming the wrong one would be the same
+      // kind of small lie the 502 was.
+      const bodyDefect = fetchError instanceof Error && /^invalid macro (source payload|observation)$/.test(fetchError.message);
+      return await macroSourceUnavailable(
+        "WORLD_BANK_UNAVAILABLE",
+        bodyDefect
+          ? "the World Bank indicator API returned a body this intent cannot read as a series observation, and no stored observation for this series covers the request"
+          : "the World Bank indicator API is unreachable and no stored observation for this series covers the request",
+        wbFields, wbClass, wbSubject,
+      );
     }
   }
   let parsed: unknown;
@@ -641,11 +719,19 @@ export async function handleMacro(
     parsed = JSON.parse(rawText);
   } catch {
     logMacroStage("indicator_parse","parse");
-    throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank indicator API returned invalid JSON");
+      return await macroSourceUnavailable(
+        "WORLD_BANK_UNAVAILABLE",
+        "the World Bank indicator API returned a body that is not JSON",
+        wbFields, wbClass, wbSubject,
+      );
   }
   if (!Array.isArray(parsed) || (parsed[1] !== null && !Array.isArray(parsed[1]))) {
     logMacroStage("row_shape","none");
-    throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank indicator API returned an unexpected row shape");
+      return await macroSourceUnavailable(
+        "WORLD_BANK_UNAVAILABLE",
+        "the World Bank indicator API returned a row shape this intent cannot read",
+        wbFields, wbClass, wbSubject,
+      );
   }
   const rows = (parsed[1] ?? []) as Array<Record<string, unknown>>;
   const row = requestedYear === undefined
@@ -656,14 +742,22 @@ export async function handleMacro(
   if (row && (!Object.values(SERIES).slice(0,10).some(item=>item.id===series.id))) {
     if ((row.indicator as {id?:unknown})?.id !== series.id || String(row.countryiso3code)!==country.iso3) {
       logMacroStage('binding','none');
-      throw upstreamUnavailable('WORLD_BANK_UNAVAILABLE','Observation does not bind the requested series and country');
+      return await macroSourceUnavailable(
+        "WORLD_BANK_UNAVAILABLE",
+        "the observation returned does not bind the requested series and country, so it cannot be attributed to this request",
+        wbFields, wbClass, wbSubject,
+      );
     }
   }
   const year = requestedYear ?? (row ? Number(row.date) : undefined);
   const value = row?.value;
   if (value !== undefined && value !== null && (typeof value !== "number" || !Number.isFinite(value))) {
     logMacroStage("nonnumeric","none");
-    throw upstreamUnavailable("WORLD_BANK_UNAVAILABLE", "World Bank returned a nonnumeric observation");
+      return await macroSourceUnavailable(
+        "WORLD_BANK_UNAVAILABLE",
+        "the World Bank returned a nonnumeric observation, which is not a value this intent asserts",
+        wbFields, wbClass, wbSubject,
+      );
   }
   const hasValue = typeof value === "number" && Number.isFinite(value);
   // Only a real observation becomes the series fallback for a later outage.
