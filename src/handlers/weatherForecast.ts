@@ -110,11 +110,19 @@ function weatherReason(code: string): [string, string] {
   }
 }
 
+/** A refusal the caller can fix, whatever threw it: the status is read off any object, not only an ApiError,
+ * so a caller-shaped 4xx thrown as a plain error is refused rather than answered. */
+export function isCallerRefusal(error: unknown): boolean {
+  let status: unknown;
+  try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
+  return typeof status === "number" && status >= 400 && status < 500;
+}
+
 export async function handleWeatherForecast(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await weatherForecast(query ?? {}); }
   catch (error) {
     // A request the caller can fix keeps its refusal; only a failure on our side or the source's is answered.
-    if (error instanceof ApiError && error.status < 500) throw error;
+    if (isCallerRefusal(error)) throw error;
     if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "weather_forecast_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = weatherReason(error instanceof ApiError ? error.code : "");
     return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);

@@ -6,7 +6,7 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { resetForecastSourcesForTests(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 import {resetForecastSourcesForTests} from '../src/handlers/forecastSourceCache';
-import { handleWeatherForecast, resolveGeocode } from "../src/handlers/weatherForecast";
+import { handleWeatherForecast, isCallerRefusal, resolveGeocode } from "../src/handlers/weatherForecast";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
@@ -268,4 +268,17 @@ describe('complete typed forecast window, not partial extrema',()=>{
   const stored=await getReceiptEvidence((out.receipt as any).receipt_id);const evidence=JSON.parse(stored.evidence!.toString());
   expect(evidence.forecast_upstream.raw_body).toBe(FC_CAIRO);expect(sha256Hex(evidence.forecast_upstream.raw_body)).toBe(evidence.forecast_upstream.sha256);
  });
+});
+
+describe("a caller-shaped refusal is refused whatever threw it", () => {
+  it("reads the status off any object, not only an ApiError", () => {
+    expect(isCallerRefusal(Object.assign(new Error("plain"), { status: 422 }))).toBe(true);
+    expect(isCallerRefusal(Object.assign(new Error("plain"), { status: 400 }))).toBe(true);
+    expect(isCallerRefusal({ status: 404 })).toBe(true);
+    expect(isCallerRefusal(Object.assign(new Error("upstream"), { status: 502 }))).toBe(false);
+    expect(isCallerRefusal(Object.assign(new Error("shape"), { status: "422" }))).toBe(false);
+    expect(isCallerRefusal(new Error("no status"))).toBe(false);
+    expect(isCallerRefusal(null)).toBe(false);
+    expect(isCallerRefusal(undefined)).toBe(false);
+  });
 });
