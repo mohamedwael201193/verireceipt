@@ -25,7 +25,8 @@ import { saveReceipt } from "../core/storage";
 import { wikipediaEventOutcome } from './eventWikipedia';
 import {wikidataEventOutcome} from './eventWikidata';
 import {eventBody} from './eventSource';
-import {willRewrite,sameContent,scopeTokens} from './eventRewrite';
+import {willRewrite,sameContent,scopeTokens,stripWrapper} from './eventRewrite';
+import {eventTitleMatch,fixtureNote,type TitleMatch} from './eventTitleMatch';
 
 
 const UA = "VeriReceipt/2.0 event-resolution observer (+https://verireceipt.vercel.app)";
@@ -35,6 +36,13 @@ export const INTENT = "EVENT_OUTCOME_RESOLUTION_GENERAL";
 export interface PmMarket {
   question: string; closed: boolean; closedKnown?: boolean; umaStatus: string;
   outcomes: string[]; prices: string[]; endDate: string; resolutionSource: string; slug: string;
+  /** The Polymarket event title this market belongs to, as the search body names it. A question that
+   * names a fixture but not its date can only be matched through this, never through the market text. */
+  event?: string;
+  /** When the market closed and when UMA ended it, as the search body reports them. Selection between
+   * fixtures for the same subject orders on these, never on the kickoff time. */
+  closedTime?: string;
+  umaEndDate?: string;
 }
 
 export function parseSearch(raw: string): PmMarket[] {
@@ -53,6 +61,9 @@ export function parseSearch(raw: string): PmMarket[] {
         umaStatus: String(m.umaResolutionStatus ?? ""), outcomes: parseArr(m.outcomes),
         prices: parseArr(m.outcomePrices), endDate: String(m.endDate ?? ""),
         resolutionSource: String(m.resolutionSource ?? ""), slug: String(m.slug ?? ""),
+        event: String(e.title ?? ""),
+        closedTime: String(m.closedTime ?? ""),
+        umaEndDate: String(m.umaEndDate ?? ""),
       });
     }
   }
@@ -167,10 +178,38 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
   const fetchedAt = new Date().toISOString();
   let body='';
   let unavailable:ApiError|undefined;
-  try { body=(await eventBody(url,deadlineAt)).raw; }
-  catch { unavailable=upstreamUnavailable('POLYMARKET_UNREACHABLE','the Polymarket gamma API could not be reached'); }
   let market:PmMarket|undefined;
-  if(!unavailable){
+  let fixture:TitleMatch|undefined;
+  // A label in front of the question ("Does the condition hold: ...") is not part of what the market
+  // asks: its words swamp the public search, so the markets that come back answer something else and
+  // the market that does exist is never found. The question is searched first, and the sentence as
+  // asked stays the fallback, so a query that works today is untouched - the raw search runs exactly
+  // as before whenever the stripped one finds nothing. A strip never selects a market on its own: the
+  // same match rules decide. What was searched is disclosed by the receipt's upstream URL, and the raw
+  // sentence stays in the evidence under `event`.
+  const stripped=stripWrapper(event);
+  let titleBody='';
+  let titleUrl='';
+  if(stripped){
+    const sUrl=`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(stripped.query)}&limit_per_type=3`;
+    try{
+      const sBody=(await eventBody(sUrl,deadlineAt)).raw;
+      // The body is kept even when no market question matches: the event titles in it are what the
+      // fixture rule below works from.
+      titleBody=sBody;titleUrl=sUrl;
+      market=matchMarket(parseSearch(sBody),stripped.query);
+      url=sUrl;body=sBody;
+    }catch(error){
+      // Finding nothing with the question is not an error: the raw sentence is searched next. A source
+      // that cannot be reached is also not fatal for the same reason. A genuine ambiguity is reported.
+      if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
+    }
+  }
+  if(!market){
+    try { body=(await eventBody(url,deadlineAt)).raw; if(!titleBody){titleBody=body;titleUrl=url;} }
+    catch { unavailable=upstreamUnavailable('POLYMARKET_UNREACHABLE','the Polymarket gamma API could not be reached'); }
+  }
+  if(!unavailable&&!market){
     const markets=parseSearch(body);
     try{market=matchMarket(markets,event);}catch(error){
       if(!(error instanceof ApiError)||error.code!=='EVENT_NOT_FOUND')throw error;
@@ -192,6 +231,16 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       }catch(error){
         if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
       }
+    }
+    // No market question matches the sentence, but the markets are dated ("Will FC Augsburg win on
+    // 2026-12-05?"), so a question that names the fixture and the winner and no date cannot match by
+    // text. The body the question's own search returned is used to select a market from an event whose
+    // title names the subject. Nothing here invents a fixture: candidates are closed, UMA-resolved
+    // markets in that body, the most recent closed one is named in the answer, and two closed fixtures
+    // on the same date are reported as an ambiguity rather than picked.
+    if(!market&&stripped&&titleBody){
+      const byFixture=eventTitleMatch(parseSearch(titleBody),stripped.query);
+      if(byFixture){market=byFixture.market;fixture=byFixture;url=titleUrl;body=titleBody;}
     }
   }
   if(!market){
@@ -237,7 +286,8 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     `${market.resolutionSource ? `; named resolution source: ${market.resolutionSource}` : ""}. ` +
     `This is one venue's resolution record (Polymarket), not an independent determination of the underlying event.` +
     `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
-    `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}`;
+    `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}` +
+    `${fixture?` ${fixtureNote(fixture)}`:""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
     resolved_yes: r.resolved_yes,
