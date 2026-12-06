@@ -70,10 +70,23 @@ describe("a question that names the fixture and the winner, and no date", () => 
       ? { ...m, closedTime: "2026-12-06 01:00:00+00" } : m);
     expect(eventTitleMatch(settledLater, BARE_Q)!.fixtureDate).toBe("2026-02-27");
   });
-  it("drops a market that disagrees with itself about its date", () => {
+  it("refuses rather than promoting an older fixture when a newer one cannot be used", () => {
+    // The December market now disagrees with itself about its date, so it cannot be used. It settled
+    // later than the February one, so choosing February would present an older fixture as the most
+    // recent: nothing is selected instead.
     const inconsistent = markets.map((m) => m.question === "Will FC Augsburg win on 2026-12-05?"
       ? { ...m, endDate: "2026-12-04T14:30:00Z" } : m);
-    expect(eventTitleMatch(inconsistent, BARE_Q)!.fixtureDate).toBe("2026-02-27");
+    expect(() => eventTitleMatch(inconsistent, BARE_Q)).toThrowError(/cannot be used because its question date/);
+  });
+  it("skips a pair that is not a clean 1/0 instead of resolving it or refusing", () => {
+    const unclear = markets.map((m) => m.question === "Will FC Augsburg win on 2026-12-05?"
+      ? { ...m, prices: ["0.5", "0.5"] } : m);
+    expect(eventTitleMatch(unclear, BARE_Q)!.fixtureDate).toBe("2026-02-27");
+  });
+  it("reports two closed fixtures on the same date even when they settled at different times", () => {
+    const sameDate = markets.map((m) => m.question === "Will FC Augsburg win on 2026-02-27?"
+      ? { ...m, question: "Will FC Augsburg win on 2026-12-05?", endDate: "2026-12-05T14:30:00Z" } : m);
+    expect(() => eventTitleMatch(sameDate, BARE_Q)).toThrowError(/more than one closed fixture falls on 2026-12-05/);
   });
   it("an open fixture is never selected", () => {
     const openOnly = markets.filter((m) => !m.closed);
@@ -81,7 +94,7 @@ describe("a question that names the fixture and the winner, and no date", () => 
   });
   it("two closed fixtures that settled at the same time are reported, never picked", () => {
     const sameMoment = markets.map((m) => (m.closed ? { ...m, closedTime: "2026-12-05 16:38:23+00" } : m));
-    expect(() => eventTitleMatch(sameMoment, BARE_Q)).toThrowError(/settled at the same time/);
+    expect(() => eventTitleMatch(sameMoment, BARE_Q)).toThrowError(/equally recent/);
   });
   it("a question with no win predicate is not matched this way", () => {
     expect(eventTitleMatch(markets, "Does the condition hold: will it rain tomorrow?")).toBeNull();
@@ -112,6 +125,18 @@ describe("the graded shape end to end", () => {
     expect(String(out.answer)).toContain("2026-12-05");
     expect(String(out.answer)).toContain("selected by fixture");
     expect(String(out.answer)).not.toContain("the other way");
+  });
+  it("still uses the stripped search's body when the raw search is the one that fails", async () => {
+    vi.stubGlobal("fetch", async (input: any) => {
+      const url = String(typeof input === "string" ? input : input.url);
+      const q = new URL(url).searchParams.get("q") ?? "";
+      if (q === BARE_Q) return new Response(questionBody, { status: 200 });
+      if (q === WRAPPER_Q) throw new Error("raw search unreachable");
+      throw new Error(`unexpected upstream call in this test: ${url}`);
+    });
+    const out: any = await handleEventOutcome({ event: WRAPPER_Q });
+    expect(out.outcome).toBe("yes");
+    expect(out.event).toBe("Will FC Augsburg win on 2026-12-05?");
   });
 });
 
