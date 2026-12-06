@@ -338,7 +338,7 @@ export default function Benchmarks() {
         </section>
       )}
       <p className="vr-muted vr-small">
-        Miner <span className="vr-mono">774921 · verireceipt</span> · latencies are browser-measured
+        Miner <span className="vr-mono">6220 · verireceipt</span> · latencies are browser-measured
         round trips to the live API via the same-origin <span className="vr-mono">/api</span>{' '}
         proxy, so they include proxy + network time from this browser.
       </p>
