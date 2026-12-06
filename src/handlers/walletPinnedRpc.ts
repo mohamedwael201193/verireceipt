@@ -1,7 +1,15 @@
 import{StartBudget}from'../core/publicSource';
 import{WALLET_QUORUM_SPARES}from'../config/chains';
-let budget=new StartBudget(120,60000);
-export function resetWalletBudgetForTests(){budget=new StartBudget(120,60000);}
+/** Starts per 60 s the wallet RPC layer allows across every caller (see the note below). */
+export const WALLET_RPC_STARTS_PER_MINUTE=360;
+let budget=new StartBudget(WALLET_RPC_STARTS_PER_MINUTE,60000);
+// 360 starts per 60 s, not 120 (2026-12-07). A hedged request can spend up to 15 starts - a pin wave of
+// three plus up to two spares, then two balance rounds of up to five legs - where the old sequential loop
+// spent 6. At 120 the same budget funded about eight requests a minute and refused the rest with
+// Error('wallet RPC capacity') before any leg left the process, which a burst measured live at 22:25Z:
+// ten sequential calls answered eight and 502ed the last two in 0.15 s with leg_classes {other: 3}.
+// 360 keeps the request rate the old budget allowed now that each request costs more.
+export function resetWalletBudgetForTests(){budget=new StartBudget(WALLET_RPC_STARTS_PER_MINUTE,60000);}
 type RpcResult={result:unknown;rawText:string};
 const owners=new Map<string,{url:string;result:Promise<RpcResult>}>();
 // Per-request singleflight and bounded per-endpoint transport ownership outlives caller deadlines and cancellation.
