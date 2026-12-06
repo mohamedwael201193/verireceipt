@@ -32,13 +32,23 @@ export function resetWalletFailoverForTests(){strikes.clear();demotedUntil.clear
  * paper over a disagreement we need to see.
  */
 export function isThrottleOrTimeout(error:unknown):boolean{
- const e=error as {status?:unknown;timeout?:unknown;message?:unknown}|null;
+ const e=error as {status?:unknown;timeout?:unknown;message?:unknown;cause?:{code?:unknown}}|null;
  if(!e)return false;
  if(e.timeout===true)return true;
  if(e.status===429||e.status===503||e.status===504)return true;
- return typeof e.message==='string'&&/deadline|timed out|timeout/i.test(e.message);
+ if(typeof e.message==='string'&&/deadline|timed out|timeout/i.test(e.message))return true;
+ // A dead socket looks exactly like a hang from here, and it is just as far out
+ // of our hands: fetch failed, ECONNRESET, ETIMEDOUT, ENOTFOUND, EPIPE. This is
+ // the same transport test walletLegClass uses to label a leg "transport".
+ if(e instanceof TypeError&&e.message==='fetch failed')return true;
+ const code=e.cause?.code;
+ return typeof code==='string'&&/^(?:E[A-Z0-9_]+)$/.test(code);
 }
-/** Two failures in a row demote an endpoint to the back for ten minutes. */
+/**
+ * Failures ACCUMULATE until a success clears them (they are not consecutive-only):
+ * at DEMOTE_AFTER failures the endpoint moves to the back of the list for
+ * DEMOTE_MS, and one success puts it straight back.
+ */
 export function recordLegOutcome(url:string,ok:boolean):void{
  if(ok){strikes.delete(url);demotedUntil.delete(url);return;}
  const n=(strikes.get(url)??0)+1;strikes.set(url,n);

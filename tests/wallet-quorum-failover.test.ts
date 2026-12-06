@@ -61,7 +61,15 @@ it("two strikes demote an endpoint to the back of the list", () => {
   expect(walletCandidates("ethereum", primaries)).toEqual(before);
 });
 
-it("only throttles, 503/504 and timeouts earn a spare", () => {
+it("a transport failure earns a spare too: a dead socket is not a disagreement", () => {
+  const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+  expect(isThrottleOrTimeout(reset)).toBe(true);
+  expect(isThrottleOrTimeout(Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT" } }))).toBe(true);
+  expect(isThrottleOrTimeout(new TypeError("fetch failed"))).toBe(true);
+  expect(isThrottleOrTimeout(Error("wallet RPC envelope"))).toBe(false);
+});
+
+it("only throttles, 503/504, timeouts and transport earn a spare", () => {
   expect(isThrottleOrTimeout(throttle())).toBe(true);
   expect(isThrottleOrTimeout(Object.assign(Error("wallet RPC HTTP"), { status: 503 }))).toBe(true);
   expect(isThrottleOrTimeout(Object.assign(Error("wallet RPC caller deadline"), { timeout: true }))).toBe(true);

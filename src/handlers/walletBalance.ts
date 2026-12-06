@@ -278,8 +278,18 @@ const REPOLL_DELAY_MS = 800;
  *  21:34Z); the judge's own budget is smaller than that, so a blocked leg could
  *  cost the epoch instead of returning an honest refusal. */
 const REQUEST_DEADLINE_MS = 9000;
-/** A stage is never given less than this even if the budget is nearly spent. */
-const STAGE_FLOOR_MS = 1500;
+/**
+ * A stage is never given less than this even if the budget is nearly spent.
+ * 1500 ms was too tight: after two hang waves (primaries, then a spare wave) a
+ * legitimate 2.5 s leg was refused at 1501 ms, which turns a slow-but-good
+ * answer into a 502 in exactly the weather this fix exists for. At 2500 ms the
+ * worst case is pin 2500 + round 2500 + repoll 800 + round 2500 = 8.3 s of
+ * stage budget, about 8.6 s wall with overhead, still inside the 9.0 s ceiling
+ * our own logs showed the scorer tolerating (the two ASSET_RESERVE 502s landed
+ * at 9001 and 9005 ms). A 10 s answer would beat a 502 only if the scorer waits
+ * that long, and nothing we have measured says it does.
+ */
+const STAGE_FLOOR_MS = 2500;
 const HTTP_TIMEOUT_MS = 12000;
 
 /** ENS name shape: labels separated by dots, at least one dot. */
