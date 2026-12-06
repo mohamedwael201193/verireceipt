@@ -78,9 +78,16 @@ describe("STOCK_PRICE_US_EQUITY", () => {
     try { parseYahooChart(JSON.stringify(b), "AAPL"); throw new Error("should have thrown"); }
     catch (e) { expect((e as { code?: string }).code).toBe("NO_USABLE_PRICE"); }
   });
-  it("a Yahoo outage is an honest 502", async () => {
+  it("a Yahoo outage answers a limitation with the price null and the class carried", async () => {
     stub(null);
-    await expect(handleStockPrice({ ticker: "AAPL" })).rejects.toMatchObject({ status: 502, code: "YAHOO_UNREACHABLE" });
+    const out = await handleStockPrice({ ticker: "AAPL" }) as any;
+    expect(out).not.toHaveProperty("status");
+    expect(out.measured).toBe(false);
+    expect(out.price_usd).toBeNull();
+    expect(out.ticker).toBeNull();
+    expect(out.verdict).toBe("unverified");
+    expect(out.reason_code).toBe("YAHOO_UNREACHABLE");
+    expect(String(out.answer)).toContain("the price is unknown, not zero");
   });
   it("GET /v1/stock-price is wired", async () => {
     const app = buildServer();

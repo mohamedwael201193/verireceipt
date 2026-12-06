@@ -135,7 +135,7 @@ describe("stubbed indexer", () => {
     );
   });
 
-  it("an indexer outage is answered with no count; a garbage body still refuses", async () => {
+  it("an indexer outage and an unreadable body are both answered with no count", async () => {
     // An outage is a limitation, not a 5xx: a 5xx body carries no answer field and scores zero.
     setTokenHoldersFetchForTests(async () => {
       throw new Error("HTTP 503");
@@ -146,19 +146,20 @@ describe("stubbed indexer", () => {
     expect(outage.measured).toBe(false);
     expect(outage.holders_count).toBeNull();
     expect(String(outage.answer)).toMatch(/could not be read \(HTTP 5\d\d\)/);
-    // A body that answered but cannot be read is an integrity failure, so it still refuses.
+    // A body that answered but cannot be read is a named limitation too: answered, never served, never a 5xx.
+    // The count is unknown, not zero, and nothing is invented from a body we could not read.
     setTokenHoldersFetchForTests(async () => "<html>challenge</html>");
-    await expectApiError(
-      handleTokenHolders({ token: "USDC", chain: "ethereum" }),
-      502,
-      "INDEXER_UNREACHABLE",
-    );
+    const garbage: any = await handleTokenHolders({ token: "USDC", chain: "ethereum" });
+    expect(garbage.reason_code).toBe("HOLDER_BODY_UNREADABLE");
+    expect(garbage.holders_count).toBeNull();
+    expect(garbage.measured).toBe(false);
+    expect(garbage.verdict).toBe("unverified");
+    expect(String(garbage.answer)).toContain("unknown, not zero");
     setTokenHoldersFetchForTests(async () => JSON.stringify({ holders_count: "99999999999" }));
-    await expectApiError(
-      handleTokenHolders({ token: "USDC", chain: "ethereum" }),
-      502,
-      "INDEXER_UNREACHABLE",
-    );
+    const coerced: any = await handleTokenHolders({ token: "USDC", chain: "ethereum" });
+    expect(coerced.reason_code).toBe("HOLDER_BODY_UNREADABLE");
+    expect(coerced.holders_count).toBeNull();
+    expect(coerced.verdict).toBe("unverified");
   });
 });
 
@@ -207,7 +208,7 @@ describe("GeckoTerminal holder coverage", () => {
       expect(evidence.evidence!.toString()).toBe(raw);
     });
   }
-  it("rejects wrong-chain, wrong-address, null, fractional and out-of-range counts", async () => {
+  it("never serves a count from a wrong-chain, wrong-address, null, fractional or out-of-range body", async () => {
     const original = JSON.parse(readFileSync(join(__dirname, "fixtures/holder-gecko/base-usdc.json"), "utf8"));
     for (const mutation of [
       (d: any) => { d.data.id = d.data.id.replace("base_", "bsc_"); },
@@ -224,7 +225,13 @@ describe("GeckoTerminal holder coverage", () => {
       vi.useFakeTimers(); vi.setSystemTime(new Date(Date.parse(original.data.attributes.holders.last_updated) + 1000));
       const body = structuredClone(original); mutation(body);
       setTokenHoldersFetchForTests(async () => JSON.stringify(body));
-      await expectApiError(handleTokenHolders({ chain: "base", token: "USDC" }), 502, "INDEXER_UNREACHABLE");
+      // A body that answered but cannot be read as this token's count is answered as a named limitation:
+      // nothing is served, nothing is coerced, and the count is unknown rather than a 5xx.
+      const out: any = await handleTokenHolders({ chain: "base", token: "USDC" });
+      expect(out.reason_code).toBe("HOLDER_BODY_UNREADABLE");
+      expect(out.holders_count).toBeNull();
+      expect(out.verdict).toBe("unverified");
+      expect(String(out.answer)).toContain("unknown, not zero");
     }
   });
 });

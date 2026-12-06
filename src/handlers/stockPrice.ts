@@ -29,8 +29,9 @@ import {fetchYahooBody} from './yahooTransport';
 // SCOPE GUARD: only instrumentType EQUITY quoted in USD is served —
 // ETFs, crypto, indices and non-USD listings are 422 NOT_US_EQUITY,
 // because the contract scores a US equity share price and nothing else.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
-import { withAnswerClass } from "../core/answerClass";
+import { ApiError, badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
+import { answerDiagnostics, withAnswerClass } from "../core/answerClass";
+import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { cachedEquityQuote, assertYahooAllowed, noteYahooRateLimit } from "./equityQuoteCache";
 import { saveReceipt } from "../core/storage";
@@ -101,7 +102,36 @@ export function yahooFailureLabel(err: unknown): YahooFailureLabel {
   } catch { return "other"; }
 }
 
+/** Every field a caller reads for this intent stays present and null when no quote could be read. */
+const STOCK_EMPTY = { ticker: null, price_usd: null, currency: "USD", exchange: null, market_time: null, as_of: null, fetched_at: null, stale: false, quote_age_seconds: null, acquisition_age_seconds: null, source_market_age_seconds: null };
+/** Why no price was measured, in the caller's words. A source that did not answer, or answered a body we
+ *  cannot read as a quote, is a limitation of the answer, not a refusal of it: a 5xx disqualifies the intent
+ *  at the node, and a price that is unknown must never read as a price of zero. */
+function stockReason(code: string): [string, string] {
+  switch (code) {
+    case "YAHOO_BAD_BODY": return ["YAHOO_BODY_UNREADABLE", "the Yahoo chart body could not be read as a quote for this ticker (body shape rejected), so no price was measured; the price is unknown, not zero"];
+    case "YAHOO_UNREACHABLE": return ["YAHOO_UNREACHABLE", "the Yahoo chart source could not be read, so no price was measured; the price is unknown, not zero"];
+    case "QUOTE_OBSERVATION_TOO_OLD": return ["QUOTE_OBSERVATION_TOO_OLD", "the only available quote was older than the 60 second bound, so it was not served and no price is claimed"];
+    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the quote could not be evidenced because the receipt could not be stored, so no price is claimed"];
+    default: return ["YAHOO_UNAVAILABLE", "the quote read could not be completed, so no price was measured; the price is unknown, not zero"];
+  }
+}
+
 export async function handleStockPrice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  try { return await stockPrice(query ?? {}); }
+  catch (error) {
+    // A request the caller can fix keeps its refusal; only a failure on our side or the source's is answered.
+    if (isCallerRefusal(error)) throw error;
+    const [code, reason] = stockReason(error instanceof ApiError ? error.code : "");
+    const answered = await unmeasuredAnswer(INTENT, code, reason, STOCK_EMPTY);
+    // The upstream class computed where the failure happened rides the answered payload, so the
+    // fixed label (http_403, http_429, http_5xx, timeout, parse) is still logged for an outage.
+    const carried = answerDiagnostics(INTENT, error).answerClass;
+    return carried ? withAnswerClass(answered, INTENT, carried) : answered;
+  }
+}
+
+async function stockPrice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawTicker = query.ticker?.trim();
   if (!rawTicker) throw badRequest("MISSING_PARAM", "ticker is required");
   if (!TICKER_RE.test(rawTicker)) throw badRequest("INVALID_TICKER", "ticker must be 1-5 letters, optional .X class suffix (e.g. AAPL, BRK.B)");

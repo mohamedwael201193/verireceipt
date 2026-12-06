@@ -384,10 +384,17 @@ async function holderLookup(
       // No last real value. An indexer outage is answered with the limitation envelope, because a
       // 5xx body carries no answer field and scores zero; a body that answered but cannot be read,
       // or a caller-shaped 4xx, is still an integrity refusal and is re-thrown.
-      if (failureKind(error) === 'bad_payload' || isCallerRefusal(error)) throw error;
+      // A caller-shaped 4xx is still an integrity refusal and is re-thrown. A body that answered but
+      // cannot be read as a holder count is NOT a refusal: it is answered as a named limitation, because
+      // a 5xx body carries no answer field and scores zero, and a null that says "unknown" is a different
+      // claim from a count of zero.
+      if (isCallerRefusal(error)) throw error;
+      const unreadable = failureKind(error) === 'bad_payload';
       // The answered limitation keeps the upstream class, so the diagnostics a refusal carried are
       // still logged for an answered outage.
-      const answered = await holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
+      const answered = await holdersUnmeasured(unreadable ? 'HOLDER_BODY_UNREADABLE' : 'INDEXER_UNREACHABLE', unreadable
+        ? `the ${sourceName} holder-count indexer for ${chain} answered a body that could not be read as a holder count (${indexerFailureClass(error)}, body shape rejected), so no holder count was measured; the count is unknown, not zero`
+        : `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });
       // The class computed where the failure happened is carried on the refusal; reuse it rather
       // than re-deriving it from the wrapper error, which only knows the wrapper's status.
       const carried = answerDiagnostics(INTENT, error).answerClass;
