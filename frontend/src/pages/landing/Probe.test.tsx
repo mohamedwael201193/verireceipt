@@ -42,7 +42,7 @@ const CHIP_LABELS = [
   "Route: 1 ETH → USDC",
   "Grid: CAISO NP15",
   "Validator: index 1",
-  "422 Trap: Future Grid",
+  "Trap: Future Grid",
 ];
 
 interface DeferredResponse {
