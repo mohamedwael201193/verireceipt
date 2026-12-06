@@ -14,29 +14,30 @@ compare.
 [2-minute verification guide](JUDGE.md) ·
 [Node record](https://devnode.telegraphprotocol.com/api/miners/6220)
 
-## Status, read 2026-12-06 12:55 UTC
+## Status, read 2026-12-06 15:17 UTC
 
 | | |
 | --- | --- |
 | Registration | `6220`, `active`, Telegraph testnet (Ethereum Sepolia) |
 | Intents registered | 59, served by 57 endpoints |
 | Registration probes | 32 approved, 13 rejected at registration, 14 not yet probed. All 59 stay registered and routable |
-| Epoch 130 (newest closed) | ranked on 46 of the 134 intents the node graded: 1st on 8, 2nd or 3rd on 6 more |
+| Epoch 131 (newest closed) | ranked on 46 of the 134 intents the node graded: 1st on 5, 2nd or 3rd on 6 more |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
 | Demo film | [Walkthrough of the miner and the Desk](https://www.youtube.com/watch?v=5O77YASBndE) — the cut at that URL is being replaced, so this page does not pin its length |
 | Uptime check | `GET /health` returns 200 with per-upstream status |
 
 Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220` for the registration,
 read at the time above. The per-intent rank list for an epoch is
-`GET https://devnode.telegraphprotocol.com/scores?epoch=130` (`limit` up to 500, paged
-with `offset`; 1,822 score rows for epoch 130), and the registration verdicts are in the
-`validation` array of the miner record.
+`GET https://devnode.telegraphprotocol.com/scores?epoch=131` (`limit` up to 500, paged
+with `offset`; 1,819 score rows for epoch 131, which stopped scoring at 13:02 UTC; epoch 132
+was still filling at 15:16 UTC and is not counted as closed), and the registration verdicts
+are in the `validation` array of the miner record.
 
 About the registration split: the 13 rejections are a verdict from the node's first
 probes, recorded against a fixed set of test questions at registration time. They are
 not removed intents. Every one of the 59 stays registered and routable, and several of
-the rejected ones carry a rank in epoch 130, with TVL (3rd), gas price (1st) and event
-outcome (23rd) among them. The 14 not-yet-probed intents have had no probe ask, so their verdict is
+the rejected ones carry a rank in epoch 131, with TVL (1st), event outcome (3rd) and gas
+price (13th) among them. The 14 not-yet-probed intents have had no probe ask, so their verdict is
 simply unset.
 
 ## The proof in one command
@@ -333,7 +334,7 @@ walker here: inventing one would be worse than saying so.
 | 59 intents registered and active | Measured 2026-12-06 | Node record 6220 |
 | Registration probes: 32 approved, 13 rejected, 14 unprobed | Measured 2026-12-06 | Node record `validation` |
 | 57 endpoints, one per intent except `/v1/fx-now` | Measured | `miner.yaml` |
-| Ranked on 46 intents in epoch 130, 1st on 8 | Measured 2026-12-06 08:17 to 10:08 UTC | `GET /scores?epoch=130` |
+| Ranked on 46 intents in epoch 131, 1st on 5 | Measured 2026-12-06 11:17 to 13:03 UTC | `GET /scores?epoch=131` |
 | A live receipt recomputes to its digest | Measured 2026-12-06 | Command above |
 | 10 escrow purchases, all 2026-11-21, $0.10 testnet | Measured | `desk/ledger/purchases.jsonl` |
 | 7 of those 10 re-verify from stored bytes | Re-hashed 2026-12-06 | `docs/proofs/ledger-evidence/manifest.json`, bytes beside it |
