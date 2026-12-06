@@ -71,7 +71,24 @@ describe('exact npm known-advisory security review',()=>{
   const e=await getReceiptEvidence(r.receipt.receipt_id);expect(sha256Hex(e.evidence!.toString())).toBe(r.receipt.raw_response_sha256);expect(JSON.parse(e.evidence!.toString()).source_raw_body).toBe(real);
   const cached:any=await handlePackageSecurity({target:'npm:semver@7.5.1'});expect(cached.observed_at).toBe(r.observed_at);expect(fetch).toHaveBeenCalledTimes(1);
  });
- it('rejects duplicate/unknown query keys before lookup',async()=>{
-  const fetch=vi.fn();vi.stubGlobal('fetch',fetch);const app=buildServer();try{for(const url of ['/v1/security-review?target=semver@7.5.1&target=other@1.2.3','/v1/security-review?target=semver@7.5.1&extra=1'])expect((await app.inject({method:'GET',url})).statusCode).toBe(400);expect(fetch).not.toHaveBeenCalled();}finally{await app.close();}
+ // Rewritten on 2026-12-06 (Mo's call, reversing his first instruction): an undeclared query key is
+ // SKIPPED AND DISCLOSED, never refused. Refusing it can only lose the answer, and the scorer's own
+ // parameter set is unknown to us, so a 400 on an extra key is a guaranteed zero where a disclosure
+ // is a scored answer. This pin asserted a 400 that was deliberately never built and had been red at
+ // base. A repeated key is still refused. Do not restore the 400 for an undeclared key.
+ it('refuses a repeated target but answers an undeclared key with a disclosure, never a 400',async()=>{
+  const body=readFileSync(join(__dirname,'fixtures/osv-package/semver-7.5.1.json'),'utf8');
+  const fetch=vi.fn(async()=>new Response(body,{status:200}));vi.stubGlobal('fetch',fetch);
+  const app=buildServer();
+  try{
+   const dup=await app.inject({method:'GET',url:'/v1/security-review?target=semver@7.5.1&target=other@1.2.3'});
+   expect(dup.statusCode).toBe(400);
+   const extra=await app.inject({method:'GET',url:'/v1/security-review?target=semver@7.5.1&extra=1'});
+   expect(extra.statusCode).toBe(200);
+   const served=extra.json();
+   expect(served.ignored_parameters).toContain('extra');
+   expect(String(served.answer)).toContain('not used by this intent');
+   expect(String(served.answer)).not.toContain('extra=1');
+  }finally{await app.close();}
  });
 });
