@@ -22,6 +22,7 @@ function setup(opts:{era5Body:string;bestMatchBody?:string|(()=>Response)}) {
   vi.stubGlobal('fetch',f);return calls;
 }
 function allNull(){const d=JSON.parse(raw);d.daily.temperature_2m_max=[null];d.daily.temperature_2m_min=[null];d.daily.precipitation_sum=[null];return JSON.stringify(d);}
+function partialDay(){const d=JSON.parse(raw);d.daily.temperature_2m_max=[8.8];d.daily.temperature_2m_min=[null];d.daily.precipitation_sum=[0.6];return JSON.stringify(d);}
 function bestMatch(){const d=JSON.parse(raw);d.daily.temperature_2m_max=[8.8];d.daily.temperature_2m_min=[4.1];d.daily.precipitation_sum=[0.6];return JSON.stringify(d);}
 
 it('an all-null ERA5 day is served from best_match, disclosed as a substitution and never labelled ERA5',async()=>{
@@ -55,4 +56,15 @@ it('a best_match read that cannot be used leaves the ERA5 no-record answer stand
   setup({era5Body:allNull(),bestMatchBody:'{"error":true}'});
   const out=await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
   expect(out).toMatchObject({temp_max_c:null,data_status:'no_record'});
+});
+
+it('a partially-null ERA5 day never reads best_match and never fills the hole',async()=>{
+  // A day with ANY value is not an ERA5 no-record day: the fallback is for all-null only, and a hole in an
+  // otherwise reported day is never filled from another model set. The 502 this path still ends in at the
+  // source gate is the next commit; this pin holds the fallback boundary either way.
+  const calls=setup({era5Body:partialDay()});
+  let out:Record<string,unknown>|undefined;
+  try{ out = await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>; }catch{ out=undefined; }
+  expect(calls.some(u=>u.includes('models=best_match'))).toBe(false);
+  if(out){ expect(out.temp_min_c===null||out.temp_min_c===undefined).toBe(true); expect(out.temp_max_c===8.8||out.temp_max_c===null).toBe(true); }
 });
