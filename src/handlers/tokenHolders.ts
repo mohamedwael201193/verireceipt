@@ -358,7 +358,9 @@ async function holderLookup(
         info=parseGecko(observation.body,'eth',contract);bodyFetchedAt=observation.fetchedAt;staleReason=observation.staleReason;
         url=fallbackUrl;sourceName='GeckoTerminal (Ethereum fallback after Blockscout unavailable)';
       }catch(fallbackError){
-        const bothIndexesRefused = withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'geckoterminal',upstream_failure:failureKind(fallbackError),...holderFailureClass(fallbackError,tokenRaw)});
+        // Both Ethereum holder indexes failed. The class names the primary indexer, the one the answer
+        // prose names, and its failure; naming the fallback here would contradict the prose beside it.
+        const bothIndexesRefused = withAnswerClass(upstreamUnavailable('INDEXER_UNREACHABLE','Blockscout and GeckoTerminal Ethereum holder indexes unavailable; no count invented'),INTENT,{upstream_name:'blockscout',upstream_failure:failureKind(err),...holderFailureClass(err,tokenRaw)});
         // A body that answered but could not be read is carried through as an integrity refusal,
         // so the outage answer below cannot swallow it.
         if (failureKind(fallbackError) === 'bad_payload') markFailure(bothIndexesRefused, 'bad_payload');

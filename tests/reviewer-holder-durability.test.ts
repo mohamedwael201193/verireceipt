@@ -5,7 +5,8 @@ import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {handleTokenHolders,setTokenHoldersFetchForTests} from '../src/handlers/tokenHolders';
+import {handleTokenHolders,setTokenHoldersFetchForTests,INTENT} from '../src/handlers/tokenHolders';
+import {answerDiagnostics} from '../src/core/answerClass';
 import {saveReceipt} from '../src/core/storage';
 const body=readFileSync(join(__dirname,'fixtures/holder-blockscout/ethereum-usdc.json'),'utf8');
 const USDC='0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
@@ -40,5 +41,22 @@ it('a persistence failure never blames the source and carries no upstream class'
   expect(prose).not.toMatch(/geckoterminal/i);
   expect(prose).not.toMatch(/indexer could not be read/i);
   expect(prose).toContain('could not be stored');
-  expect(out.answer_class).toBeUndefined();
+  // Two-sided: the class is carried where an upstream actually failed, and absent where only our own
+  // disk failed. The old single-sided toBeUndefined() passed even with the class mechanism deleted.
+  expect(answerDiagnostics(INTENT,out).answerClass).toBeUndefined();
+});
+
+it('the same call does carry an upstream class when the indexer is the thing that failed',async()=>{
+  setTokenHoldersFetchForTests(async()=>{throw Error('reviewer simulated indexer transport failure');});
+  const out:any=await handleTokenHolders({token:USDC,chain:'ethereum'});
+  expect(out.reason_code).toBe('INDEXER_UNREACHABLE');
+  expect(out.holders_count).toBeNull();
+  const cls=answerDiagnostics(INTENT,out).answerClass;
+  expect(cls).toBeTruthy();
+  // The class names the indexer the prose names, so a reader comparing the two sees one source.
+  expect(cls).toMatchObject({upstream_name:'blockscout',upstream_failure:'unreachable',token_class:'address'});
+  expect(String(out.answer)).toMatch(/Blockscout/);
+  // It is diagnostics only: it never rides on the served envelope.
+  expect(out).not.toHaveProperty('answer_class');
+  expect(JSON.stringify(out)).not.toContain('answer_class');
 });
