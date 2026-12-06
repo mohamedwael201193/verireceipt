@@ -1,6 +1,7 @@
 import { unstoredReceipt } from '../core/receipt';
 import { chainClass } from "../core/refusalClass";
 import {feeContext} from './gasFeeContext';
+import {withIgnoredKeys} from '../core/exactQuery';
 // GAS_PRICE_GENERAL — GET /v1/gas-price?chain=
 //
 // Zero-LLM. Answers the current transaction fee level of a named chain
@@ -230,10 +231,29 @@ function agreeingPair(legs: GasLeg[]): { weiHex: string; count: number } | null 
 // Optional fee-market context is a separate exact2-of-N tuple vote. Never
 // derive a priority tip by subtracting gasPrice/baseFee, or claim a fee cap.
 
+// A caller spells the chain the way the chain is called. network, chain_id and
+// chain_name are the same request as chain, and refusing them is a 400 on the
+// caller's own input shape, which scores nothing and answers nothing. They are
+// applied. Any other undeclared key is ignored and disclosed rather than
+// refused, because a stray key can only lose an answer; and two different
+// chains named in one request are refused as ambiguous instead of picked
+// between, because picking one would answer a question that was not asked.
+const GAS_CHAIN_KEYS = ["chain", "network", "chain_id", "chainid", "chain_name"] as const;
 export async function handleGasPrice(
+  rawQuery: Record<string, string | undefined>,
+): Promise<Record<string, unknown>> {
+  const named = GAS_CHAIN_KEYS.map((k) => rawQuery[k]).filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  const distinct = new Set(named.map((v) => normalizeChain(v.trim()) ?? v.trim().toLowerCase()));
+  if (distinct.size > 1) {
+    throw unprocessable("AMBIGUOUS_CHAIN", `the request names more than one chain (${[...distinct].join(", ")}); name one`);
+  }
+  const ignored = Object.keys(rawQuery).filter((k) => !(GAS_CHAIN_KEYS as readonly string[]).includes(k));
+  const query: Record<string, string | undefined> = { chain: named[0] };
+  return withIgnoredKeys(await handleGasPriceCore(query), ignored);
+}
+async function handleGasPriceCore(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
-  for (const key of Object.keys(query)) if (key !== "chain") throw badRequest("UNKNOWN_PARAM", "Only chain is supported");
   const supplied = query.chain ?? "";
   // Class only: a fixed chain token or "other", "default" when no chain was given. The raw value is never logged.
   console.info(JSON.stringify({ event: "gas_chain_request", chain_class: supplied.trim() === "" ? "default" : chainClass(supplied) }));

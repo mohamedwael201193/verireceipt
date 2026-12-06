@@ -155,9 +155,21 @@ describe("handleGasPrice validation (stubbed fetch, no network)", () => {
     expect(calls()).toBe(0);
   });
 
+  // An undeclared key used to be a 400. It is disclosed now and the chain read
+  // goes ahead: a stray key can only lose an answer. What must still refuse
+  // before any upstream call is a request that names two different chains.
+  it("discloses an undeclared key and still answers the request", async () => {
+    const calls = stubGasFetch("ethereum", {});
+    const out: any = await handleGasPrice({ chain: "zz-not-a-chain", extra: "bad" });
+    expect(out.reason_code).toBe("CHAIN_NOT_SERVED");
+    expect(String(out.answer)).toContain("Parameter not used by this intent: extra.");
+    expect(out.ignored_parameters).toEqual(["extra"]);
+    expect(calls()).toBe(0);
+  });
+
   it("never calls an upstream for a validation failure", async () => {
     const calls = stubGasFetch("ethereum", {});
-    await expectApiError(handleGasPrice({ chain: "ethereum", extra: "bad" }), 400, "UNKNOWN_PARAM");
+    await expectApiError(handleGasPrice({ chain: "ethereum", network: "base" }), 422, "AMBIGUOUS_CHAIN");
     expect(calls()).toBe(0);
   });
 });
