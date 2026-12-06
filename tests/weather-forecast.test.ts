@@ -275,7 +275,11 @@ describe("a caller-shaped refusal is refused whatever threw it", () => {
     expect(isCallerRefusal(Object.assign(new Error("plain"), { status: 422 }))).toBe(true);
     expect(isCallerRefusal(Object.assign(new Error("plain"), { status: 400 }))).toBe(true);
     expect(isCallerRefusal({ status: 404 })).toBe(true);
+    expect(isCallerRefusal({ status: 499 })).toBe(true);
+    expect(isCallerRefusal({ status: 500 })).toBe(false);
     expect(isCallerRefusal(Object.assign(new Error("upstream"), { status: 502 }))).toBe(false);
+    expect(isCallerRefusal({ status: 0 })).toBe(false);
+    expect(isCallerRefusal({ status: Number.NaN })).toBe(false);
     expect(isCallerRefusal(Object.assign(new Error("shape"), { status: "422" }))).toBe(false);
     expect(isCallerRefusal(new Error("no status"))).toBe(false);
     expect(isCallerRefusal(null)).toBe(false);
