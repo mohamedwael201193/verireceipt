@@ -165,6 +165,7 @@ balance, cross-chain state) and null on single-source intents.
 | Malformed transaction hash | 200 with nothing measured: every transaction field null, verdict `unverified`, `reason_code` `INVALID_TX_HASH`, no receipt stored |
 | A pair the build cannot bind to an on-chain quote | No `amount_out`; the body names the pair and lists the pairs it can quote (HTTP 400 today) |
 | Grid interval that has not finished | 200 with the nearest finished interval, `interval_substitution` `latest_finished`, and the requested interval in `requested_interval_start` |
+| Grid interval that does not start on the market's settlement boundary | 200 from the window that contains it, `interval_substitution` `containing_window`, and the requested instant in `requested_interval_start` |
 | Validator index written non-canonically (`01`) | 400 `INVALID_VALIDATOR_INDEX` |
 | Required upstream down, slow or unparseable | 502, naming the failed upstream |
 | Upstream slower than the request budget | 504 for that request, never a stale value presented as fresh |

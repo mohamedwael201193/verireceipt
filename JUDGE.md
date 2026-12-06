@@ -70,8 +70,9 @@ curl -i "$BASE/v1/route?pair=BTC%2FUSD"
 curl -i "$BASE/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2999-01-01T00%3A00%3A00Z"
 # Expect: HTTP 200 carrying the nearest finished interval, with
 # "interval_substitution": "latest_finished", requested_interval_start set to the
-# interval you asked for, and an answer sentence saying the requested interval was
-# still in progress. No price is invented for the future interval.
+# interval you asked for, and an answer sentence saying why the requested interval
+# was not served (still in progress, or not yet published). No price is invented
+# for the future interval.
 
 # Noncanonical validator index (leading zero)
 curl -i "$BASE/v1/validator?validator_index=01"
@@ -124,8 +125,10 @@ Notes:
   the source does not have the data, the answer says so (`measured: false`
   with a `reason_code`, or `verdict: "no_data"`) instead of inventing a
   value. Where the build answers with a different but finished interval than
-  the one asked for, it says so in `interval_substitution` and keeps the
-  requested interval in `requested_interval_start`.
+  the one asked for (the latest finished one, or the settlement window that
+  contains an instant that is not on a boundary, `containing_window`), it says so in
+  `interval_substitution` and keeps the requested interval in
+  `requested_interval_start`.
 - `OPTIMAL_EXECUTION_ROUTE` is judgment-kind: its ranking depends on an
   evaluator whose criteria are not public, so no placement is guaranteed.
   The quote itself is block-pinned and receipted.
