@@ -168,7 +168,10 @@ export const SOLANA_REPOLL_DELAY_MS = 800;
 export const SOLANA_PACE_MS = 1000;
 export const SOLANA_MAX_PACE_WAIT_MS = 3000;
 const nextFreeAt = new Map<string, number>();
-export function resetSolanaPacingForTests(): void { nextFreeAt.clear(); balanceCache.clear(); inFlight.clear(); }
+/** A source that answered 429 or 403 rests here instead of being retried into the same wall. */
+export const SOLANA_SOURCE_REST_MS = 30_000;
+const restingUntil = new Map<string, number>();
+export function resetSolanaPacingForTests(): void { nextFreeAt.clear(); restingUntil.clear(); balanceCache.clear(); inFlight.clear(); }
 
 export interface SolanaDeps { fetchImpl?: typeof fetch; sleepFn?: (ms: number) => Promise<void>; nowFn?: () => number }
 export interface SolanaRead {
@@ -182,6 +185,10 @@ export interface SolanaRead {
   noAccount: boolean;
   /** True when this read was served from the 15 s success cache or shared with an identical in-flight read; no upstream request was made for it. */
   cacheHit: boolean;
+  /** How many sources answered this read: 2 when both agreed, 1 when one was resting or failed. */
+  sourcesAgreed: 1 | 2;
+  /** Sources that did not answer this read, with the class they failed at. */
+  resting: { url: string; failure: "rate_limited" | "http_error" | "other" }[];
 }
 
 /** Closed-list label line. Never an address, mint, amount or URL. */
@@ -206,14 +213,21 @@ type Poll = { kind: "failed"; failure: "rate_limited" | "http_error" | "other" }
 async function pollBoth(account: string, spl: SplExpectation | null, deps: Required<SolanaDeps>): Promise<Poll> {
   const readings = await Promise.all(
     SOLANA_SOURCES.map(async (url): Promise<SourceReading> => {
-      try { await paced(url, deps); } catch { return { ok: false, failure: "other" }; }
-      return readSource(url, account, spl, deps.fetchImpl);
+      // A source inside its rest window is not called at all; it counts as rate limited for this poll.
+      if (deps.nowFn() < (restingUntil.get(url) ?? 0)) return { ok: false, failure: "rate_limited" };
+      let reading: SourceReading;
+      try { await paced(url, deps); reading = await readSource(url, account, spl, deps.fetchImpl); }
+      catch { return { ok: false, failure: "other" }; }
+      if (!reading.ok && reading.failure === "rate_limited") restingUntil.set(url, deps.nowFn() + SOLANA_SOURCE_REST_MS);
+      return reading;
     }),
   );
-  const failed = readings.filter((r): r is { ok: false; failure: "rate_limited" | "http_error" | "other" } => !r.ok);
-  if (failed.length > 0) {
+  // One source erroring is not a failed read: the source that answered is served and the answer says how many agreed.
+  const answered = readings.filter((r) => r.ok);
+  if (answered.length === 0) {
+    const failed = readings.filter((r): r is { ok: false; failure: "rate_limited" | "http_error" | "other" } => !r.ok);
     const order = ["rate_limited", "http_error", "other"] as const;
-    return { kind: "failed", failure: order.find((f) => failed.some((x) => x.failure === f))! };
+    return { kind: "failed", failure: order.find((f) => failed.some((x) => x.failure === f)) ?? "other" };
   }
   return { kind: "answers", readings };
 }
@@ -248,7 +262,12 @@ async function readSolanaBalanceUncached(owner: string, symbol: "SOL" | "USDC" |
   let repoll = false;
   let poll = await pollBoth(account, spl, d);
   if (poll.kind === "failed") return fail(poll.failure, false, false);
-  if (!sameAnswer(poll.readings)) {
+  // Only one source answered: there is no disagreement to re-poll for. A missing account reported by that one
+  // source while the other failed cannot be told apart from a failed read, so it is never served as a zero.
+  const answeredNow = poll.readings.filter((r) => r.ok);
+  if (answeredNow.length === 1) {
+    if (!answeredNow[0].ok || answeredNow[0].notFound) return fail("no_account", false, false);
+  } else if (!sameAnswer(poll.readings)) {
     repoll = true;
     await d.sleepFn(SOLANA_REPOLL_DELAY_MS);
     poll = await pollBoth(account, spl, d);
@@ -258,9 +277,16 @@ async function readSolanaBalanceUncached(owner: string, symbol: "SOL" | "USDC" |
       return fail(oneMissing ? "no_account" : "mismatch", false, true);
     }
   }
-  const first = poll.readings[0];
-  if (!first.ok) return fail("other", false, repoll);
-  logSolanaOutcome(kind, true, repoll, undefined);
+  const answering = poll.readings.filter((r) => r.ok);
+  const first = answering[0];
+  if (!first || !first.ok) return fail("other", false, repoll);
+  const sourcesAgreed: 1 | 2 = answering.length >= 2 ? 2 : 1;
+  const resting = poll.readings
+    .map((r, i) => ({ r, url: SOLANA_SOURCES[i] }))
+    .filter((x): x is { r: { ok: false; failure: "rate_limited" | "http_error" | "other" }; url: string } => !x.r.ok)
+    .map((x) => ({ url: x.url, failure: x.r.failure }));
+  // A single-source serve still logs the class of the source that did not answer, so the disclosure is diagnosable.
+  logSolanaOutcome(kind, true, repoll, sourcesAgreed === 1 ? (resting[0]?.failure ?? "other") : undefined);
   return {
     amount: first.notFound ? 0n : first.amount,
     decimals: token === null ? 9 : token.decimals,
@@ -270,6 +296,8 @@ async function readSolanaBalanceUncached(owner: string, symbol: "SOL" | "USDC" |
     readings: poll.readings.map((r, i) => ({ url: SOLANA_SOURCES[i], slot: r.ok ? r.slot : null })),
     noAccount: first.notFound,
     cacheHit: false,
+    sourcesAgreed,
+    resting,
   };
 }
 
@@ -305,8 +333,12 @@ export async function readSolanaBalance(owner: string, symbol: "SOL" | "USDC" | 
   inFlight.set(key, flight);
   try {
     const read = await flight;
-    if (balanceCache.size >= BALANCE_CACHE_MAX) balanceCache.delete(balanceCache.keys().next().value as string);
-    balanceCache.set(key, { at: now, read });
+    // Only a corroborated read is cached. A single-source read is served but not remembered, so the next call
+    // tries the resting source again instead of pinning an uncorroborated value in place for 15 seconds.
+    if (read.sourcesAgreed === 2) {
+      if (balanceCache.size >= BALANCE_CACHE_MAX) balanceCache.delete(balanceCache.keys().next().value as string);
+      balanceCache.set(key, { at: now, read });
+    }
     return read;
   } finally {
     inFlight.delete(key);

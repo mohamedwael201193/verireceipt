@@ -45,12 +45,16 @@ it("control: the recorded real responses still serve instantly and agree", async
   expect(read.repoll).toBe(false);
 });
 
-it("one slow source and one healthy recorded source still fails closed (a single source never answers)", async () => {
+it("one slow source and one healthy recorded source serves the healthy one at 1/1, disclosed", async () => {
   const pn = fx("publicnode-native");
   const f = ((u: unknown, init?: RequestInit) => String(u) === SOLANA_SOURCES[0]
     ? hangUntilAbort(u as string, init)
     : Promise.resolve(new Response(pn.body, { status: pn.status }))) as unknown as typeof fetch;
-  const settled = readSolanaBalance(OWNER, "SOL", { fetchImpl: f }).then(() => "served", (e) => e);
+  const settled = readSolanaBalance(OWNER, "SOL", { fetchImpl: f }).then((r) => r, (e) => e);
   await vi.advanceTimersByTimeAsync(4600);
-  expect(await settled).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+  const read: any = await settled;
+  expect(read).not.toHaveProperty("status");
+  expect(read.sourcesAgreed).toBe(1);
+  expect(read.resting).toHaveLength(1);
+  expect(read.resting[0].failure).toBe("other");
 });

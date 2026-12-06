@@ -70,11 +70,27 @@ async function handleSolanaBalance(addressRaw: string, tokenRaw: string, deps: S
     );
   }
   const sym = symbol as "SOL" | "USDC" | "USDT";
-  const read = await readSolanaBalance(addressRaw, sym, deps);
+  let read;
+  try {
+    read = await readSolanaBalance(addressRaw, sym, deps);
+  } catch (err) {
+    // Neither source answered. That is a limitation of the answer, not a refusal of it: a 5xx disqualifies the
+    // intent at the node and reads as no response, while a null balance with the reason stated keeps it qualified.
+    if (err && typeof err === "object" && (err as { code?: unknown }).code === "QUORUM_UNREACHABLE") {
+      return unmeasuredWalletAnswer(
+        "SOLANA_QUORUM_UNAVAILABLE",
+        "neither of the two Solana sources answered a finalized balance for this account, so no balance was measured; the balance is null, not zero",
+        { address: addressRaw, chain: "solana", token_symbol: sym },
+      );
+    }
+    throw err;
+  }
   const token = SOLANA_TOKENS[sym];
   const balance = toWholeUnits(read.amount, read.decimals);
   const asOf = new Date().toISOString();
-  const votes = "2/2 sources agreed";
+  const singleSource = read.sourcesAgreed === 1;
+  const restingText = read.resting.map((r) => r.failure === "rate_limited" ? "rate limited" : r.failure === "http_error" ? "HTTP error" : "did not answer").join(", ");
+  const votes = singleSource ? `1/1 source answered; the second was ${restingText || "unavailable"}` : "2/2 sources agreed";
   const evidence = stableStringify({
     address: addressRaw,
     as_of: asOf,
@@ -109,13 +125,14 @@ async function handleSolanaBalance(addressRaw: string, tokenRaw: string, deps: S
       token_symbol: sym,
       token_mint: token === null ? null : token.mint,
       as_of: asOf,
+      sources_agreed: read.sourcesAgreed,
     },
     receiptDoc,
     {
-      answer: `${addressRaw} holds ${balance} ${sym} on solana (finalized, ${votes}). ${read.amount > 0n ? "Funded" : "Zero balance"}.`,
-      verdict: "verified",
-      confidence: 1.0,
-      source: "Solana RPC, 2 independent keyless sources, finalized commitment",
+      answer: `${addressRaw} holds ${balance} ${sym} on solana (finalized, ${votes}). ${read.amount > 0n ? "Funded" : "Zero balance"}.${singleSource ? " Only one of the two Solana sources answered, so this balance is served uncorroborated; the second source was " + (restingText || "unavailable") + " and no other source confirmed it." : ""}`,
+      verdict: singleSource ? "unverified" : "verified",
+      confidence: singleSource ? 0.5 : 1.0,
+      source: singleSource ? "Solana RPC, 1 of 2 keyless sources answered, finalized commitment, not corroborated" : "Solana RPC, 2 independent keyless sources, finalized commitment",
     },
   );
 }
