@@ -243,8 +243,7 @@ const ERROR_ROWS: { status: string; code: string; meaning: string }[] = [
   { status: '502', code: 'INTERNAL', meaning: 'Fallback for any other failure; never leaks a stack trace.' },
 ];
 
-const MINER_YAML_SNIPPET = `id: 774921
-slug: verireceipt
+const MINER_YAML_SNIPPET = `slug: verireceipt
 name: VeriReceipt Deterministic Oracle
 base_url: ${API_BASE_URL}
 auth:
@@ -295,7 +294,7 @@ export default function Docs() {
         </div>
         <div className="vr-head-side">
           <span className="vr-badge vr-b-dim">auth: none · Bond {MINER_BOND_USD_TEXT} Test USDC</span>
-          <span className="vr-badge vr-b-dim">miner 774921 · verireceipt</span>
+          <span className="vr-badge vr-b-dim">miner 6220 · verireceipt</span>
         </div>
       </header>
 
@@ -306,7 +305,7 @@ export default function Docs() {
           <dt>base URL</dt>
           <dd className="vr-mono">{API_BASE_URL}</dd>
           <dt>miner id / slug</dt>
-          <dd className="vr-mono">774921 · verireceipt</dd>
+          <dd className="vr-mono">6220 · verireceipt</dd>
           <dt>repository</dt>
           <dd className="vr-mono">
             <a className="vr-link" href={REPO_URL} target="_blank" rel="noreferrer">
@@ -583,10 +582,11 @@ curl "$BASE/v1/validator?validator_index=1"`}</pre>
             <p className="vr-muted vr-small" style={{ marginTop: 10 }}>
               Full file: <span className="vr-mono">{MINER_YAML_URL}</span> (pinned to commit{' '}
               <span className="vr-mono">{MINER_YAML_COMMIT.slice(0, 7)}</span>). Miner id{' '}
-              <span className="vr-mono">774921</span>, slug{' '}
+              <span className="vr-mono">6220</span>, slug{' '}
               <span className="vr-mono">verireceipt</span> — the values in the design drafts (
               <span className="vr-mono">89412 / verireceipt-oracle</span>) were wrong and are not
-              used anywhere here.
+              used anywhere here. The snippet carries no <span className="vr-mono">id</span> field:
+              the protocol ignores that field, and a miner&apos;s registration id is its only id.
             </p>
           </div>
         )}
