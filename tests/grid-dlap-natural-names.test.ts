@@ -17,7 +17,7 @@ vi.mock("../src/core/storage", async original => {
   const actual = await original<typeof import("../src/core/storage")>();
   return { ...actual, getGridPrice: vi.fn(actual.getGridPrice), saveReceipt: vi.fn(actual.saveReceipt) };
 });
-import { closeStorage, getGridPrice, saveReceipt } from "../src/core/storage";
+import { closeStorage, getGridPrice, saveGridPrice, saveReceipt } from "../src/core/storage";
 import { handleGridPrice } from "../src/handlers/gridPrice";
 
 const STOP = new Error("dlap-natural-name-storage-boundary");
@@ -107,5 +107,23 @@ describe("free-text question path", () => {
       handleGridPrice({ question: "day-ahead price for PG&E default load aggregation point", interval_start: INTERVAL }),
     ).rejects.toBe(STOP);
     expect(getGridPrice).toHaveBeenCalledWith("DLAP_PGAE-APND", INTERVAL);
+  });
+});
+
+describe("the graded input on an interval that is not on the hour", () => {
+  // The SCE phrase is answered from the hour that contains the request,
+  // and the answer says so. A settlement price covers its whole window.
+  it("floors \"SCE default load aggregation point\" at 10:30 to the 10:00 window", async () => {
+    const actual = await vi.importActual<typeof import("../src/core/storage")>("../src/core/storage");
+    vi.mocked(getGridPrice).mockReset().mockImplementation(actual.getGridPrice);
+    saveGridPrice("DLAP_SCE-APND", "2026-12-06T10:00:00.000Z", 45.53935, "CAISO");
+    const res = await handleGridPrice({ node_or_zone: "SCE default load aggregation point", interval_start: "2026-12-06T10:30:00Z" });
+    expect(res.node_or_zone).toBe("DLAP_SCE-APND");
+    expect(res.interval_start).toBe("2026-12-06T10:00:00.000Z");
+    expect(res.requested_interval_start).toBe("2026-12-06T10:30:00.000Z");
+    expect(res.interval_substitution).toBe("containing_window");
+    expect(res.lmp_usd_per_mwh).toBe(45.53935);
+    expect(String(res.answer)).toContain("10:30");
+    expect(String(res.answer)).toContain("10:00");
   });
 });

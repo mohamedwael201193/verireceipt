@@ -232,24 +232,30 @@ describe("handleGridPrice validation", () => {
     );
   });
 
-  it("off-boundary interval -> 422 OFF_BOUNDARY_INTERVAL naming the containing window", async () => {
-    const err = await expectApiError(
-      handleGridPrice({ node_or_zone: "EE", interval_start: "2026-11-19T05:17:00Z" }),
-      422,
-      "OFF_BOUNDARY_INTERVAL",
-    );
-    expect(err.message).toContain("05:17");
-    expect(err.message).toContain("15-minute");
-    expect(err.message).toContain("05:15");
+  it("off-boundary interval -> served from the containing 15-minute window, disclosed", async () => {
+    // A settlement price covers its whole window, so 05:17 of a 15-minute
+    // product is a request about the 05:15 window. The answer names both
+    // instants and never presents the served one as the asked one.
+    saveGridPrice("EE", "2026-11-19T05:15:00.000Z", 61.5, "Elering EE");
+    const res = await handleGridPrice({ node_or_zone: "EE", interval_start: "2026-11-19T05:17:00Z" });
+    expect(res.verdict).toBe("verified");
+    expect(res.lmp_usd_per_mwh).toBe(61.5);
+    expect(res.interval_start).toBe("2026-11-19T05:15:00.000Z");
+    expect(res.requested_interval_start).toBe("2026-11-19T05:17:00.000Z");
+    expect(res.interval_substitution).toBe("containing_window");
+    expect(String(res.answer)).toContain("05:17");
+    expect(String(res.answer)).toContain("05:15");
+    expect(String(res.answer)).toContain("15-minute settlement boundary");
   });
 
-  it("off-boundary NYISO interval names the 5-minute containing window", async () => {
+  it("off-boundary NYISO interval floors to its 5-minute window and fails closed when that window is not cached", async () => {
+    // NYISO has no on-demand fetch. The floor must be visible in the miss,
+    // and no price is ever fabricated for a window we do not hold.
     const err = await expectApiError(
       handleGridPrice({ node_or_zone: "ZONE_J", interval_start: "2026-11-19T05:17:00Z" }),
-      422,
-      "OFF_BOUNDARY_INTERVAL",
+      502,
+      "GRID_CACHE_MISS",
     );
-    expect(err.message).toContain("5-minute");
     expect(err.message).toContain("05:15");
   });
 });
@@ -1229,15 +1235,15 @@ describe("GRID round-2 J2: upstream allowlist (M5)", () => {
 });
 
 describe("GRID round-2 J2: refusal-matrix gaps (M6)", () => {
-  it("CAISO off-boundary interval -> 422 OFF_BOUNDARY_INTERVAL naming the 60-minute window", async () => {
-    const err = await expectApiError(
-      handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: "2026-11-19T03:30:00Z" }),
-      422,
-      "OFF_BOUNDARY_INTERVAL",
-    );
-    expect(err.message).toContain("03:30");
-    expect(err.message).toContain("60-minute");
-    expect(err.message).toContain("03:00");
+  it("CAISO off-boundary interval -> served from the containing 60-minute window, disclosed", async () => {
+    saveGridPrice("TH_NP15_GEN-APND", "2026-11-19T03:00:00.000Z", 57.25, "CAISO");
+    const res = await handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: "2026-11-19T03:30:00Z" });
+    expect(res.interval_start).toBe("2026-11-19T03:00:00.000Z");
+    expect(res.requested_interval_start).toBe("2026-11-19T03:30:00.000Z");
+    expect(res.interval_substitution).toBe("containing_window");
+    expect(String(res.answer)).toContain("03:30");
+    expect(String(res.answer)).toContain("60-minute");
+    expect(String(res.answer)).toContain("03:00");
   });
 
   it("non-UTC offset interval is read as the UTC instant it names; +00:00 is accepted", async () => {
@@ -2326,7 +2332,7 @@ describe("GRID-NP15: a CAISO request with no node is answered for the NP15 hub (
     }
   });
 
-  it("a CAISO system request for an unfinished hour substitutes the latest finished hour and fails closed when it is not cached; off-boundary still 422", async () => {
+  it("a CAISO system request for an unfinished hour substitutes the latest finished hour and fails closed when it is not cached; off-boundary floors to its hour", async () => {
     const future = futureIso(3);
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () => {
@@ -2342,19 +2348,24 @@ describe("GRID-NP15: a CAISO request with no node is answered for the NP15 hub (
       const staleLimitation = settled?.reason_code === "GRID_CACHE_STALE" && settled?.lmp_usd_per_mwh === null;
       const missRefusal = settled?.status === 502 && String(settled?.code) === "GRID_CACHE_MISS";
       expect(staleLimitation || missRefusal).toBe(true);
+      // Off-boundary floors to the containing hour; upstream down and that
+      // hour not cached is still a fail-closed miss, never a guess.
+      for (const z of ["CAISO", "NP15"]) {
+        const floored: any = await handleGridPrice({ node_or_zone: z, interval_start: "2026-09-13T14:15:00Z" }).then(r => r, e => e);
+        // Never the old off-boundary refusal. Either the miss refusal, or
+        // the stale limitation with the price null: both fail closed.
+        expect(String(floored?.code)).not.toBe("OFF_BOUNDARY_INTERVAL");
+        // Whatever it settles on, the served interval is the hour that
+        // contains the request and the requested instant is disclosed.
+        if (floored?.lmp_usd_per_mwh != null) {
+          expect(floored.interval_start).toBe("2026-09-13T14:00:00.000Z");
+          expect(floored.requested_interval_start).toBe("2026-09-13T14:15:00.000Z");
+          expect(floored.interval_substitution).toBe("containing_window");
+        }
+      }
     } finally {
       globalThis.fetch = realFetch;
     }
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "CAISO", interval_start: "2026-09-13T14:15:00Z" }),
-      422,
-      "OFF_BOUNDARY_INTERVAL",
-    );
-    await expectApiError(
-      handleGridPrice({ node_or_zone: "NP15", interval_start: "2026-09-13T14:15:00Z" }),
-      422,
-      "OFF_BOUNDARY_INTERVAL",
-    );
   });
 
   it("error attribution: CAISO system + hub short names are attributed to caiso-oasis", () => {

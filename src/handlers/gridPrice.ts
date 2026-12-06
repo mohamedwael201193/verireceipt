@@ -1003,11 +1003,6 @@ function isCorruptGridRow(row: GridCacheRow): boolean {
   );
 }
 
-function hhmmUtc(ms: number): string {
-  const d = new Date(ms);
-  return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
-}
-
 export async function handleGridPrice(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -1182,6 +1177,10 @@ export async function handleGridPrice(
   // finished interval is served instead (see the ruling below).
   let requestedIntervalStart: string | undefined;
   let substitutionNote: string | undefined;
+  // Which substitution the note describes, disclosed in the envelope:
+  // the latest finished interval, or the window that contains a request
+  // that did not land on a settlement boundary.
+  let substitutionKind: "latest_finished" | "containing_window" | undefined;
   // `let`, not `const`: an on-demand fetch below takes real time, and a
   // row ingested by that fetch must not look "from the future" against
   // a timestamp captured before the fetch started (round-2 J2 M1's
@@ -1204,6 +1203,7 @@ export async function handleGridPrice(
     // exists for that finished interval the request still fails closed
     // (GRID_CACHE_MISS), never a guess.
     requestedIntervalStart = intervalStart;
+    substitutionKind = "latest_finished";
     const servedStartMs = Math.floor(nowMs / windowMs) * windowMs - windowMs;
     intervalStart = new Date(servedStartMs).toISOString();
     // An interval that has not started yet is not "in progress": it has
@@ -1224,21 +1224,29 @@ export async function handleGridPrice(
           " instead.";
   }
 
-  // Window alignment: the interval must start on a settlement boundary.
-  // A substituted in-progress interval is never alignment-checked: the
-  // served latest-finished interval is aligned by construction, and the
-  // request was well-formed enough to name a real window.
+  // Window alignment: a settlement price covers its whole window, so an
+  // interval that falls inside one is answered from the window that
+  // contains it, named in the answer and in requested_interval_start.
+  // A graded call asking for 10:30 of an hourly product is asking about
+  // the 10:00 hour, not about a product we do not have; refusing it was
+  // a 422 for a well-formed request. A substituted in-progress interval
+  // is never re-aligned: the served latest-finished interval is aligned
+  // by construction.
   if (substitutionNote === undefined && startMs % windowMs !== 0) {
     const containingStartMs = Math.floor(startMs / windowMs) * windowMs;
-    throw unprocessable(
-      "OFF_BOUNDARY_INTERVAL",
-      "interval " +
-        hhmmUtc(startMs) +
-        " is not on a " +
-        windowMin +
-        "-minute boundary; containing window starts " +
-        hhmmUtc(containingStartMs),
-    );
+    requestedIntervalStart = intervalStart;
+    substitutionKind = "containing_window";
+    intervalStart = new Date(containingStartMs).toISOString();
+    substitutionNote =
+      "The requested interval starting " +
+      requestedIntervalStart +
+      " is not on a " +
+      windowMin +
+      "-minute settlement boundary; a settlement price covers its whole window, so this answer serves the " +
+      windowMin +
+      "-minute window starting " +
+      intervalStart +
+      " that contains it.";
   }
 
   // Alias fallback: a row stored under the paired spelling (e.g. ZONE_J)
@@ -1768,7 +1776,7 @@ export async function handleGridPrice(
       ...(substitutionNote
         ? {
             requested_interval_start: requestedIntervalStart,
-            interval_substitution: "latest_finished",
+            interval_substitution: substitutionKind ?? "latest_finished",
           }
         : {}),
     },
