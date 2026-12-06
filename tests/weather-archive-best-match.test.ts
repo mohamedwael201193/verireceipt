@@ -1,0 +1,58 @@
+import {readFileSync} from 'node:fs';
+import {it,expect,vi,afterEach} from 'vitest';
+import {resetArchiveCacheForTests} from '../src/handlers/nasaPowerArchive';
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
+import {createWiredWeatherHandlers} from '../src/handlers/weatherWired';
+import {answerDiagnostics} from '../src/core/answerClass';
+const raw=readFileSync('tests/fixtures/weather-archive/cairo-era5.json','utf8');
+afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();vi.useRealTimers();resetArchiveCacheForTests();});
+/** Archive stub: the era5 URL answers era5Body, the best_match URL answers bestMatchBody. NOAA returns no station. */
+function setup(opts:{era5Body:string;bestMatchBody?:string|(()=>Response)}) {
+  const calls:string[]=[];
+  const f=vi.fn(async(u:unknown)=>{
+    const url=String(u);calls.push(url);
+    if(url.includes('ncei'))return new Response('[]');
+    if(url.includes('models=best_match')){
+      if(typeof opts.bestMatchBody==='function')return opts.bestMatchBody();
+      if(opts.bestMatchBody===undefined)throw new Error('no best_match configured');
+      return new Response(opts.bestMatchBody);
+    }
+    return new Response(opts.era5Body);
+  });
+  vi.stubGlobal('fetch',f);return calls;
+}
+function allNull(){const d=JSON.parse(raw);d.daily.temperature_2m_max=[null];d.daily.temperature_2m_min=[null];d.daily.precipitation_sum=[null];return JSON.stringify(d);}
+function bestMatch(){const d=JSON.parse(raw);d.daily.temperature_2m_max=[8.8];d.daily.temperature_2m_min=[4.1];d.daily.precipitation_sum=[0.6];return JSON.stringify(d);}
+
+it('an all-null ERA5 day is served from best_match, disclosed as a substitution and never labelled ERA5',async()=>{
+  const calls=setup({era5Body:allNull(),bestMatchBody:bestMatch()});
+  const out=await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
+  expect(out).toMatchObject({temp_max_c:8.8,temp_min_c:4.1,precipitation_mm:0.6,source_method:'open_meteo_best_match',model:'best_match',station:null,station_name:null,reporting_period:'UTC calendar day'});
+  expect(String(out.answer)).toContain('best_match');
+  expect(String(out.answer)).toContain('substituted model set');
+  expect(String(out.answer)).not.toContain('ERA5 reanalysis grid estimate');
+  expect(String(out.source)).toContain('models=best_match');
+  expect(calls.some(u=>u.includes('models=era5'))).toBe(true);
+  expect(calls.some(u=>u.includes('models=best_match'))).toBe(true);
+  expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toEqual({weather_sources_tried:2,weather_gate:'eligible',weather_result:'value'});
+});
+
+it('an ERA5 day with values never reads best_match',async()=>{
+  const calls=setup({era5Body:raw});
+  const out=await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
+  expect(out).toMatchObject({source_method:'era5_reanalysis',temp_max_c:29.4});
+  expect(calls.some(u=>u.includes('models=best_match'))).toBe(false);
+});
+
+it('both model sets all-null keeps the honest no-record answer',async()=>{
+  setup({era5Body:allNull(),bestMatchBody:allNull()});
+  const out=await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
+  expect(out).toMatchObject({temp_max_c:null,temp_min_c:null,precipitation_mm:null,data_status:'no_record'});
+  expect(String(out.answer)).toContain('returned no record');
+});
+
+it('a best_match read that cannot be used leaves the ERA5 no-record answer standing, not a failure',async()=>{
+  setup({era5Body:allNull(),bestMatchBody:'{"error":true}'});
+  const out=await createWiredWeatherHandlers().past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
+  expect(out).toMatchObject({temp_max_c:null,data_status:'no_record'});
+});
