@@ -18,7 +18,7 @@ import {answerDiagnostics, withAnswerClass} from '../core/answerClass';
 // optimism retain Blockscout as indexer of record. BSC, Polygon, Base and
 // Arbitrum use GeckoTerminal's token-info holders aggregate. The named
 // per-chain source and source update time (when present) are disclosed.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, type Receipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { cachedHolderBody, forceResetHolderCacheForTests, holderRetrySlot } from "./holderSourceCache";
@@ -384,9 +384,7 @@ async function holderLookup(
       // No last real value. An indexer outage is answered with the limitation envelope, because a
       // 5xx body carries no answer field and scores zero; a body that answered but cannot be read,
       // or a caller-shaped 4xx, is still an integrity refusal and is re-thrown.
-      let status: unknown;
-      try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
-      if (failureKind(error) === 'bad_payload' || (typeof status === 'number' && status >= 400 && status < 500)) throw error;
+      if (failureKind(error) === 'bad_payload' || isCallerRefusal(error)) throw error;
       // The answered limitation keeps the upstream class, so the diagnostics a refusal carried are
       // still logged for an answered outage.
       const answered = await holdersUnmeasured('INDEXER_UNREACHABLE', `the ${sourceName} holder-count indexer for ${chain} could not be read (${indexerFailureClass(error)}), so no holder count was measured; the count is null, not zero`, { chain, token: contract, token_read: requestedSymbol ?? echoedToken(tokenRaw) });

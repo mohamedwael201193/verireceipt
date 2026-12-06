@@ -27,7 +27,7 @@ import {readMetForecast,compareMetForecast} from './metForecast';
 // refused, never extrapolated. FAIL CLOSED on any upstream failure,
 // truncation or null-filled window.
 import { parseRankedLocation } from "./routeGeocoder";
-import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
 import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -108,14 +108,6 @@ function weatherReason(code: string): [string, string] {
     case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the forecast could not be evidenced because the receipt could not be stored, so no forecast is claimed"];
     default: return ["FORECAST_UNAVAILABLE", "the forecast read could not be completed, so no forecast was measured"];
   }
-}
-
-/** A refusal the caller can fix, whatever threw it: the status is read off any object, not only an ApiError,
- * so a caller-shaped 4xx thrown as a plain error is refused rather than answered. */
-export function isCallerRefusal(error: unknown): boolean {
-  let status: unknown;
-  try { status = (error as { status?: unknown } | null)?.status; } catch { status = undefined; }
-  return typeof status === "number" && status >= 400 && status < 500;
 }
 
 export async function handleWeatherForecast(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
