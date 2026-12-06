@@ -149,11 +149,10 @@ export const TRAP_PRESETS: Record<IntentKey, Record<string, string>> = {
   sec: { entity: "AAPL", period: "" },
   tvl: { protocol: "not-a-real-protocol-xyz" },
   route: { pair: "BTC/USDC" },
-  // Settlement interval that has not closed yet (verified live: 422
-  // FUTURE_INTERVAL). QA-06: computed at use time, 2–3 h ahead — the old
-  // fixed 2026-11-25T12:00Z turned into a past (200) interval on 25 Nov,
-  // and until then its retry_after_sec exceeded the client's 24 h bound
-  // and was dropped from the rendered error.
+  // Settlement interval that has not closed yet. Measured 2026-12-06: the
+  // API answers HTTP 200 with the latest finished interval
+  // (interval_substitution "latest_finished") and never invents a price for
+  // the future one. Computed at use time, 2–3 h ahead.
   get grid() {
     const d = new Date(Date.now() + 3 * 60 * 60 * 1000);
     d.setUTCMinutes(0, 0, 0);
@@ -191,7 +190,7 @@ export interface Plate {
 export const PLATES: Plate[] = [
   { id: "quorum", fig: "fig. 01 · quorum", num: "01", cat: "accuracy", tag: "// 2-of-n consensus", title: "2-of-N RPC Quorum →", desc: "Two independent archive RPCs must agree (2-of-3 on Ethereum, Base, Arbitrum, Optimism and Sepolia; 2-of-2 on Polygon and Base Sepolia); a split vote returns 502 QUORUM_DISAGREEMENT instead of a guess." },
   { id: "receipt", fig: "fig. 02 · receipt", num: "02", cat: "accuracy", tag: "// sha-256 envelope", title: "SHA-256 Receipts →", desc: "Every 200 answer carries receipt.raw_response_sha256 over the exact evidence bytes served at /receipts/{id}/raw." },
-  { id: "vault", fig: "fig. 03 · vault", num: "03", cat: "accuracy", tag: "// fail-closed refusal", title: "Strict 400/422/502 →", desc: "Malformed input and future intervals are refused with 400/422 and no receipt; upstream failures return 502. No guessed values." },
+  { id: "vault", fig: "fig. 03 · vault", num: "03", cat: "accuracy", tag: "// fail-closed refusal", title: "Nothing measured, nothing guessed →", desc: "Input the build cannot bind to a source is answered with nothing measured and a reason code, or a 400 with an error code on routes that refuse. No guessed values." },
   { id: "cabinet", fig: "fig. 04 · cabinet", num: "04", cat: "reliability", tag: "// live /health", title: "Live Status →", desc: "/health and every endpoint are probed live on /status. Uptime is only what /health reports; nothing more is claimed." },
   { id: "terrain", fig: "fig. 05 · terrain", num: "05", cat: "reliability", tag: "// persistent grid store", title: "Persistent Grid Store →", desc: "Grid prices use the persistent storage backend reported by /health. Latency is measured live on /benchmarks, not claimed here." },
   { id: "format", fig: "fig. 06 · format", num: "06", cat: "verification", tag: "// verbatim root keys", title: "Declared Schemas →", desc: "Responses use the field names declared in miner.yaml; a conformance suite checks them against the live service." },

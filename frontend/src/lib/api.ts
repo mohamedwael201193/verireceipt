@@ -127,6 +127,13 @@ export class ApiError extends Error {
   code?: string;
   /** Seconds to wait before retrying, when the server says so (422s). */
   retry_after_sec?: number;
+  /**
+   * The parsed body when the lib refused a 2xx (no usable receipt). The
+   * service's own answer — measured/reason_code/receipt_stored — is in
+   * there, and callers that judge a refusal need it: a 200 that measures
+   * nothing is a refusal, not a success (measured live 2026-12-06).
+   */
+  responseBody?: unknown;
 
   constructor(message: string, status: number, code?: string, retryAfterSec?: number) {
     // Truncate: an upstream can return an arbitrarily long error body and
@@ -521,7 +528,15 @@ async function fetchJson<T>(url: string, options: FetchJsonOptions = {}): Promis
           : parseRetryAfterHeader(retryAfterHeader);
         throw new ApiError(message, res.status, err?.code, retryAfterSec);
       }
-      assertValidBody(body, res.status, expectReceipt);
+      try {
+        assertValidBody(body, res.status, expectReceipt);
+      } catch (err) {
+        // A 2xx body the lib refuses (no usable receipt) is still the
+        // service's answer, not a transport failure: keep it on the error
+        // so a caller can read the body's own reason_code.
+        if (err instanceof ApiError) err.responseBody = body;
+        throw err;
+      }
       return body as T;
     } catch (err) {
       if (err instanceof ApiError) throw err;

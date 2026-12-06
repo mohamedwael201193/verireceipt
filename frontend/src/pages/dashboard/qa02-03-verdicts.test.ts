@@ -6,7 +6,9 @@
 // QA-03: the power scenario never APPROVEs without a user threshold;
 //        with one, LMP above -> CURTAIL, at/below -> RUN; the ETH quote
 //        never drives the power outcome.
-// QA-12: the malformed-hash probe is labelled HTTP 400, not 422.
+// QA-12: the malformed-hash probe names no status code the service does not
+//        return. Measured live 2026-12-06: a malformed hash answers HTTP 200
+//        with measured false and reason_code INVALID_TX_HASH, not a 400.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFilings } from "../../lib/api";
@@ -32,6 +34,22 @@ function preset(id: string) {
 function verified(intent: string, url: string, body: Record<string, unknown>): DeskCheckResult {
   const full = { ...body, receipt: RECEIPT };
   const receipt = toLiveReceipt(intent, "q", url, { ok: true, body: full, receipt: RECEIPT, latencyMs: 5, ledgerGenAtStart: 0 });
+  return { check: { label: "x", intent, query: "q", requestUrl: url, run: async () => { throw new Error("unused"); } }, receipt };
+}
+
+/** The live malformed-hash shape: the lib refuses the receipt-less 200 body,
+ *  and the body's own reason_code comes through as receipt.refusal. */
+function noMeasure200(intent: string, url: string, reasonCode: string): DeskCheckResult {
+  const refusal = { measured: false, reasonCode, receiptStored: false };
+  const receipt = toLiveReceipt(intent, "q", url, {
+    ok: false,
+    body: { error: "INVALID_RESPONSE", message: "missing or malformed receipt", refusal },
+    latencyMs: 5,
+    status: 200,
+    errorCode: "INVALID_RESPONSE",
+    errorMessage: "missing or malformed receipt",
+    refusal,
+  });
   return { check: { label: "x", intent, query: "q", requestUrl: url, run: async () => { throw new Error("unused"); } }, receipt };
 }
 
@@ -191,9 +209,23 @@ describe("QA-03 power scenario", () => {
 });
 
 describe("QA-12 refusal probe label", () => {
-  it("the malformed-hash probe is labelled HTTP 400, not 422", () => {
+  it("the malformed-hash probe claims no status code the live answer contradicts", () => {
     const p = preset("m13-422");
-    expect(p.tag).toContain("400");
-    expect(`${p.tag} ${p.title} ${p.sub}`).not.toContain("422");
+    const copy = `${p.tag} ${p.title} ${p.sub}`;
+    expect(copy).not.toContain("400");
+    expect(copy).not.toContain("422");
+  });
+
+  it("evaluate counts the live 200 refusal, and only when the body names a refusal code", () => {
+    const p = preset("m13-422");
+    const live = p.evaluate([noMeasure200("ONCHAIN_TX_LOOKUP_GENERAL", "https://x/v1/tx", "INVALID_TX_HASH")]);
+    expect(live.verdict).toBe("HOLD");
+    expect(live.score).toBe(100);
+    // A verified 200 (receipt minted) for a malformed hash is still a REJECT.
+    const answered = p.evaluate([verified("ONCHAIN_TX_LOOKUP_GENERAL", "https://x/v1/tx", { status: "confirmed" })]);
+    expect(answered.verdict).toBe("REJECT");
+    // Any other reason_code is not a refusal this card accepts.
+    const other = p.evaluate([noMeasure200("ONCHAIN_TX_LOOKUP_GENERAL", "https://x/v1/tx", "SOMETHING_ELSE")]);
+    expect(other.score).toBe(0);
   });
 });

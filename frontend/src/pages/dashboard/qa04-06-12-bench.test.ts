@@ -116,6 +116,47 @@ describe("QA-06 retry metadata", () => {
     expect(r.verdict).toBe("PASS");
   });
 
+  it("F01 passes when the API serves the latest finished interval for a future one", async () => {
+    // Measured live 2026-12-06: a future interval answers HTTP 200 with
+    // interval_substitution latest_finished, not 422.
+    vi.stubGlobal("fetch", () =>
+      respond(200, {
+        answer: "the requested interval was still in progress; this answer serves the latest finished interval",
+        lmp_usd_per_mwh: 47.23476,
+        node_or_zone: "TH_NP15_GEN-APND",
+        interval_start: "2026-12-06T16:00:00.000Z",
+        requested_interval_start: "2026-12-06T21:00:00.000Z",
+        interval_substitution: "latest_finished",
+        verdict: "verified",
+        receipt: receipt(BARE),
+      }),
+    );
+    const r = await caseById("F01").run({ record: () => undefined });
+    expect(r.verdict).toBe("PASS");
+    expect(r.http).toBe(200);
+  });
+
+  it("F02 passes on a 200 that measures nothing, and fails a 200 that invents a count", async () => {
+    // Measured live 2026-12-06: an unknown ticker answers 200 with verdict
+    // no_data and an empty filings list — nothing claimed.
+    vi.stubGlobal("fetch", () =>
+      respond(200, {
+        answer: "SEC EDGAR company search found no matching legal entity",
+        entity: "ZZZZZ_INVALID",
+        data_status: "no_data",
+        filings: [],
+        urls: [],
+        verdict: "no_data",
+        receipt: receipt(BARE),
+      }),
+    );
+    expect((await caseById("F02").run({ record: () => undefined })).verdict).toBe("PASS");
+    vi.stubGlobal("fetch", () =>
+      respond(200, { entity: "ZZZZZ_INVALID", filing_count: 3, filings: ["x"], verdict: "verified", receipt: receipt(BARE) }),
+    );
+    expect((await caseById("F02").run({ record: () => undefined })).verdict).toBe("FAIL");
+  });
+
   it("the landing grid trap is computed at use time and always in the future", () => {
     const a = Date.parse(TRAP_PRESETS.grid.interval_start);
     expect(a).toBeGreaterThan(Date.now());
@@ -129,7 +170,7 @@ describe("QA-12 category counts", () => {
     const n = (cat: string) => BENCH_CASES.filter((c) => c.cat === cat).length;
     expect(screen.getByRole("button", { name: `All ${BENCH_CASES.length}` })).toBeTruthy();
     expect(screen.getByRole("button", { name: `${n("reg")} Cross-Bug Regressions` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `${n("refusal")} Refusals (400 / 422)` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `${n("refusal")} Fail-closed / no-measure` })).toBeTruthy();
     expect(screen.queryByText("4 Refusal 422 Matrix")).toBeNull();
   });
 });

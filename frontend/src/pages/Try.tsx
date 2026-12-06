@@ -178,7 +178,7 @@ export default function Try() {
               <a href={`${API_BASE_URL}/v1/tx?tx_hash=0xdead&chain=ethereum`} target="_blank" rel="noreferrer">
                 A malformed transaction hash
               </a>{' '}
-              returns a structured 400 with an error code, never a fabricated lookup.
+              answers 200 with nothing measured, a reason code (INVALID_TX_HASH) and no receipt stored, never a fabricated lookup.
             </p>
           </div>
           <div>

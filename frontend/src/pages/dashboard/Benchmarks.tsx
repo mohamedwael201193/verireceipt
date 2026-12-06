@@ -25,7 +25,7 @@ const FILTERS = [
   { key: "all", label: `All ${BENCH_CASES.length}` },
   { key: "tx", label: `${countOf("tx")} Frozen TX Traps` },
   { key: "reg", label: `${countOf("reg")} Cross-Bug Regressions` },
-  { key: "refusal", label: `${countOf("refusal")} Refusals (400 / 422)` },
+  { key: "refusal", label: `${countOf("refusal")} Fail-closed / no-measure` },
   { key: "burst", label: `${countOf("burst")} Burst Concurrency` },
 ];
 

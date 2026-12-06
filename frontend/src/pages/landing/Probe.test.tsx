@@ -168,7 +168,7 @@ describe("Probe — chip race guard (M2)", () => {
       expect(screen.getByRole("combobox")).toBeDisabled();
       expect(screen.getByLabelText("Payload JSON")).toBeDisabled();
       expect(screen.getByRole("button", { name: "200 OK" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "422 Refusal" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Trap mode" })).toBeDisabled();
 
       // Copy curl mid-flight copies the RUNNING params.
       fireEvent.click(screen.getByRole("button", { name: "Copy curl" }));
@@ -277,7 +277,7 @@ describe("Probe — programmatic retarget mid-run is a no-op (J2 R2 M2)", () => 
     // does not reach React's onClick (button is undefined, not 0); a real
     // user click is a MouseEvent, so dispatch that. A raw dispatch outside
     // act() flushes async — wait for the toggle instead of asserting sync.
-    const modeButton = screen.getByRole("button", { name: "422 Refusal" });
+    const modeButton = screen.getByRole("button", { name: "Trap mode" });
     modeButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await waitFor(() => expect(modeButton).toHaveAttribute("aria-pressed", "true"));
 
@@ -295,7 +295,7 @@ describe("Probe — programmatic retarget mid-run is a no-op (J2 R2 M2)", () => 
 
     pending[0].resolve(TVL_BODY);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "422 Refusal" })).not.toBeDisabled(),
+      expect(screen.getByRole("button", { name: "Trap mode" })).not.toBeDisabled(),
     );
   });
 });

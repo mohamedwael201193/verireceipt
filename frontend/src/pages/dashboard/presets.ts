@@ -103,6 +103,19 @@ function bodyOf<T>(r: DeskCheckResult): T | null {
   return (r.receipt.body ?? null) as T | null;
 }
 
+/**
+ * Reason codes /v1/tx answers with when it measures nothing. A 200 whose
+ * body carries one of these (measured false, no stored receipt) is a clean
+ * refusal, not an answer — measured live 2026-12-06: a malformed hash
+ * answers HTTP 200 with reason_code INVALID_TX_HASH, not a 400.
+ */
+const TX_REFUSAL_CODES = new Set([
+  "INVALID_TX_HASH",
+  "MISSING_PARAM",
+  "UNSUPPORTED_CHAIN",
+  "INVALID_INTERVAL",
+]);
+
 function txStatusOf(r: DeskCheckResult): string | null {
   const b = bodyOf<TxResponse>(r);
   return b && typeof b.status === "string" ? b.status : null;
@@ -326,11 +339,17 @@ export const DESK_PRESETS: DeskPreset[] = [
       const [tx, tvl] = results;
       const txReverted = !!tx && isVerified(tx.receipt) && txStatusOf(tx) === "reverted";
       const tvlBody = tvl ? bodyOf<TvlResponse>(tvl) : null;
+      // A no-measure 200 is a clean refusal too (measured live
+      // 2026-12-06: an unknown protocol answers HTTP 200 with
+      // PROTOCOL_NOT_FOUND and no receipt stored).
+      const tvlNote = tvl?.receipt.refusal ?? null;
       const tvlAnswered =
         !!tvl &&
         (isVerified(tvl.receipt)
           ? typeof tvlBody?.tvl_usd === "number"
-          : tvl.receipt.status === 400 || tvl.receipt.status === 422);
+          : tvl.receipt.status === 400 ||
+            tvl.receipt.status === 422 ||
+            (tvl.receipt.status === 200 && tvlNote !== null && !tvlNote.measured && !tvlNote.receiptStored));
       const passes = (txReverted ? 1 : 0) + (tvlAnswered ? 1 : 0);
       const why: WhyCard[] = [
         {
@@ -355,7 +374,9 @@ export const DESK_PRESETS: DeskPreset[] = [
               ? typeof tvlBody?.tvl_usd === "number"
                 ? `live TVL ${formatUsd(tvlBody.tvl_usd)}`
                 : "no live TVL returned"
-              : `clean refusal HTTP ${tvl.receipt.status} — no fabricated TVL`
+              : tvlNote
+                ? `clean refusal HTTP ${tvl.receipt.status} · ${tvlNote.reasonCode} — no fabricated TVL`
+                : `clean refusal HTTP ${tvl.receipt.status} — no fabricated TVL`
             : "not run",
           ok: tvlAnswered,
         },
@@ -1056,9 +1077,9 @@ export const DESK_PRESETS: DeskPreset[] = [
   {
     id: "m13-422",
     mission: "m13",
-    tag: "M13 · FAIL-CLOSED 400",
-    title: "Fail-Closed Validation Refusal Probe (HTTP 400)",
-    sub: "Malformed tx hash 0x1234 refused with HTTP 400 before any receipt — live",
+    tag: "M13 · FAIL-CLOSED",
+    title: "Fail-Closed Validation Refusal Probe",
+    sub: "Malformed tx hash 0x1234 answered with nothing measured and no receipt stored — live",
     inputs: {
       entity: "invalid-input-probe",
       ref: "0x1234",
@@ -1079,7 +1100,23 @@ export const DESK_PRESETS: DeskPreset[] = [
     },
     evaluate: (results) => {
       const [tx] = results;
-      const refused = !!tx && (tx.receipt.status === 400 || tx.receipt.status === 422);
+      // Two shapes are a refusal, and both must count (measured live
+      // 2026-12-06): a 4xx carrying an error code, or HTTP 200 whose own
+      // body says measured:false with a named reason_code and no stored
+      // receipt — the live answer for a malformed hash. The lib refuses
+      // that receipt-less 200 body as INVALID_RESPONSE, so the body's own
+      // words arrive as receipt.refusal (utils.ts refusalNoteOf). A bare
+      // 200 with no such note is NOT a refusal: it stays a failure.
+      const refused4xx = !!tx && (tx.receipt.status === 400 || tx.receipt.status === 422);
+      const note = tx?.receipt.refusal ?? null;
+      const refused200 =
+        !!tx &&
+        tx.receipt.status === 200 &&
+        note !== null &&
+        note.measured === false &&
+        note.receiptStored === false &&
+        TX_REFUSAL_CODES.has(note.reasonCode);
+      const refused = refused4xx || refused200;
       // A 200 with no receipt is a refusal, not an answer (J1 R3 M-a /
       // J2 R4 B1): the lib fails it as INVALID_RESPONSE, status 200.
       // Only a verified 200 (receipt minted) counts as "answered".
@@ -1093,8 +1130,10 @@ export const DESK_PRESETS: DeskPreset[] = [
           // status is parameterized; status 0 means no HTTP response
           // arrived at all (timeout/network), never a status code.
           v: tx
-            ? refused
+            ? refused4xx
               ? `refused HTTP ${tx.receipt.status} · ${tx.receipt.errorCode ?? "invalid input"}`
+              : refused200 && note
+                ? `refused cleanly: HTTP 200 · ${note.reasonCode} · measured false · no receipt stored`
               : answered200
                 ? `answered HTTP ${tx.receipt.status} — guard did not refuse`
                 : tx.receipt.status === 200
@@ -1109,8 +1148,10 @@ export const DESK_PRESETS: DeskPreset[] = [
           k: "Billing Guard",
           v: !tx
             ? "not run"
-            : refused
+            : refused4xx
               ? "HTTP 4xx returned pre-receipt ($0.00 — direct probes are unbilled)"
+              : refused200
+                ? "HTTP 200 with nothing measured and no receipt stored ($0.00 — direct probes are unbilled)"
               : answered200
                 ? "unexpected 200 for a malformed hash"
                 : tx.receipt.status === 200
@@ -1124,9 +1165,11 @@ export const DESK_PRESETS: DeskPreset[] = [
       return {
         verdict: refused ? "HOLD" : answered200 ? "REJECT" : "HOLD",
         score: refused ? 100 : 0,
-        headline: refused
+        headline: refused4xx
           ? "Malformed parameter refused cleanly with HTTP 4xx — $0.00 billed."
-          : "Malformed hash was answered instead of refused — investigate.",
+          : refused200 && note
+            ? `Malformed parameter refused cleanly — HTTP 200 with reason_code ${note.reasonCode}, nothing measured, $0.00 billed.`
+            : "Malformed hash was answered instead of refused — investigate.",
         why,
       };
     },

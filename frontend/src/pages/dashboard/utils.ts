@@ -9,7 +9,7 @@ import {
   type SessionReceipt,
   type SessionReceiptEndpoint,
 } from "../../lib/sessionReceipts";
-import type { LiveReceipt, ProbeOutcome, Receipt } from "./types";
+import type { LiveReceipt, ProbeOutcome, Receipt, RefusalNote } from "./types";
 
 /** Live miner origin (the /api proxy rewrites to this in dev and production). */
 export const MINER_ORIGIN = "https://verireceipt.onrender.com";
@@ -98,7 +98,9 @@ export function relativeAge(iso: string | null | undefined, nowMs = Date.now()):
 
 /**
  * A grid interval the live API accepts: 2 hours ago, floored to the hour,
- * ISO-8601 UTC with millis. Past intervals are settled; future ones 422.
+ * ISO-8601 UTC with millis. Past intervals are settled; a future one is
+ * answered with the latest finished interval (measured 2026-12-06), never
+ * with an invented price.
  */
 export function recentGridInterval(now = new Date()): string {
   const d = new Date(now.getTime() - 2 * 60 * 60 * 1000);
@@ -107,7 +109,8 @@ export function recentGridInterval(now = new Date()): string {
 }
 
 /**
- * A future grid interval (used by the 422 refusal probe / benchmark F01).
+ * A future grid interval (benchmark F01: the API serves the latest finished
+ * interval with interval_substitution, measured 2026-12-06).
  * QA-06: 3 hours ahead (floored to the hour, so 2–3 h ahead). The old
  * +5 days made the server's honest retry_after_sec (~432,000 s) exceed
  * the client's 24 h validation bound (lib/api.ts MAX_RETRY_AFTER_SEC),
@@ -118,6 +121,26 @@ export function futureGridInterval(now = new Date()): string {
   const d = new Date(now.getTime() + 3 * 60 * 60 * 1000);
   d.setUTCMinutes(0, 0, 0);
   return d.toISOString();
+}
+
+/**
+ * Read a refused 2xx body's own words. The lib refuses a 200 body that
+ * carries no usable receipt (a refusal, not an answer), so the body's
+ * measured/reason_code/receipt_stored are the only honest account of what
+ * the service did. Returns undefined unless the body names a reason.
+ */
+export function refusalNoteOf(raw: unknown): RefusalNote | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const b = raw as { measured?: unknown; reason_code?: unknown; verdict?: unknown; receipt_stored?: unknown };
+  if (b.measured === true) return undefined; // it measured something: not a refusal
+  const reasonCode =
+    typeof b.reason_code === "string" && b.reason_code.length > 0
+      ? b.reason_code
+      : b.verdict === "no_data"
+        ? "NO_DATA"
+        : null;
+  if (reasonCode === null) return undefined;
+  return { measured: b.measured === true, reasonCode, receiptStored: b.receipt_stored === true };
 }
 
 /**
@@ -157,6 +180,8 @@ export async function probe<T>(
       // made F01 unpassable even when the live API answered correctly).
       const body: Record<string, unknown> = { error: err.code ?? "request_failed", message: err.message };
       if (err.retry_after_sec !== undefined) body.retry_after_sec = err.retry_after_sec;
+      const refusal = refusalNoteOf(err.responseBody);
+      if (refusal) body.refusal = refusal;
       return {
         ok: false,
         body,
@@ -164,6 +189,7 @@ export async function probe<T>(
         status: err.status,
         errorCode: err.code,
         errorMessage: err.message,
+        refusal,
       };
     }
     const message = err instanceof Error ? err.message : String(err);
@@ -441,6 +467,7 @@ export function toLiveReceipt(
     receipt: null,
     errorCode: outcome.errorCode,
     errorMessage: outcome.errorMessage,
+    refusal: outcome.refusal,
   };
 }
 

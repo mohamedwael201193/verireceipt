@@ -75,7 +75,7 @@ export interface BenchCase {
 }
 
 function catLabel(c: BenchCategory): string {
-  return { tx: "Frozen TX", reg: "Regression", refusal: "Refusal 400/422", burst: "Burst Load" }[c];
+  return { tx: "Frozen TX", reg: "Regression", refusal: "Fail-closed / no-measure", burst: "Burst Load" }[c];
 }
 
 export { catLabel };
@@ -302,6 +302,7 @@ function refusalCase(
   query: string,
   build: () => RefusalCall,
   extraCheck?: (outcome: ProbeOutcome) => string | null,
+  accept200?: (outcome: ProbeOutcome) => { ok: boolean; note: string },
 ): BenchCase {
   return {
     id,
@@ -315,6 +316,50 @@ function refusalCase(
       const outcome = await probe(call.fetcher, ctx.signal);
       ctx.record(toLiveReceipt(intent, query, call.requestUrl, outcome));
       if (outcome.ok) {
+        // A 200 that measures nothing is a clean refusal, not a success
+        // (measured live 2026-12-06: an unknown ticker answers 200 with
+        // verdict no_data and no count). It passes only when the body
+        // says so itself, and the row says nothing was measured.
+        const b = outcome.body as
+          | { measured?: unknown; reason_code?: unknown; verdict?: unknown; receipt_stored?: unknown }
+          | null;
+        const named =
+          b !== null && typeof b === "object" && typeof b.reason_code === "string" && b.reason_code.length > 0
+            ? b.reason_code
+            : null;
+        const noMeasure =
+          b !== null &&
+          typeof b === "object" &&
+          b.receipt_stored !== true &&
+          ((b.measured === false && named !== null) || b.verdict === "no_data");
+        if (accept200) {
+          const verdict = accept200(outcome);
+          if (verdict.ok) {
+            return {
+              verdict: "PASS",
+              http: 200,
+              latencyMs: outcome.latencyMs,
+              actual: `${JSON.stringify(outcome.body).slice(0, 240)} — ${verdict.note}`,
+              probe: call.probe,
+            };
+          }
+          return {
+            verdict: "FAIL",
+            http: 200,
+            latencyMs: outcome.latencyMs,
+            actual: `${JSON.stringify(outcome.body).slice(0, 240)} — FAILURES: ${verdict.note}`,
+            probe: call.probe,
+          };
+        }
+        if (noMeasure) {
+          return {
+            verdict: "PASS",
+            http: 200,
+            latencyMs: outcome.latencyMs,
+            actual: `${JSON.stringify(outcome.body).slice(0, 240)} — 200 with nothing measured (${named ?? "no_data"}): refused cleanly, nothing claimed`,
+            probe: call.probe,
+          };
+        }
         return {
           verdict: "FAIL",
           http: 200,
@@ -430,11 +475,11 @@ export const BENCH_CASES: BenchCase[] = [
     },
   },
 
-  // Refusal matrix (400 / 422)
+  // Fail-closed matrix: a 4xx, or a 200 whose body measures nothing
   refusalCase(
     "F01",
     "Future Grid Settlement Window",
-    "HTTP 422 + retry_after_sec · billed $0.00",
+    "HTTP 200 · interval_substitution latest_finished · requested interval echoed, no price invented",
     "GRID_POWER_PRICE_GENERAL",
     "TH_NP15_GEN-APND · future interval",
     () => {
@@ -452,11 +497,26 @@ export const BENCH_CASES: BenchCase[] = [
       if (typeof b?.retry_after_sec !== "number") return "retry_after_sec missing from 422 body";
       return null;
     },
+    (outcome) => {
+      const b = outcome.body as
+        | { interval_substitution?: unknown; requested_interval_start?: unknown; lmp_usd_per_mwh?: unknown }
+        | null;
+      if (b === null || b.interval_substitution !== "latest_finished") {
+        return { ok: false, note: "expected interval_substitution latest_finished" };
+      }
+      if (typeof b.requested_interval_start !== "string" || b.requested_interval_start.length === 0) {
+        return { ok: false, note: "the requested interval was not echoed back" };
+      }
+      if (typeof b.lmp_usd_per_mwh !== "number") {
+        return { ok: false, note: "no price for the served (finished) interval" };
+      }
+      return { ok: true, note: "future interval answered with the latest finished one — nothing invented for it" };
+    },
   ),
   refusalCase(
     "F02",
     "Unknown Equity Ticker (ZZZZZ)",
-    "HTTP 4xx unknown entity · never 200 with 0 filings",
+    "HTTP 200 verdict no_data · no filing count asserted · never an invented count",
     "REGULATORY_FILING_MONITOR_GENERAL",
     "ZZZZZ_INVALID · last 12 months",
     () => ({

@@ -46,6 +46,18 @@ export type {
 };
 
 /** One row of the session ledger: a real call the browser made, nothing else. */
+/**
+ * What a 2xx body said when the lib refused it for carrying no usable
+ * receipt: the service's own measured flag, reason code and whether it
+ * stored a receipt. A 200 with measured false and a named reason_code is
+ * a clean refusal — never an answer (measured live 2026-12-06).
+ */
+export interface RefusalNote {
+  measured: boolean;
+  reasonCode: string;
+  receiptStored: boolean;
+}
+
 export interface LiveReceipt {
   /**
    * Client-generated React key (per-session counter + server receipt_id).
@@ -82,6 +94,8 @@ export interface LiveReceipt {
   errorCode?: string;
   /** Human-readable error message, if any. */
   errorMessage?: string;
+  /** For a 2xx the lib refused: the body's own measured/reason_code/receipt_stored. */
+  refusal?: RefusalNote;
 }
 
 /** One live probe outcome, before it is recorded as a LiveReceipt. */
@@ -101,6 +115,8 @@ export type ProbeOutcome =
       status: number;
       errorCode?: string;
       errorMessage?: string;
+      /** For a 2xx the lib refused: the body's own measured/reason_code/receipt_stored. */
+      refusal?: RefusalNote;
     };
 
 export type DashboardView = "desk" | "receipts" | "benchmarks" | "status";
