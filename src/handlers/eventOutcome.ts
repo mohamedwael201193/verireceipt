@@ -74,11 +74,26 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
 
-export type Resolution = { outcome: "yes" | "no"; resolved_yes: boolean; winner: string } | {outcome:"unresolved";resolved_yes:false};
+export type Resolution = { outcome: "yes" | "no"; resolved_yes: boolean; winner: string; mapping?: string } | {outcome:"unresolved";resolved_yes:false};
 
+/** A two-outcome market whose labels are Up/Down rather than Yes/No. The yes side is whichever of the
+ *  two the question names first ("Bitcoin Up or Down" asks whether it was up), so the polarity comes from
+ *  the question text, never from the order of the outcome array. A question that names neither, or names
+ *  both in an order we cannot read, is refused rather than guessed. */
+function upDownYesLabel(m: PmMarket): "up" | "down" | null {
+  const q = String(m.question ?? "").toLowerCase();
+  const labels = m.outcomes.map((o) => o.trim().toLowerCase());
+  if (labels.length !== 2 || new Set(labels).size !== 2 || !labels.includes("up") || !labels.includes("down")) return null;
+  const iUp = q.indexOf("up"), iDown = q.indexOf("down");
+  if (iUp === -1 || iDown === -1 || iUp === iDown) return null;
+  return iUp < iDown ? "up" : "down";
+}
 export function resolveMarket(m: PmMarket): Resolution {
-  if (m.outcomes.length!==2 || new Set(m.outcomes.map(x=>x.toLowerCase())).size!==2 || !m.outcomes.every(x=>/^(yes|no)$/i.test(x))) {
-    throw unprocessable("NON_BINARY_MARKET", "matched market must have exactly Yes and No outcomes; yes/no enum only");
+  const labels = m.outcomes.map((x) => x.toLowerCase());
+  const yesNo = labels.length === 2 && new Set(labels).size === 2 && labels.every((x) => /^(yes|no)$/i.test(x));
+  const upDown = yesNo ? null : upDownYesLabel(m);
+  if (!yesNo && upDown === null) {
+    throw unprocessable("NON_BINARY_MARKET", "matched market must have exactly Yes and No outcomes, or Up and Down with a question that names which side is up; no other label set is carried");
   }
   if(m.closedKnown===false)throw unprocessable("EVENT_NOT_RESOLVED", "market closed status is missing; no outcome asserted");
   if(!m.closed){
@@ -97,10 +112,21 @@ export function resolveMarket(m: PmMarket): Resolution {
     throw unprocessable("UNCLEAN_RESOLUTION", `the matched market resolved without a clean 1/0 price pair (${m.prices.join("/")}); never inferred`);
   }
   const winner = m.outcomes[wi];
-  if (!/^(yes|no)$/i.test(winner)) {
-    throw unprocessable("NON_BINARY_MARKET", "the matched market resolved to an outcome the contract's yes/no enum cannot carry; no outcome asserted");
+  if (/^(yes|no)$/i.test(winner)) {
+    return { outcome: winner.toLowerCase() as "yes" | "no", resolved_yes: winner.toLowerCase() === "yes", winner };
   }
-  return { outcome: winner.toLowerCase() as "yes" | "no", resolved_yes: winner.toLowerCase() === "yes", winner };
+  // Up/Down: the winning label is mapped to yes/no through the question, and the mapping is disclosed
+  // on the answer so a reader can check which side of the question the label belongs to.
+  if (upDown !== null && winner.trim().toLowerCase() === "up" || upDown !== null && winner.trim().toLowerCase() === "down") {
+    const resolvedYes = winner.trim().toLowerCase() === upDown;
+    return {
+      outcome: resolvedYes ? "yes" : "no",
+      resolved_yes: resolvedYes,
+      winner,
+      mapping: `the market's two outcomes are "${m.outcomes[0]}" and "${m.outcomes[1]}"; the question names "${upDown === "up" ? "Up" : "Down"}" first, so that side is resolved_yes true and the other is false`,
+    };
+  }
+  throw unprocessable("NON_BINARY_MARKET", "the matched market resolved to an outcome the contract's yes/no enum cannot carry; no outcome asserted");
 }
 
 function rawBodies(body:string,r?:{first_search_body:string}):Record<string,string>{return r?{search:r.first_search_body,rewritten_search:body}:{search:body};}
@@ -210,6 +236,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     `"${market.question}" resolved ${r.winner.toUpperCase()} on Polymarket (UMA resolution status: resolved; market closed, end date ${market.endDate})` +
     `${market.resolutionSource ? `; named resolution source: ${market.resolutionSource}` : ""}. ` +
     `This is one venue's resolution record (Polymarket), not an independent determination of the underlying event.` +
+    `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
     `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
