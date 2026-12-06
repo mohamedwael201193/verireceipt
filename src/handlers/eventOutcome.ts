@@ -67,11 +67,11 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   const q = norm(event);
   const exact = markets.filter((m) => norm(m.question) === q);
   if (exact.length === 1) return exact[0];
-  if (exact.length > 1) throw unprocessable("AMBIGUOUS_EVENT", `several markets carry this exact question: ${exact.map((m) => m.slug).join("; ")}`);
+  if (exact.length > 1) throw unprocessable("AMBIGUOUS_EVENT", "several markets carry this exact question; ask the market by its own id or a longer title so one market is selected");
   const contained = markets.filter((m) => { const n = norm(m.question); return q && (n.includes(q) || q.includes(n)); });
   if (contained.length === 1) return contained[0];
-  if (contained.length === 0) throw unprocessable("EVENT_NOT_FOUND", `no Polymarket market matches "${event}"; resolved Polymarket markets only, nothing is inferred`);
-  throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match "${event}": ${contained.slice(0, 5).map((m) => m.question).join("; ")}${contained.length > 5 ? "; …" : ""} — ask the exact market question`);
+  if (contained.length === 0) throw unprocessable("EVENT_NOT_FOUND", "no Polymarket market matches this question; resolved Polymarket markets only, nothing is inferred");
+  throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
 
 export type Resolution = { outcome: "yes" | "no"; resolved_yes: boolean; winner: string } | {outcome:"unresolved";resolved_yes:false};
@@ -86,19 +86,19 @@ export function resolveMarket(m: PmMarket): Resolution {
     return {outcome:"unresolved",resolved_yes:false};
   }
   if (!m.closed || m.umaStatus !== "resolved") {
-    throw unprocessable("EVENT_NOT_RESOLVED", `"${m.question}" is not resolved (closed=${m.closed}, uma=${m.umaStatus || "n/a"}); unresolved outcomes are refused, never inferred`);
+    throw unprocessable("EVENT_NOT_RESOLVED", `the matched market is not resolved (closed=${m.closed}, uma=${m.umaStatus || "n/a"}); unresolved outcomes are refused, never inferred`);
   }
   if (m.outcomes.length !== 2 || m.prices.length !== 2) {
-    throw unprocessable("NON_BINARY_MARKET", `"${m.question}" is not a binary market; the contract's yes/no enum cannot carry its winner`);
+    throw unprocessable("NON_BINARY_MARKET", "the matched market is not a binary market; the contract's yes/no enum cannot carry its winner")
   }
   const wi = m.prices.findIndex((p) => Number(p) === 1);
   const li = m.prices.findIndex((p) => Number(p) === 0);
   if (wi === -1 || li === -1 || wi === li) {
-    throw unprocessable("UNCLEAN_RESOLUTION", `"${m.question}" resolved without a clean 1/0 price pair (${m.prices.join("/")}); never inferred`);
+    throw unprocessable("UNCLEAN_RESOLUTION", `the matched market resolved without a clean 1/0 price pair (${m.prices.join("/")}); never inferred`);
   }
   const winner = m.outcomes[wi];
   if (!/^(yes|no)$/i.test(winner)) {
-    throw unprocessable("NON_BINARY_MARKET", `"${m.question}" resolved to "${winner}", which the contract's yes/no enum cannot carry`);
+    throw unprocessable("NON_BINARY_MARKET", "the matched market resolved to an outcome the contract's yes/no enum cannot carry; no outcome asserted");
   }
   return { outcome: winner.toLowerCase() as "yes" | "no", resolved_yes: winner.toLowerCase() === "yes", winner };
 }
