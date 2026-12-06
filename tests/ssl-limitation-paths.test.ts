@@ -22,7 +22,10 @@ it("a completed handshake whose evidence cannot be stored says so, never that no
   const out: any = await handleSsl({ host: "google.com" });
   expect(out.answer).toBe("No value was measured: the TLS handshake with google.com on port 443 completed but its evidence could not be stored, so no certificate result is claimed. No result is claimed, and no receipt was written for this answer.");
   expect(out).toMatchObject({ measured: false, reason_code: "RECEIPT_PERSIST_FAILED", certificate_valid: null, host: "google.com", receipt_stored: false, verdict: "unverified", confidence: 0 });
-  expect(out.receipt.quorum_votes).toBeNull();
+  // The handshake completed and its evidence was not stored, so there is no receipt object at all:
+  // not an id, not an audit link, not a placeholder upstream_url standing in for evidence.
+  expect(out).not.toHaveProperty("receipt");
+  expect(JSON.stringify(out)).not.toContain("local:receipt_persist_failed");
   expect(String(out.answer)).not.toContain("no TLS handshake with");
 }, 20000);
 
@@ -32,4 +35,5 @@ it("a name that resolves to no public address is pinned to its own sentence", as
   expect(out.answer).toBe("No value was measured: the name example.com returned no public IPv4 address, so no TLS handshake was attempted. No result is claimed, and no receipt was written for this answer.");
   expect(out).toMatchObject({ measured: false, reason_code: "TLS_DNS_UNAVAILABLE", certificate_valid: null, host: "example.com", receipt_stored: false });
   expect(out.receipt.quorum_votes).toBeNull();
+  expect(JSON.stringify(out)).not.toContain("local:receipt_persist_failed");
 });
