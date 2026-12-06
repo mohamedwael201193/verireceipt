@@ -164,9 +164,17 @@ export function normalizeIndicator(input: string, exactOnly=false): string | nul
     "gdp":"gdp", "gdp current us":"gdp", "nominal gdp":"gdp", "ny.gdp.mktp.cd":"gdp",
     "real gdp":"real gdp", "gdp constant":"real gdp", "ny.gdp.mktp.kd":"real gdp",
     "gdp growth rate":"gdp growth", "gdp growth annual":"gdp growth", "economic growth":"gdp growth",
+    // Recorded verbatim in the node's failure_reason for MACRO_ECONOMIC_INDICATOR_GENERAL (epochs 41-57).
+    // Real versus nominal growth is not a distinction the node draws there, and NY.GDP.MKTP.KD.ZG is
+    // growth at constant prices, so every growth phrasing resolves to that series. No nominal-growth
+    // series is invented to sit beside it.
+    "real gdp growth":"gdp growth", "real gdp growth rate":"gdp growth",
     "interest rate":"real interest rate", "real interest rate":"real interest rate", "fr.inr.rinr":"real interest rate",
     "trade":"trade", "trade openness":"trade", "trade share of gdp":"trade", "trade % of gdp":"trade", "ne.trd.gnfs.zs":"trade",
     "inflation rate":"inflation", "consumer price inflation":"inflation", "cpi inflation":"inflation",
+    // Recorded the same way, epoch 45. Pinned as an exact alias rather than left to the bounded
+    // word-overlap fallback, which also resolved it but reported the match as a closest-series read.
+    "annual consumer price inflation":"inflation",
     inflation: "inflation", cpi: "inflation", "consumer prices": "inflation",
     "fp.cpi.totl.zg": "inflation", "gdp growth": "gdp growth",
     "ny.gdp.mktp.kd.zg": "gdp growth", "current account": "current account",
@@ -178,6 +186,10 @@ export function normalizeIndicator(input: string, exactOnly=false): string | nul
     // question as policy_rate, so the refusal was the defect, not the mapping.
     "policy rate": "policy rate", "policy interest rate": "policy rate", "central bank policy rate": "policy rate",
     "key policy rate": "policy rate", "fed funds rate": "policy rate", "federal funds rate": "policy rate",
+    // Recorded verbatim, epoch 57. "Bank Rate" is a policy rate and must never resolve to an inflation
+    // measure. It lands on the FRED leg, whose country scope then decides whether a rate can be
+    // asserted: for a country FRED does not cover, rate_pct stays null and the answer says so.
+    "bank rate": "policy rate",
     "effective federal funds rate": "policy rate", dff: "policy rate", fedfunds: "policy rate",
   };
   for (const [name, series] of Object.entries(EXTRA_SERIES)) {
