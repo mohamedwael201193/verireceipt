@@ -40,6 +40,20 @@ the rejected ones carry a rank in epoch 131, with TVL (1st), event outcome (3rd)
 price (13th) among them. The 14 not-yet-probed intents have had no probe ask, so their verdict is
 simply unset.
 
+## The build that serves traffic, read 2026-12-06 17:23 EET
+
+The commit serving traffic is `d4fb4f4d455b786915fd029dc1b6302725daf4d0`, on branch
+`cum/t18d`. `GET /health` is the authority on this: it reports the commit the running
+process was built from, so read it rather than inferring the build from this file.
+
+The default branch, `main`, carries the judge-facing documentation (this README,
+`JUDGE.md`, and the app's `/docs` page) and the frontend is built from it. It is not
+the branch the miner is built from tonight: the two lines fork at `1021012`, and
+`cum/t18d` has carried the miner's work since. Every claim in this file about what the
+miner answers was checked against the build `/health` reports, not against `main`.
+Consolidating the two is tracked work; when it lands, the test is mechanical, `/health`
+reports the commit `main` points at.
+
 ## The proof in one command
 
 Any answer, right now, without an account or a key:
