@@ -693,8 +693,10 @@ export async function getRoute(
 ): Promise<RouteResponse> {
   assertValidParamsObject(params, "getRoute");
   assertValidParam(params.pair, "pair");
-  // The miner only quotes ETH/USDC (live 422 for anything else); refuse
-  // client-side instead of sending a pair the server must reject.
+  // This client sends ETH/USDC only and refuses any other pair before a
+  // fetch (422 UNSUPPORTED_PAIR, client-side). The server itself quotes more
+  // pairs and answers an unquotable one with 400 NO_ROUTE (measured
+  // 2026-12-06); this guard is a client choice, not the server's limit.
   if (params.pair !== "ETH/USDC") {
     throw new ApiError('Invalid parameter "pair": only "ETH/USDC" is supported', 422, "UNSUPPORTED_PAIR");
   }
