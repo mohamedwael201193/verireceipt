@@ -1,9 +1,11 @@
 # VeriReceipt
 
-**A deterministic provider for the Telegraph network.** 59 registered intents, 57 HTTP
-endpoints, no language model anywhere in the answer path. Every answer carries the
-SHA-256 of the exact upstream bytes it was derived from, and the miner serves those
-bytes back, so anyone can recompute the digest with `sha256sum` and compare.
+**A deterministic provider for the Telegraph network.** 59 intents registered, 32
+approved on the network's own registration probes, 51 carrying a rank in the current
+epoch, 57 HTTP endpoints, no language model anywhere in the answer path. Every answer
+carries the SHA-256 of the exact upstream bytes it was derived from, and the miner
+serves those bytes back, so anyone can recompute the digest with `sha256sum` and
+compare.
 
 [Live app](https://verireceipt.vercel.app/) ·
 [API docs](https://verireceipt.vercel.app/docs) ·
@@ -17,6 +19,7 @@ bytes back, so anyone can recompute the digest with `sha256sum` and compare.
 | --- | --- |
 | Registration | `6220`, `active`, Telegraph testnet (Ethereum Sepolia) |
 | Intents registered | 59, served by 57 endpoints |
+| Registration probes | 32 approved, 13 rejected at registration, 14 not yet probed. All 59 stay registered and routable |
 | Epoch 127 | ranked on 51 intents: 1st on 4, 2nd or 3rd on 8 more |
 | Answers served | 529 |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
@@ -24,7 +27,15 @@ bytes back, so anyone can recompute the digest with `sha256sum` and compare.
 | Uptime check | `GET /health` returns 200 with per-upstream status |
 
 Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220`, read at the time above.
-The full per-intent rank list is in the `scores` array of that response.
+The full per-intent rank list is in the `scores` array of that response, and the
+registration verdicts are in its `validation` array.
+
+About the registration split: the 13 rejections are a verdict from the node's first
+probes, recorded against a fixed set of test questions at registration time. They are
+not removed intents. Every one of the 59 stays registered and routable, and several of
+the rejected ones carry a rank in the current epoch, with TVL, gas price and event
+outcome among them. The 14 not-yet-probed intents have had no probe ask, so their verdict is
+simply unset.
 
 ## The proof in one command
 
@@ -172,7 +183,8 @@ recoverable.
 ## The 59 intents
 
 Registered set, grouped by what the data is. Every intent maps to exactly one
-endpoint except the three FX pairs, which share `/v1/fx-now`.
+endpoint except the three FX pairs, which share `/v1/fx-now`. All 59 are registered and
+routable; the registration-probe split is explained above.
 
 | Domain | Intents | Endpoints |
 | --- | --- | --- |
@@ -286,6 +298,7 @@ inventing one would be worse than saying so.
 | Claim | Status | Where to check |
 | --- | --- | --- |
 | 59 intents registered and active | Measured 2026-12-06 | Node record 6220 |
+| Registration probes: 32 approved, 13 rejected, 14 unprobed | Measured 2026-12-06 | Node record `validation` |
 | 57 endpoints, one per intent except `/v1/fx-now` | Measured | `miner.yaml` |
 | 529 answers served | Measured 2026-12-06 | Node record 6220 |
 | Ranked on 51 intents in epoch 127, 1st on 4 | Measured 2026-12-05 23:17 to 2026-12-06 01:05 UTC | Node record `scores` |
