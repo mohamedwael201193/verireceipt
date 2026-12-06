@@ -446,7 +446,7 @@ async function incompleteProbeAssessment(txHash: string, probe: { bodies: Record
   const now = new Date().toISOString();
   const answered = PROBE_CHAINS.filter((c) => !probe.failed.includes(c));
   const failing = probe.failed.join(", ");
-  const answer = `Transaction risk was not assessed: the chain probe did not answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
+  const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
     (answered.length ? `The chains that answered cleanly returned no such transaction: ${answered.join(", ")}. ` : `No chain answered. `) +
     `risk_level and risk_score are null, not low: a partial scan cannot tell a hash that exists nowhere from one that exists on a chain that could not be read. This is not an assessment of this transaction.`;
   const evidence = JSON.stringify({ transaction: txHash, found: null, verdict: "unverified", risk_level: null, risk_score: null,
@@ -462,7 +462,7 @@ async function incompleteProbeAssessment(txHash: string, probe: { bodies: Record
   return withAnswerClass(envelope(INTENT, {
     risk_level: null, risk_score: null, signals: [], summary: answer,
     assessment_mode: "hash_lookup", found: null, subject: txHash, subject_type: "transaction",
-    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing})`,
+    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing})`,
     probe_errors: probe.errors, probe_chains_failed: probe.failed, chains_answered: answered, receipt_status: receiptStatus,
   }, receipt, { answer, verdict: "unverified", confidence: 0,
     source: `Sequential single-probe scan over ${PROBED}; ${probe.errors} of ${PROBE_CHAINS.length} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),

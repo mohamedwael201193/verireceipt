@@ -113,7 +113,7 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     expect(out.measured).toBe(false);
     expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
     expect(out.probe_chains_failed).toEqual(["polygon"]);
-    expect(String(out.answer)).toContain("did not answer on 1 of 5 chains (polygon)");
+    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (polygon)");
     expect(String(out.answer)).toContain("absence from the probed chains is not established");
     expect(String(out.answer)).not.toContain("every probe answered cleanly");
     expect(out.verdict).not.toBe("low_risk");
@@ -276,7 +276,7 @@ describe("pins: unknown probe bodies and unread wallet state are never turned in
     expect(out.measured).toBe(false);
     expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
     expect(out.probe_chains_failed).toEqual(["base"]);
-    expect(String(out.answer)).toContain("did not answer on 1 of 5 chains (base)");
+    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (base)");
     expect(String(out.answer)).toContain("absence from the probed chains is not established");
     expect(String(out.answer)).not.toContain("every probe answered cleanly");
     // the mismatched chain is unknown: never graded, never quorum-polled, no receipt read
