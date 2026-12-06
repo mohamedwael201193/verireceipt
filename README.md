@@ -21,7 +21,7 @@ compare.
 | Registration | `6220`, `active`, Telegraph testnet (Ethereum Sepolia) |
 | Intents registered | 59, served by 57 endpoints |
 | Registration probes | 32 approved, 13 rejected at registration, 14 not yet probed. All 59 stay registered and routable |
-| Epoch 131 (newest closed) | ranked on 46 of the 134 intents the node graded: 1st on 5, 2nd or 3rd on 6 more |
+| Epoch 131 (newest closed at the time of writing, read 17:17 EET on 2026-12-06; epoch 132 was still filling) | ranked on 46 of the 134 intents the node graded: 1st on 5, 2nd or 3rd on 6 more |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
 | Demo film | [Walkthrough of the miner and the Desk](https://www.youtube.com/watch?v=5O77YASBndE) — the cut at that URL is being replaced, so this page does not pin its length |
 | Uptime check | `GET /health` returns 200 with per-upstream status |
