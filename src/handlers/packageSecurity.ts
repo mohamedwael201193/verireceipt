@@ -98,6 +98,64 @@ const PYPI_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const PYPI_VERSION = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))*(?:(?:a|b|rc)(0|[1-9]\d*))?(?:\.post(0|[1-9]\d*))?(?:\.dev(0|[1-9]\d*))?$/;
 const NPM_PREFIX = /^npm:/i, PYPI_PREFIX = /^(?:pip|pypi):/i;
 /** Classify without logging or echoing the value. Malformed input throws 400 INVALID_TARGET. */
+/**
+ * A URL that unambiguously names one published package: an npm or PyPI registry page. Anything else
+ * stays an unsupported target — a repository or article URL is not a package identity, and a page is
+ * never crawled to guess what package it might describe. The version is taken from the URL when it
+ * carries one; a URL without a version is resolved through the registry, never guessed.
+ */
+export function parseSecurityUrl(target: string): { ecosystems: Eco[]; name: string; version?: string } | null {
+  // The module-level `URL` constant shadows the global constructor, so it is reached explicitly.
+  const UrlCtor = (globalThis as unknown as { URL: { new (input: string): { hostname: string; pathname: string } } }).URL;
+  let url: { hostname: string; pathname: string };
+  try { url = new UrlCtor(/^[a-z][a-z0-9+.-]*:\/\//i.test(target) ? target : `https://${target}`); } catch { return null; }
+  const host = url.hostname.toLowerCase().replace(/^www\./, '');
+  let parts: string[];
+  try { parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent); } catch { return null; }
+  const semver = (v: string | undefined) => (v && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) ? v : undefined);
+  if (host === 'registry.npmjs.org' && parts.length >= 1) {
+    const name = parts[0].startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+    const rest = parts[0].startsWith('@') ? parts.slice(2) : parts.slice(1);
+    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) return null;
+    return { ecosystems: ['npm'], name, version: semver(rest[0]) };
+  }
+  if (host === 'npmjs.com' && parts[0] === 'package' && parts[1]) {
+    const name = parts[1].startsWith('@') ? parts.slice(1, 3).join('/') : parts[1];
+    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) return null;
+    const i = parts.indexOf('v');
+    return { ecosystems: ['npm'], name, version: semver(i > 0 ? parts[i + 1] : undefined) };
+  }
+  if (host === 'pypi.org' && parts[0] === 'project' && parts[1]) {
+    if (!PYPI_NAME.test(parts[1])) return null;
+    return { ecosystems: ['PyPI'], name: parts[1], version: semver(parts[2]) };
+  }
+  return null;
+}
+
+/** The newest version the registry itself publishes, or null when the registry does not know the
+ * name. Used only to turn a version-less URL into an exact package/version; nothing is guessed. */
+async function latestPublishedVersion(eco: Eco, name: string): Promise<string | null> {
+  const url = eco === 'npm'
+    ? `https://registry.npmjs.org/${name.startsWith('@') ? name.replace('/', '%2F') : name}/latest`
+    : `https://pypi.org/pypi/${encodeURIComponent(name)}/json`;
+  let raw: string;
+  try {
+    raw = await idCache.get(`latest:${eco}:${name}`, async () => {
+      const abort = new AbortController(); const timer = setTimeout(() => abort.abort(), 4000);
+      try {
+        const r = await fetch(url, { redirect: 'error', signal: abort.signal, headers: { accept: 'application/json', 'user-agent': 'VeriReceipt/2.0 package advisory observer' } });
+        if (!r.ok) { try { await r.body?.cancel(); } catch { /* body already closed */ } throw new Error(`registry HTTP ${r.status}`); }
+        return { url, raw: await r.text(), fetchedAt: new Date().toISOString() };
+      } finally { clearTimeout(timer); }
+    }).then(o => o.raw);
+  } catch { return null; }
+  try {
+    const j = JSON.parse(raw);
+    const v = eco === 'npm' ? j?.version : j?.info?.version;
+    return typeof v === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) ? v : null;
+  } catch { return null; }
+}
+
 export function parseSecurityTarget(target: string | undefined): SecurityTarget {
   const bad = () => badRequest('INVALID_TARGET', 'target must be npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z, or a CVE-/GHSA- id');
   if (!target || target.length > 256 || target !== target.trim()) throw bad();
@@ -105,7 +163,11 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
   if (cve) return { kind: 'id', id: `CVE-${cve[1]}-${cve[2]}`, shape: 'cve' };
   const ghsa = /^GHSA-([23456789cfghjmpqrvwx]{4})-([23456789cfghjmpqrvwx]{4})-([23456789cfghjmpqrvwx]{4})$/i.exec(target);
   if (ghsa) return { kind: 'id', id: `GHSA-${ghsa[1]}-${ghsa[2]}-${ghsa[3]}`.toLowerCase().replace('ghsa-', 'GHSA-'), shape: 'ghsa' };
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^www\./i.test(target)) return { kind: 'unsupported', shape: 'url' };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^www\./i.test(target)) {
+    const resolved = parseSecurityUrl(target);
+    if (!resolved) return { kind: 'unsupported', shape: 'url' };
+    return { kind: 'package', ecosystems: resolved.ecosystems, name: resolved.name, version: resolved.version ?? '', shape: 'other' };
+  }
   if (NPM_PREFIX.test(target)) { const p = parsePackageTarget(target); return { kind: 'package', ecosystems: ['npm'], ...p, shape: 'npm' }; }
   if (PYPI_PREFIX.test(target)) {
     const m = /^[^:]+:([^@]+)@([^@]+)$/.exec(target);
@@ -238,19 +300,32 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   const t = parseSecurityTarget(q.target);
   if (t.kind === 'unsupported') return refuseUnsupported(t);
   if (t.kind === 'id') return handleIdLookup(t);
+  let pkg = t;
+  if (!pkg.version) {
+    // A URL that names a package but no version: ask the registry which version is current. A name
+    // the registry does not publish resolves to nothing and keeps the refusal.
+    let found: { eco: Eco; version: string } | null = null;
+    for (const candidate of pkg.ecosystems) {
+      const version = await latestPublishedVersion(candidate, pkg.name);
+      if (version) { found = { eco: candidate, version }; break; }
+    }
+    if (!found) throw unprocessable('ECOSYSTEM_NOT_COVERED', `${pkg.name} is not published in ${pkg.ecosystems.join(' or ')}; no lookup ran, so no vulnerability count or verdict is issued`);
+    pkg = { ...pkg, ecosystems: [found.eco], version: found.version };
+  }
+  const t2 = pkg;
   let eco: Eco | undefined, observation, advisories: ReturnType<typeof parsePackageAdvisories> = [];
-  for (const candidate of t.ecosystems) {
-    observation = await observePackage(candidate, t.name, t.version);
-    advisories = parsePackageAdvisories(observation.raw, t.name, t.version, candidate);
+  for (const candidate of t2.ecosystems) {
+    observation = await observePackage(candidate, t2.name, t2.version);
+    advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate);
     if (advisories.length) { eco = candidate; break; }
   }
-  if (!advisories.length || !eco || !observation) throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t.ecosystems.length > 1 ? ' in npm or PyPI' : ''}; absence is not proof of security and no Secure verdict is issued`);
-  const target = `${t.name}@${t.version}`;
+  if (!advisories.length || !eco || !observation) throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t2.ecosystems.length > 1 ? ' in npm or PyPI' : ''}; absence is not proof of security and no Secure verdict is issued`);
+  const target = `${t2.name}@${t2.version}`;
   const fallbackCount = advisories.filter(a => a.versionEvidence.includes('unavailable')).length;
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';
   const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}. This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
-  const evidence = JSON.stringify({ target, request: { package: { name: t.name, ecosystem: eco }, version: t.version }, source_url: URL,
-    ecosystems_tried: t.ecosystems.slice(0, t.ecosystems.indexOf(eco) + 1), fetched_at: observation.fetchedAt, advisories, source_raw_body: observation.raw,
+  const evidence = JSON.stringify({ target, request: { package: { name: t2.name, ecosystem: eco }, version: t2.version }, source_url: URL,
+    ecosystems_tried: t2.ecosystems.slice(0, t2.ecosystems.indexOf(eco) + 1), fetched_at: observation.fetchedAt, advisories, source_raw_body: observation.raw,
     scope: `OSV query membership for exact ${eco} package/version; count is unique active OSV record IDs, not alias count or distinct root-cause count; no transitive dependency scan` });
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
