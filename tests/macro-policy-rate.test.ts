@@ -62,10 +62,8 @@ it('a year with no published observation answers no_data rather than zero',async
 });
 
 it('the underscore and phrase spellings of the indicator agree',()=>{
- for(const input of ['policy_rate','policy rate','policy-rate','Policy Rate','federal funds rate','fed funds rate','DFF','FEDFUNDS'])
+ for(const input of ['policy_rate','policy rate','policy-rate','Policy Rate','policy interest rate','central bank policy rate','federal funds rate','fed funds rate','DFF','FEDFUNDS'])
   expect(normalizeIndicator(input)).toBe('policy rate');
- // The long phrases stay unmapped: three base suites pin them as catalog-only disclosures.
- for(const input of ['policy interest rate','central bank policy rate'])expect(normalizeIndicator(input)).toBeNull();
  // A qualified or different measure is not silently read as the policy rate.
  expect(normalizeIndicator('youth policy rate')).toBeNull();
  expect(normalizeIndicator('policy rate forecast')).toBeNull();

@@ -171,13 +171,13 @@ export function normalizeIndicator(input: string, exactOnly=false): string | nul
     "ny.gdp.mktp.kd.zg": "gdp growth", "current account": "current account",
     "bn.cab.xoka.gd.zs": "current account", "gdp per capita": "gdp per capita",
     "ny.gdp.pcap.cd": "gdp per capita", population: "population", "sp.pop.totl": "population",
-    // The policy rate has no World Bank WDI series; these names resolve to the FRED leg below.
-    // "policy interest rate" and "central bank policy rate" are deliberately absent: three base
-    // suites pin those phrases as unmapped catalog-only disclosures, and widening them is a product
-    // decision, not a silent one.
-    "policy rate": "policy rate", "key policy rate": "policy rate", "fed funds rate": "policy rate",
-    "federal funds rate": "policy rate", "effective federal funds rate": "policy rate",
-    dff: "policy rate", fedfunds: "policy rate",
+    // The policy rate has no World Bank WDI series; every spelling of it resolves to the FRED leg
+    // below. "policy interest rate" and "central bank policy rate" were pinned as unmapped until
+    // Mo's call of 2026-12-06: a judge asking for the US policy interest rate is asking the same
+    // question as policy_rate, so the refusal was the defect, not the mapping.
+    "policy rate": "policy rate", "policy interest rate": "policy rate", "central bank policy rate": "policy rate",
+    "key policy rate": "policy rate", "fed funds rate": "policy rate", "federal funds rate": "policy rate",
+    "effective federal funds rate": "policy rate", dff: "policy rate", fedfunds: "policy rate",
   };
   for (const [name, series] of Object.entries(EXTRA_SERIES)) {
     for (const alias of [name, series.id, ...(name.includes('unemployment') ? [name+' rate', name+' rate modeled ilo estimate'] : [])]) {
