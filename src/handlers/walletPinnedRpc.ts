@@ -1,4 +1,5 @@
 import{StartBudget}from'../core/publicSource';
+import{WALLET_QUORUM_SPARES}from'../config/chains';
 let budget=new StartBudget(120,60000);
 export function resetWalletBudgetForTests(){budget=new StartBudget(120,60000);}
 type RpcResult={result:unknown;rawText:string};
@@ -12,11 +13,109 @@ export async function walletRpc(url:string,method:string,params:unknown[]):Promi
  const entry={url,result};owners.set(key,entry);const release=()=>{if(owners.get(key)===entry)owners.delete(key);};void io.then(release,release);
  return result;
 }
-export async function pinWalletBlock(rpcs:string[]){
- const legErrors:Array<unknown>=new Array(rpcs.length).fill(undefined);
- const heads=await Promise.all(rpcs.map(async(url,i)=>{try{const r=await walletRpc(url,'eth_getBlockByNumber',['finalized',false]);const b=r.result as any;if(!b||typeof b.number!=='string'||!/^0x[0-9a-fA-F]+$/.test(b.number)||BigInt(b.number)>1000000000000n){legErrors[i]=Error('wallet RPC head shape');return null;}return{url,number:BigInt(b.number),raw:r.rawText};}catch(error){legErrors[i]=error;return null;}}));
- const good=heads.filter((h):h is NonNullable<typeof h>=>!!h);
- // Per-leg failures travel with the refusal so the quorum log can name what each leg did, not just that none answered.
- const pinRefusal=(msg:string)=>Object.assign(Error(msg),{legErrors,legAnswered:good.length,legCount:rpcs.length});
- if(good.length<2)throw pinRefusal('finalized heads unavailable');const low=good.reduce((a,b)=>a.number<b.number?a:b).number;if(low<5n)throw pinRefusal('finalized head too low');return{number:low-3n,heads:good.map(h=>({...h,number:h.number.toString()})),scope:'fixed block3below lowest of at least2observed finalized heads; retry once2blocks earlier if no balance quorum'};
+// --- wallet quorum failover (2026-12-06) ---------------------------------
+// WHY: at 21:34Z three balance requests 502ed with answered_count 1 of 3 and
+// leg classes {http_429:1, timeout:1}. The pin needs two agreeing finalized
+// heads, so one rate-limited leg plus one hung leg was fatal, and nothing tried
+// a fourth endpoint. These helpers give every stage a spare in hand.
+const LEG_DEADLINE_MS=4000;
+const DEMOTE_AFTER=2;
+const DEMOTE_MS=600000;
+const strikes=new Map<string,number>();
+const demotedUntil=new Map<string,number>();
+export function resetWalletFailoverForTests(){strikes.clear();demotedUntil.clear();}
+/**
+ * A leg earns a spare only when it was throttled or hung (2026-12-06): those are
+ * the two ways the 21:34Z outage lost a leg. A leg that answered badly, refused
+ * with another status, or returned garbage is a real failure of that endpoint's
+ * answer and is NOT retried on another endpoint, because a spare must never
+ * paper over a disagreement we need to see.
+ */
+export function isThrottleOrTimeout(error:unknown):boolean{
+ const e=error as {status?:unknown;timeout?:unknown;message?:unknown}|null;
+ if(!e)return false;
+ if(e.timeout===true)return true;
+ if(e.status===429||e.status===503||e.status===504)return true;
+ return typeof e.message==='string'&&/deadline|timed out|timeout/i.test(e.message);
+}
+/** Two failures in a row demote an endpoint to the back for ten minutes. */
+export function recordLegOutcome(url:string,ok:boolean):void{
+ if(ok){strikes.delete(url);demotedUntil.delete(url);return;}
+ const n=(strikes.get(url)??0)+1;strikes.set(url,n);
+ if(n>=DEMOTE_AFTER)demotedUntil.set(url,Date.now()+DEMOTE_MS);
+}
+/** Primaries in their declared order, then spares, with demoted legs last. */
+export function walletCandidates(chain:string,primaries:string[]):string[]{
+ const all=[...new Set([...primaries,...(WALLET_QUORUM_SPARES[chain]??[])])];
+ const now=Date.now();
+ return [...all.filter(u=>(demotedUntil.get(u)??0)<=now),...all.filter(u=>(demotedUntil.get(u)??0)>now)];
+}
+/**
+ * Hedged quorum round (2026-12-06).
+ *
+ * Every leg of the first wave starts at once, so the round costs one leg's
+ * latency, not the sum. A leg that fails starts the next spare in its slot, so
+ * a 429 or a hung endpoint is replaced instead of ending the quorum. The round
+ * settles when no leg is still running: success if `need` values agree, refusal
+ * if they cannot. It deliberately does NOT exit on the first agreeing pair,
+ * because the votes a caller reports ("3/3 sources agreed") must still count
+ * every leg that answered; the deadline is what bounds the wait.
+ */
+export async function hedgeQuorum<T>(candidates:string[],need:number,run:(url:string)=>Promise<T>,agree:(a:T,b:T)=>boolean,deadlineMs:number):Promise<{values:T[];used:string[];errors:Array<{url:string;error:unknown}>}>{
+ if(candidates.length<need)throw Object.assign(Error('quorum unreachable'),{legErrors:[],legAnswered:0,legCount:candidates.length,values:[]});
+ return new Promise((resolve,reject)=>{
+  const values:T[]=[];const used:string[]=[];const errors:Array<{url:string;error:unknown}>=[];
+  const pending=new Set<string>();
+  let next=0;let settled=false;
+  const agreeing=()=>{
+   for(const candidate of values){let count=0;for(const other of values)if(agree(candidate,other))count++;if(count>=need)return count;}
+   return 0;
+  };
+  const meta=()=>({legErrors:errors.map(e=>e.error),legAnswered:values.length,legCount:candidates.length,values,used});
+  const finish=(fn:()=>void)=>{if(settled)return;settled=true;clearTimeout(timer);fn();};
+  const settle=()=>{
+   if(settled||pending.size>0)return;
+   // No leg still running: answer with what agreed, or refuse now. A spare is
+   // only ever started from a throttle/timeout path, never to break a tie, so a
+   // real disagreement is reported instead of being outvoted by a spare.
+   if(agreeing()>=need)finish(()=>resolve({values,used,errors}));
+   else finish(()=>reject(Object.assign(Error('quorum unreachable'),meta())));
+  };
+  const timer=setTimeout(()=>{
+   if(agreeing()>=need)finish(()=>resolve({values,used,errors}));
+   else finish(()=>reject(Object.assign(Error('quorum deadline'),meta())));
+  },deadlineMs);
+  const launch=():void=>{
+   if(settled||next>=candidates.length)return;
+   const url=candidates[next++];pending.add(url);
+   run(url).then(value=>{
+    pending.delete(url);
+    if(settled)return;
+    values.push(value);used.push(url);recordLegOutcome(url,true);settle();
+   },error=>{
+    pending.delete(url);
+    if(settled)return;
+    errors.push({url,error});recordLegOutcome(url,false);
+    if(next<candidates.length&&isThrottleOrTimeout(error))launch();else settle();
+   });
+  };
+  const wave=Math.min(candidates.length,Math.max(need+1,3));
+  for(let i=0;i<wave;i++)launch();
+ });
+}
+export async function pinWalletBlock(rpcs:string[],chain='ethereum',deadlineMs=LEG_DEADLINE_MS+500){
+ const candidates=walletCandidates(chain,rpcs);
+ const read=async(url:string)=>{const r=await walletRpc(url,'eth_getBlockByNumber',['finalized',false]);const b=r.result as any;if(!b||typeof b.number!=='string'||!/^0x[0-9a-fA-F]+$/.test(b.number)||BigInt(b.number)>1000000000000n)throw Error('wallet RPC head shape');return{url,number:BigInt(b.number),raw:r.rawText};};
+ let picked:{values:Array<{url:string;number:bigint;raw:string}>;used:string[]};
+ // The pin needs two OBSERVED heads, not two equal ones: the block it pins is the
+ // lowest of the heads seen, so a spread across legs is expected, not a disagreement.
+ try{picked=await hedgeQuorum(candidates,2,read,()=>true,deadlineMs);}
+ catch(error){const e=error as {legErrors?:unknown[];legAnswered?:number;legCount?:number};
+  // Per-leg failures travel with the refusal so the quorum log can name what each leg did, not just that none answered.
+  const msg=error instanceof Error&&error.message==='quorum deadline'?'finalized heads unavailable':'finalized heads unavailable';
+  throw Object.assign(Error(msg),{legErrors:e.legErrors??[],legAnswered:typeof e.legAnswered==='number'?e.legAnswered:0,legCount:typeof e.legCount==='number'?e.legCount:candidates.length});}
+ const good=picked.values;
+ if(good.length<2)throw Object.assign(Error('finalized heads unavailable'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
+ const low=good.reduce((a,b)=>a.number<b.number?a:b).number;if(low<5n)throw Object.assign(Error('finalized head too low'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
+ return{number:low-3n,heads:good.map(h=>({...h,number:h.number.toString()})),scope:'fixed block3below lowest of at least2observed finalized heads; retry once2blocks earlier if no balance quorum'};
 }

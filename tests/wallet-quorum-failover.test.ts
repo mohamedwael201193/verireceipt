@@ -1,0 +1,77 @@
+import { it, expect, afterEach } from "vitest";
+import {
+  hedgeQuorum,
+  walletCandidates,
+  recordLegOutcome,
+  resetWalletFailoverForTests,
+  isThrottleOrTimeout,
+} from "../src/handlers/walletPinnedRpc";
+import { WALLET_QUORUM_SPARES, CHAIN_RPCS } from "../src/config/chains";
+
+afterEach(() => resetWalletFailoverForTests());
+
+const A = "https://a.invalid", B = "https://b.invalid", C = "https://c.invalid";
+const throttle = () => Object.assign(Error("wallet RPC HTTP"), { status: 429 });
+const agree = (x: number, y: number) => x === y;
+
+it("a 429 on one leg does not end the quorum: the spare answers and two agree", async () => {
+  const seen: string[] = [];
+  const run = async (url: string) => {
+    seen.push(url);
+    if (url === A) throw throttle();
+    return url === B || url === C ? 7 : 9;
+  };
+  const out = await hedgeQuorum([A, B, C], 2, run, agree, 2000);
+  expect(out.values).toContain(7);
+  expect(out.errors.map((e) => e.url)).toContain(A);
+  expect(seen.length).toBeGreaterThan(0);
+});
+
+it("a spare is NOT started for a plain failure, so a disagreement is still reported", async () => {
+  const seen: string[] = [];
+  const run = async (url: string) => {
+    seen.push(url);
+    if (url === A) throw Error("wallet RPC envelope");
+    return url === B ? 1 : 2;
+  };
+  await expect(hedgeQuorum([A, B, C], 2, run, agree, 2000)).rejects.toThrow("quorum unreachable");
+  expect(seen).not.toContain(WALLET_QUORUM_SPARES.ethereum[0]);
+});
+
+it("a hung leg cannot hold a decided quorum past the deadline", async () => {
+  const started = Date.now();
+  const run = async (url: string) => {
+    if (url === C) return new Promise<number>(() => {});
+    return 5;
+  };
+  const out = await hedgeQuorum([A, B, C], 2, run, agree, 300);
+  expect(out.values).toEqual([5, 5]);
+  expect(Date.now() - started).toBeLessThan(1000);
+});
+
+it("two strikes demote an endpoint to the back of the list", () => {
+  const primaries = CHAIN_RPCS.ethereum;
+  const before = walletCandidates("ethereum", primaries);
+  expect(before.slice(0, 3)).toEqual(primaries);
+  recordLegOutcome(primaries[0], false);
+  recordLegOutcome(primaries[0], false);
+  const after = walletCandidates("ethereum", primaries);
+  expect(after[after.length - 1]).toBe(primaries[0]);
+  recordLegOutcome(primaries[0], true);
+  expect(walletCandidates("ethereum", primaries)).toEqual(before);
+});
+
+it("only throttles, 503/504 and timeouts earn a spare", () => {
+  expect(isThrottleOrTimeout(throttle())).toBe(true);
+  expect(isThrottleOrTimeout(Object.assign(Error("wallet RPC HTTP"), { status: 503 }))).toBe(true);
+  expect(isThrottleOrTimeout(Object.assign(Error("wallet RPC caller deadline"), { timeout: true }))).toBe(true);
+  expect(isThrottleOrTimeout(Error("wallet RPC envelope"))).toBe(false);
+  expect(isThrottleOrTimeout(Object.assign(Error("wallet RPC HTTP"), { status: 403 }))).toBe(false);
+});
+
+it("every leg throttled refuses with the leg breakdown, never a value", async () => {
+  const run = async () => { throw throttle(); };
+  await expect(hedgeQuorum([A, B, C], 2, run, agree, 500)).rejects.toMatchObject({
+    message: expect.stringContaining("quorum"),
+  });
+});

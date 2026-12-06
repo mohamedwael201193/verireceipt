@@ -75,6 +75,21 @@
 // keyless and verified live 2026-12-05 on a finalized head AND on the pre-Byzantium reference tx
 // 0x5c504ed4...2060 (block 46147) that publicnode could not serve, so it is archive-capable where
 // publicnode is not. Same three legs, one replaced; drpc and mevblocker unchanged.
+// WALLET_QUORUM_SPARES (2026-12-06): endpoints used ONLY when a primary wallet
+// leg answers 429 or misses its deadline. The 21:34Z outage was one primary leg
+// rate-limited plus one hung, on a pin that needs two of three heads, with no
+// fourth endpoint to fall back to. Verified live 2026-12-06 21:45Z on a
+// finalized head AND eth_getBalance at finalized: rpc.flashbots.net (0.22 s)
+// and ethereum-rpc.publicnode.com (0.17 s) both answered head 26573859 and the
+// same balance hex as the primaries. Both are keyless: we hold no credentials
+// for either. Rejected the same minute, so they are NOT here: cloudflare-eth.com
+// ("Cannot fulfill request"), 1rpc.io/eth (403), eth.llamarpc.com (Cloudflare
+// challenge), eth.merkle.io (429). publicnode is pruned for historical state,
+// which is fine here because a wallet read pins three blocks below a finalized
+// head; it must never be added to the tx/archive lists.
+export const WALLET_QUORUM_SPARES: Record<string, string[]> = {
+  ethereum: ["https://rpc.flashbots.net", "https://ethereum-rpc.publicnode.com"],
+};
 export const CHAIN_RPCS: Record<string, string[]> = {
   ethereum: [
     "https://gateway.tenderly.co/public/mainnet",

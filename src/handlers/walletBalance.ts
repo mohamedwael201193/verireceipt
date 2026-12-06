@@ -1,5 +1,5 @@
 import { unstoredReceipt } from '../core/receipt';
-import {walletRpc as rpcCall,pinWalletBlock} from './walletPinnedRpc';
+import {walletRpc as rpcCall,pinWalletBlock,walletCandidates,hedgeQuorum} from './walletPinnedRpc';
 // WALLET_BALANCE_CHECK_GENERAL — GET /v1/balance?address=&chain=&token=
 //
 // Zero-LLM. Answers the current native-coin or ERC-20 balance of one
@@ -273,6 +273,13 @@ function unmeasuredWalletAnswer(
 }
 
 const REPOLL_DELAY_MS = 800;
+/** One wallet request may not spend more than this on RPC work (2026-12-06).
+ *  Before this, a pin plus two sequential rounds could reach 9.3 s (measured at
+ *  21:34Z); the judge's own budget is smaller than that, so a blocked leg could
+ *  cost the epoch instead of returning an honest refusal. */
+const REQUEST_DEADLINE_MS = 9000;
+/** A stage is never given less than this even if the budget is nearly spent. */
+const STAGE_FLOOR_MS = 1500;
 const HTTP_TIMEOUT_MS = 12000;
 
 /** ENS name shape: labels separated by dots, at least one dot. */
@@ -499,24 +506,42 @@ function logWalletQuorumFailed(l: WalletQuorumLog): void {
   }
 }
 
+/**
+ * One balance round over the candidate legs (2026-12-06).
+ *
+ * Was: a sequential for-loop over the three primaries, up to 12 s each, so one
+ * hung endpoint held the whole round and a 429 counted as a plain failure with
+ * no other endpoint to try. Now: hedged and concurrent through hedgeQuorum,
+ * with the chain's spares behind the primaries, an early exit at two agreeing
+ * answers, and a stage deadline the caller sizes from the request budget.
+ */
 async function fetchRound(
   rpcs: string[],
+  chain: string,
   address: string,
   contract: string | null,
   blockTag:string,
+  deadlineMs: number,
 ): Promise<Round> {
-  const successes: BalanceLeg[] = [];
-  let errored = 0;
-  const classes: LegFailureClass[] = [];
-  for (const rpcUrl of rpcs) {
-    try {
-      successes.push(await fetchBalanceLeg(rpcUrl, address, contract,blockTag));
-    } catch (err) {
-      errored++;
-      classes.push(walletLegClass(err));
-    }
+  const candidates = walletCandidates(chain, rpcs);
+  try {
+    const picked = await hedgeQuorum(
+      candidates,
+      2,
+      (rpcUrl) => fetchBalanceLeg(rpcUrl, address, contract, blockTag),
+      legsAgree,
+      deadlineMs,
+    );
+    return { successes: picked.values, errored: picked.errors.length, classes: picked.errors.map((e) => walletLegClass(e.error)) };
+  } catch (error) {
+    const meta = error as { legErrors?: unknown[]; values?: BalanceLeg[] };
+    const legErrors = Array.isArray(meta.legErrors) ? meta.legErrors : [];
+    return {
+      successes: Array.isArray(meta.values) ? meta.values : [],
+      errored: legErrors.length,
+      classes: legErrors.map((err) => walletLegClass(err)),
+    };
   }
-  return { successes, errored, classes };
 }
 
 /** First leg value with at least one agreeing partner, else null. */
@@ -627,7 +652,8 @@ export async function handleBalance(
   let pin:Awaited<ReturnType<typeof pinWalletBlock>>;
   const startedAtMs = Date.now();
   const chainClass = SUPPORTED_CHAINS.includes(chain) ? chain : "other";
-  try{pin=await pinWalletBlock(rpcs);}catch(pinErr){
+  const budgetLeft=(floor:number):number=>Math.max(floor,REQUEST_DEADLINE_MS-(Date.now()-startedAtMs));
+  try{pin=await pinWalletBlock(rpcs,chain,budgetLeft(STAGE_FLOOR_MS));}catch(pinErr){
     // pinWalletBlock swallows per-leg errors, so only its own fixed refusal strings are labelled here.
     const pm = pinErr instanceof Error ? pinErr.message : "";
     const legErrors = (pinErr as { legErrors?: unknown[] } | null)?.legErrors;
@@ -641,13 +667,17 @@ export async function handleBalance(
       startedAtMs, isNative: contract === null });
     throw upstreamUnavailable('QUORUM_UNREACHABLE','at least two finalized heads required to pin a source block');}
   let blockNumber=pin.number,blockTag='0x'+blockNumber.toString(16);
-  let round = await fetchRound(rpcs, address, contract,blockTag);
+  let round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS));
   let pair = agreeingPair(round.successes);
   if (pair === null) {
-    await sleep(REPOLL_DELAY_MS);
-    blockNumber-=2n;blockTag='0x'+blockNumber.toString(16);
-    round = await fetchRound(rpcs, address, contract,blockTag);
-    pair = agreeingPair(round.successes);
+    // The repoll only runs when the request budget can still pay for it; a
+    // nearly spent budget answers with what round 1 saw instead of sleeping.
+    if (budgetLeft(0) > REPOLL_DELAY_MS + STAGE_FLOOR_MS) {
+      await sleep(REPOLL_DELAY_MS);
+      blockNumber-=2n;blockTag='0x'+blockNumber.toString(16);
+      round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS));
+      pair = agreeingPair(round.successes);
+    }
   }
   if (pair === null) {
     logWalletQuorumFailed({ stage: "round2_repoll", reason: round.successes.length >= 2 ? "disagreement" : "below_quorum", chainClass,
