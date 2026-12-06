@@ -14,7 +14,11 @@ let nextAllowed = 0;
 let pending = 0;
 let rateLimitedUntil = 0;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Wait-free retries actually issued: exposed so an outage shows the upstream cost, not just the outcome. */
+export const holderRetryStats = { retries: 0 };
+
 export function resetHolderCacheForTests(): void {
+  holderRetryStats.retries = 0;
   if (pending) throw new Error("cannot reset an active holder queue");
   cache.clear(); inFlight.clear(); tail = Promise.resolve(); nextAllowed = 0; rateLimitedUntil = 0;
 }
@@ -61,7 +65,8 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
       started = true;
       if (queueTimer) clearTimeout(queueTimer);
       nextAllowed = Date.now() + SPACING_MS;
-      let body: string;
+      let body = '';
+      const attemptStartedAt = Date.now();
       try { body = await load(Math.max(1, Math.min(4_000, deadlineAt - Date.now() - 100))); }
       catch (e) {
         let status:unknown,retryAfterMs:unknown;
@@ -77,9 +82,28 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
           rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + wait);
           nextAllowed = Math.max(nextAllowed, Date.now() + wait);
         }
-        const prior = staleFallback(error.status === 429 ? "GeckoTerminal HTTP 429" : "GeckoTerminal request failed");
-        if (prior) return prior;
-        throw e;
+        // One WAIT-FREE retry for the transient class only: a transport failure, a timeout, or a 5xx from
+        // the indexer. Never a 4xx, never a 429 (a second call is the worst thing to do when we are already
+        // over the provider's limit), never a body that arrived and could not be parsed (caught below).
+        // It reuses the slot and the single-flight ownership this attempt already holds: no second slot,
+        // no cooldown extension, no change to the capacity accounting. A retry only makes sense when the
+        // first attempt failed FAST; an attempt that consumed the budget already spent the time a retry needs.
+        let retried = false;
+        const fastFailure = Date.now() - attemptStartedAt < 1_000;
+        const transient = error.status === undefined || error.status >= 500;
+        if (transient && fastFailure && Date.now() + 500 < deadlineAt) {
+          holderRetryStats.retries++;
+          try { console.info(JSON.stringify({ event: "holder_wait_free_retry", source: "geckoterminal", reason: error.status === undefined ? "transport" : `http_${error.status}`, retries_total: holderRetryStats.retries })); } catch { /* observability never changes an answer */ }
+          try {
+            body = await load(Math.max(1, Math.min(4_000, deadlineAt - Date.now() - 100)));
+            retried = true;
+          } catch { /* the retry failed too: the stale fallback and the error below still apply */ }
+        }
+        if (!retried) {
+          const prior = staleFallback(error.status === 429 ? "GeckoTerminal HTTP 429" : "GeckoTerminal request failed");
+          if (prior) return prior;
+          throw e;
+        }
       }
       if (Date.now() >= deadlineAt) throw new Error("holder observation exceeded request budget");
       try { validate(body); } catch (e) {

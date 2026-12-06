@@ -11,7 +11,8 @@ it("replays a real capture, then discloses synthetic 503 with exact evidence and
  const data=JSON.parse(raw).data.attributes;vi.useFakeTimers();vi.setSystemTime(new Date(Date.parse(data.holders.last_updated)+1000));
  let fail=false,calls=0;setTokenHoldersFetchForTests(async()=>{calls++;if(fail)throw new Error("503");return raw;});
  const first=await handleTokenHolders({chain:"base",token:"USDC"});await vi.advanceTimersByTimeAsync(900001);fail=true;
- const stale=await handleTokenHolders({chain:"base",token:"USDC"});expect(calls).toBe(2);
+ // A fast transient 503 retries once inside the cache layer before the stale serve, so two calls per check.
+ const stale=await handleTokenHolders({chain:"base",token:"USDC"});expect(calls).toBe(3);
  expect(stale.stale).toBe(true);expect(stale.verdict).toBe("stale");expect(stale.confidence).toBe(0.5);expect(stale.stale_reason).toContain("request failed");
  expect(stale.holders_count).toBe(data.holders.count);expect(stale.as_of).toBe(first.as_of);
  expect(stale.answer).toContain("Not a current count");expect(stale.answer).toContain("Upstream lookup failed");expect(stale.answer).not.toContain("HTTP 429");
