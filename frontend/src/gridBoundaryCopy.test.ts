@@ -18,3 +18,14 @@ describe('off-boundary grid interval copy', () => {
     },
   );
 });
+
+describe('docs claims measured live 2026-12-06', () => {
+  const docs = () => readFileSync('src/pages/Docs.tsx', 'utf8');
+  it('names the 60-minute markets CAISO, MISO and ERCOT', () => {
+    expect(docs()).toContain('60 minutes for CAISO, MISO and ERCOT');
+  });
+  it('does not say /v1/route ignores every undeclared parameter', () => {
+    expect(docs()).toContain('UNKNOWN_PARAM');
+    expect(docs()).not.toContain('/v1/filings and\n          /v1/route ignore them');
+  });
+});

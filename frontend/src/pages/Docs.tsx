@@ -226,7 +226,7 @@ const ERROR_ROWS: { status: string; code: string; meaning: string }[] = [
   { status: '400', code: 'MAX_PARAM_VALUE', meaning: 'validator_index is greater than 1000000000, the official intent maximum (miner.yaml MAX_PARAM_VALUE, machine-enforced).' },
   { status: '422', code: 'AMBIGUOUS_ENTITY', meaning: 'The entity matches more than one EDGAR filer; refine it.' },
   { status: '422', code: 'UNSUPPORTED_ZONE', meaning: 'node_or_zone is not a pricing node or zone any supported ISO feed covers.' },
-  { status: '200', code: 'interval_substitution', meaning: "interval_start is not on the market's settlement boundary (60 minutes for CAISO, 5 for NYISO, 15 for Elering). A settlement price covers its whole window, so the answer is served from the window that contains the request: interval_substitution is containing_window, requested_interval_start keeps the instant you sent, and the answer names both. If no row exists for that window the request still fails closed; no price is invented." },
+  { status: '200', code: 'interval_substitution', meaning: "interval_start is not on the market's settlement boundary (60 minutes for CAISO, MISO and ERCOT, 5 for NYISO, 15 for Elering). A settlement price covers its whole window, so the answer is served from the window that contains the request: interval_substitution is containing_window, requested_interval_start keeps the instant you sent, and the answer names both. If no row exists for that window the request still fails closed; no price is invented." },
   { status: '502', code: 'GRID_CACHE_MISS', meaning: 'No cached price for that node at that interval.' },
   { status: '502', code: 'GRID_CACHE_STALE', meaning: 'Cached price is older than the staleness bound; never served as verified.' },
   { status: '502', code: 'SEC_UNAVAILABLE', meaning: 'SEC EDGAR upstream unreachable.' },
@@ -489,8 +489,10 @@ export default function Docs() {
           with <span className="vr-mono">interval_substitution: &quot;containing_window&quot;</span>{' '}
           and the requested instant kept in the same field; an EDGAR form type the index
           has never recorded is ignored, and the answer says it was ignored and counts all forms.
-          Undeclared query parameters are not rejected either: /v1/tx, /v1/tvl, /v1/filings and
-          /v1/route ignore them, and /v1/validator names the parameter it did not use.
+          Harmless undeclared query parameters are not rejected: /v1/tx, /v1/tvl and /v1/filings
+          ignore them, /v1/route ignores them too except <span className="vr-mono">chain</span>, which
+          changes what a quote means and answers 400 <span className="vr-mono">UNKNOWN_PARAM</span>,
+          and /v1/validator names the parameter it did not use.
         </p>
         <div className="vr-tbl-wrap">
           <table className="vr-tbl">
