@@ -24,7 +24,7 @@ compare.
 | Epoch 127 | ranked on 51 intents: 1st on 4, 2nd or 3rd on 8 more |
 | Answers served | 529 |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
-| Demo film | [Walkthrough of the miner and the Desk](https://www.youtube.com/watch?v=5O77YASBndE) |
+| Demo film | [2 min 44 s walkthrough of the miner and the Desk](https://www.youtube.com/watch?v=5O77YASBndE) |
 | Uptime check | `GET /health` returns 200 with per-upstream status |
 
 Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220`, read at the time above.
