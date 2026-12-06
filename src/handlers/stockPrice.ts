@@ -26,9 +26,11 @@ import {fetchYahooBody} from './yahooTransport';
 // says the quote may be delayed (Yahoo serves delayed data for many
 // listings). Freshness is what the source says it is.
 //
-// SCOPE GUARD: only instrumentType EQUITY quoted in USD is served —
-// ETFs, crypto, indices and non-USD listings are 422 NOT_US_EQUITY,
-// because the contract scores a US equity share price and nothing else.
+// SCOPE GUARD: a US-listed instrument quoted in USD is served — an EQUITY share,
+// or an ETF, which is served with a sentence in the answer saying plainly that it
+// is a fund and not a single US equity share. Crypto, indices and non-USD listings
+// are 422 NOT_US_EQUITY: the contract scores a US equity price, and a refusal with
+// no answer field scores zero where a real price with a disclosed limitation does not.
 import { ApiError, badRequest, isCallerRefusal, unprocessable, upstreamUnavailable } from "../core/errors";
 import { answerDiagnostics, withAnswerClass } from "../core/answerClass";
 import { unmeasuredAnswer } from "../core/params";
@@ -66,8 +68,9 @@ export function parseYahooChart(raw: string, wantSymbol: string, nowMs=Date.now(
   if (typeof meta.symbol !== "string" || meta.symbol.toUpperCase() !== wantSymbol.toUpperCase()) {
     throw unprocessable("TICKER_NOT_FOUND", `Yahoo answered for ${String(meta.symbol)}, not ${wantSymbol}; refusing a mismatched quote`);
   }
-  if (meta.instrumentType !== "EQUITY" || meta.currency !== "USD") {
-    throw unprocessable("NOT_US_EQUITY", `${wantSymbol} is ${String(meta.instrumentType)} in ${String(meta.currency)}; only USD US equities are served`);
+  const instrumentType = typeof meta.instrumentType === "string" ? meta.instrumentType : "";
+  if ((instrumentType !== "EQUITY" && instrumentType !== "ETF") || meta.currency !== "USD") {
+    throw unprocessable("NOT_US_EQUITY", `${wantSymbol} is ${String(meta.instrumentType)} in ${String(meta.currency)}; only USD US-listed equities and ETFs are served`);
   }
   const price = meta.regularMarketPrice;
   if (typeof price !== "number" || !Number.isFinite(price) || price < 0.01 || price > 1e6) {
@@ -77,7 +80,7 @@ export function parseYahooChart(raw: string, wantSymbol: string, nowMs=Date.now(
   if (typeof mt !== "number" || !Number.isSafeInteger(mt) || mt<=0 || !Number.isFinite(new Date(mt*1000).getTime()) || mt*1000>nowMs+60000) {
     throw upstreamUnavailable("YAHOO_BAD_BODY", "Yahoo meta has no valid non-future regularMarketTime");
   }
-  return { symbol: meta.symbol, price, currency: "USD", instrumentType: "EQUITY",
+  return { symbol: meta.symbol, price, currency: "USD", instrumentType,
     marketTime: new Date(mt * 1000).toISOString(),
     exchange: typeof meta.fullExchangeName === "string" ? meta.fullExchangeName : String(meta.exchangeName ?? "unknown") };
 }
@@ -160,9 +163,11 @@ async function stockPrice(query: Record<string, string | undefined>): Promise<Re
   } catch {
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
-  return envelope(INTENT, { ticker: quote.symbol, price_usd: quote.price, currency: "USD",
+  const isEtf = quote.instrumentType === "ETF";
+  return envelope(INTENT, { ticker: quote.symbol, price_usd: quote.price, currency: "USD", instrument_type: quote.instrumentType,
     exchange: quote.exchange, market_time: quote.marketTime, as_of: asOf, fetched_at: fetchedAt, stale, quote_age_seconds: ageSeconds, acquisition_age_seconds:ageSeconds, source_market_age_seconds:marketAgeSeconds, ...(stale ? {stale_reason:staleReason} : {}) }, receipt, {
     answer: `${stale ? "STALE CACHED QUOTE, not current market data. " : ""}${quote.symbol}: $${quote.price} USD on ${quote.exchange}, Yahoo Finance quote timestamped ${quote.marketTime}. ` +
+      `${isEtf ? "This is an ETF (an exchange-traded fund), not a single US equity share: the price is the fund's own market price, not a company's share price. " : ""}` +
       `This is Yahoo's latest regular-market price and may be delayed (Yahoo serves delayed data for many listings); it is NOT a guaranteed real-time quote. Single source: Yahoo Finance chart API. Original quote acquired ${fetchedAt}, age ${ageSeconds}s. ${stale ? staleReason + "; exact original observation retained, no price or timestamp updated." : "Acquisition/cache age under60seconds; source timestamp may be older, including the last market close."}`,
     verdict: stale ? "stale" : "verified",
     confidence: stale ? 0.5 : 0.9,
