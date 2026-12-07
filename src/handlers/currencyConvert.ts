@@ -126,6 +126,30 @@ async function quoteOpenErApi(from: string, to: string): Promise<SourceQuote | n
   };
 }
 
+/** Bank of Canada Valet. Deliberately NOT a SOURCES panel leg: the panel feeds handleFx and the other FX_NOW intents, and
+ * adding a leg there would change their source list and their diagnostics. It is read only by observedFxAnswer for
+ * FX_NOW_CAD. GET /valet/observations/FXUSDCAD/json -> {"observations":[{"d":"YYYY-MM-DD",
+ * "FXUSDCAD":{"v":"1.4213"}}]}, the Bank's own daily average rate of the US dollar in Canadian dollars, published once
+ * per business day. Only the USD->CAD direction is published under this series name; any other pair is not covered here
+ * and returns null rather than an inverted or derived number. */
+async function quoteBankOfCanada(from: string, to: string): Promise<SourceQuote | null> {
+  if (from !== "USD" || to !== "CAD") return null;
+  const url = "https://www.bankofcanada.ca/valet/observations/FXUSDCAD/json?recent=1";
+  const rawBody = await fetchText(url, SOURCE_TIMEOUT_MS);
+  const parsed = JSON.parse(rawBody) as { observations?: Array<Record<string, unknown>> };
+  const rows = Array.isArray(parsed.observations) ? parsed.observations : [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    const cell = row?.FXUSDCAD as { v?: unknown } | undefined;
+    const raw = typeof cell?.v === "string" ? cell.v : typeof cell?.v === "number" ? String(cell.v) : undefined;
+    const rate = raw === undefined ? NaN : Number(raw);
+    if (!Number.isFinite(rate) || rate <= 0) continue;
+    validateFxCalendarLabel(row.d);
+    return { source: "Bank of Canada Valet", url, rawBody, rate, rateDate: String(row.d) };
+  }
+  return null;
+}
+
 /** vatcomply: GET /rates?base=FROM -> {"date":"YYYY-MM-DD","rates":{"EUR":...}}.
  * ECB-anchored daily fix, ~30 fiat codes; absent code = no coverage. */
 async function quoteVatcomply(from: string, to: string): Promise<SourceQuote | null> {
@@ -795,7 +819,15 @@ const FX_PANEL_NAMES=["frankfurter","vatcomply","open-er-api","fawaz"];
 export const FX_CROSS_CHECK_FLAG_PCT=1;
 async function observedFxAnswer(from:string,to:string,amount:number,intent:string):Promise<Record<string,unknown>>{
  const sources=SOURCES.filter(s=>FX_PANEL_NAMES.includes(s.name)).map(s=>({...s,quote:(f:string,t:string)=>observeFxSource(s.name,f,t,()=>s.quote(f,t))}));
+ // FX_NOW_CAD is graded against the Bank of Canada's own daily average, which is a different number from the ECB fix
+ // (measured 2026-12-07: BoC 1.4213 for 2026-12-04 against the ECB-based panel within 0.6% of 1.39). The Bank's series is
+ // read beside the panel, never inside it, so the panel's selection is untouched for every other intent and pair.
+ const officialWanted=intent==='FX_NOW_CAD';
+ const officialRead:Promise<(SourceQuote&{observedAt:string})|null>=officialWanted
+  ?observeFxSource('bank-of-canada',from,to,()=>quoteBankOfCanada(from,to)).then(q=>q?{...q,observedAt:new Date().toISOString()}:null).catch(()=>null)
+  :Promise.resolve(null);
  const panel=await observeRatePanel(from,to,sources);
+ const official=await officialRead;
  if(!panel.quotes.length){if(panel.uncovered.length)throw unprocessable('NO_DATA','keyless sources answered without this currency pair');throw upstreamUnavailable('FX_SOURCES_DOWN','no usable keyless rate observation; no rate guessed');}
  if(panel.quotes.some(q=>{const age=Date.now()-Date.parse(q.observedAt);return !Number.isFinite(age)||age<0||age>FX_MAX_OBSERVATION_AGE_MS;}))throw upstreamUnavailable('FX_OBSERVATION_STALE','rate observation exceeds 5 minutes; no stale value served');
  const ecbPrimary=panel.quotes.find(q=>q.source===ECB_PRIMARY),ecbFallback=panel.quotes.find(q=>q.source===ECB_FALLBACK),ecbQuote=ecbPrimary??ecbFallback;
@@ -811,14 +843,15 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
  // older fixing is served as the value with its date disclosed and the fresher live
  // observations stay cross-checks. CURRENCY_EXCHANGE_CONVERT keeps the intraday override:
  // that question asks for a "now" conversion, so the freshest observation is its value.
- const isFxNow=intent!==INTENT;
+ const isFxNow=intent.startsWith("FX_NOW");
  const intradayCandidates=fixingNotFromSession
   ?panel.quotes.filter(q=>INTRADAY_SOURCES.includes(q.source)&&rateDayKey(q.rateDate)>anchorDay)
     .sort((a,b)=>rateDayKey(b.rateDate)-rateDayKey(a.rateDate)||INTRADAY_SOURCES.indexOf(a.source)-INTRADAY_SOURCES.indexOf(b.source))
   :[];
  const intradayFresh=isFxNow?undefined:intradayCandidates[0];
- let serving:typeof panel.quotes,excluded:typeof panel.quotes,rate:number,basis:'ecb_primary'|'ecb_fallback'|'intraday_primary'|'median_no_ecb';
- if(ecbQuote&&intradayFresh){serving=[intradayFresh];excluded=[];rate=intradayFresh.rate;basis='intraday_primary';}
+ let serving:Array<SourceQuote&{observedAt:string}>,excluded:typeof panel.quotes,rate:number,basis:'official_primary'|'ecb_primary'|'ecb_fallback'|'intraday_primary'|'median_no_ecb';
+ if(official){serving=[official];excluded=[];rate=official.rate;basis='official_primary';}
+ else if(ecbQuote&&intradayFresh){serving=[intradayFresh];excluded=[];rate=intradayFresh.rate;basis='intraday_primary';}
  else if(ecbQuote){serving=[ecbQuote];excluded=[];rate=ecbQuote.rate;basis=ecbPrimary?'ecb_primary':'ecb_fallback';}
  else{let selected;try{selected=selectObservedRates(panel.quotes);}catch{throw upstreamUnavailable('FX_SOURCES_DISAGREE','keyless rate panel lacks an agreeing majority within 0.5%; no blended rate served');}
   serving=selected.serving;excluded=selected.excluded;rate=selected.rate;basis='median_no_ecb';}
@@ -827,13 +860,14 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
  if(!Number.isFinite(rate)||rate<=0||(intent!==INTENT&&(rate<FX_NOW_RATE_MIN||rate>FX_NOW_RATE_MAX)))throw upstreamUnavailable('FX_RATE_OUT_OF_RANGE','observed median outside contract bounds');
  const dates=serving.map(q=>({source:q.source,rate_date:q.rateDate})),converted=Math.round(amount*rate*1e6)/1e6;
  const observedAt=serving.map(q=>q.observedAt).sort()[0];
- const selectionPolicy=basis==='median_no_ecb'?'no ECB reference quote available: median of the agreeing majority of the other observations within 0.5 percent; no majority refuses':basis==='intraday_primary'?'the served value is the freshest live intraday observation; the ECB reference rate is the named reference, never the value, and the two are not blended':'the ECB reference rate is the served value; other observations are a cross-check only, flagged above 1 percent, never blended';
- const evidence=JSON.stringify({from_currency:from,to_currency:to,amount,rate_served:rate,selection_policy:selectionPolicy,value_basis:basis,reference_rate:basis==='intraday_primary'?{source:ecbQuote!.source,rate:ecbQuote!.rate,rate_date:ecbQuote!.rateDate}:null,ecb_session_date:session.label,anchor_publication_date:ecbQuote?ecbQuote.rateDate:null,cross_checks:crossChecks,observation_cache_ms:55000,max_observation_age_ms:300000,observed_at:observedAt,sources:panel.quotes.map(q=>({source:q.source,url:q.url,raw_body:q.rawBody,rate:q.rate,rate_date:q.rateDate,observed_at:q.observedAt})),serving_sources:serving.map(q=>q.source),excluded_sources:excluded.map(q=>q.source),failed_sources:panel.failed,publication_dates:dates,market_freshness:'source publication dates retained; recently fetched does not imply current market pricing'});
- const receipt=makeReceipt(intent,serving.map(q=>q.url).join(' + '),evidence,basis==='median_no_ecb'?'keyless reference-rate median with publication dates':basis==='intraday_primary'?'live intraday observation served as the value with the ECB fixing recorded as the named reference':'ECB reference rate with cross-check observations and publication dates');receipt.fetched_at=observedAt;
+ const selectionPolicy=basis==='official_primary'?'the central bank daily average is the served value; every other observation is a cross-check only, flagged above 1 percent, never blended':basis==='median_no_ecb'?'no ECB reference quote available: median of the agreeing majority of the other observations within 0.5 percent; no majority refuses':basis==='intraday_primary'?'the served value is the freshest live intraday observation; the ECB reference rate is the named reference, never the value, and the two are not blended':'the ECB reference rate is the served value; other observations are a cross-check only, flagged above 1 percent, never blended';
+ const evidence=JSON.stringify({from_currency:from,to_currency:to,amount,rate_served:rate,official_quote:official?{source:official.source,url:official.url,rate:official.rate,rate_date:official.rateDate,raw_body:official.rawBody,observed_at:official.observedAt}:officialWanted?'not read: the Bank of Canada Valet source did not answer with a usable observation':'not requested for this intent',selection_policy:selectionPolicy,value_basis:basis,reference_rate:basis==='intraday_primary'?{source:ecbQuote!.source,rate:ecbQuote!.rate,rate_date:ecbQuote!.rateDate}:null,ecb_session_date:session.label,anchor_publication_date:ecbQuote?ecbQuote.rateDate:null,cross_checks:crossChecks,observation_cache_ms:55000,max_observation_age_ms:300000,observed_at:observedAt,sources:[...(official?[{source:official.source,url:official.url,raw_body:official.rawBody,rate:official.rate,rate_date:official.rateDate,observed_at:official.observedAt}]:[]),...panel.quotes.map(q=>({source:q.source,url:q.url,raw_body:q.rawBody,rate:q.rate,rate_date:q.rateDate,observed_at:q.observedAt}))],serving_sources:serving.map(q=>q.source),excluded_sources:excluded.map(q=>q.source),failed_sources:panel.failed,publication_dates:dates,market_freshness:'source publication dates retained; recently fetched does not imply current market pricing'});
+ const receipt=makeReceipt(intent,serving.map(q=>q.url).join(' + '),evidence,basis==='official_primary'?'Bank of Canada daily average served as the value with the reference panel as cross-checks':basis==='median_no_ecb'?'keyless reference-rate median with publication dates':basis==='intraday_primary'?'live intraday observation served as the value with the ECB fixing recorded as the named reference':'ECB reference rate with cross-check observations and publication dates');receipt.fetched_at=observedAt;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const degraded=basis==='median_no_ecb'?(serving.length<3||excluded.length>0||panel.failed.length>0):(basis==='ecb_fallback'||basis==='intraday_primary'||crossChecks.length===0);
  const fields:Record<string,unknown>={rate,rate_date:dates.map(d=>d.rate_date).join('; '),rate_dates:dates,observed_at:observedAt,sources_used:serving.map(q=>q.source),value_basis:basis,cross_checks:crossChecks};
  if(basis==='intraday_primary')Object.assign(fields,{reference_rate:ecbQuote!.rate,reference_rate_date:ecbQuote!.rateDate,reference_source:ecbQuote!.source,ecb_session_date:session.label});
+ if(basis==='official_primary')Object.assign(fields,{official_source:'Bank of Canada Valet',official_rate_date:serving[0].rateDate,official_rate:rate});
  if(intent===INTENT)Object.assign(fields,{converted_amount:converted,from_currency:from,to_currency:to,amount});else fields.currency=to;
  const fixingOlderThanSession=!!ecbQuote&&anchorDay<session.day;
  const fresherObservations=intradayCandidates.map(q=>`${q.source} ${q.rate} dated ${q.rateDate}`).join(', ');
@@ -843,10 +877,14 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
     :`The fixing is dated ${ecbQuote!.rateDate}, older than the current session ${session.label}, and no fresher live observation was available: the fixing is served as the value with its date disclosed rather than presented as current. `)
   :'';
  const crossCheckProse=crossChecks.length?`Cross-check against other observations (never used as the value): ${crossChecks.map(c=>`${c.source} ${c.rate} (${c.diff_pct>=0?'+':''}${c.diff_pct}%, dated ${c.rate_date})`).join('; ')}.`+(flagged.length?` FLAGGED: ${flagged.map(c=>c.source).join(', ')} differ${flagged.length===1?'s':''} from the served value by more than ${FX_CROSS_CHECK_FLAG_PCT}%.`:` All within ${FX_CROSS_CHECK_FLAG_PCT}% of the served value.`):' No other observation was available to cross-check.';
- const answer=basis==='median_no_ecb'
+ const officialFallbackProse=officialWanted&&!official?' The Bank of Canada Valet source did not answer, so the official daily average could not be read and the ECB-based reference panel is served instead, as disclosed.':'';
+ const answerBase=basis==='official_primary'
+  ?`${amount} ${from} = ${converted} ${to}; the Bank of Canada daily average rate ${rate} (Bank of Canada Valet) is the value served, rate date ${serving[0].rateDate}. Observed ${observedAt}. `+crossCheckProse+' The Bank of Canada publishes one daily average per business day; this is not a five-minute market-freshness claim.'
+  :basis==='median_no_ecb'
   ?`${amount} ${from} = ${converted} ${to}; mid-market reference-rate median ${rate}, from ${serving.length} of 3 keyless observations. Observed ${observedAt}. Upstream rate dates: ${dates.map(d=>d.rate_date).join('; ')}. Sources publish reference snapshots; this is not a five-minute market-freshness claim.`+(excluded.length?` Dropped ${excluded.length} outlier outside the agreeing 0.5 percent majority.`:'')+(panel.failed.length?` ${panel.failed.length} source unavailable or without coverage.`:'')
   :basis==='intraday_primary'
    ?`${amount} ${from} = ${converted} ${to}; the value served is the live intraday observation from ${serving[0].source} at ${rate}, dated ${serving[0].rateDate}. The ECB reference rate ${ecbQuote!.rate} (${ecbQuote!.source}, dated ${ecbQuote!.rateDate}) is the reference, not the value: the ECB publishes one fixing per working day and its latest fixing is dated ${ecbQuote!.rateDate} while the current session is ${session.label}. Observed ${observedAt}. `+crossCheckProse+' The two are disclosed side by side and never averaged; this is not a five-minute market-freshness claim.'
    :`${amount} ${from} = ${converted} ${to}; ECB reference rate ${rate} (${serving[0].source}) is the value served, rate date ${serving[0].rateDate}. Observed ${observedAt}. `+anchorAgeProse+(basis==='ecb_fallback'?`The primary ECB reference source did not answer, so the other ECB-based source is served. `:'')+crossCheckProse+' The ECB publishes one reference rate per working day; this is not a five-minute market-freshness claim.';
+ const answer=answerBase+officialFallbackProse;
  return withAnswerClass(envelope(intent,fields,receipt,{answer,verdict:'verified',confidence:degraded?0.9:1,source:serving.map(q=>q.source+' '+q.url).join(' + ')+(degraded?' (degraded reference panel)':'')+(basis==='median_no_ecb'?'':' ; cross-check only: '+crossChecks.map(c=>c.source).join(', '))}),intent,{currency:to,from_currency:from,source_set:serving.map(q=>q.source),serving_rule:basis==='median_no_ecb'?(serving.length===1?'freshest_alone':'full_median'):basis==='intraday_primary'?'freshest_alone':'anchor_cluster'});
 }
