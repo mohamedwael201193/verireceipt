@@ -166,7 +166,31 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
   const agreed = read.readings.filter((r) => r.confirmed_sats === read.sats.toString());
   const dissenting = read.readings.filter((r) => r.confirmed_sats !== read.sats.toString());
   const crossed = agreed.length >= 2 && new Set(agreed.map((r) => isEsplora(r.url))).size > 1;
-  const votes = `${agreed.length}/${BITCOIN_LEGS.length} sources agreed (${agreed.map((r) => host(r.url)).join(" + ")}${agreed.length >= 3 ? "; all three agreed and the set crosses implementations" : agreed.length === 2 ? (crossed ? "; the agreeing pair crossed implementations" : "; one implementation confirming itself") : ""})`;
+  const votes = read.single_source
+    ? `1/${BITCOIN_LEGS.length} sources answered (${agreed.map((r) => host(r.url)).join(" + ")}); a single source is not a quorum`
+    : `${agreed.length}/${BITCOIN_LEGS.length} sources agreed (${agreed.map((r) => host(r.url)).join(" + ")}${agreed.length >= 3 ? "; all three agreed and the set crosses implementations" : agreed.length === 2 ? (crossed ? "; the agreeing pair crossed implementations" : "; one implementation confirming itself") : ""})`;
+  // A leg that never answered is named with the class of its failure, so a receipt with fewer agreeing sources than legs
+  // says which legs were asked and what came back, rather than leaving the count unexplained.
+  // What the first poll said is only worth a clause for the legs it LOST: a leg that answered on both polls is part of the
+  // figure served here, not a contradiction of it. Reviewer 2 measured the false version of this: a first poll of
+  // 100/101 with a third leg down, a repoll where the two legs both returned 100, and a verified 2/3 quorum whose answer
+  // claimed a dissent had survived and that the legs it was built from had not answered.
+  const finalUrls = new Set(read.readings.map((r) => r.url));
+  const lost = read.prior_readings.filter((r) => !finalUrls.has(r.url));
+  const repollAgreed = read.repoll && !read.single_source
+    ? `; the repoll agreed on ${read.sats.toString()} sats from ${read.readings.map((r) => host(r.url)).join(" + ")}`
+    : "";
+  const lostClause = lost.length === 0 ? "" : (() => {
+    const listed = lost.map((r) => `${host(r.url)} ${r.confirmed_sats} sats`).join(", ");
+    const contradicted = lost.some((r) => r.confirmed_sats !== read.sats.toString());
+    return contradicted
+      ? `; on the first poll ${listed} had answered and disagreed with this figure, and did not answer on the repoll, so this figure is one of the numbers that had disagreed`
+      : `; on the first poll ${listed} had answered and did not answer on the repoll`;
+  })();
+  const silentClause = read.sources_unanswered.length === 0 ? "" : (() => {
+    const why = (f: string) => f === "rate_limited" ? "rate-limited" : f === "http_error" ? "an HTTP error" : "unreachable or unusable";
+    return `; ${read.sources_unanswered.map((u) => `${host(u.url)} did not answer (${why(u.failure)})`).join(", ")}`;
+  })();
   const dissentClause = dissenting.length === 0 ? "" : (() => {
     const d = dissenting[0];
     const delta = BigInt(d.confirmed_sats) > read.sats ? BigInt(d.confirmed_sats) - read.sats : read.sats - BigInt(d.confirmed_sats);
@@ -182,9 +206,16 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     chain: "bitcoin",
     confirmations: "confirmed chain_stats only, mempool ignored",
     decimals: 8,
-    method: "confirmed balance in satoshis from three sources: two Esplora /address chain_stats (funded minus spent) and blockchain.info /q/addressbalance?confirmations=1, compared on satoshis and agreeing two of three",
+    method: read.single_source
+      ? "confirmed balance in satoshis from one source after a retry of the legs that failed: two Esplora /address chain_stats (funded minus spent) and blockchain.info /q/addressbalance?confirmations=1 are asked, and this read got an answer from one of them, so no two sources agreed"
+      : "confirmed balance in satoshis from three sources: two Esplora /address chain_stats (funded minus spent) and blockchain.info /q/addressbalance?confirmations=1, compared on satoshis and agreeing two of three",
     repoll: read.repoll,
+    retry_skipped_for_budget: read.retry_skipped_for_budget,
+    prior_readings: read.prior_readings,
+    single_source: read.single_source,
     sources: read.readings,
+    sources_answered: read.readings.length,
+    sources_unanswered: read.sources_unanswered,
     token_symbol: "BTC",
   });
   const receiptDoc: Receipt = makeReceipt(INTENT, read.readings[0].url, evidence, votes);
@@ -207,10 +238,12 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     },
     receiptDoc,
     {
-      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}${dissentClause}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
-      verdict: "verified",
-      confidence: 1.0,
-      source: "blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/q/addressbalance?confirmations=1), confirmed balance, two of three agreeing to the satoshi",
+      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}${dissentClause}${silentClause}${repollAgreed}${lostClause}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
+      verdict: read.single_source ? "single_source" : "verified",
+      confidence: read.single_source ? 0.6 : 1.0,
+      source: read.single_source
+        ? `${agreed.map((r) => host(r.url)).join(" + ")} (confirmed balance, one source); no second source answered, so this figure is not cross-checked`
+        : "blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/q/addressbalance?confirmations=1), confirmed balance, two of three agreeing to the satoshi",
     },
   );
 }
