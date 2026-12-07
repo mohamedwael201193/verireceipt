@@ -45,13 +45,20 @@ export function chainWordNetwork(word: string): string | undefined {
 const POOL_ID = /^0x[0-9a-f]{40}([0-9a-f]{24})?$/; // 20-byte pool address, or a 32-byte pool id (v4-style), as the source lists them
 export const MIN_TRADES = 100, MIN_SENDERS = 20, WASH_AT = 50, LIKELY_AT = 25, ORGANIC_BELOW = 10, MATCH_TOLERANCE = 0.02;
 const CACHE_MS = 5 * 60_000, TOTAL_BUDGET_MS = 7_500;
+/** How long a pool that the source would not answer for is left alone. A rate limit on our shared egress clears in
+ * tens of seconds, and re-asking the same pool three times inside one request, then again on the next request, is what
+ * turns one 429 into a run of them. One minute is the shortest window that spans several retry cycles. */
+const POOL_BACKOFF_MS = 60_000;
 
 type Fetch = (url: string, timeoutMs: number) => Promise<string>;
 let fetchImpl: Fetch | null = null;
 let starts = new StartBudget(20, 60_000);
 const cache = new Map<string, { at: number; value: Computed }>();
 const inflight = new Map<string, Promise<Computed>>();
-export function setWashFetchForTests(impl: Fetch | null): void { fetchImpl = impl; cache.clear(); inflight.clear(); starts = new StartBudget(20, 60_000); }
+/** Pools the source recently refused, with the code it refused with and the instant the backoff ends. Kept per pool so a
+ * hot subject cannot spend the shared start budget on retries that the source has already declined. */
+const backoff = new Map<string, { until: number; code: string }>();
+export function setWashFetchForTests(impl: Fetch | null): void { fetchImpl = impl; cache.clear(); inflight.clear(); backoff.clear(); starts = new StartBudget(20, 60_000); }
 
 interface Trade { kind: "buy" | "sell"; sender: string; usd: number; block: number; tx: string; ts: string; anomalous: boolean | null }
 export interface WashStats { trades: number; senders: number; total_usd: number; wash_usd: number; wash_volume_pct: number; pairs: number; top3_sender_pct: number; zero_volume: number; anomalous: number | null; oldest: string; newest: string }
@@ -243,7 +250,7 @@ function noRecentTradesAnswer(address: string, computed: Computed): Record<strin
  * answers 200 with the limitation stated and nothing claimed, because a 5xx disqualifies the intent at the node
  * while a disclosed limitation keeps it qualified and tells the caller exactly what was not measured. */
 const SOURCE_LIMITATION_CODES = new Set(["UPSTREAM_RATE_LIMITED", "TRADE_SOURCE_UNREACHABLE", "INVALID_SOURCE_BODY", "WASH_DEADLINE"]);
-function sourceLimitationAnswer(address: string, code: string, detail: string): Record<string, unknown> {
+function sourceLimitationAnswer(address: string, code: string, detail: string, note = ""): Record<string, unknown> {
   const reason = code === "UPSTREAM_RATE_LIMITED"
     ? "the pool trade source rate limited this server, so no trades were read for this window"
     : code === "TRADE_SOURCE_UNREACHABLE"
@@ -256,7 +263,7 @@ function sourceLimitationAnswer(address: string, code: string, detail: string): 
   const served = unstoredReceipt(receipt);
   served.quorum_votes = null as unknown as string;
   return envelope(INTENT, { subject: address, subject_address: address, wash_volume_pct: null, signals: [], summary: `No wash-trading share was measured: ${reason}.`, measured: false, reason_code: code, receipt_stored: false }, served as unknown as ReturnType<typeof makeReceipt>, {
-    answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.`,
+    answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.${note === "" ? "" : " " + note}`,
     verdict: "inconclusive",
     confidence: 0,
     source: code === "WASH_DEADLINE" ? "No measurement completed" : "pool trade source unavailable; nothing was measured",
@@ -276,6 +283,13 @@ export async function handleWashTrading(query: Record<string, string | undefined
   let hit = cache.get(key);
   if (hit && (Date.now() - hit.at > CACHE_MS || new Date(hit.at).toISOString().slice(0, 10) !== new Date(Date.now()).toISOString().slice(0, 10))) { cache.delete(key); hit = undefined; }
   let computed = hit?.value;
+  // A pool that just failed is not asked again while its backoff runs: the request answers with the same disclosed
+  // limitation, says the retry is deferred, and makes no source call at all.
+  const cooling = backoff.get(key);
+  if (!computed && cooling && Date.now() < cooling.until) {
+    const waitS = Math.max(1, Math.ceil((cooling.until - Date.now()) / 1000));
+    return sourceLimitationAnswer(address, cooling.code, `this pool failed ${Math.max(0, POOL_BACKOFF_MS - (cooling.until - Date.now()))}ms ago; the next attempt is deferred ${waitS}s so the source is not re-asked while its limit stands`, `This pool is in a ${waitS}s backoff after the source refused it, so the read was deferred and the pool was not re-asked on this request; once the backoff ends, the next request for this pool reads it again.`);
+  }
   if (!computed) {
     try {
       let flight = inflight.get(key);
@@ -293,7 +307,11 @@ export async function handleWashTrading(query: Record<string, string | undefined
     } catch (e) {
       // A source that will not give us trades is a limitation of this answer, not a refusal of it.
       const code = String((e as any)?.code ?? "");
-      if (SOURCE_LIMITATION_CODES.has(code)) return sourceLimitationAnswer(address, code, String((e as any)?.message ?? ""));
+      if (SOURCE_LIMITATION_CODES.has(code)) {
+        // Remember the refusal per pool so the next request for it backs off instead of repeating the retries.
+        if (code === "UPSTREAM_RATE_LIMITED" || code === "TRADE_SOURCE_UNREACHABLE") backoff.set(key, { until: Date.now() + POOL_BACKOFF_MS, code });
+        return sourceLimitationAnswer(address, code, String((e as any)?.message ?? ""));
+      }
       throw e;
     }
   }
