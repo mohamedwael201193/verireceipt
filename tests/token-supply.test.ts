@@ -112,6 +112,27 @@ describe("handleTokenSupply validation (no network use)", () => {
   });
 });
 
+// The rule: a token parameter that carries a question rather than a symbol is read, not refused.
+// Only the sentence is new here - the supply itself is measured through the same quorum.
+it("reads the symbol out of a question-shaped token parameter and measures the supply", async () => {
+  stubSupplyFetch(Object.fromEntries(ETH.map(url => [url, supplyBehavior(123456789n, 6, "USDC")])));
+  const out = await handleTokenSupply({ token: "What is the total supply of USDC?" });
+  expect(out.chain).toBe("ethereum");
+  expect(out.token_symbol).toBe("USDC");
+  expect(out.total_supply).toBe(123.456789);
+  expect(out.reason_code).toBeUndefined();
+  expect(String(out.answer)).toContain("read from the supplied text");
+  const evidence = await getReceiptEvidence((out.receipt as any).receipt_id);
+  expect(JSON.parse(evidence.evidence!)).toMatchObject({
+    chain_resolution: { input: "What is the total supply of USDC?", read_symbol: "USDC", resolved_chain: "ethereum" },
+  });
+});
+
+// And the same parameter with nothing readable in it keeps the answer it had: unknown, not zero.
+it("keeps MISSING_CHAIN for a question that names no token this intent can place", async () => {
+  await expectUnmeasured(handleTokenSupply({ token: "What is the total supply?" }), "MISSING_CHAIN");
+});
+
 it.each([[123456789012345678901234567890123456789n,18],[1n,6],[0n,0]])('preserves the exact chain base integer and decimals %s',async(supply,decimals)=>{
  stubSupplyFetch(Object.fromEntries(ETH.map(url=>[url,supplyBehavior(supply,decimals,'USDC')])));
  const out=await handleTokenSupply({token:'USDC',chain:'ethereum'});
