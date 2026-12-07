@@ -13,7 +13,7 @@ it('free text returns a disclosed unverified scenario without network or invente
  const out=await handleTransactionRisk({transaction:'Send money to an unfamiliar website'});
  expect(out.risk_score).toBe(0);expect(out.risk_level).toBe('LOW');expect(out.verdict).toBe('unverified');expect(out.confidence).toBe(0);
  expect(out.sanctions_screened).toBe(false);expect(out.assessment_mode).toBe('scenario');expect(f).not.toHaveBeenCalled();
- expect(String(out.answer)).toContain('never safe');expect(String(out.answer)).toContain('Unsupported details are not assessed');
+ expect(String(out.answer)).toContain('never that the transaction is safe');expect(String(out.answer)).toContain('Unsupported details are not assessed');
  const [r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));expect(JSON.parse(e).description).toBe('Send money to an unfamiliar website');
 });
 it.each([

@@ -76,7 +76,7 @@ export interface ProbeRecord {
 const REQUEST_BUDGET_MS = budgetMsFor(INTENT);
 
 /** Negated, conditional and prospective wording; the scenario clause filter and the answer-class flag use this one pattern. */
-const NEGATION_RE = /\b(?:not|no|never|without|if|unless|would|could|may|might|will|should|maybe|possibly|whether)\b|\?/i;
+const NEGATION_RE = /\b(?:not|no|never|without|if|unless|would|could|may|might|will|should|maybe|possibly|whether|neither|nor)\b|\?/i;
 
 // ---- Logging only: closed-list input classes for the answer_class line. Never a substring, number, address or name. ----
 const PROTOCOL_RE = /\b(?:uniswap|aave|curve|convex|lido|makerdao|maker|compound|balancer|sushi|sushiswap|1inch|yearn|binance|coinbase|kraken|tornado|opensea|pancakeswap|rocket ?pool|eigenlayer|ethena|morpho|frax|synthetix|dydx|gmx|chainlink|metamask|gnosis safe|safe)\b/i;
@@ -138,6 +138,13 @@ export const RUBRIC =
   "sanctioned counterparty (exact OFAC SDN Digital Currency Address match) = 1.0 CRITICAL; " +
   "reverted (status 0) +0.3; contract creation +0.1; zero value with no logs +0.1; value >= 100 ETH +0.1; " +
   "levels: >=0.75 CRITICAL, >=0.5 HIGH, >=0.25 MEDIUM, else LOW; heuristic-only combinations (no ground-truth signal) are capped at 0.4, never reaching HIGH";
+
+/** Scenario descriptions can assert an approval; the hash path cannot read one, so the
+ * approval weights and their HIGH exception belong only to the scenario receipt. RUBRIC
+ * above stays byte-identical to the string every hash receipt already publishes. */
+export const SCENARIO_RUBRIC =
+  RUBRIC + " " +
+  "Exception, scenario descriptions only: unlimited token approval, asserted as unlimited/infinite/no cap, as a max allowance/amount/value, or as an allowance at max uint256, +0.5; that approval on a contract with no prior interaction +0.2 more. An asserted approval is not a heuristic-only combination, so the 0.4 cap above does not apply to it: it carries the score to at most 0.7 HIGH. Every other combination keeps that 0.4 cap, and CRITICAL stays reserved for an exact OFAC SDN address match.";
 
 async function rpcCall(url: string, method: string, params: unknown[], timeoutMs=RPC_TIMEOUT_MS): Promise<{ body: string; result: unknown }> {
   const controller = new AbortController();
@@ -207,6 +214,31 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   // prospective clauses are not positive signals; unsupported prose stays unassessed.
   const clauses = description.split(/(?:[;!\n]+|\.(?=\s|$))/).map(x => x.trim()).filter(Boolean);
   const asserted = clauses.filter(x => !NEGATION_RE.test(x));
+  // "and"/"but" join independent assertions, so a negation governs only its own segment:
+  // "not reverted and granted an unlimited approval" still asserts the grant. The approval
+  // search reads positive segments; the four anchored signals keep reading whole clauses.
+  const segments = clauses.flatMap(c => c.split(/\s+(?:and|but)\s+/i).map(s => s.trim()).filter(Boolean));
+  // "no cap" / "no limit" states the absence of a bound and carries its own negation word,
+  // so the phrase is removed before the negation test: an approval clause reading "has no
+  // spending cap" is asserted, not negated. It counts only when it is about the allowance
+  // itself - next to the approval word, or "no cap on the approval/allowance/spending" -
+  // so "for 100 tokens with no cap on gas" stays a bounded approval.
+  const NO_CAP_RE = /\b(?:approv(?:e|es|ed|al|als|ing)|allowance)\b(?:\s+(?:is|was|has|had|of|for|with|to|the|a|an|token|tokens|spending|amount|set|sets|carries|carried))*\s*no (?:spending )?(?:cap|limit)\b|\bno (?:spending )?(?:cap|limit)\b\s+(?:on|for|to)\s+(?:the\s+)?(?:approv(?:e|es|ed|al|als|ing)|allowance|spending)\b/i;
+  // "no prior interaction" / "no prior history" is the fresh-contract form, and the word
+  // "no" would otherwise drop the segment before the fresh-contract read sees it. The
+  // phrase is stripped for the negation test only; the search still reads the segment.
+  const NO_PRIOR_RE = /\b(?:had\s+|has\s+|with\s+)?no prior (?:interaction|history|transactions?)\b/i;
+  // The strip must not swallow the approval object: "no prior history of an unlimited
+  // approval" denies that an approval exists. Strip only when the phrase ends the segment
+  // or is followed by a preposition about the contract itself.
+  const stripNoPrior = (seg: string): string => {
+    const m = NO_PRIOR_RE.exec(seg);
+    if (!m) return seg;
+    const rest = seg.slice(m.index + m[0].length).trim().toLowerCase();
+    const aboutContract = rest === "" || /^(?:on|with|for|in|to)\s+(?:this\s+|the\s+)?contract\b/.test(rest);
+    return aboutContract ? seg.slice(0, m.index) + seg.slice(m.index + m[0].length) : seg;
+  };
+  const positive = segments.filter(s => !NEGATION_RE.test(stripNoPrior(s.replace(NO_CAP_RE, ""))));
   const add = (signal: string, weight: number, match: string | undefined) => {if (match) signals.push({signal, weight, evidence: 'User-supplied assertion only: ' + match});};
   add('TX_REVERTED', .3, asserted.find(x => /^(?:the )?(?:tx|transaction|execution) (?:has |was )?(?:reverted|failed)$/i.test(x) || /^receipt status (?:is |was )?0x0$/i.test(x)));
   add('CONTRACT_CREATION', .1, asserted.find(x => /^(?:the )?(?:tx|transaction) (?:deploys|creates) (?:a |an |the )?(?:new )?(?:smart )?contract$/i.test(x) || /^contract (?:creation|deployment)$/i.test(x)));
@@ -216,12 +248,42 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
     return !!m && Number(m[1]) >= 100;
   });
   add('LARGE_VALUE', .1, large);
-  const score = Math.round(Math.min(.4, signals.reduce((n,s) => n+s.weight,0)) * 1e6) / 1e6;
+  // A standing grant to spend the holder's tokens is its own named risk, not a
+  // large-transfer detail: an approval asserted as unlimited, infinite or no-cap, as a
+  // max allowance/amount/value, or as an allowance at max uint256, is the one heuristic
+  // the published rubric lets carry a scenario above the 0.4 heuristic-only cap. It
+  // stops at 0.7 HIGH; CRITICAL stays reserved for an exact OFAC SDN address match,
+  // which is the only ground truth here. A bare "max" is a bound, not an absence of one.
+  const MAX_UINT_RE = /115792089237316195423570985008687907853269984665640564039457584007913129639935|max(?:imum)?\s*uint256|type\s*\(\s*uint256\s*\)\s*\.\s*max|uint256\s*max|2\s*\^\s*256/i;
+  const APPROVAL_RE = /\b(?:approv(?:e|es|ed|al|als|ing)|allowance)\b/i;
+  const UNLIMITED_RE = /\bunlimited\b|\binfinite\b|\bmax (?:allowance|amount|value|approval)\b|\bapprove\s*\(\s*max\s*\)/i;
+  // "max" alone is a bound as often as it is the absence of one: "approved a maximum of
+  // 100 tokens", "a maximum of one hundred tokens" and "approve max 50 USDC" are all
+  // bounded. Only a max with no quantity attached counts as unlimited.
+  const MAX_BARE_RE = /\bmax(?:imum)?\b(?!\s*(?:of\s+)?(?:[\d$]|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b))/i;
+  // A revoked, removed or zeroed grant is not a standing risk. Naming an approval
+  // that was taken back must not price it as if it were still open.
+  const REVOKED_RE = /\b(?:revok(?:e|ed|es|ing)|remov(?:e|ed|es|ing)|reset|cancel(?:l?ed|s|ing)?|set to zero|zeroed|renounc(?:e|ed|es|ing))\b/i;
+  const approvalClause = positive.find(x => APPROVAL_RE.test(x) && (UNLIMITED_RE.test(x) || MAX_BARE_RE.test(x) || MAX_UINT_RE.test(x) || NO_CAP_RE.test(x)) && !REVOKED_RE.test(x));
+  add('UNLIMITED_APPROVAL', .5, approvalClause);
+  const freshContractRe = /\b(?:brand[- ]new|newly (?:deployed|created)|freshly deployed|just deployed|new contract|no prior (?:interaction|history|transactions?)|first interaction)\b|\bcontract (?:is|was) (?:new|fresh|brand[- ]new)\b|\b(?:deployed|created)\b[^.]{0,24}\bago\b/i;
+  // The evidence must point at the clause that named the fresh contract, not at the
+  // approval clause: the receipt is read by people checking the sentence it cites.
+  const freshClause = approvalClause ? positive.find(x => freshContractRe.test(x)) : undefined;
+  const approvalOnFreshContract = freshClause;
+  add('APPROVAL_TO_NEW_CONTRACT', .2, approvalOnFreshContract);
+  const raw = signals.reduce((n,s) => n+s.weight,0);
+  const score = Math.round(Math.min(approvalClause ? .7 : .4, raw) * 1e6) / 1e6;
   const level = riskLevel(score);
   const now = new Date().toISOString();
-  const notice = 'Scenario rubric only, based on supplied assertions; no RPC lookup, sanctions screening or independent verification. Unsupported details are not assessed. LOW means no recognized rubric signal, never safe.';
-  const summary = `Scenario risk ${level} (rubric score ${score}): ${signals.length ? signals.map(s => s.signal).join(', ') : 'no recognized rubric signal'}. ${notice}`;
-  const evidence = JSON.stringify({mode:'scenario', description, rubric:RUBRIC, notice, signals, risk_score:score, assessed_at:now});
+  const notice = 'Scenario rubric only, based on supplied assertions; no RPC lookup, sanctions screening or independent verification. Unsupported details are not assessed. A LOW grade means no published rubric signal was asserted, never that the transaction is safe.';
+  // What was read and what it measured, in one sentence, with the verdict and the
+  // number in it. A verdict is always stated: LOW is a verdict, not a hedge.
+  const priced = signals.map(s => `${s.signal} +${s.weight.toFixed(2)}`).join(', ');
+  const summary = signals.length
+    ? `Scenario risk ${level} (rubric score ${score.toFixed(2)}): read the supplied description only and priced ${priced}. ${notice}`
+    : `Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction - so nothing was priced and this is unassessed, not safe. ${notice}`;
+  const evidence = JSON.stringify({mode:'scenario', description, rubric:SCENARIO_RUBRIC, notice, signals, risk_score:score, assessed_at:now});
   const receipt = makeReceipt(INTENT, 'local:transaction-risk-disclosed-rubric', evidence, 'No external source; user-supplied scenario assertions only');
   receipt.fetched_at = now;
   try {await saveReceipt(receipt,evidence);}
