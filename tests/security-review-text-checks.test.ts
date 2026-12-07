@@ -237,3 +237,39 @@ describe('a value assembled on one line and used on another', () => {
     expect(out.findings[0].check).toBe('PATH_TRAVERSAL');
   });
 });
+
+// The DB-API call is usually reached through a cursor, and the call is usually written with the receiver on the line
+// above. Neither shape is clean, and the one whose argument this cannot see is not_run.
+describe('the sink is the call, whatever the receiver looks like', () => {
+  it('a cursor reached through a call is still the sink', async () => {
+    const text = `Python/Flask: db.cursor().execute("SELECT * FROM users WHERE name = '" + name + "'")`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.findings[0].check).toBe('SQL_CONCAT');
+  });
+
+  it('a bare execute with no receiver is the same call', async () => {
+    const text = `q = "SELECT * FROM users WHERE name = '" + name + "'\nexecute(q)`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.findings[0].check).toBe('SQL_CONCAT');
+    expect(out.findings[0].tainted_at).toBe(1);
+  });
+
+  it('an argument wrapped onto the next line is not_run, not clean', async () => {
+    const text = `Python/Flask: cur.execute(\n    "SELECT * FROM users WHERE name = '" + name + "'")`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe('CHECKS_NOT_RUN');
+    expect(out.checks_not_run).toEqual(['SQL_CONCAT']);
+    expect(out.verdict).toBe('unverified');
+  });
+
+  it('a constant query with no parameters is still clean', async () => {
+    const text = `Python/Flask: cur.execute("SELECT 1")`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.verdict).toBe('Secure');
+    expect(out.checks_not_run).toEqual([]);
+  });
+});

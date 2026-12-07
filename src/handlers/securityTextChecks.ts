@@ -161,13 +161,18 @@ function buildTaint(lines: string[]): Map<string, Taint> {
   return map;
 }
 
-const SQL_SINK = /\b[A-Za-z_$][\w$]*\s*\.\s*(?:execute|executemany|query|raw)\s*\(/;
+/** A database call. The receiver is not required to be a name: db.cursor().execute(...) is the ordinary DB-API shape,
+ * and a bare execute(...) is the same call with the receiver on another line. */
+const SQL_SINK = /\.\s*(?:execute|executemany|query|raw)\s*\(|\b(?:execute|executemany)\s*\(/;
 const SHELL_CALL = /\b(?:os\.system|subprocess\.[A-Za-z_]\w*|child_process\.(?:exec|execSync|execFile))\s*\(/;
 
 /** What the sink's first argument resolves to: a finding, a check that could not run, or nothing. */
 function resolveSinkArgument(line: string, n: number, arg: string, taint: Map<string, Taint>,
   check: TextCheckName, cwe: string, why: string, whyVia: (name: string, at: number) => string): LineResult {
   if (interpolation(arg)) return { check, cwe, line: n, quote: quote(line), why };
+  // The call's opening paren ends the line: the argument is wrapped onto the next one and this does not see it. That is
+  // not a constant and it is not clean, so the check reports that it did not run.
+  if (!arg.trim()) return { notRun: check };
   const argCode = stripLiterals(arg).replace(/;\s*$/, '').trim();
   if (!argCode) return null;
   if (/^[A-Za-z_$][\w$]*$/.test(argCode)) {
