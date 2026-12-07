@@ -79,19 +79,61 @@ describe("ACADEMIC_SEARCH_GENERAL: trial questions are answered from the registr
     expect(open.settled_by).toContain("RECRUITING");
   });
 
-  it("settles a named deadline only against the record's own dates", () => {
+  it("never resolves a deadline that has not passed, whatever the completion date says", () => {
     expect(deadlineYear("complete by 2027")).toBe(2027);
     expect(deadlineYear("complete Phase 1")).toBeNull();
+    // A year that is part of the trial's name is not a deadline.
+    expect(deadlineYear("Will Merck's 2023 GEJ trial advance to Phase 3?")).toBeNull();
+    // The regression case: completion 2034-04 against "by 2026" on 2026-12-07 used to answer "no" and say the date had
+    // passed. It has not passed, so nothing is settled.
     const late = resolveTrial(record({ completion_date: "2034-04" }), "timing_or_phase", "complete by 2026", NOW);
-    expect(late.outcome).toBe("no");
+    expect(late.outcome).toBe("unresolved");
+    expect(late.resolved_yes).toBeNull();
+    expect(late.settled_by).not.toContain("has passed");
+    expect(late.settled_by).toContain("has not arrived");
     const future = resolveTrial(record({ completion_date: "2034-04" }), "timing_or_phase", "complete by 2027", NOW);
     expect(future.outcome).toBe("unresolved");
     const early = resolveTrial(record({ overall_status: "COMPLETED", completion_date: "2026-05" }), "timing_or_phase", "complete by 2027", NOW);
     expect(early.outcome).toBe("yes");
+    // A deadline that has genuinely passed is the only case that can resolve "no".
+    const passed = resolveTrial(record({ overall_status: "TERMINATED", completion_date: "2025-03" }), "timing_or_phase", "complete by 2024", NOW);
+    expect(passed.outcome).toBe("no");
+    expect(passed.settled_by).toContain("has passed");
+  });
+
+  it("reads a day-precision completion date, which is what the registry usually returns", () => {
+    const day = resolveTrial(record({ overall_status: "COMPLETED", completion_date: "2024-03-31" }), "timing_or_phase", "complete by 2025", NOW);
+    expect(day.outcome).toBe("yes");
+    const dayLate = resolveTrial(record({ completion_date: "2031-03-31" }), "timing_or_phase", "complete by 2030", NOW);
+    expect(dayLate.outcome).toBe("unresolved");
+    expect(dayLate.settled_by).toContain("2031-03-31");
+  });
+
+  it("settles a phase the record already shows from the phase field, not from dates", () => {
+    const res = resolveTrial(record({ overall_status: "ACTIVE_NOT_RECRUITING", phase: ["PHASE3"], completion_date: "2034-04" }),
+      "timing_or_phase", "Will Merck GEJ trial advance to Phase 3 by 2025?", NOW);
+    expect(res.outcome).toBe("unresolved");
+    expect(res.resolved_yes).toBeNull();
+    expect(res.settled_by).toContain("PHASE3");
+    expect(res.settled_by).not.toContain("has passed");
+  });
+
+  it("describes a status that is neither open nor failed in its own words", () => {
+    for (const status of ["UNKNOWN", "WITHHELD", "NOT_YET_RECRUITING"]) {
+      const res = resolveTrial(record({ overall_status: status }), "recruitment", "recruit", NOW);
+      expect(res.outcome).toBe("unresolved");
+      expect(res.settled_by).not.toContain("still open");
+      expect(res.settled_by).toContain(status);
+    }
+    const suspended = resolveTrial(record({ overall_status: "SUSPENDED" }), "recruitment", "recruit", NOW);
+    expect(suspended.outcome).toBe("unresolved");
+    expect(suspended.resolved_yes).toBeNull();
+    expect(suspended.settled_by).not.toContain("did not complete");
+    expect(suspended.settled_by).toContain("paused");
   });
 
   it("answers with the record, naming the exact status beside the resolution", async () => {
-    const out: any = await answerClinicalTrial("NCT06441331", "Will NCT06441331 trial results show efficacy?", async () => ({ raw: recruiting }));
+    const out: any = await answerClinicalTrial("NCT06441331", "Will NCT06441331 trial results show efficacy?", async () => ({ url: "https://clinicaltrials.gov/api/v2/studies/NCT06441331", raw: recruiting, fetchedAt: "2026-12-07T00:00:00Z" }));
     expect(out.nct_id).toBe("NCT06441331");
     expect(out.overall_status).toBe("RECRUITING");
     expect(out.question_kind).toBe("efficacy");
@@ -111,7 +153,7 @@ describe("ACADEMIC_SEARCH_GENERAL: trial questions are answered from the registr
     expect(String(out.answer)).toContain("NCT99999999");
   });
 
-  it("routes an NCT question to the registry and leaves a literature question on the literature path", async () => {
+  it("routes a trial-shaped question to the registry and never to the literature index", async () => {
     const calls: string[] = [];
     vi.stubGlobal("fetch", async (input: unknown) => {
       const url = String(typeof input === "string" ? input : (input as { url: string }).url);
@@ -122,8 +164,32 @@ describe("ACADEMIC_SEARCH_GENERAL: trial questions are answered from the registr
     const trial: any = await handleAcademicSearch({ query: "Will CatalYm GmbH trial NCT07098988 complete recruitment?" });
     expect(trial.nct_id).toBe("NCT07098988");
     expect(calls.some(u => u.includes("clinicaltrials.gov"))).toBe(true);
-    calls.length = 0;
-    try { await handleAcademicSearch({ query: "is malapterusus electricus scaleless?" }); } catch { /* the literature path may refuse an empty index; the routing is what is under test */ }
+    expect(calls.every(u => !u.includes("crossref"))).toBe(true);
+  });
+
+  it("leaves a question that merely mentions an id on the literature path", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: unknown) => {
+      const url = String(typeof input === "string" ? input : (input as { url: string }).url);
+      calls.push(url);
+      return new Response(JSON.stringify({ message: { "total-results": 0, items: [] } }), { status: 200 });
+    });
+    // The literature call is what this asserts: if handleAcademicSearch throws before making it, the expectation fails.
+    await handleAcademicSearch({ query: "How many papers cite NCT07098988?" }).catch(() => undefined);
+    expect(calls.some(u => u.includes("crossref"))).toBe(true);
+    expect(calls.every(u => !u.includes("clinicaltrials.gov"))).toBe(true);
+  });
+
+  it("does not turn a malformed id into a refusal before the literature path sees it", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (input: unknown) => {
+      const url = String(typeof input === "string" ? input : (input as { url: string }).url);
+      calls.push(url);
+      return new Response(JSON.stringify({ message: { "total-results": 0, items: [] } }), { status: 200 });
+    });
+    const out = await handleAcademicSearch({ query: "What does trial NCT6441 show?" }).catch((e) => e);
+    expect(out).not.toMatchObject({ status: 400 });
+    expect(calls.some(u => u.includes("crossref"))).toBe(true);
     expect(calls.every(u => !u.includes("clinicaltrials.gov"))).toBe(true);
   });
 });

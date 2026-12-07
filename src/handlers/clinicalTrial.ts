@@ -105,7 +105,17 @@ export function parseTrial(body: string): TrialRecord {
 }
 
 const RECRUITMENT_CLOSED = new Set(["COMPLETED", "ACTIVE_NOT_RECRUITING", "ENROLLING_BY_INVITATION"]);
-const RECRUITMENT_FAILED = new Set(["TERMINATED", "WITHDRAWN", "SUSPENDED"]);
+const RECRUITMENT_FAILED = new Set(["TERMINATED", "WITHDRAWN"]);
+/** Statuses that state something other than "open" or "failed": each is described in its own words and leaves the
+ *  recruitment outcome unresolved, because the record does not settle it. */
+const STATUS_MEANING: Record<string, string> = {
+  RECRUITING: "recruitment is open",
+  ENROLLING_BY_INVITATION: "recruitment is open by invitation",
+  SUSPENDED: "recruitment is paused, which is not a failure and not a closure",
+  NOT_YET_RECRUITING: "the trial has not started recruiting, so whether it will recruit is not settled",
+  UNKNOWN: "the registry states nothing about recruitment",
+  WITHHELD: "the registry states nothing about recruitment",
+};
 
 export interface TrialResolution {
   outcome: "yes" | "no" | "unresolved";
@@ -113,12 +123,40 @@ export interface TrialResolution {
   settled_by: string;
 }
 
-/** The year a question names ("by 2027", "in 2026"), or null. */
+/** The year a question names as a deadline ("by 2027", "in 2026"), or null. A year with no deadline word is part of
+ *  the trial's name ("Merck's 2023 GEJ trial"), not a deadline, so it is not read as one. */
 export function deadlineYear(text: string): number | null {
-  const m = text.match(/\b(?:by|before|in|during|until|through)\s+((?:20)\d{2})\b/i) ?? text.match(/\b((?:20)\d{2})\b/);
+  const m = text.match(/\b(?:by|before|in|during|until|through)\s+((?:20)\d{2})\b/i);
   if (!m) return null;
   const year = Number(m[1]);
   return year >= 2000 && year <= 2100 ? year : null;
+}
+
+/** A registry date at whatever precision it carries: YYYY, YYYY-MM or YYYY-MM-DD. */
+export function parseRegistryDate(text: string | null): { year: number; month: number | null; day: number | null } | null {
+  if (typeof text !== "string") return null;
+  const m = text.trim().match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  if (year < 1900 || year > 2200) return null;
+  return { year, month: m[2] ? Number(m[2]) : null, day: m[3] ? Number(m[3]) : null };
+}
+
+/** The end of a registry date, as milliseconds: an unknown month or day is read as the last possible one, so a date is
+ *  never treated as earlier than it is. */
+function dateEndMs(d: { year: number; month: number | null; day: number | null }): number {
+  const month = d.month ?? 12;
+  const day = d.day ?? new Date(Date.UTC(d.year, month, 0)).getUTCDate();
+  return Date.UTC(d.year, month - 1, day, 23, 59, 59);
+}
+
+/** The phase number a question asks about ("Phase 3", "phase III"), or null. */
+export function askedPhase(text: string): string | null {
+  const m = text.match(/\bphase\s*([1-4]|i{1,3}|iv)\b/i);
+  if (!m) return null;
+  const raw = m[1].toUpperCase();
+  const roman: Record<string, string> = { I: "1", II: "2", III: "3", IV: "4" };
+  return `PHASE${roman[raw] ?? raw}`;
 }
 
 /**
@@ -139,16 +177,27 @@ export function resolveTrial(record: TrialRecord, kind: TrialQuestionKind, quest
   if (kind === "recruitment") {
     if (RECRUITMENT_CLOSED.has(status)) return { outcome: "yes", resolved_yes: true, settled_by: `the registry status is ${status}, which means recruitment has closed` };
     if (RECRUITMENT_FAILED.has(status)) return { outcome: "no", resolved_yes: false, settled_by: `the registry status is ${status}${record.why_stopped ? ` (${record.why_stopped})` : ""}, so recruitment did not complete` };
-    return { outcome: "unresolved", resolved_yes: null, settled_by: `the registry status is ${status}, so recruitment is still open${record.primary_completion_date ? `; primary completion is expected ${record.primary_completion_date}` : ""}` };
+    // Every other status is described in its own words: a withheld or not-yet-open status is not "still open".
+    const meaning = STATUS_MEANING[status] ?? "the registry does not say whether recruitment is open";
+    return { outcome: "unresolved", resolved_yes: null, settled_by: `the registry status is ${status}: ${meaning}${record.primary_completion_date ? `; primary completion is expected ${record.primary_completion_date}` : ""}` };
   }
 
-  // timing_or_phase: settled only against a date the question names and the record states.
+  // timing_or_phase: a phase the record already shows is settled by the phase field, never by a date.
+  const asked = askedPhase(question);
+  if (asked && Array.isArray(record.phase) && record.phase.some(p => String(p).toUpperCase() === asked)) {
+    const yearNamed = deadlineYear(question);
+    return { outcome: "unresolved", resolved_yes: null, settled_by: `the registry records phase ${record.phase.join(", ")} for this trial, so the phase the question asks about is the recorded phase${yearNamed !== null ? `; that field does not settle the ${yearNamed} deadline` : ""}` };
+  }
+  // A deadline is settled only against a date the record states and only once that date has actually arrived.
   const year = deadlineYear(question);
   const done = record.completion_date ?? record.primary_completion_date;
-  if (year !== null && done && /^\d{4}(?:-\d{2})?$/.test(done)) {
-    const doneYear = Number(done.slice(0, 4));
-    if (RECRUITMENT_CLOSED.has(status) && doneYear <= year) return { outcome: "yes", resolved_yes: true, settled_by: `the registry records ${status} with ${done} as the completion date, at or before ${year}` };
-    if (doneYear > year && now.getUTCFullYear() >= year) return { outcome: "no", resolved_yes: false, settled_by: `the registry records ${done} as the completion date, after ${year}, and that date has passed` };
+  const doneDate = parseRegistryDate(done);
+  if (year !== null && doneDate) {
+    const deadlineEnd = Date.UTC(year, 11, 31, 23, 59, 59);
+    const doneEnd = dateEndMs(doneDate);
+    if (RECRUITMENT_CLOSED.has(status) && doneEnd <= deadlineEnd) return { outcome: "yes", resolved_yes: true, settled_by: `the registry records ${status} with ${done} as the completion date, at or before ${year}` };
+    if (doneEnd > deadlineEnd && doneEnd < now.getTime()) return { outcome: "no", resolved_yes: false, settled_by: `the registry records ${done} as the completion date, after ${year}, and that date has passed` };
+    if (doneEnd > deadlineEnd) return { outcome: "unresolved", resolved_yes: null, settled_by: `the registry records ${done} as the completion date, which is after ${year} and has not arrived, so ${year} cannot be settled yet` };
     return { outcome: "unresolved", resolved_yes: null, settled_by: `the registry records ${status} with ${done} as the completion date, so ${year} cannot be settled yet` };
   }
   if (RECRUITMENT_CLOSED.has(status)) return { outcome: "unresolved", resolved_yes: null, settled_by: `the registry records ${status}${done ? ` with ${done} as the completion date` : ""}; no deadline was named in the question` };
@@ -212,6 +261,16 @@ export async function answerClinicalTrial(nctId: string, question: string, fetch
     answer, verdict: resolution.outcome === "unresolved" ? "unverified" : "verified", confidence: 0.9,
     source: `${url}; ClinicalTrials.gov API v2 registry record; fetched ${fetchedAt}`,
   });
+}
+
+/** Trial vocabulary. A question that merely mentions an id ("How many papers cite NCT07098988?") is a literature
+ *  question, so the registry is used only when the text also asks something a registry record can answer. */
+const TRIAL_SHAPE = /\b(?:trials?|stud(?:y|ies)|recruit\w*|enrol\w*|accru\w*|phase\s*(?:[1-4]|i{1,3}|iv)\b|complet\w*|efficac\w*|endpoints?|participants?|patients?|subjects?|advance\w*|results?|status|sponsor\w*)\b/i;
+
+/** True when the text names an NCT id AND asks something trial-shaped. A malformed id is not an id: it never routes
+ *  here, so the literature path still sees the question. */
+export function isTrialQuestion(text: string | undefined): boolean {
+  return nctIdFromText(text) !== null && TRIAL_SHAPE.test(String(text ?? ""));
 }
 
 /** A caller error, not a measurement: an id written as NCT plus anything but eight digits. */
