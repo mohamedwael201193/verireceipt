@@ -332,3 +332,54 @@ describe("a located leg must echo the identifier it was asked for", () => {
     expect(out.risk_level).toBeNull();
   });
 });
+
+describe("stablecoin tickers are not chains, and the extractor reaches every address length", () => {
+  it("a USDT-tagged 0x row reads as evm, so an EVM transaction is still screened", async () => {
+    const { extractSdnEntries, sdnFamilies } = await import("../src/handlers/transactionRisk");
+    const usdtEvm = `"50001","Test Entity T","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - USDT 0xc917c3fa468f2c4b9c84c72caa46420eb9825249"`;
+    const entries = extractSdnEntries(usdtEvm);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].family).toBe("evm");
+    expect(sdnFamilies(entries)).toContain("evm");
+  });
+
+  it("a USDC row on a Tron address reads as tron, so a Tron-only corpus is not reported as evm coverage", async () => {
+    const { extractSdnEntries, sdnFamilies } = await import("../src/handlers/transactionRisk");
+    const usdcTron = `"50002","Test Entity U","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - USDC TNiq9AXBp9EjUqhDhrwrfvAA8U3GUQZH81"`;
+    const entries = extractSdnEntries(usdcTron);
+    expect(entries[0].family).toBe("tron");
+    expect(sdnFamilies(entries)).toEqual(["tron"]);
+  });
+
+  it("a 95-character Monero address is extracted, not truncated away", async () => {
+    const { extractSdnEntries } = await import("../src/handlers/transactionRisk");
+    const xmr = "44dZUJ7w1T3fKAvFW8XyXUVoAGSbFvXef2wcbnsjNKGWYorpLJBjth5VKSFhLGkpYKJb2J341tdZHBnbpv72WL7e8zuxfR2";
+    expect(xmr).toHaveLength(95);
+    const row = `"50003","Test Entity V","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - XMR ${xmr}"`;
+    const entries = extractSdnEntries(row);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].address).toBe(xmr);
+    expect(entries[0].family).toBe("monero");
+  });
+
+  it("the payment-context chain screen abstains against a corpus that cannot hold an EVM address", async () => {
+    // screenChainBlob is not exported; it is reached through a payment-shaped text carrying an evidence blob, which is
+    // exactly the path that had no family gate.
+    const xbtOnly = `"50004","Test Entity W","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - XBT ${XBT_LISTED}"`;
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(xbtOnly, { status: 200 });
+      return new Response(rpcBody(null));
+    });
+    const text = JSON.stringify({
+      vendor: "DataForge API",
+      purpose: "Score the chargeback risk of a $42 electronics purchase: first-time customer, card not present.",
+      evidence: JSON.stringify({ chain: "ethereum", to: "0x198b7b6b6e4f89d0e2a622a378c2d5325e7b6013", data: "0xa9059cbb" + "0".repeat(120) }),
+    });
+    const out = (await handleTransactionRisk({ transaction: text })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("payment_context");
+    // The corpus cannot hold an EVM address, so nothing was screened: the flag is false and no clean negative is claimed.
+    expect(out.sanctions_screened).toBe(false);
+    expect(JSON.stringify(out)).not.toContain("no exact match");
+  });
+});

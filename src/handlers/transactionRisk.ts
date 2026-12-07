@@ -436,14 +436,16 @@ async function screenChainBlob(blob: ChainBlob): Promise<ChainScreen> {
   }
   let sdnScreened = false, sdnMatch: boolean | null = null;
   try {
-    const sdn = await fetchSdnAddresses(); raw.sdn = sdn.body; sdnScreened = true;
+    const sdn = await fetchSdnAddresses(); raw.sdn = sdn.body;
     // The same gate as the other screening sites: a corpus that cannot hold an EVM address has not screened this one,
     // so the match is null rather than false and the answer says the screen could not run.
     sdnScreened = sdn.families.includes("evm");
     sdnMatch = sdnScreened ? sdn.addresses.includes(blob.to) : null;
-    signals.push(sdnMatch
+    signals.push(sdnMatch === true
       ? `SANCTIONS_MATCH: ${blob.to} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`
-      : `SANCTIONS_SCREEN: ${blob.to} has no exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`);
+      : sdnMatch === false
+        ? `SANCTIONS_SCREEN: ${blob.to} has no exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`
+        : `SANCTIONS_NOT_SCREENED: the OFAC SDN corpus read here covers only ${sdn.families.length ? sdn.families.join(", ") : "no recognisable address family"}, so it cannot hold an EVM address and this address was not screened; no match result is stated.`);
   } catch { readErrors++; signals.push(`SCREEN_UNAVAILABLE: the OFAC SDN address list could not be validated; no sanctions result is stated.`); }
   if (blob.data && blob.data.toLowerCase().startsWith(ERC20_TRANSFER_SELECTOR) && blob.data.length >= 138) {
     const recipient = "0x" + blob.data.slice(34, 74).toLowerCase();
