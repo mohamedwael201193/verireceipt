@@ -17,6 +17,20 @@ export function parsePackageTarget(target: string | undefined): { name: string; 
   return { name: match[1], version: `${match[2]}.${match[3]}.${match[4]}` };
 }
 type Obj = Record<string, any>;
+/** The advisory id families OSV returns, defined once. The record-id gate, the id-lookup gate and the alias filter all
+ * derive their pattern from this list: three hand-kept copies drift, and the drift shows up as a record silently dropped
+ * from a count, which is worse than a refusal because nothing says it happened. */
+export const OSV_ID_FAMILIES: { prefix: string; shape: string }[] = [
+  { prefix: 'GHSA', shape: '[a-z0-9-]+' },
+  { prefix: 'CVE', shape: '\\d{4}-\\d+' },
+  { prefix: 'OSV', shape: '[A-Za-z0-9-]+' },
+  { prefix: 'PYSEC', shape: '\\d{4}-\\d+' },
+  { prefix: 'RUSTSEC', shape: '\\d{4}-\\d+' },
+  { prefix: 'GO', shape: '\\d{4}-\\d+' },
+  { prefix: 'GSD', shape: '\\d{4}-\\d+' },
+  { prefix: 'MAL', shape: '\\d{4}-\\d+' },
+];
+export const OSV_ID_RE = new RegExp(`^(?:${OSV_ID_FAMILIES.map((f) => `${f.prefix}-${f.shape}`).join('|')})$`);
 const SEVERITY: Record<string, number> = { CRITICAL: 4, HIGH: 3, MODERATE: 2, MEDIUM: 2, LOW: 1 };
 type Eco = 'npm' | 'PyPI' | 'RubyGems' | 'crates.io' | 'Go' | 'NuGet' | 'Maven' | 'Packagist';
 /** Ecosystems whose OSV ranges are SEMVER (the npm comparison applies); the rest are ECOSYSTEM ranges. */
@@ -71,7 +85,7 @@ function affectedRelease(affected: Obj, version: string, eco: Eco = 'npm'): bool
   }
   return unsupported ? null : false;
 }
-export function parsePackageAdvisories(raw: string, name: string, version?: string, eco: Eco = 'npm'): { id: string; severity: string; aliases: string[]; versionEvidence: string }[] {
+export function parsePackageAdvisories(raw: string, name: string, version?: string, eco: Eco = 'npm', counters?: { unclassified: number }): { id: string; severity: string; aliases: string[]; versionEvidence: string }[] {
   const d = JSON.parse(raw) as Obj;
   if (!d || typeof d !== 'object' || Array.isArray(d) || d.next_page_token)
     throw new Error('incomplete OSV response');
@@ -82,8 +96,13 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
   if (!Array.isArray(d.vulns)) throw new Error('malformed advisories');
   const records = new Map<string, { id: string; severity: string; aliases: string[]; versionEvidence: string }>();
   for (const v of d.vulns) {
-    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !/^(GHSA-[a-z0-9-]+|CVE-\d{4}-\d+|OSV-[A-Za-z0-9-]+|PYSEC-\d{4}-\d+)$/.test(v.id) ||
-        !Array.isArray(v.affected) || !v.affected.some((a: Obj) => a?.package?.ecosystem === eco && typeof a.package.name === 'string' && normName(eco, a.package.name) === normName(eco, name)))
+    // OSV's id space is open, so a record in a family we do not classify is skipped and counted, never used to discard
+    // a response that also carried usable records. Identity is checked separately below, so skipping leaks nothing.
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !OSV_ID_RE.test(v.id)) {
+      if (counters) counters.unclassified += 1;
+      continue;
+    }
+    if (!Array.isArray(v.affected) || !v.affected.some((a: Obj) => a?.package?.ecosystem === eco && typeof a.package.name === 'string' && normName(eco, a.package.name) === normName(eco, name)))
       throw new Error('advisory package identity mismatch');
     if (v.withdrawn) continue;
     let versionEvidence = 'OSV query match';
@@ -98,7 +117,7 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
     if (!Number.isFinite(published) || !Number.isFinite(modified) || published > Date.now() + 300_000 || modified > Date.now() + 300_000)
       throw new Error('invalid advisory publication time');
     const severity = typeof v.database_specific?.severity === 'string' ? v.database_specific.severity.toUpperCase() : 'UNSPECIFIED';
-    const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && /^(CVE-\d{4}-\d+|GHSA-[a-z0-9-]+)$/.test(x)) : [];
+    const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && OSV_ID_RE.test(x)) : [];
     records.set(v.id, { id: v.id, severity, aliases, versionEvidence });
   }
   return [...records.values()].sort((a,b) => (SEVERITY[b.severity] ?? 0) - (SEVERITY[a.severity] ?? 0) || a.id.localeCompare(b.id));
@@ -377,7 +396,7 @@ async function fetchOsv(url: string, init: RequestInit, allow404 = false): Promi
 }
 async function query(name: string, version: string, eco: Eco = 'npm') {
   const o = await fetchOsv(QUERY_URL, { method: 'POST', body: JSON.stringify({ package: { name, ecosystem: OSV_ECOSYSTEM[eco] }, version }) });
-  parsePackageAdvisories(o.raw, name, version, eco);
+  parsePackageAdvisories(o.raw, name, version, eco, { unclassified: 0 });
   return { url: QUERY_URL, raw: o.raw, fetchedAt: o.fetchedAt };
 }
 export interface VulnRecord { id: string; aliases: string[]; severity: string; cvss: string[]; packages: string[]; references: string[]; summary: string | null; published: string | null; modified: string | null; withdrawn: boolean }
@@ -385,8 +404,8 @@ export interface VulnRecord { id: string; aliases: string[]; severity: string; c
 export function parseVulnRecord(raw: string, requested: string): VulnRecord {
   const v = JSON.parse(raw) as Obj;
   if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.id !== 'string') throw new Error('malformed OSV vulnerability');
-  const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && /^(CVE-\d{4}-\d+|GHSA-[a-z0-9-]+|PYSEC-\d{4}-\d+|OSV-[A-Za-z0-9-]+)$/.test(x)) : [];
-  if (!/^(GHSA-[a-z0-9-]+|CVE-\d{4}-\d+|OSV-[A-Za-z0-9-]+|PYSEC-\d{4}-\d+)$/.test(v.id)) throw new Error('unexpected OSV id');
+  const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && OSV_ID_RE.test(x)) : [];
+  if (!OSV_ID_RE.test(v.id)) throw new Error('unexpected OSV id');
   if (v.id.toUpperCase() !== requested.toUpperCase() && !aliases.some(a => a.toUpperCase() === requested.toUpperCase())) throw new Error('OSV record identity mismatch');
   const packages = [...new Set((Array.isArray(v.affected) ? v.affected : []).map((a: Obj) => typeof a?.package?.name === 'string' && typeof a.package.ecosystem === 'string' ? `${a.package.ecosystem}:${a.package.name}` : '').filter(Boolean))] as string[];
   const cvss = (Array.isArray(v.severity) ? v.severity : []).filter((s: Obj) => typeof s?.type === 'string' && typeof s.score === 'string').map((s: Obj) => `${s.type}: ${s.score}`);
@@ -704,11 +723,14 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   // One OSV answer per candidate ecosystem, kept rather than overwritten: a bare name is queried in more than one
   // ecosystem, and the receipt has to carry the answer of the ecosystem it names.
   const observations = new Map<Eco, { raw: string; fetchedAt: string }>();
+  // Counted, not silently dropped: a record in a family this intent does not classify is skipped and the number is
+  // served, because a skip nothing reports is indistinguishable from OSV never having answered.
+  const unclassified = { unclassified: 0 };
   for (const candidate of t2.ecosystems) {
     try {
       observation = await observePackage(candidate, t2.name, t2.version);
       observations.set(candidate, observation);
-      advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate);
+      advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate, unclassified);
     } catch (error) {
       // npm and PyPI keep their 502 on a genuine OSV outage. An ecosystem that was uncovered
       // before this change can only move from a limitation to an answer, never to an error.
@@ -718,6 +740,13 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     if (advisories.length) { eco = candidate; break; }
   }
   if (!advisories.length || !eco || !observation) {
+    // This check runs FIRST, before the registry is asked anything. Otherwise a version the registry confirms is
+    // published reaches secureReview with an empty list and serves "Secure" while every record OSV returned was skipped
+    // as an unclassified family - the one outcome this intent must never produce. A distinct code, because
+    // NO_ADVISORY_COVERAGE reads as "this ecosystem is not covered", which is the opposite of what happened.
+    if (unclassified.unclassified > 0) {
+      throw unprocessable('UNCLASSIFIED_ADVISORY_IDS', `OSV returned ${unclassified.unclassified} record(s) for ${t2.name}@${t2.version} in families this intent does not classify, so none was counted and no Secure verdict is issued; this is a gap in our id coverage, not evidence that no advisory exists and not a statement about whether the release is published`);
+    }
     // A zero from OSV is only a measurement when the key is real: OSV answers an empty list for a package version it
     // has never seen too. So the registry is asked whether it publishes this exact version, and only its yes turns the
     // zero into a verdict. Its no, or a registry that cannot be reached, keeps the refusal: there is no key to answer
@@ -742,15 +771,16 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';
   const resolvedNote = versionResolution ? ` The target named no version: this answer resolved the registry's current version ${t2.version} at ${versionResolution.resolved_at}.` : '';
   const productNote = t2.product ? ` The question named ${t2.product}, which this intent resolves to ${eco} ${t2.name}; that mapping is stated so it can be checked.` : '';
-  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote}${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
+  const unclassifiedNote = unclassified.unclassified ? ` OSV also returned ${unclassified.unclassified} record(s) in families this intent does not classify; they are not counted.` : '';
+  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote}${productNote}${unclassifiedNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
   const evidence = JSON.stringify({ target, request: { package: { name: t2.name, ecosystem: eco }, version: t2.version }, source_url: URL,
     ecosystems_tried: t2.ecosystems.slice(0, t2.ecosystems.indexOf(eco) + 1), fetched_at: observation.fetchedAt, advisories, source_raw_body: observation.raw,
     scope: `OSV query membership for exact ${eco} package/version; count is unique active OSV record IDs, not alias count or distinct root-cause count; no transitive dependency scan`,
-    version_resolution: versionResolution ?? null });
+    version_resolution: versionResolution ?? null, unclassified_records: unclassified.unclassified });
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
   await persist(receipt, evidence);
-  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: advisories.length,
+  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: advisories.length, unclassified_records: unclassified.unclassified,
     issues: advisories.map(a => `${a.id}${a.aliases.length ? ` (${a.aliases.join(', ')})` : ''}; severity ${a.severity}; ${a.versionEvidence}`), summary,
     observed_at: observation.fetchedAt }, receipt, { answer: `${summary} Needs changes: review the listed advisories and applicable fixes.`,
       verdict: 'Needs changes', confidence: 0.85, source: `${URL}; exact ${eco} package/version; retrieved ${observation.fetchedAt}; cached at most 5 minutes; advisory count is not a safety guarantee` });
