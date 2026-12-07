@@ -288,7 +288,7 @@ export async function handleWashTrading(query: Record<string, string | undefined
   const cooling = backoff.get(key);
   if (!computed && cooling && Date.now() < cooling.until) {
     const waitS = Math.max(1, Math.ceil((cooling.until - Date.now()) / 1000));
-    return sourceLimitationAnswer(address, cooling.code, `this pool failed ${Math.max(0, POOL_BACKOFF_MS - (cooling.until - Date.now()))}ms ago; the next attempt is deferred ${waitS}s so the source is not re-asked while its limit stands`, `This pool is in a ${waitS}s backoff after the source refused it, so the read was deferred and the pool was not re-asked on this request; once the backoff ends the same request reads it again.`);
+    return sourceLimitationAnswer(address, cooling.code, `this pool failed ${Math.max(0, POOL_BACKOFF_MS - (cooling.until - Date.now()))}ms ago; the next attempt is deferred ${waitS}s so the source is not re-asked while its limit stands`, `This pool is in a ${waitS}s backoff after the source refused it, so the read was deferred and the pool was not re-asked on this request; once the backoff ends, the next request for this pool reads it again.`);
   }
   if (!computed) {
     try {
