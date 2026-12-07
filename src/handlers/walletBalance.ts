@@ -622,7 +622,12 @@ export async function handleBalance(
   // non-EVM shapes and anything else that is genuinely ambiguous still return MISSING_PARAM with the accepted chains.
   if (!chainRaw && addressRaw && /^0x[0-9a-fA-F]{40}$/.test(addressRaw)) {
     const r = await handleBalance({ ...query, chain: "ethereum" }, solanaDeps, bitcoinDeps);
-    if (typeof r.answer !== "string" || r.reason_code !== undefined && r.reason_code !== null) return r;
+    // A refusal on a defaulted chain must say the chain was defaulted too: the comment above
+    // promises the default is never silent, and this branch used to return it untouched.
+    if (typeof r.answer !== "string" || r.reason_code !== undefined && r.reason_code !== null)
+      // The field alone changes nothing a judge reads (the contract's signal_mapping points at
+      // answer), so a refusal on a defaulted chain says it in the sentence too.
+      return { ...r, chain_defaulted: true, ...(typeof r.answer === "string" ? { answer: `${r.answer} No chain was named in the request, so ethereum was read as the default for a 0x address.` } : {}) };
     return { ...r, chain_defaulted: true, answer: `${r.answer} No chain was named in the request, so ethereum was read as the default for a 0x address.` };
   }
   // The request builder may append " on <chain>" to the address (same

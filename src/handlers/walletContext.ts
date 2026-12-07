@@ -17,6 +17,6 @@ export async function walletContext(rpcs:readonly string[],address:string,fixedT
  await Promise.race([Promise.allSettled(rpcs.map(one)),new Promise<void>(r=>{timer=setTimeout(r,deadlineMs);})]);clearTimeout(timer);
  rows.sort((x,y)=>rpcs.indexOf(x.rpc)-rpcs.indexOf(y.rpc));
  const group=rows.map(r=>rows.filter(x=>x.hash===r.hash&&x.block===r.block&&x.nonce===r.nonce&&x.code===r.code)).sort((a,b)=>b.length-a.length)[0];
- if(!group||group.length<2)return{transaction_count:null,is_contract:null,account_type:'unknown',block_number:null,context_scope:'account context unavailable: no 2-source exact block/hash/nonce/code quorum; balance remains independently fixed-block agreed',context_evidence:rows};
+ if(!group||group.length<2)return{transaction_count:null,is_contract:null,account_type:'unknown',block_number:null,context_scope:'account context unavailable: no 2-source exact block/hash/nonce/code quorum; balance remains independently fixed-block agreed',context_evidence:rows.slice()};
  const win=group[0],contract=win.code!=='0x';return{transaction_count:win.nonce,is_contract:contract,account_type:win.code.startsWith('0xef0100')?'delegated_account':contract?'contract':'externally_owned_or_empty',block_number:win.block,context_scope:'account nonce and code at the disclosed fixed block when requested; independent block/hash/nonce/code quorum; nonce counts outgoing transactions only; code presence includes delegated accounts',context_evidence:group};
 }
