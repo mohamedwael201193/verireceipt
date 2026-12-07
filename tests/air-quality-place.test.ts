@@ -50,6 +50,8 @@ describe("AIR_QUALITY_INDEX_GENERAL: a place read out of the question", () => {
     ["What is the air quality in Delhi good or bad?", "Delhi"],
     ["How bad is the air quality in Delhi?", "Delhi"],
     ["What is the air quality in Delhi these days?", "Delhi"],
+    ["What is the air quality in Delhi good?", "Delhi"],
+    ["Is the air quality in Delhi good?", "Delhi"],
   ])("reads %j as the place %j", (text, expected) => {
     expect(derivePlaceFromText(text)).toBe(expected);
   });

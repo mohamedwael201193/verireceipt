@@ -20,7 +20,7 @@ const LEADING_QUESTION = /^(?:what(?:'s| is)?|how(?:'s| is| are)|which|where|tel
 // whole answer. A real question word still refuses when it sits inside the candidate.
 const QUESTION_WORD = /\b(?:what|which|how|why|when|where|who|whose|is|are|was|were|do|does|did|has|have|had|can|could|should|would|will|there|level|value|reading|index|worst|best|highest|lowest|unhealthy)\b/i;
 const TRAILING_TIME = /\s+(?:right now|now|currently|today|tonight|at the moment|this\s+(?:morning|afternoon|evening))\s*$/i;
-const TRAILING_QUALIFIER = /\s+(?:like|good or bad|bad|poor|these days|so far)\s*$/i;
+const TRAILING_QUALIFIER = /\s+(?:like|good or bad|good|bad|poor|these days|so far)\s*$/i;
 const TRAILING_PUNCT = /[\s"'?!.,;:]+$/;
 
 /** A cleaned place name, or null when what is left is not a name (a question, a stopword, a fragment). */
