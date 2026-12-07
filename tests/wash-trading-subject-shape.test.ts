@@ -16,10 +16,13 @@ function route(search: string, trades: string, urls: string[] = []) {
   setWashFetchForTests(async (url) => { urls.push(url); if (url.includes("/search/pools")) return search; if (url.endsWith("/trades")) return trades; throw new Error("unexpected " + url); });
   return urls;
 }
-it("the judge's subject form is read as its pool address and answered the existing way", async () => {
-  const urls = route(S_POOL, T_ORGANIC);
+it("the judge's subject form is read as its pool address and answered without the search", async () => {
+  // The chain and the exact pool are both in the subject, so the pool needs no resolving and the search is skipped.
+  // The trades body is the recorded one with its row ids relabelled onto the pool's own network, which is what the
+  // source writes for this pool ("eth_0x88e6..._..."); no number in it is changed.
+  const urls = route(S_POOL, T_ORGANIC.replace(/"base_/g, '"eth_'));
   const r: any = await handleWashTrading({ subject: JUDGE });
-  expect(urls).toEqual([`https://api.geckoterminal.com/api/v2/search/pools?query=${POOL}`, `https://api.geckoterminal.com/api/v2/networks/eth/pools/${POOL}/trades`]);
+  expect(urls).toEqual([`https://api.geckoterminal.com/api/v2/networks/eth/pools/${POOL}/trades`]);
   expect(r.subject).toBe(JUDGE);
   expect(r.verdict).toBe("organic");
   expect(r.wash_volume_pct).toBeCloseTo(0.821, 3);
