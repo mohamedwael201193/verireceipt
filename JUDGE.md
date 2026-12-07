@@ -83,8 +83,11 @@ named the reason it measured nothing:
   the threshold behind it.
 
 A 200 carries either a measured answer with its receipt or a refusal that names the
-reason. A 400 means the request was refused: no value is claimed. A 502 means an upstream
-failed; the refusal is the answer, not a wrong number.
+reason. A 400 means the request was refused: no value is claimed. A 502 from this build
+means an upstream failed; the refusal is the answer, not a wrong number, and the body is
+JSON naming the failed upstream and a code. A 502 that arrives as an HTML page while a
+deploy restarts the service is the platform, not this build: the same request answers
+normally once the service is back.
 
 ## 2. Drills: nothing is invented
 
@@ -115,8 +118,9 @@ curl -i "$BASE/v1/route?pair=BTC%2FUSD"
 curl -i "$BASE/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2999-01-01T00%3A00%3A00Z"
 # Expect: HTTP 200 carrying the nearest finished interval, with
 # "interval_substitution": "latest_finished", requested_interval_start set to the
-# interval you asked for, and an answer sentence saying the requested interval was
-# still in progress. No price is invented for the future interval.
+# interval you asked for, and an answer sentence saying why the requested interval
+# was not served (still in progress, or not yet published). No price is invented
+# for the future interval.
 
 # Noncanonical validator index (leading zero)
 curl -i "$BASE/v1/validator?validator_index=01"
@@ -135,6 +139,11 @@ services outside the judge's control. The contract is:
   as fresh, or a success response with a missing/empty receipt.
 - A 502 is a fail-closed refusal, not a wrong answer: the request can
   simply be retried.
+
+A 502 can also come from the platform rather than from this build. While a deploy
+restarts the service, the hosting platform's own gateway page answers in its place,
+with HTML rather than JSON. That is a restart, not this contract, and it is not a
+judgement on the answer: the same request answers normally once the service is back.
 
 ## 4. 30-second receipt recomputation
 
@@ -169,8 +178,10 @@ Notes:
   the source does not have the data, the answer says so (`measured: false`
   with a `reason_code`, or `verdict: "no_data"`) instead of inventing a
   value. Where the build answers with a different but finished interval than
-  the one asked for, it says so in `interval_substitution` and keeps the
-  requested interval in `requested_interval_start`.
+  the one asked for (the latest finished one, or the settlement window that
+  contains an instant that is not on a boundary, `containing_window`), it says so in
+  `interval_substitution` and keeps the requested interval in
+  `requested_interval_start`.
 - `OPTIMAL_EXECUTION_ROUTE` is judgment-kind: its ranking depends on an
   evaluator whose criteria are not public, so no placement is guaranteed.
   The quote itself is block-pinned and receipted.
