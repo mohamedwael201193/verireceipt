@@ -84,10 +84,10 @@ named the reason it measured nothing:
 
 A 200 carries either a measured answer with its receipt or a refusal that names the
 reason. A 400 means the request was refused: no value is claimed. A 502 from this build
-means an upstream failed; the refusal is the answer, not a wrong number. A 502 that
-arrives as an HTML page while a deploy restarts the service is the platform, not this
-build: every refusal this build makes itself is a 200 or a 4xx with a JSON body naming
-a code.
+means an upstream failed; the refusal is the answer, not a wrong number, and the body is
+JSON naming the failed upstream and a code. A 502 that arrives as an HTML page while a
+deploy restarts the service is the platform, not this build: the same request answers
+normally once the service is back.
 
 ## 2. Drills: nothing is invented
 
