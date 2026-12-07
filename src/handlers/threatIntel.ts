@@ -164,7 +164,7 @@ export async function loadFeeds(): Promise<FeedState[]> {
   return view.states;
 }
 
-export function requireBoundedThreatView(view: FeedView, indicator: string, positive: boolean, unknownAllowed = false): void {
+export function requireBoundedThreatView(view: FeedView, indicator: string, positive: boolean | null, unknownAllowed = false): void {
   if (!view.unavailable.length) return;
   const host = /^https?:\/\//i.test(indicator) ? canonicalScreeningHost(indicator) : indicator;
   const ip = isIP(host) === 4;
@@ -340,7 +340,10 @@ export async function handleThreatIndicator(query: Record<string, string | undef
   const { states } = view;
   const fetchedAt = new Date().toISOString();
   const { type, matches } = matchIndicator(indicator, states);
-  const malicious = matches.length > 0;
+  // A completed screening that finds nothing is a measured negative. A screening with feeds
+  // missing is not: absence across partial coverage is unknown, so malicious is null and the
+  // answer class says partial_feeds rather than not_listed.
+  const malicious: boolean | null = matches.length > 0 ? true : (view.unavailable.length ? null : false);
   requireBoundedThreatView(view, indicator, malicious);
   const context = await threatContext(indicator);
   const listedBy = [...new Set([...matches.map(m => m.feed), ...((context.context_listed_by as string[]) ?? [])])];
@@ -350,7 +353,7 @@ export async function handleThreatIndicator(query: Record<string, string | undef
     indicator, type, malicious, as_of: asOf, context, unavailable_feeds: view.unavailable,
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds: feedMeta,
-    honesty: "a blocklist match means at least one feed lists the indicator; absence means only that NONE of these feeds list it as of their fetch times — blocklists are not safelists, and a delisted indicator is not a cleared one",
+    honesty: "a blocklist match means at least one feed lists the indicator; false means every applicable feed answered and none lists it, which is still not a safelist clearance; null means the screening was incomplete, so absence is unknown rather than measured",
     fetched_at: fetchedAt,
   });
   const receipt = makeReceipt(INTENT, `${states.length} keyless blocklists`, evidence, "full-list downloads with truncation floors; every matching raw line receipted");
@@ -386,6 +389,6 @@ export async function handleThreatIndicator(query: Record<string, string | undef
     summary: malicious
       ? `Listed by ${matches.length} of ${states.length} blocklists checked.`
       : `Not listed in any of the ${states.length} blocklists checked; not a clearance.`,
-  }, receipt, { answer, verdict: "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
+  }, receipt, { answer, verdict: malicious === null ? "partial_feeds" : "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
     source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }),INTENT,{indicator_type:type,verdict:view.unavailable.length?"partial_feeds":malicious?"malicious":"not_listed",feeds_available:applicable.length,feeds_applicable:FEEDS.filter(feed=>ipHost?feed.kind==="ip"||feed.kind==="cidr"||(type==="url"&&feed.kind==="url"):feed.kind==="domain"||feed.kind==="wildcard-domain"||(type==="url"&&feed.kind==="url")).length});
 }
