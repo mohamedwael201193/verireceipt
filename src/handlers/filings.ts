@@ -122,7 +122,9 @@ export interface FilingsDeps {
 /** Per-request timeout for every SEC fetch (tickers, submissions, history pages). */
 export const SEC_TIMEOUT_MS = 10_000;
 /** Budget for all SEC fetches of one answer (stays well under the host's request cutoff). */
-export const SEC_DEADLINE_MS = 30_000;
+// Below the server's requestTimeout (src/server.ts, 25 s): our own bounded answer has to be sent
+// before the socket is destroyed, or the client gets a gateway 502 instead of our honest timeout.
+export const SEC_DEADLINE_MS = 20_000;
 
 interface Timeouts {
   perRequestMs: number;

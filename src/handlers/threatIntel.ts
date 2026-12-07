@@ -46,7 +46,8 @@ import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { sha256Hex } from "../core/receipt";
 
-const SOURCE_TIMEOUT_MS = 30000; // HaGeZi TIF is ~40 MB
+// Below the server requestTimeout (src/server.ts, 25 s) so our own bounded answer is sent, not a 502.
+const SOURCE_TIMEOUT_MS = 20000; // HaGeZi TIF is ~40 MB
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // lists republish every 8-12h; named in every answer
 const UA = "VeriReceipt/2.0 threat-indicator observer (+https://verireceipt.vercel.app)";
 

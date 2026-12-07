@@ -65,7 +65,9 @@ const CONS_ALT_URL = "https://sanctionslistservice.ofac.treas.gov/api/Publicatio
 // credential. The body is ~26 MB, so it is fetched once per TTL in the
 // background and never on the request path.
 const EU_URL = "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw";
-const EU_TIMEOUT_MS = 60000;
+// Below the server's requestTimeout (src/server.ts, 25 s): a 60 s source read could never return
+// through a 25 s socket, so the honest thing is for our own timeout to fire first.
+export const EU_TIMEOUT_MS = 20_000;
 
 async function fetchText(url: string, timeoutMs: number = SOURCE_TIMEOUT_MS): Promise<string> {
   const controller = new AbortController();

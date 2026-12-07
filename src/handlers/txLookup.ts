@@ -154,7 +154,8 @@ const REPOLL_DELAY_MS = 800;
  * apart, and the whole phase ends 25 s after the request started, each call bounded by what is left. */
 const RECEIPT_EXTRA_POLLS = 3;
 const RECEIPT_EXTRA_POLL_DELAY_MS = 1500;
-const RECEIPT_EXTRA_POLL_DEADLINE_MS = 25000;
+// Below the server requestTimeout (src/server.ts, 25 s): an equal deadline races the socket destroy.
+const RECEIPT_EXTRA_POLL_DEADLINE_MS = 20000;
 const INTENT = "ONCHAIN_TX_LOOKUP_GENERAL";
 
 interface RpcTx {
