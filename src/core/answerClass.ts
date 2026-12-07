@@ -20,8 +20,15 @@ export function withAnswerClass<T extends object>(result:T,intent:string,value:R
  * we actually know. Additive only: a value the body already carries is never replaced, and a key outside the
  * intent's declared class list is never copied. Never throws.
  */
-/** The answer_class keys that are also a scored field in the served body. Everything else in answer_class is log-only. */
-const BODY_CLASS_FIELDS = new Set(["upstream_failure"]);
+/**
+ * The answer_class keys that are also a scored field in the served body, per INTENT. Everything else in answer_class
+ * is log-only. This is deliberately scoped per intent, not by key alone: the answerClass key map records what is
+ * logged, so a key listed for three intents does not make it a served field for all three, and publishing it would
+ * contradict docs/upstream-failure-diagnostics.md, which records that this metadata never enters an answer.
+ * STOCK_PRICE_US_EQUITY is here because its own contract scores upstream_failure. Adding another intent or key is a
+ * contract change with its own doc and recheck, not a side effect.
+ */
+const BODY_CLASS_FIELDS: Record<string, readonly string[]> = { STOCK_PRICE_US_EQUITY: ["upstream_failure"] };
 
 export function fillKnownClassFields(intent:string,payload:unknown):void {
  try{
@@ -37,7 +44,7 @@ export function fillKnownClassFields(intent:string,payload:unknown):void {
    // Only the class keys that ARE the answer's scored field belong in a body. The rest of answer_class is a log-only
    // diagnostic: several intents pin that their class labels never appear in the response (DNS record_result,
    // onchain refusal_reason), and widening this set would publish those.
-   if(!BODY_CLASS_FIELDS.has(key))continue;
+   if(!BODY_CLASS_FIELDS[intent]?.includes(key))continue;
    const d=Object.getOwnPropertyDescriptor(target,key);
    if(d&&(!('value' in d)||(d.value!==null&&d.value!==undefined)))continue;
    try{target[key]=value;}catch{}

@@ -30,16 +30,31 @@ it("a stock-price limitation body carries the upstream_failure it logs (http_429
   } finally { await app.close(); }
 });
 
-it.each(["rate_limited", "unreachable"] as const)("a declared class field the body left null takes the %s class the log records", (shape) => {
-  const payload: Record<string, unknown> = { token: "0xabc", chain: "ethereum", holders_count: null, token_symbol: null, upstream_name: null, upstream_failure: null, measured: false, verdict: "unverified" };
-  withAnswerClass(payload, "TOKEN_HOLDER_COUNT_GENERAL", { upstream_name: "geckoterminal", upstream_failure: shape });
-  fillKnownClassFields("TOKEN_HOLDER_COUNT_GENERAL", payload);
-  const logged = answerDiagnostics("TOKEN_HOLDER_COUNT_GENERAL", payload).answerClass!;
-  expect(payload.upstream_failure).toBe(shape);
-  expect(payload.upstream_failure).toBe(logged.upstream_failure);
-  // upstream_name stays a log-only diagnostic: it is in answer_class and must not be published in the body.
-  expect(logged.upstream_name).toBe("geckoterminal");
-  expect(payload.upstream_name).toBeNull();
+it("an intent that only logs the class does not publish it: the token-holder limitation body is unchanged", async () => {
+  // Reviewer 2 measured this on the previous tip: a BSC token-holder 429 answer gained upstream_failure
+  // "rate_limited" as the only change to its body, which docs/upstream-failure-diagnostics.md says never happens.
+  // Driven through the server, because the fill lives in the preSerialization hook and a direct handler call would
+  // not exercise it.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "rate limited" }), { status: 429 })));
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  const app = buildServer();
+  try {
+    // The holder reader backs off 5 s after a 429, so drive the clock instead of waiting for it.
+    vi.useFakeTimers();
+    const pending = app.inject({ method: "GET", url: "/v1/token-holders?token=0x" + "ab".repeat(20) + "&chain=bsc" });
+    await vi.advanceTimersByTimeAsync(6000);
+    const res = await pending;
+    vi.useRealTimers();
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Record<string, unknown>;
+    expect(body.measured).toBe(false);
+    expect(body).not.toHaveProperty("upstream_failure");
+    // The class is still recorded for the log line, which is where it belongs.
+    const rows = log.mock.calls.map((c) => { try { return JSON.parse(String(c[0])); } catch { return null; } })
+      .filter((r): r is Record<string, any> => r !== null && r.event === "request_complete" && r.intent === "TOKEN_HOLDER_COUNT_GENERAL");
+    expect(rows.length).toBe(1);
+    expect(rows[0].answer_class.upstream_failure).toBeDefined();
+  } finally { await app.close(); }
 });
 
 it("filling never overwrites a value the body already carries, and never copies an undeclared key", () => {
