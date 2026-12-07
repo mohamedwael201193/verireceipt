@@ -11,6 +11,18 @@ export function parseCalendarMonth(raw:string|undefined):CalendarMonth|null{
  if(m){const i=MONTHS.indexOf(m[1]);if(i>=0)return valid({year:Number(m[2]),month:i});}
  m=/^(\d{4})-(\d{2})$/.exec(t);
  if(m){const i=Number(m[2])-1;if(i>=0&&i<12)return valid({year:Number(m[1]),month:i});}
+ // A date range that covers exactly one UTC calendar month is the same window as the month name:
+ // "2026-05-01 to 2026-05-31 UTC". Only the exact month edges count. A range that starts mid-month,
+ // stops before the month's last day, spans two months, or carries anything other than UTC is not a
+ // month, and it is refused rather than rounded to the nearest one.
+ m=/^(\d{4})-(\d{2})-(\d{2}) to (\d{4})-(\d{2})-(\d{2})(?: utc)?$/.exec(t);
+ if(m){
+  const y1=Number(m[1]),mo1=Number(m[2]),d1=Number(m[3]),y2=Number(m[4]),mo2=Number(m[5]),d2=Number(m[6]);
+  if(y1!==y2||mo1!==mo2||mo1<1||mo1>12)return null;
+  const lastDay=new Date(Date.UTC(y1,mo1,0)).getUTCDate();
+  if(d1!==1||d2!==lastDay)return null;
+  return valid({year:y1,month:mo1-1});
+ }
  return null;
 }
 const valid=(c:CalendarMonth):CalendarMonth|null=>c.year>=2000&&c.year<=9999?c:null;
