@@ -192,15 +192,18 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     return `; ${listed}, so the figure served here was not the one ${changed.length > 1 ? "those legs" : "that leg"} reported a moment earlier`;
   })();
   const lostClause = lost.length === 0 ? "" : (() => {
-    const listed = lost.map((r) => `${host(r.url)} ${r.confirmed_sats} sats`).join(", ");
-    const contradicted = lost.some((r) => r.confirmed_sats !== read.sats.toString());
-    // "one of the numbers that had disagreed" is only true when the served figure really was one of the earlier readings;
-    // when every earlier reading differs, the served figure is new and saying otherwise would invent an agreement.
+    // A lost leg whose first-poll value EQUALS the served figure did not disagree with it, so it cannot sit under
+    // the plural "had answered and disagreed": reviewer 1 measured blockstream.info 100 sats named that way beside a
+    // served 100. The list is split by that comparison and each part gets its own sentence.
+    const same = lost.filter((r) => r.confirmed_sats === read.sats.toString());
+    const diff = lost.filter((r) => r.confirmed_sats !== read.sats.toString());
+    const listed = (rs: typeof lost) => rs.map((r) => `${host(r.url)} ${r.confirmed_sats} sats`).join(", ");
+    const parts: string[] = [];
+    if (same.length) parts.push(`${listed(same)} had answered the same figure on the first poll and did not answer on the repoll`);
+    if (diff.length) parts.push(`${listed(diff)} had answered and disagreed with this figure, and did not answer on the repoll`);
+    // "one of the numbers that had disagreed" only when the served figure really was one of the earlier readings.
     const servedWasPrior = read.prior_readings.some((r) => r.confirmed_sats === read.sats.toString());
-    if (!contradicted) return `; on the first poll ${listed} had answered and did not answer on the repoll`;
-    return servedWasPrior
-      ? `; on the first poll ${listed} had answered and disagreed with this figure, and did not answer on the repoll, so this figure is one of the numbers that had disagreed`
-      : `; on the first poll ${listed} had answered and disagreed with this figure, and did not answer on the repoll, so the figure served here is a new number rather than one of the earlier ones`;
+    return `; on the first poll ${parts.join(", and ")}${diff.length === 0 ? "" : servedWasPrior ? ", so this figure is one of the numbers that had disagreed" : ", so the figure served here is a new number rather than one of the earlier ones"}`;
   })();
   const silentClause = read.sources_unanswered.length === 0 ? "" : (() => {
     const why = (f: string) => f === "rate_limited" ? "rate-limited" : f === "http_error" ? "an HTTP error" : "unreachable or unusable";

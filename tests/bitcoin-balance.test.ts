@@ -365,6 +365,40 @@ describe("quorum, retry, and the single-source floor", () => {
     expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["100", "101"]);
     expect(t.calls).toHaveLength(6);
   });
+  it("a lost leg whose first-poll value equals the served figure is not called a disagreement", async () => {
+    // Reviewer 1's sequence: 100 / 101 / 102 on the first poll, then only blockchain.info answers the repoll at 100.
+    let bsCalls = 0, mpCalls = 0, bcCalls = 0;
+    const t = transport({
+      bs: () => { const first = bsCalls++ === 0; return first ? resp(sats(100)) : resp("slow down", 429); },
+      mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(101)) : resp("slow down", 429); },
+      bc: () => { const first = bcCalls++ === 0; return first ? resp("102") : resp("100"); },
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("100");
+    expect(res.verdict).toBe("single_source");
+    expect(String(res.answer)).toContain("blockstream.info 100 sats had answered the same figure on the first poll and did not answer on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 101 sats had answered and disagreed with this figure, and did not answer on the repoll");
+    // The equal-valued leg must not be swept into the plural disagreement claim.
+    expect(String(res.answer)).not.toContain("blockstream.info 100 sats, mempool.space 101 sats had answered and disagreed");
+    expect(String(res.answer)).toContain("blockchain.info reported 102 sats on the first poll and 100 on the repoll");
+    expect(String(res.answer)).not.toContain("undefined");
+  });
+  it("a survivor that changed while a lost leg equals the served figure names each in its own clause", async () => {
+    let bsCalls = 0, mpCalls = 0;
+    const t = transport({
+      bs: () => resp(sats(bsCalls++ === 0 ? 100 : 105)),
+      mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(105)) : resp("slow down", 429); },
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("105");
+    expect(res.verdict).toBe("single_source");
+    expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 105 on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 105 sats had answered the same figure on the first poll and did not answer on the repoll");
+    expect(String(res.answer)).not.toContain("mempool.space 105 sats had answered and disagreed");
+    // Dropping the final-url filter from the changed list would quote a lost leg as "undefined on the repoll".
+    expect(String(res.answer)).not.toContain("undefined");
+  });
   it("a repoll quorum at a new value says both legs had reported other numbers a moment earlier", async () => {
     let bsCalls = 0, mpCalls = 0;
     const t = transport({
