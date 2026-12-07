@@ -351,11 +351,19 @@ describe("source failure classes through the real public-source reader", () => {
       expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "timeout" }]);
     } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
   });
-  it("our own start budget exhaustion is labelled budget and stays rate limited", async () => {
-    setWashFetchForTests(async () => { throw Object.assign(new Error("x"), { status: 429 }); });
+  it("our own start budget is class budget and its own code; a plain 429 is the source's", async () => {
+    // REWRITTEN: this case used to read a plain 429 as our own budget and serve UPSTREAM_RATE_LIMITED for both. The
+    // two causes are now told apart, because the sentence that names the source would be false for our own budget.
+    setWashFetchForTests(async () => { throw Object.assign(new Error("wash start budget"), { status: 429, ownBudget: true }); });
     const info = vi.spyOn(console, "info").mockImplementation(() => {});
-    await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
+    await limitation(handleWashTrading({ subject: POOL }), "READ_BUDGET_SPENT");
     expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "budget" }]);
+    info.mockRestore(); setWashFetchForTests(null); resetUpstreamsForTests();
+    const info2 = vi.spyOn(console, "info").mockImplementation(() => {});
+    setWashFetchForTests(async () => { throw Object.assign(new Error("refused"), { status: 429 }); });
+    await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
+    expect(classLines(info2).map((l) => l.class)).toEqual(["http_429"]);
+    info2.mockRestore(); setWashFetchForTests(null); resetUpstreamsForTests();
   });
   it("an out-of-set reader label (body_read) is logged as class other, never the raw label", async () => {
     setWashFetchForTests(null); resetUpstreamsForTests();
@@ -428,6 +436,28 @@ describe("GeckoTerminal egress discipline", () => {
     expect(out.reason_code).toBe("UPSTREAM_RATE_LIMITED");
     expect(urls.filter(u => u.includes("/search/pools"))).toHaveLength(1);
     expect(urls).toHaveLength(2); // the search once, then the one rescue probe, which stops at its 429
+    resetUpstreamsForTests();
+    setWashFetchForTests(null);
+  });
+  it("our own read allowance and a source 429 are told apart, and neither claims the other's cause", async () => {
+    // The budget error is the one this process raises before it asks the source; it must not borrow the sentence that
+    // says the source refused us, because that sentence would be false about the cause.
+    setWashFetchForTests(async () => { throw Object.assign(new Error("wash start budget"), { status: 429, ownBudget: true }); });
+    const budget = await handleWashTrading({ subject: POOL }) as any;
+    expect(budget.reason_code).toBe("READ_BUDGET_SPENT");
+    expect(budget.wash_volume_pct).toBeNull();
+    expect(budget.measured).toBe(false);
+    expect(String(budget.answer)).toContain("spent its own allowance of upstream reads");
+    expect(String(budget.answer)).not.toContain("rate limited this server");
+    // the source was never asked, so it is not reported as failing
+    expect(getUpstreamsSnapshot().geckoterminal?.last_error ?? null).toBeNull();
+    resetUpstreamsForTests();
+    // and the real thing keeps its own sentence
+    setWashFetchForTests(async () => { throw Object.assign(new Error("refused"), { status: 429 }); });
+    const source = await handleWashTrading({ subject: POOL }) as any;
+    expect(source.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    expect(String(source.answer)).toContain("rate limited this server");
+    expect(String(source.answer)).not.toContain("spent its own allowance");
     resetUpstreamsForTests();
     setWashFetchForTests(null);
   });

@@ -315,13 +315,18 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
 
 const FAILURE_CLASSES = new Set(["http_403", "http_429", "http_4xx", "http_5xx", "transport", "timeout"]);
 function sourceFailure(e: unknown, step: "search" | "trades"): Error {
-  const budget = (e as any)?.status === 429; // this process's own start budget, not the source
+  // Our own read allowance is not the source refusing us, and the two must not share a sentence: one is a fact about
+  // the source's answer, the other about what this service did before it asked. The budget error carries ownBudget.
+  const budget = (e as any)?.ownBudget === true;
   const label = publicSourceFailure(e);
-  const cls = budget ? "budget" : FAILURE_CLASSES.has(label) ? label : "other";
-  const limited = budget || cls === "http_429";
+  const refused = (e as any)?.status === 429 || label === "http_429";
+  const cls = budget ? "budget" : refused ? "http_429" : FAILURE_CLASSES.has(label) ? label : "other";
+  const limited = !budget && refused;
   console.info(JSON.stringify({ event: "wash_source_failure", step, class: cls }));
   if (cls === "http_429") console.info(JSON.stringify({ event: "gecko_429", gecko_calls_last_60s_bucket: geckoCallsLast60sBucket() }));
-  recordUpstreamError("geckoterminal", limited ? "UPSTREAM_RATE_LIMITED" : "INDEXER_UNREACHABLE");
+  // A budget stop is not an upstream error: the source was never asked, so /health must not report it as unreachable.
+  if (!budget) recordUpstreamError("geckoterminal", limited ? "UPSTREAM_RATE_LIMITED" : "INDEXER_UNREACHABLE");
+  if (budget) return upstreamUnavailable("READ_BUDGET_SPENT", "this service's own allowance of upstream reads for the minute was already spent, so the source was not asked");
   return upstreamUnavailable(limited ? "UPSTREAM_RATE_LIMITED" : "TRADE_SOURCE_UNREACHABLE", "GeckoTerminal trade source unavailable; no answer is guessed");
 }
 
@@ -418,9 +423,11 @@ function noRecentTradesAnswer(address: string, computed: Computed): Record<strin
 /** Codes that mean the pool trade source did not give us a measurement. None of them is a refusal: the intent
  * answers 200 with the limitation stated and nothing claimed, because a 5xx disqualifies the intent at the node
  * while a disclosed limitation keeps it qualified and tells the caller exactly what was not measured. */
-const SOURCE_LIMITATION_CODES = new Set(["UPSTREAM_RATE_LIMITED", "TRADE_SOURCE_UNREACHABLE", "INVALID_SOURCE_BODY", "WASH_DEADLINE"]);
+const SOURCE_LIMITATION_CODES = new Set(["UPSTREAM_RATE_LIMITED", "TRADE_SOURCE_UNREACHABLE", "INVALID_SOURCE_BODY", "WASH_DEADLINE", "READ_BUDGET_SPENT"]);
 function sourceLimitationAnswer(address: string, code: string, detail: string, note = ""): Record<string, unknown> {
-  const reason = code === "UPSTREAM_RATE_LIMITED"
+  const reason = code === "READ_BUDGET_SPENT"
+    ? "this service had already spent its own allowance of upstream reads for the current minute (a fixed cap shared by every pool), so the pool trade source was not asked at all"
+    : code === "UPSTREAM_RATE_LIMITED"
     ? "the pool trade source rate limited this server, so no trades were read for this window"
     : code === "TRADE_SOURCE_UNREACHABLE"
       ? "the pool trade source did not answer, so no trades were read for this window"
@@ -435,7 +442,7 @@ function sourceLimitationAnswer(address: string, code: string, detail: string, n
     answer: `No wash-trading share was measured for ${address}: ${reason}. wash_volume_pct is null (not zero), no pool or window was substituted for it, and no receipt was written for this answer.${note === "" ? "" : " " + note}`,
     verdict: "inconclusive",
     confidence: 0,
-    source: code === "WASH_DEADLINE" ? "No measurement completed" : "pool trade source unavailable; nothing was measured",
+    source: code === "WASH_DEADLINE" ? "No measurement completed" : code === "READ_BUDGET_SPENT" ? "no source was read; this service's own read allowance for the minute was spent before the pool was asked" : "pool trade source unavailable; nothing was measured",
   });
 }
 
