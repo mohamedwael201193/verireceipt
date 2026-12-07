@@ -163,40 +163,73 @@ async function rpcCall(url: string, method: string, params: unknown[], timeoutMs
   }
 }
 
-export type SdnFamily = "evm" | "bitcoin" | "solana" | "base58";
+export type SdnFamily = "evm" | "bitcoin" | "solana" | "tron" | "other";
+export interface SdnEntry { address: string; family: SdnFamily }
+export interface SdnCorpus { addresses: string[]; families: string[]; body: string }
 
 /**
- * Which address family a listed token belongs to. The SDN file labels each entry with its own tag (ETH, XBT, SOL, and
- * token tickers for stablecoin addresses), but the shape is what decides how the value can be compared: an ETH entry
- * is 0x + 40 hex, a Bitcoin entry is base58 or bech32, and a Solana entry is 32-44 characters of base58, which no
- * 0x-only extractor could ever hold.
+ * The SDN file states each entry's chain in its own tag - "Digital Currency Address - SOL <value>", "- XBT", "- ETH",
+ * "- TRX" - so the tag decides the family and shape is only a fallback when a row carries none this reader knows.
+ * Deriving the chain from string shape was a guess: a Tron address is 32-44 characters of base58 like a Solana
+ * account, and a legacy Bitcoin address is base58 starting with 1 or 3, so shape alone both invents a family and
+ * misses a real match against the address it is looking at.
  */
-export function classifySdnAddress(a: string): SdnFamily | null {
+export function familyFromTag(tag: string): SdnFamily | null {
+  switch (tag.toUpperCase()) {
+    case "ETH": return "evm";
+    // USDT, USDC and the other stablecoin tickers are token tags, not chains: the same ticker is issued on EVM chains
+    // and on Tron, so a row carrying one is classified by its address shape instead. Treating the ticker as a chain
+    // read a Tron USDT address as an Ethereum one.
+    case "USDT": case "USDC": case "BUSD": case "DAI": case "TUSD": case "PAX": return null;
+    case "XBT": case "BTC": return "bitcoin";
+    case "SOL": return "solana";
+    case "TRX": case "TRON": return "tron";
+    default: return null;
+  }
+}
+
+/** Shape, used only when a row carries no tag this reader recognises. */
+export function familyFromShape(a: string): SdnFamily | null {
   if (/^0x[0-9a-fA-F]{40}$/.test(a)) return "evm";
   if (/^(bc1)[ac-hj-np-z02-9]{11,71}$/i.test(a)) return "bitcoin";
   if (/^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a)) return "bitcoin";
+  if (/^T[1-9A-HJ-NP-Za-km-z]{20,40}$/.test(a)) return "tron";
   if (/^[1-9A-HJ-NP-Za-km-z]{64}$/.test(a)) return "bitcoin";
-  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) return "base58";
+  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) return "solana";
   return null;
 }
 
-/** The families a corpus can actually screen. A chain whose family is absent was never screened, and no answer may
- * report it as screened. */
-export function sdnFamilies(addresses: string[]): string[] {
-  const fams = new Set<string>();
-  for (const a of addresses) { const f = classifySdnAddress(a); if (f) fams.add(f); }
-  return [...fams].sort();
+export function classifySdnAddress(a: string, tag?: string): SdnFamily | null {
+  const byTag = tag ? familyFromTag(tag) : null;
+  const byShape = familyFromShape(a);
+  // A tag that disagrees with the address shape is a token ticker, not a chain: USDT and USDC are issued on both EVM
+  // chains and on Tron, so a "USDT" row can hold either. The shape is what a comparison can actually use there.
+  if (byTag && byShape && byTag !== byShape) return byShape;
+  return byTag ?? byShape;
+}
+
+/** Every listed crypto address with the family the file states for it. */
+export function extractSdnEntries(raw: string): SdnEntry[] {
+  const out = new Map<string, SdnEntry>();
+  for (const m of raw.matchAll(/Digital Currency Address - ([A-Za-z0-9]+) ([A-Za-z0-9]{20,90})/g)) {
+    const tag = m[1], token = m[2];
+    const family = classifySdnAddress(token, tag);
+    if (!family) continue;
+    const address = /^0x/i.test(token) ? token.toLowerCase() : token;
+    if (!out.has(address)) out.set(address, { address, family });
+  }
+  return [...out.values()];
 }
 
 /** Exact OFAC SDN Digital Currency Address features, every address family the file carries, not only 0x. */
 export function extractSdnCryptoAddresses(raw: string): string[] {
-  const out = new Set<string>();
-  for (const m of raw.matchAll(/Digital Currency Address - [A-Za-z0-9]+ ([A-Za-z0-9]{20,90})/g)) {
-    const token = m[1];
-    if (!classifySdnAddress(token)) continue;
-    out.add(/^0x/i.test(token) ? token.toLowerCase() : token);
-  }
-  return [...out];
+  return extractSdnEntries(raw).map((e) => e.address);
+}
+
+/** The families a corpus can actually screen. A chain whose family is absent was never screened, and no answer may
+ * report it as screened. */
+export function sdnFamilies(entries: SdnEntry[]): string[] {
+  return [...new Set(entries.map((e) => e.family))].sort();
 }
 
 /** OFAC redirects exports to its government S3 publication host. Follow only
@@ -217,15 +250,15 @@ async function readSdnBody(timeoutMs:number=SDN_TIMEOUT_MS):Promise<{raw:string}
  }finally{clearTimeout(timer);}
 }
 
-async function fetchSdnAddresses(timeoutMs: number = SDN_TIMEOUT_MS): Promise<{ addresses: string[]; body: string }> {
+async function fetchSdnAddresses(timeoutMs: number = SDN_TIMEOUT_MS): Promise<SdnCorpus> {
  let timer:ReturnType<typeof setTimeout>;
  try{
   const got=await Promise.race([readSdnBody(timeoutMs),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('sanctions source deadline')),timeoutMs+100);})]);
-  const body=got.raw,addresses=extractSdnCryptoAddresses(body);
+  const body=got.raw,entries=extractSdnEntries(body),addresses=entries.map((e)=>e.address),families=sdnFamilies(entries);
   // A200 error page/empty body is not a negative screening result. This checks
   // corpus shape and address presence, not cryptographic completeness/currentness.
   if(!addresses.length||body.trimStart().startsWith('<')||!body.split(/\r?\n/).some(line=>/^"?\d+"?,/.test(line)))throw Error('unusable sanctions corpus');
-  return {addresses,body};
+  return {addresses,families,body};
  }finally{clearTimeout(timer!);}
 }
 
@@ -485,7 +518,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     // reach this intent. It gets the same treatment as an EVM hash: locate first, grade only what was located.
     const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
     const fetchedAt = new Date().toISOString();
-    let sdn: { addresses: string[]; body: string };
+    let sdn: SdnCorpus;
     try { sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now())); }
     catch {
       if (Date.now() >= deadline) return budgetLimitationAnswer(input, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
@@ -509,7 +542,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   // locator and both quorums all draw from it.
   const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
   const fetchedAt = new Date().toISOString();
-  let sdn: { addresses: string[]; body: string };
+  let sdn: SdnCorpus;
   try {
     sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now()));
   } catch {
@@ -677,21 +710,21 @@ export async function locateSolana(signature: string, deadline: number): Promise
 
 /** A located non-EVM transaction is graded on its own chain's disclosed rubric, with the same SDN corpus and the same
  * heuristic-only cap as the EVM path. Only signals this code actually read are priced. */
-async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: { addresses: string[]; body: string }, fetchedAt: string): Promise<Record<string, unknown>> {
+async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: SdnCorpus, fetchedAt: string): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const listed = new Set(sdn.addresses);
   const sanctioned = hit.addresses.filter((a) => listed.has(a));
-  const corpusFamilies = sdnFamilies(sdn.addresses);
-  const screenedFamily = hit.chain === "bitcoin" ? corpusFamilies.includes("bitcoin") : corpusFamilies.includes("solana") || corpusFamilies.includes("base58");
+  const corpusFamilies = sdn.families;
+  const screenedFamily = corpusFamilies.includes(hit.chain);
   const signals: string[] = [];
   let score = 0;
   if (sanctioned.length) {
     score = 1;
     signals.push(`SANCTIONS_MATCH: ${sanctioned.join(", ")} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`);
   } else {
-    const families = sdnFamilies(sdn.addresses);
-    const family = hit.chain === "bitcoin" ? "bitcoin" : "solana";
-    const covered = family === "bitcoin" ? families.includes("bitcoin") : families.includes("solana") || families.includes("base58");
+    const families = sdn.families;
+    const family = hit.chain;
+    const covered = families.includes(family);
     if (!covered) {
       signals.push(`SANCTIONS_NOT_SCREENED: the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families.length ? families.join(", ") : "no recognisable address family"}, so it cannot contain a ${family} address and this transaction was not screened; sanctions_match is null, not false.`);
     } else {
@@ -729,8 +762,8 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: { addresse
   return withAnswerClass(envelope(INTENT, {
     risk_level: level, risk_score, signals, summary, assessment_mode: "hash_lookup", found: true,
     chain: hit.chain, subject, subject_type: "transaction",
-    sanctions_screened: sanctioned.length > 0 || (hit.chain === "bitcoin" ? sdnFamilies(sdn.addresses).includes("bitcoin") : sdnFamilies(sdn.addresses).some((f) => f === "solana" || f === "base58")),
-    sanctions_match: sanctioned.length > 0 ? true : (hit.chain === "bitcoin" ? (sdnFamilies(sdn.addresses).includes("bitcoin") ? false : null) : (sdnFamilies(sdn.addresses).some((f) => f === "solana" || f === "base58") ? false : null)),
+    sanctions_screened: screenedFamily,
+    sanctions_match: sanctioned.length > 0 ? true : screenedFamily ? false : null,
     located_by: hit.source, transaction_facts: hit.facts, addresses_touched: hit.addresses.length, rubric,
     receipt_status: receiptStatus,
   }, receipt, { answer: summary, verdict: sanctioned.length ? "risk_flagged" : level === "LOW" ? "low_risk" : "risk_flagged",
@@ -893,7 +926,7 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
-async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
+async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
   const rpcs = CHAIN_RPCS[chain];
   const unit = NATIVE_UNIT[chain] ?? "native units";
   let tx: Awaited<ReturnType<typeof transactionQuorum>>;

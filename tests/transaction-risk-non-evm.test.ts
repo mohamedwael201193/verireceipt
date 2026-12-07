@@ -209,12 +209,15 @@ describe("a 0x-prefixed hash is asked of Bitcoin bare, because a txid carries no
 describe("the sanctions corpus holds every address family the SDN file carries, not only 0x", () => {
 
   it("extracts all three families from one corpus", async () => {
-    const { extractSdnCryptoAddresses, sdnFamilies } = await import("../src/handlers/transactionRisk");
-    const addrs = extractSdnCryptoAddresses(sdnAllFamilies);
-    expect(addrs).toHaveLength(3);
+    const { extractSdnEntries, sdnFamilies } = await import("../src/handlers/transactionRisk");
+    const entries = extractSdnEntries(sdnAllFamilies);
+    expect(entries).toHaveLength(3);
+    const addrs = entries.map((e) => e.address);
     expect(addrs).toContain(XBT_LISTED);
     expect(addrs).toContain(SOL_LISTED);
-    expect(sdnFamilies(addrs)).toEqual(["base58", "bitcoin", "evm"]);
+    // The family comes from the row's own tag (ETH, XBT, SOL), not from the shape of the string.
+    expect(entries.map((e) => e.family).sort()).toEqual(["bitcoin", "evm", "solana"]);
+    expect(sdnFamilies(entries)).toEqual(["bitcoin", "evm", "solana"]);
   });
 
   it("a listed Bitcoin output address reaches CRITICAL, which the 0x-only extractor could never do", async () => {
