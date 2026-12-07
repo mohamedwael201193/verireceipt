@@ -35,14 +35,17 @@ const TICKERS_URL = "https://www.sec.gov/files/company_tickers.json";
 
 export const INTENT = "FINANCIAL_DATA_GENERAL";
 
-async function fetchText(url: string, ua: string = UA): Promise<string> {
+async function fetchText(url: string, ua: string = UA, cooldownKey?: string): Promise<string> {
   const yahoo = new URL(url).hostname === "query1.finance.yahoo.com";
-  if(yahoo)return fetchYahooBody(url,assertYahooAllowed,noteYahooRateLimit);
+  // The 429 cooldown is per observation key, so a Yahoo call carries the key of the
+  // observation it serves and a refusal on one asset cannot refuse another. An
+  // unkeyed Yahoo call (none today) cools down on its own URL instead of on a shared
+  // bucket that would take other intents down with it.
+  if(yahoo){const key=cooldownKey??('unkeyed:'+url);return fetchYahooBody(url,()=>assertYahooAllowed(key),retry=>noteYahooRateLimit(key,retry));}
   const controller = new AbortController();
   let timer:ReturnType<typeof setTimeout>;
   try {
     const io=(async()=>{const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": ua, Accept: "application/json" } });
-    if (yahoo && res.status === 429) noteYahooRateLimit(res.headers.get("retry-after"));
     if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), {status:res.status});
     return await res.text();})();
     return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error("financial source deadline"));},SOURCE_TIMEOUT_MS);})]);
@@ -260,7 +263,7 @@ async function financialData(query: Record<string, string | undefined>): Promise
       return sec??{ticker:quote.symbol!.toUpperCase(),title:quote.longname??quote.shortname??quote.symbol};
     };
     try {
-      searchObservation = await cachedYahooSearch(resolved.search, () => fetchText(searchUrl), body => { resolveSearch(body); });
+      searchObservation = await cachedYahooSearch(resolved.search, (key) => fetchText(searchUrl, UA, key), body => { resolveSearch(body); });
       searchBody = searchObservation.body;
       row = resolveSearch(searchBody);
     } catch (err) {
@@ -281,7 +284,7 @@ async function financialData(query: Record<string, string | undefined>): Promise
   try {
     [sharesObservation, quote] = await Promise.all([
       cachedSecFinancial('shares',cik10,()=>fetchText(`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik10}/dei/EntityCommonStockSharesOutstanding.json`,ua),body=>{const d=JSON.parse(body);if(d.cik!==Number(cik10)||d.taxonomy!=='dei'||d.tag!=='EntityCommonStockSharesOutstanding')throw Error('wrong SEC shares identity');const r=latestShares(body);if(!Number.isFinite(r.val)||r.val<=0||!Number.isFinite(Date.parse(r.end))||!Number.isFinite(Date.parse(r.filed)))throw Error('invalid SEC shares');}),
-      cachedEquityQuote(ticker, () => fetchText(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`), body => {
+      cachedEquityQuote(ticker, (key) => fetchText(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`, UA, key), body => {
         const m = JSON.parse(body)?.chart?.result?.[0]?.meta;
         if (!m || m.symbol !== ticker || m.instrumentType !== "EQUITY" || m.currency !== "USD" || typeof m.regularMarketPrice !== "number" || !Number.isFinite(m.regularMarketPrice) || m.regularMarketPrice <= 0 || typeof m.regularMarketTime !== "number" || !Number.isFinite(m.regularMarketTime) || m.regularMarketTime * 1000 > Date.now()+60_000 || Date.now()-m.regularMarketTime*1000 > 7*86400000) throw new Error("invalid or over7day quote");
       }),

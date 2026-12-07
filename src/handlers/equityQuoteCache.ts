@@ -1,29 +1,41 @@
 import {resetYahooTransportForTests} from './yahooTransport';
-// Exact quote bodies only. Shared Yahoo cooldown is not bypassed via search or another ticker.
-const FRESH_MS=5*60_000,MAX_AGE_MS=15*60_000,MAX_ENTRIES=128;
+// Exact quote bodies only. The Yahoo 429 cooldown is held per observation key
+// (quote:AAPL, search:microsoft, search:reported-shares:VOD.L), not per process: a
+// rate limit taken on one asset must not turn an unrelated intent's answer into a
+// hard failure. Honest limit: a 429 is normally IP-wide, so during a real limit each
+// distinct key still makes its own request; the transport serialises them and spaces
+// starts by 1s, and every key that is itself refused records its own cooldown. One
+// extra request is the price of never fabricating a refusal for an asset that was
+// never asked about.
+const FRESH_MS=5*60_000,MAX_AGE_MS=15*60_000,MAX_ENTRIES=128,MAX_COOLDOWNS=512;
 export interface EquityObservation {body:string;fetchedAt:string;staleReason?:string}
 const cache=new Map<string,EquityObservation>();
 const inFlight=new Map<string,Promise<EquityObservation>>();
-let blockedUntil=0;
-export function resetEquityCacheForTests():void{resetYahooTransportForTests();cache.clear();inFlight.clear();blockedUntil=0;}
-export function assertYahooAllowed():void{if(Date.now()<blockedUntil)throw Object.assign(new Error('Yahoo HTTP429 cooldown; no request made'),{status:429});}
-export function noteYahooRateLimit(retryAfter:string|null):void{
- const delay=retryAfter&&/^\d+$/.test(retryAfter.trim())?Number(retryAfter)*1000:retryAfter?Date.parse(retryAfter)-Date.now():0;
- blockedUntil=Math.max(blockedUntil,Date.now()+Math.max(60_000,Number.isFinite(delay)?delay:0));
+const cooldowns=new Map<string,number>();
+export function resetEquityCacheForTests():void{resetYahooTransportForTests();cache.clear();inFlight.clear();cooldowns.clear();}
+export function assertYahooAllowed(key:string):void{
+ const until=cooldowns.get(key)??0;
+ if(Date.now()<until)throw Object.assign(new Error(`Yahoo HTTP429 cooldown on ${key}; no request made`),{status:429});
 }
-export async function cachedEquityQuote(ticker:string,load:()=>Promise<string>,validate:(body:string)=>void,policy?:{freshMs:number;maxAgeMs:number}):Promise<EquityObservation>{
+export function noteYahooRateLimit(key:string,retryAfter:string|null):void{
+ const delay=retryAfter&&/^\d+$/.test(retryAfter.trim())?Number(retryAfter)*1000:retryAfter?Date.parse(retryAfter)-Date.now():0;
+ // Keys carry caller-supplied asset names, so the map is bounded and expired keys go first.
+ if(cooldowns.size>=MAX_COOLDOWNS){const now=Date.now();for(const [k,until] of cooldowns)if(until<=now)cooldowns.delete(k);if(cooldowns.size>=MAX_COOLDOWNS)cooldowns.delete(cooldowns.keys().next().value!);}
+ cooldowns.set(key,Math.max(cooldowns.get(key)??0,Date.now()+Math.max(60_000,Number.isFinite(delay)?delay:0)));
+}
+export async function cachedEquityQuote(ticker:string,load:(key:string)=>Promise<string>,validate:(body:string)=>void,policy?:{freshMs:number;maxAgeMs:number}):Promise<EquityObservation>{
  return cachedYahooBody(`quote:${ticker.toUpperCase().replace(".","-")}`,load,validate,policy);
 }
-export async function cachedYahooSearch(asset:string,load:()=>Promise<string>,validate:(body:string)=>void):Promise<EquityObservation>{
+export async function cachedYahooSearch(asset:string,load:(key:string)=>Promise<string>,validate:(body:string)=>void):Promise<EquityObservation>{
  return cachedYahooBody(`search:${asset.trim().toLowerCase().replace(/\s+/g," ")}`,load,validate);
 }
-async function cachedYahooBody(ticker:string,load:()=>Promise<string>,validate:(body:string)=>void,policy={freshMs:FRESH_MS,maxAgeMs:MAX_AGE_MS}):Promise<EquityObservation>{
+async function cachedYahooBody(ticker:string,load:(key:string)=>Promise<string>,validate:(body:string)=>void,policy={freshMs:FRESH_MS,maxAgeMs:MAX_AGE_MS}):Promise<EquityObservation>{
  const prior=cache.get(ticker),age=prior?Date.now()-Date.parse(prior.fetchedAt):Infinity;
  if(prior&&age>=0&&age<policy.freshMs){validate(prior.body);return prior;}
  const pending=inFlight.get(ticker);if(pending){const result=await pending;validate(result.body);return result;}
  const work=(async()=>{
   let body:string;
-  try{assertYahooAllowed();body=await load();}
+  try{assertYahooAllowed(ticker);body=await load(ticker);}
   catch(e){
    const status=(e as {status?:number})?.status;
    if(prior&&!(e as any)?.localCapacity&&((e as any)?.timeout||status===429||status!==undefined&&status>=500&&status<=599)){

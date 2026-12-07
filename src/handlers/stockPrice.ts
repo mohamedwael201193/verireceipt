@@ -41,7 +41,7 @@ import { saveReceipt } from "../core/storage";
 const SOURCE_TIMEOUT_MS = 5000;
 const UA = "VeriReceipt/2.0 stock-price observer (+https://verireceipt.vercel.app)";
 
-async function fetchText(url:string):Promise<string>{return fetchYahooBody(url,assertYahooAllowed,noteYahooRateLimit);}
+async function fetchText(url:string,key?:string):Promise<string>{const k=key??('unkeyed:'+url);return fetchYahooBody(url,()=>assertYahooAllowed(k),retry=>noteYahooRateLimit(k,retry));}
 
 const TICKER_RE = /^[A-Za-z]{1,5}([.-][A-Za-z]{1,2})?$/;
 
@@ -143,7 +143,7 @@ async function stockPrice(query: Record<string, string | undefined>): Promise<Re
   // Yahoo spells class shares with a dash (BRK-B); accept both, serve Yahoo's spelling.
   const ticker = rawTicker.toUpperCase().replace(".", "-");
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
-  const observation = await cachedEquityQuote(ticker, () => fetchText(url), body => { parseYahooChart(body, ticker); },{freshMs:55_000,maxAgeMs:60_000}).catch((err: unknown) => {
+  const observation = await cachedEquityQuote(ticker, (key) => fetchText(url,key), body => { parseYahooChart(body, ticker); },{freshMs:55_000,maxAgeMs:60_000}).catch((err: unknown) => {
     if (err instanceof Error && "code" in err) throw err;
     throw withAnswerClass(upstreamUnavailable("YAHOO_UNREACHABLE", `Yahoo chart fetch failed: ${err instanceof Error ? err.message : "unknown error"}`), INTENT, { upstream_failure: yahooFailureLabel(err) });
   });

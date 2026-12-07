@@ -3,7 +3,7 @@ import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {cachedEquityQuote,cachedYahooSearch,type EquityObservation} from './equityQuoteCache';
 const INTENT='FINANCIAL_DATA_GENERAL';
-export async function internationalEquity(asset:string,ticker:string,name:string,search:EquityObservation,indexBody:string,load:(url:string)=>Promise<string>){
+export async function internationalEquity(asset:string,ticker:string,name:string,search:EquityObservation,indexBody:string,load:(url:string,ua?:string,key?:string)=>Promise<string>){
  const now=Date.now(),chartUrl=`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
  const sharesUrl=`https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(ticker)}?type=quarterlyOrdinarySharesNumber,annualOrdinarySharesNumber&period1=${Math.floor(now/1000)-2*366*86400}&period2=${Math.floor(now/1000)}`;
  const parseChart=(body:string)=>{
@@ -19,7 +19,7 @@ export async function internationalEquity(asset:string,ticker:string,name:string
   if(!rows.length)throw Error('no usable reported shares');const top=rows.filter((r:any)=>r.date===rows[0].date);if(top.some((r:any)=>r.value!==top[0].value))throw Error('conflicting latest shares');return top[0];
  };
  let quote:EquityObservation,shares:EquityObservation;
- try{[quote,shares]=await Promise.all([cachedEquityQuote(ticker,()=>load(chartUrl),parseChart),cachedYahooSearch('reported-shares:'+ticker,()=>load(sharesUrl),parseShares)]);}catch{throw upstreamUnavailable('SOURCE_UNREACHABLE','resolved non-SEC equity lacks validated price or reported ordinary shares; no market cap guessed');}
+ try{[quote,shares]=await Promise.all([cachedEquityQuote(ticker,key=>load(chartUrl,undefined,key),parseChart),cachedYahooSearch('reported-shares:'+ticker,key=>load(sharesUrl,undefined,key),parseShares)]);}catch{throw upstreamUnavailable('SOURCE_UNREACHABLE','resolved non-SEC equity lacks validated price or reported ordinary shares; no market cap guessed');}
  const m=parseChart(quote.body),s=parseShares(shares.body),currency=m.currency==='GBp'?'GBP':m.currency,scale=m.currency==='GBp'?.01:1;
  let rate=1,fxBody:string|null=null,fxUrl:string|null=null;
  if(currency!=='USD'){
