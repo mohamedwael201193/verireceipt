@@ -115,7 +115,7 @@ it("treats actual empty200 binlist record as no record, retaining exact source b
   await handlePaymentMethod({ bin: "999999" }); expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
-for (const bin of ["411111", "516732", "999999"]) it(`uses captured open BIN record ${bin} when binlist empty`, async () => {
+for (const bin of ["411111", "516732"]) it(`uses captured open BIN record ${bin} when binlist empty`, async () => {
  const raw = readFileSync(join(FX, `open-bin-${bin}.json`), "utf8");
  vi.stubGlobal("fetch", async (u: unknown) => new Response(String(u).includes("api.dharun.dev") ? raw : "{}"));
  const out = await handlePaymentMethod({ bin });
@@ -304,4 +304,35 @@ describe('partial coverage: one source dead, the other has no record (real captu
   vi.stubGlobal('fetch',async(u:unknown)=>String(u).includes('api.dharun.dev')?new Response(DEAD,{status:530}):new Response('',{status:503}));
   expect(await handlePaymentMethod({bin:'411111'})).toMatchObject({reason_code:'BIN_SOURCES_UNAVAILABLE',measured:false,verdict:'unverified',confidence:0,valid:null});
  });
+});
+
+it("a range-only open record with no issuer is not an allocation and fills no brand, issuer or country", async () => {
+  const raw = readFileSync(join(FX, "open-bin-999999.json"), "utf8");
+  vi.stubGlobal("fetch", async (u: unknown) => new Response(String(u).includes("api.dharun.dev") ? raw : "{}"));
+  const out = await handlePaymentMethod({ bin: "999999" });
+  expect(out.allocation_known).toBe(false);
+  expect(out.valid).toBe(false);
+  expect(out.network).toBeNull();
+  expect(out.card_type).toBeNull();
+  expect(out.issuing_bank).toBeNull();
+  expect(out.issuing_country).toBeNull();
+  expect(String(out.answer)).toContain("range-only label");
+  expect(String(out.answer)).not.toContain("RUPAY");
+  expect(String(out.answer)).not.toContain("INDIA");
+  expect(String(out.summary)).toContain("range label only");
+  expect((out.range_label_sources as unknown[]).length).toBe(1);
+});
+
+it("a LOCAL BRAND range bucket is not an allocation even when the source names an issuer", async () => {
+  const body = JSON.stringify({ data: { bin: "111111", network: "LOCAL BRAND", type: "DEBIT", issuer: "CENTRAL BANK OF INDIA", country: "IN", country_name: "INDIA" } });
+  vi.stubGlobal("fetch", async (u: unknown) => new Response(String(u).includes("api.dharun.dev") ? body : "{}"));
+  const out = await handlePaymentMethod({ bin: "111111" });
+  expect(out.allocation_known).toBe(false);
+  expect(out.valid).toBe(false);
+  expect(out.issuing_bank).toBeNull();
+  expect(out.issuing_country).toBeNull();
+  expect(out.network).toBeNull();
+  expect(String(out.answer)).not.toContain("CENTRAL BANK OF INDIA");
+  expect(String(out.answer)).not.toContain("LOCAL BRAND");
+  expect(String(out.answer)).toContain("not an issuer allocation");
 });

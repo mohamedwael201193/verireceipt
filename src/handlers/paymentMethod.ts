@@ -88,6 +88,23 @@ interface SourceResult { name: string; url: string; body: string; found: boolean
 const openCache = new Map<string, SourceResult>();
 const credit = "Card prefixes from BIN List Data by Venelin Kochev (binlookup.io), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), via api.dharun.dev; fields normalized and merged.";
 const text = (v: unknown): string | undefined => typeof v === "string" && v.trim() ? v.trim() : undefined;
+/** Card networks a card can actually be issued on. The open list also carries generic
+ * range buckets such as "LOCAL BRAND", which are prefix ranges, not issuer allocations. */
+const RECOGNIZED_NETWORKS = new Set(["visa","mastercard","maestro","american express","amex","discover","rupay","jcb","unionpay","diners club","elo","hipercard","mir","cartes bancaires","cartebancaires","dankort","interpayment"]);
+/** A record is an issuer allocation only when it names an issuer and its network label is a real
+ * card network. A range bucket, or a record with no issuer, is not an allocation and is never
+ * reported as one: no brand, issuer or country is filled from it. */
+export function recordIsAllocation(info: BinlistReply, sourceName: string): boolean {
+  const scheme = text(info.scheme)?.toLowerCase();
+  if (!scheme) return false;
+  if (!RECOGNIZED_NETWORKS.has(scheme.split("/")[0].trim())) return false;
+  // binlist.net legitimately omits the bank for some networks (American Express, for one),
+  // so a missing issuer is not disqualifying there. The open list instead carries range rows:
+  // a row with no issuer, or a generic bucket such as "LOCAL BRAND", is a prefix range and
+  // not an issuer allocation, so it never becomes a brand, issuer or country in the answer.
+  const issuer = text(info.bank?.name);
+  return sourceName === "binlist.net" ? true : !!issuer;
+}
 async function openLookup(bin: string): Promise<SourceResult> {
   const hit = openCache.get(bin);
   if (hit && Date.now() - Date.parse(hit.fetchedAt) < CACHE_TTL_MS) return { ...hit, cached: true };
@@ -174,7 +191,12 @@ async function paymentMethod(query: Record<string, string | undefined>): Promise
   const sources: SourceResult[] = settled.map((r, i) => r.status === "fulfilled" ? r.value : ({ name: i === 0 ? "binlist.net" : "open BIN list", url: i === 0 ? `https://lookup.binlist.net/${raw}` : `https://api.dharun.dev/v1/bin/${raw}`, body: "", found: false, cached: false, fetchedAt: new Date().toISOString(), info: {}, error: "source unavailable" }));
   const successful = sources.filter(s => !s.error);
   if (!successful.length) throw upstreamUnavailable("BIN_SOURCES_UNAVAILABLE", "both BIN sources unavailable; refusing to guess");
-  const allocationKnown = sources.some(s => s.found);
+  // A record only counts as an allocation when it names an issuer on a real card network.
+  // A generic range bucket ("LOCAL BRAND") or a record with an empty issuer is a range label,
+  // not an allocation, and must never populate a brand, issuer or country.
+  const allocationSources = successful.filter(s => s.found && recordIsAllocation(s.info, s.name));
+  const rangeLabelSources = successful.filter(s => s.found && !recordIsAllocation(s.info, s.name));
+  const allocationKnown = allocationSources.length > 0;
   const networkCandidates = binNetworkCandidates(raw);
   // A truncated input only counts as valid on a real reference hit, never on a structural network range.
   const valid = truncated ? allocationKnown : (allocationKnown || networkCandidates.length>0);
@@ -189,25 +211,25 @@ async function paymentMethod(query: Record<string, string | undefined>): Promise
   const fieldSources: Record<string, string | null> = {};
   const conflicts: string[] = [];
   for (const [field, pick] of Object.entries(fields)) {
-    const candidates = successful.map(s => ({ s, v: text(pick(s.info)) })).filter(c => c.v);
+    const candidates = allocationSources.map(s => ({ s, v: text(pick(s.info)) })).filter(c => c.v);
     values[field] = candidates[0]?.v ?? null; fieldSources[field] = candidates[0]?.s.name ?? null;
     if (new Set(candidates.map(c => field==='network'?c.v!.split('/')[0].trim().toLowerCase():c.v!.toLowerCase())).size > 1) conflicts.push(field);
   }
-  const networkCoBrands=successful.flatMap(s=>{const label=text(s.info.scheme);return label?.includes('/')?[{source:s.name,label}]:[];});
-  const parentCoverage=successful.filter(s=>s.found&&s.allocationPrefix&&s.allocationPrefix!==raw).map(s=>({source:s.name,requested_bin:raw,allocation_prefix:s.allocationPrefix,scope:raw.length===7?'six-digit parent only; not an exact seven-digit allocation':'six-digit parent only; not an exact eight-digit allocation'}));
+  const networkCoBrands=allocationSources.flatMap(s=>{const label=text(s.info.scheme);return label?.includes('/')?[{source:s.name,label}]:[];});
+  const parentCoverage=allocationSources.filter(s=>s.found&&s.allocationPrefix&&s.allocationPrefix!==raw).map(s=>({source:s.name,requested_bin:raw,allocation_prefix:s.allocationPrefix,scope:raw.length===7?'six-digit parent only; not an exact seven-digit allocation':'six-digit parent only; not an exact eight-digit allocation'}));
   const truncationNote = truncated ? ` The input had ${input.length} digits; only its first 8 were used for the lookup and the remaining digits were discarded, not stored. valid reflects a reference hit only, not a structural network range.` : "";
   const asOf = new Date().toISOString();
   const fetchedAt = successful.map(s => s.fetchedAt).sort()[0];
   const validityScope = "BIN-prefix only: request format/range plus published network range or allocation reference; no checksum assessed; Luhn cannot be assessed from a prefix, not full-card validity";
-  const evidence = JSON.stringify({ bin: raw, input_digits: input.length, input_truncated_to_8: truncated, valid,allocation_known:allocationKnown,network_range_candidates:networkCandidates,network_range_source:NETWORK_RANGE_SOURCE,...partialExtra,checksum_assessed:false,luhn_valid:null,validity_scope:validityScope, ...values, network_co_brand_labels:networkCoBrands, field_sources: fieldSources, conflicts, sources, allocation_scope:parentCoverage, attribution: credit, scope: validityScope, as_of: asOf });
+  const evidence = JSON.stringify({ bin: raw, input_digits: input.length, input_truncated_to_8: truncated, valid,allocation_known:allocationKnown,network_range_candidates:networkCandidates,network_range_source:NETWORK_RANGE_SOURCE,...partialExtra,checksum_assessed:false,luhn_valid:null,validity_scope:validityScope, ...values, network_co_brand_labels:networkCoBrands, field_sources: fieldSources, conflicts, sources, allocation_scope:parentCoverage, range_label_sources:rangeLabelSources.map(s=>({source:s.name,network_label:text(s.info.scheme)??null,issuer_present:!!text(s.info.bank?.name),country_present:!!text(s.info.country?.alpha2)})), attribution: credit, scope: validityScope, as_of: asOf });
   const receipt = makeReceipt(INTENT, sources[0].url, evidence, "two keyless BIN references; exact raw bodies, field provenance, conflicts and original acquisition times; up to24h cache");
   receipt.fetched_at = fetchedAt;
   try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
   if (partialRange) values.network = networkCandidates.length === 1 ? networkCandidates[0] : null;
   const { network, issuing_bank, issuing_country, card_type } = values;
   const partialAnswer = `No issuer record available (one reference source unavailable, the other has no record). Prefix matches the published ${networkCandidates.join(", ")} range; valid=true reflects the range only, issuer and country not identified.`;
-  const answer = partialRange ? partialAnswer : (allocationKnown ? `Yes, BIN ${raw}${parentCoverage.length ? " has a known six-digit parent allocation reference" : " is an allocated, known card prefix"}: ${network ?? "unknown network"}${card_type ? " " + card_type : ""}${issuing_bank ? ", issued by " + issuing_bank : ""}${issuing_country ? ", " + issuing_country : ""}. ` : `No record for BIN ${raw} in either reference. That is not proof the prefix is unallocated. `) +
+  const answer = partialRange ? partialAnswer : (allocationKnown ? `Yes, BIN ${raw}${parentCoverage.length ? " has a known six-digit parent allocation reference" : " is an allocated, known card prefix"}: ${network ?? "unknown network"}${card_type ? " " + card_type : ""}${issuing_bank ? ", issued by " + issuing_bank : ""}${issuing_country ? ", " + issuing_country : ""}. ` : rangeLabelSources.length ? `No confirmed allocation for BIN ${raw}: one reference carries a range-only label (${rangeLabelSources.map(s=>s.name).join(", ")}), which is a prefix range, not an issuer allocation, so no brand, issuer or country is reported. ` : `No record for BIN ${raw} in either reference. That is not proof the prefix is unallocated. `) +
     `Prefix valid=${valid}: ${allocationKnown?"allocation reference found":networkCandidates.length?"format and published network range match ("+networkCandidates.join(", ")+"); allocation unknown":"no covered network range or allocation reference; this is not proof of structural invalidity or non-allocation"}. BIN format and allocation-only reference check, no checksum, no guarantee a card is real, active or safe. Sources fetched ${fetchedAt}${sources.some(s => s.cached) ? ", up to24h cache" : ""}.` +
     (sources.some(s => s.error) ? " One source unavailable; partial coverage." : "") + (conflicts.length ? ` Sources disagree on ${conflicts.join(", ")}; binlist.net non-empty fields take precedence.` : "") + truncationNote + (parentCoverage.length?` Parent-prefix coverage only from ${parentCoverage.map(s=>s.source+': '+s.allocation_prefix).join('; ')}; no exact ${raw.length===7?"seven":"eight"}-digit allocation is asserted.`:"") + " " + credit;
-  return envelope(INTENT, { bin: raw, input_digits: input.length, input_truncated_to_8: truncated, valid,allocation_known:allocationKnown,network_range_candidates:networkCandidates,checksum_assessed:false,luhn_valid:null,validity_scope:validityScope, ...values, network_co_brand_labels:networkCoBrands, field_sources: fieldSources, source_conflicts: conflicts, allocation_scope:parentCoverage, ...partialExtra, attribution: credit, summary: `${raw}: ${allocationKnown ? parentCoverage.length ? `known parent-prefix reference, no exact ${raw.length===7?"seven":"eight"}-digit allocation asserted` : "known prefix" : "no record"}; prefix-format/network and allocation reference check, no checksum.` }, receipt, { answer, verdict: "verified", confidence: conflicts.length || sources.some(s => s.error) ? 0.6 : 0.9, source: successful.map(s => `${s.name} ${s.url} fetched ${s.fetchedAt}`).join("; ") });
+  return envelope(INTENT, { bin: raw, input_digits: input.length, input_truncated_to_8: truncated, valid,allocation_known:allocationKnown,network_range_candidates:networkCandidates,checksum_assessed:false,luhn_valid:null,validity_scope:validityScope, ...values, network_co_brand_labels:networkCoBrands, field_sources: fieldSources, source_conflicts: conflicts, allocation_scope:parentCoverage, range_label_sources:rangeLabelSources.map(s=>({source:s.name,network_label:text(s.info.scheme)??null,issuer_present:!!text(s.info.bank?.name)})), ...partialExtra, attribution: credit, summary: `${raw}: ${allocationKnown ? parentCoverage.length ? `known parent-prefix reference, no exact ${raw.length===7?"seven":"eight"}-digit allocation asserted` : "known prefix" : rangeLabelSources.length ? "range label only, no confirmed allocation" : "no record"}; prefix-format/network and allocation reference check, no checksum.` }, receipt, { answer, verdict: "verified", confidence: conflicts.length || sources.some(s => s.error) ? 0.6 : 0.9, source: successful.map(s => `${s.name} ${s.url} fetched ${s.fetchedAt}`).join("; ") });
 }
