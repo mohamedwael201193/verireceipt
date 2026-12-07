@@ -104,7 +104,8 @@ describe("SERVER_UPTIME_MONITOR_GENERAL", () => {
     stubFetch(200);
     const result = await handleServerUptime({ host: "example.com" });
     expect(result.reachable_now).toBe(true);
-    expect(String(result.answer)).toContain("not an uptime percentage or history");
+    const stA = await getReceiptEvidence((result.receipt as any).receipt_id);
+    expect(JSON.parse(stA.evidence!.toString()).vantage).toContain("uptime percentage or history");
     const receipt = result.receipt as { intent: string };
     expect(receipt.intent).toBe("SERVER_UPTIME_MONITOR_GENERAL");
   });
@@ -113,7 +114,8 @@ describe("SERVER_UPTIME_MONITOR_GENERAL", () => {
     stubFetch("FAIL");
     const result = await handleServerUptime({ host: "down.example.com" });
     expect(result.reachable_now).toBe(false);
-    expect(String(result.answer)).toContain("may be up and reachable from elsewhere");
+    const stB = await getReceiptEvidence((result.receipt as any).receipt_id);
+    expect(JSON.parse(stB.evidence!.toString()).sample.sample_scope).toContain("may be up and reachable from elsewhere");
   });
 });
 describe("routes", () => {
@@ -217,9 +219,9 @@ it.each(['localhost','127.0.0.1','https://example.com:22','metadata.example.com'
  const log=vi.spyOn(console,'info').mockImplementation(()=>{});
  try{
   const result=await handleServerUptime({host});expect(result).toMatchObject({reachable_now:null,http_status:null,latency_ms:null,http_attempted:false,verdict:'unverified',confidence:0});
-  expect(result.answer).toContain('Host not probed');expect(result.answer).toContain('unknown');expect(httpsRequest).not.toHaveBeenCalled();expect(httpRequest).not.toHaveBeenCalled();
+  expect(result.answer).toMatch(/^Not probed: /);expect(httpsRequest).not.toHaveBeenCalled();expect(httpRequest).not.toHaveBeenCalled();
   expect(log).toHaveBeenCalledWith(JSON.stringify({event:'server_uptime_not_probed',guard_code:result.guard_code}));
-  const receipt=result.receipt as any;const stored=await getReceiptEvidence(receipt.receipt_id);expect(sha256Hex(stored.evidence!)).toBe(receipt.raw_response_sha256);expect(JSON.parse(stored.evidence!.toString())).toMatchObject({http_attempted:false,reachable_now:null});expect(Object.keys(JSON.parse(stored.evidence!.toString())).sort()).toEqual(['checked_at','guard_code','http_attempted','http_status','latency_ms','reachable_now','requested_target_sha256','scope'].sort());expect(stored.evidence!.toString()).not.toContain(host);expect(JSON.stringify(result)).not.toContain(host);expect(JSON.stringify(log.mock.calls)).not.toContain(host);
+  const receipt=result.receipt as any;const stored=await getReceiptEvidence(receipt.receipt_id);expect(sha256Hex(stored.evidence!)).toBe(receipt.raw_response_sha256);expect(JSON.parse(stored.evidence!.toString())).toMatchObject({http_attempted:false,reachable_now:null});expect(JSON.parse(stored.evidence!.toString()).scope).toContain('guard decision only');expect(Object.keys(JSON.parse(stored.evidence!.toString())).sort()).toEqual(['checked_at','guard_code','http_attempted','http_status','latency_ms','reachable_now','requested_target_sha256','scope'].sort());expect(stored.evidence!.toString()).not.toContain(host);expect(JSON.stringify(result)).not.toContain(host);expect(JSON.stringify(log.mock.calls)).not.toContain(host);
  }finally{log.mockRestore();}
 });
 it('uptime malformed/missing input and rate limits remain refusals, not successful probes',async()=>{

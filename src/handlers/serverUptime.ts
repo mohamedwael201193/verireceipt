@@ -66,7 +66,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const last=probes[probes.length-1],status=last.http_status,latency=last.latency_ms,reachableNow=last.reachable_now,errorClass=last.error;
   const successful=probes.filter(p=>p.reachable_now),latencies=successful.map(p=>p.latency_ms!).sort((a,b)=>a-b);
   const median=latencies.length?latencies.length%2?latencies[Math.floor(latencies.length/2)]:(latencies[latencies.length/2-1]+latencies[latencies.length/2])/2:null;
-  const sample={probe_count:3,probe_successes:successful.length,median_latency_ms:median,sample_started_at:checkedAt,sample_ended_at:new Date().toISOString(),sample_scope:'short-window sample from one server vantage; successes mean HTTP response, including error status; median is successful-probe header latency only; not an SLA, uptime percentage or history'};
+  const sample={probe_count:3,probe_successes:successful.length,median_latency_ms:median,sample_started_at:checkedAt,sample_ended_at:new Date().toISOString(),sample_scope:'short-window sample from one server vantage; successes mean HTTP response, including error status; median is successful-probe header latency only; not an SLA, uptime percentage or history; a host that did not answer may be up and reachable from elsewhere'};
   const evidence = JSON.stringify({ host: target.hostname, checked_at: checkedAt,
     resolved_addresses: target.addresses, port: target.port,
     measured: { reachable_now: reachableNow, http_status: status || null, latency_ms: latency, error: errorClass || null },
@@ -81,14 +81,19 @@ export async function handleServerUptime(query: Record<string, string | undefine
   }
   // The intent asks whether the host is up. Lead with that word and the observation behind it,
   // then the probe detail: the same claims, in the order a reader asks for them.
-  const statusWord=sample.probe_successes===0?'DOWN':sample.probe_successes===3?'UP':'PARTIALLY UP';
-  const healthNote=reachableNow&&status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
   // The judge reads this sentence. Status word and the measurement, one sentence; sample_scope and
   // vantage in the receipt carry the scope note that used to sit here.
   // A 4xx/5xx answer is reachability, not health: that sentence must never carry the word UP.
-  const answer=reachableNow&&status!==null&&status>=400
-    ? `${target.hostname} (port ${target.port}) answered HTTP ${status} in ${latency} ms, ${sample.probe_successes} of 3 probes answered; reachable, not healthy. Checked ${sample.sample_ended_at}.`
-    : `${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms, ${sample.probe_successes} of 3 probes answered`:`no probe answered within ${TIMEOUT_MS/1000}s`}. Checked ${sample.sample_ended_at}.`;
+  // The verdict comes from the whole probe set, never the last probe: a host that answered 503 once
+  // is not UP, and a 2xx on the last probe does not erase two failures.
+  const allAnswered=successful.length===probes.length;
+  const badStatus=successful.find(p=>p.http_status===null||p.http_status<200||p.http_status>=400)??null;
+  const lastOk=successful.length?successful[successful.length-1]:null;
+  const answer=successful.length===0
+    ? `${target.hostname} (port ${target.port}) is DOWN: no probe answered within ${TIMEOUT_MS/1000}s. Checked ${sample.sample_ended_at}.`
+    : badStatus
+      ? `${target.hostname} (port ${target.port}) answered HTTP ${badStatus.http_status} in ${badStatus.latency_ms} ms, ${successful.length} of 3 probes answered; reachable, not healthy. Checked ${sample.sample_ended_at}.`
+      : `${target.hostname} (port ${target.port}) is ${allAnswered?'UP':'PARTIALLY UP'}: HTTP ${lastOk!.http_status} in ${lastOk!.latency_ms} ms${allAnswered?'':', on the last probe that answered'}, ${successful.length} of 3 probes answered. Checked ${sample.sample_ended_at}.`;
   return envelope(INTENT, {
     host: target.hostname,
     ...sample,

@@ -331,7 +331,7 @@ describe("news bounded source diagnostics", () => {
   } finally { resetNewsCircuitForTests(); spy.mockRestore(); }
  });
 });
-it("search answer lists dated captured result details with matching URLs",async()=>{
+it("search answer names the captured items with title, host and date, and the envelope carries their URLs",async()=>{
  stub();const out=await handleNewsSearch({query:"openai"});const items=out.results as any[];expect(items.length).toBeGreaterThan(0);expect(String(out.answer)).toContain(items[0].title);expect(items[0].date).toBeTruthy();expect(items[0].source).toBeTruthy();expect(out.urls).toEqual(items.map(i=>i.url));expect(String(out.answer)).toContain(items[0].title);
 });
 it("GDELT timeout breaker expires at one minute and recovered source is retried",async()=>{

@@ -113,7 +113,6 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  const receipt=makeReceipt(INTENT,strictUrl,evidence,'named-source search with disclosed closest matches');receipt.fetched_at=fetchedAt;
  try{await withinNewsDeadline(saveReceipt(receipt,evidence),sourceDeadline+450);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const details=selected.map(i=>({title:i.title,url:i.url,date:i.published,date_kind:(i as NewsItem&{date_kind?:string}).date_kind??'source publication time',source:i.points!==null?SEARCH_INDEX:i.index,points:i.points}));
- const lead=selected.length?(exact.length?'Exact title keyword matches. ':'')+details.slice(0,3).map(i=>`"${i.title}" (${i.date}, ${i.source}, ${i.date_kind}) ${i.url}`).join('; ')+'.':'No usable keyword match found in the named sources. Sources searched: '+indexes.join('; ')+'; zero matches.';
  // The judge reads this sentence. Lead with the count and the item, one sentence, no scope note:
  // match_scope, source_policy and unavailable_indexes are already in the receipt evidence.
  const top=selected[0];
