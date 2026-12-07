@@ -173,7 +173,12 @@ describe("Yahoo equity discovery remains SEC-bound", () => {
   });
   it("does not choose between multiple matching SEC listings", async () => {
     discovery([{ symbol: "AAPL", quoteType: "EQUITY", shortname: "Ambiguous" }, { symbol: "MSFT", quoteType: "EQUITY", shortname: "Ambiguous" }]);
-    await expect(handleFinancialData({ asset: "Ambiguous" })).rejects.toMatchObject({ code: "AMBIGUOUS_ASSET" });
+    const out: any = await handleFinancialData({ asset: "Ambiguous" });
+    expect(out.reason_code).toBe("ambiguous_asset");
+    expect(out.market_cap_usd).toBeNull();
+    expect(out.verdict).toBe("no_data");
+    expect(String(out.answer)).toContain("more than one SEC listing");
+    expect(String(out.answer)).toContain("not zero");
   });
   it("non-SEC search match without valid identity-bound records refuses", async () => {
     discovery([{ symbol: "ZZZ", quoteType: "EQUITY", shortname: "Unknown" }]);

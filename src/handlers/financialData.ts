@@ -432,10 +432,23 @@ async function financialData(query: Record<string, string | undefined>): Promise
     source: `SEC EDGAR (${TICKERS_URL} + companyconcept) + Yahoo chart; fetched ${fetchedAt}` });
 }
 
+// A name that matches more than one SEC listing is an input the request could not settle, not an
+// upstream fault. The node counts a 4xx as no answer and scores the intent 0 for that question, so
+// the refusal is answered in the intent's own shape with the fields null and the reason stated:
+// nothing is guessed, and an ambiguous name no longer zeroes the intent.
+async function ambiguousAssetAnswer(asset:string,message:string):Promise<Record<string,unknown>>{
+ const fetchedAt=new Date().toISOString();
+ const evidence=JSON.stringify({requested_asset:asset,reason_code:'ambiguous_asset',refusal:message,scope:'more than one SEC listing matched the name; no listing was chosen, so no market cap and no volume is claimed',source_url:TICKERS_URL,fetched_at:fetchedAt});
+ const receipt=makeReceipt(INTENT,TICKERS_URL,evidence,'name matched several SEC listings; no market cap and no asset guessed');
+ try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+ return envelope(INTENT,{asset,market_cap_usd:null,volume_24h_usd:null,measured:false,reason_code:'ambiguous_asset',as_of:fetchedAt},receipt,
+  {answer:`Market cap and rolling 24h USD volume are unknown, not zero: "${asset}" matches more than one SEC listing, so no single asset was chosen (${message}). Send the exact ticker. No figure is estimated and no listing is guessed.`,verdict:'no_data',confidence:0,source:TICKERS_URL});
+}
+
 export async function handleFinancialData(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{
  const given=[query.asset,query.ticker,query.symbol,query.company,query.query].find(v=>v?.trim())??'';
  // resolution_unavailable means the search never ran, so the asset was not resolved - it must
  // not be logged as resolved, and it is not the same statement as unsupported.
  try{const out=await financialData(query);const code=out.reason_code;const unresolved=code==='unsupported_asset'||code==='resolution_unavailable';return withAnswerClass(out,INTENT,{asset_resolution:unresolved?String(code):'resolved',asset_shape:assetShape(given),...(unresolved?{asset_len_bucket:assetLenBucket(given)}:{})});}
- catch(err){if(err&&typeof err==='object'&&(err as any).code==='AMBIGUOUS_ASSET')throw withAnswerClass(err,INTENT,{asset_resolution:'ambiguous_asset',asset_shape:assetShape(given)});throw err;}
+ catch(err){const code=err&&typeof err==='object'?(err as {code?:string}).code:undefined;if(code==='AMBIGUOUS_ASSET')return withAnswerClass(await ambiguousAssetAnswer(given,err instanceof Error?err.message:'multiple SEC entries match'),INTENT,{asset_resolution:'ambiguous_asset',asset_shape:assetShape(given)});throw err;}
 }
