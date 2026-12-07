@@ -212,7 +212,17 @@ export function parseModelTemperature(raw: string): ModelTemperature | null {
 }
 
 async function fetchJson(url: string, timeoutMs = MODEL_TIMEOUT_MS): Promise<string | null> {
-  try { return (await readPublicBody(url, 256000, timeoutMs)).raw; } catch { return null; }
+  // The deadline is a race, not only an abort signal. readPublicBody settles a stalled read by aborting the controller,
+  // which a transport that ignores the signal never observes; without the race that leaves the handler waiting on a
+  // promise that cannot settle, so a model read could hold the whole answer past its budget. The timer resolves null,
+  // which is the same "the model did not answer" the station path already handles.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      readPublicBody(url, 256000, timeoutMs).then((body) => body.raw),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    ]);
+  } catch { return null; } finally { if (timer) clearTimeout(timer); }
 }
 
 /** The model value, or null when it did not answer. A null here is not an answer: the station path still runs. */
