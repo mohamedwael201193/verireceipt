@@ -176,3 +176,29 @@ describe('F1: calendar quarters, YTD and filler-tolerant relatives (frozen 2026-
     expectPeriodError('fiscal Q3 2026', 'FISCAL_PERIOD_UNSUPPORTED');
   });
 });
+
+describe('ISO 8601 quarter notation is a calendar quarter, not a fiscal one', () => {
+  it.each([
+    ['2026-Q1', '2026-01-01', '2026-03-31'],
+    ['2026Q2', '2026-04-01', '2026-06-30'],
+    ['2026-Q3', '2026-07-01', '2026-09-30'],
+    ['2026-Q4', '2026-10-01', '2026-12-31'],
+    ['in 2025-Q1', '2025-01-01', '2025-03-31'],
+  ])('%s resolves to %s..%s and says so', (period, start, end) => {
+    const p = parsePeriod(period);
+    expect(p.start).toBe(start);
+    expect(p.end).toBe(end);
+    expect(p.label).toContain('ISO quarter');
+    expect(p.label).toContain(start);
+  });
+  it('an ISO quarter is not a fiscal period and does not throw', () => {
+    expect(tryParsePeriod('2026-Q1')).not.toBeNull();
+  });
+  it('fiscal wording is still refused, so accepting ISO quarters did not open the fiscal door', () => {
+    expect(() => parsePeriod('FY2026')).toThrow(ApiError);
+    expect(() => parsePeriod('fiscal 2026')).toThrow(/Fiscal periods are not supported/);
+  });
+  it('an out-of-range ISO year is refused rather than read as a quarter', () => {
+    expect(() => parsePeriod('1992-Q1')).toThrow(ApiError);
+  });
+});

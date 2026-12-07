@@ -352,6 +352,19 @@ export function parsePeriod(periodRaw: string): Period {
   }
 
 
+  // ISO 8601 quarter notation: "2026-Q1", "2026Q1". An ISO quarter is a CALENDAR quarter by definition, so this is not
+  // the fiscal inference the code above refuses: Q1 is January to March of that year, and the resolved range is
+  // disclosed in the label the same way the other calendar-quarter forms are.
+  const isoQuarter = /^(?:(?:in|during|for|over)\s+)?(\d{4})-?q([1-4])$/i.exec(period);
+  if (isoQuarter) {
+    const year = Number(isoQuarter[1]);
+    const number = Number(isoQuarter[2]);
+    if (!yearInRange(year)) throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+    const start = new Date(Date.UTC(year, (number - 1) * 3, 1)).toISOString().slice(0, 10);
+    const end = new Date(Date.UTC(year, number * 3, 0)).toISOString().slice(0, 10);
+    return { start, end, label: `${label} (ISO quarter ${year}-Q${number}, calendar quarter ${start}..${end})` };
+  }
+
   // Calendar quarters in the forms requests actually use ("Q3 2026",
   // "third quarter of 2026"). These are always read as CALENDAR quarters
   // and the resolved range is disclosed in the label, never silently.
