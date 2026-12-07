@@ -307,7 +307,11 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   const signals: {signal: string; weight: number; evidence: string}[] = [];
   // Only complete declarative clauses are recognized. Negated, conditional and
   // prospective clauses are not positive signals; unsupported prose stays unassessed.
-  const clauses = description.split(/(?:[;!\n]+|\.(?=\s|$))/).map(x => x.trim()).filter(Boolean);
+  // A question mark ends a clause exactly like a full stop: a drawn question is
+  // "Is this transaction risky? 0.5 ETH transfer with an unlimited approval", and without this the
+  // whole sentence stayed one clause, NEGATION_RE matched the "?", and the assertion was dropped -
+  // so every prose draw phrased as a question priced nothing.
+  const clauses = description.split(/(?:[;!?\n]+|\.(?=\s|$))/).map(x => x.trim()).filter(Boolean);
   const asserted = clauses.filter(x => !NEGATION_RE.test(x));
   // "and"/"but" join independent assertions, so a negation governs only its own segment:
   // "not reverted and granted an unlimited approval" still asserts the grant. The approval
