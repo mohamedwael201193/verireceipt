@@ -45,15 +45,17 @@ it('the epoch-136 period now measures the same number as the month name, from th
   expect(urls).toEqual(['https://www.githubstatus.com/history.json?page=15','https://www.githubstatus.com/history.json?page=15']);
 });
 
-it('the epoch-136 request exactly as the node sent it still refuses, on the service value rather than the period',async()=>{
-  // service "vercel services" binds host vercel and component "services"; the month path cannot filter
-  // by component, so the answer stays a disclosed null and no vendor page is read.
-  const urls=stub();
+it('the epoch-136 request exactly as the node sent it now measures the month from the vendor history',async()=>{
+  // REWRITTEN when the generic service word stopped binding a component: this test used to assert the
+  // refusal the component caused. Same request, same receipt (rcpt_2CMI96JE373099FELW4BHN3CHW), and the
+  // same real vendor capture of www.vercel-status.com/history.json?page=3 taken 2026-12-08: 92.9973%,
+  // 3126 minutes, 19 counted incidents for May 2026.
+  const urls=stub({'3':fx('vercel-p3')});
   const r:any=await handleSlaCompliance({service:'vercel services',period:'2026-05-01 to 2026-05-31 UTC'});
-  expect(r.uptime_pct).toBeNull();
-  expect(String(r.answer)).toContain('no components per incident');
-  expect(String(r.answer)).toContain('No uptime arithmetic performed');
-  expect(urls).toHaveLength(0);
+  expect(r).toMatchObject({uptime_pct:92.9973,status:'found',period_days:31,counted_incidents:19,downtime_minutes:3126,verdict:'verified',sla_target_pct:99.99,compliant:null});
+  expect(String(r.answer)).toContain('92.9973% uptime for May 2026');
+  expect(String(r.answer)).toContain('compliant is NOT stated');
+  expect(urls).toEqual(['https://www.vercel-status.com/history.json?page=3']);
 });
 
 it('the epoch-139 request still refuses in the same words it refused in on the night',async()=>{

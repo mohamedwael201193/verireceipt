@@ -164,6 +164,11 @@ function resolveBareSlaHost(input:string):string|null{
 
 /** Aliases that are ordinary words: the free-form "<alias> <component>" prefix form is skipped for them so phrases like "box office" cannot bind a vendor. Exact, "the X service" and possessive forms still bind. */
 const PREFIX_UNSAFE_ALIASES=new Set(['box','render','segment','gusto','asana','canva','wix','discord','snowflake']);
+/** A word that names the whole service rather than a part of it. "vercel services" is the vendor, not a
+ * component called "services": read as a component it filters the incident list to nothing (a bare 100%
+ * on the rolling path) or blocks the calendar-month path outright. The set is closed and short; any other
+ * trailing word is still read as a component name. */
+const GENERIC_SERVICE_WORDS=new Set(['service','services','status','status page','statuspage','platform','cloud','uptime','sla','site','website']);
 /** URL-form service: a plain http(s) origin only (no credentials, port, query, fragment or path beyond "/"). The bound host always comes from STATUSPAGES, never from the URL. */
 function urlServiceHost(text:string):string|null{
  let u:URL;try{u=new URL(text);}catch{return null;}
@@ -185,7 +190,7 @@ export function parseSlaService(input:string):{host:string|null;component:string
  if(possessive){if(!/^[a-z0-9][a-z0-9 -]{0,47}$/.test(possessive[2]))return {host:null,component:null};const host=resolveBareSlaHost(possessive[1]);return {host:host&&Object.values(STATUSPAGES).includes(host)?host:null,component:possessive[2]};}
  for(const [alias,host] of Object.entries(STATUSPAGES)){
   if(PREFIX_UNSAFE_ALIASES.has(alias))continue;
-  if(text.startsWith(alias+' ')){const component=text.slice(alias.length+1);if(/^[a-z0-9][a-z0-9 -]{0,47}$/.test(component))return {host,component};}
+  if(text.startsWith(alias+' ')){const component=text.slice(alias.length+1);if(/^[a-z0-9][a-z0-9 -]{0,47}$/.test(component))return {host,component:GENERIC_SERVICE_WORDS.has(component)?null:component};}
  }
  return {host:null,component:null};
 }
