@@ -55,13 +55,22 @@ const UA = "VeriReceipt/2.0 transaction-risk observer (+https://verireceipt.verc
 const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV";
 const LARGE_VALUE_WEI = 100n * 10n ** 18n;
 const PROBE_TIMEOUT_MS = 4000;
-/** Chains a bare hash is located on, in probe order. One configured RPC each, sequential. */
+/** Chains a bare hash is located on, in probe order. Sequential; each chain tries its configured legs in order. */
 export const PROBE_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon"] as const;
 const PROBED = PROBE_CHAINS.join(", ");
 /** Native unit of each probed chain, used only to label the large-value signal honestly. */
 const NATIVE_UNIT: Record<string, string> = { ethereum: "ETH", base: "ETH", arbitrum: "ETH", optimism: "ETH", polygon: "POL" };
 
 export const INTENT = "TRANSACTION_RISK_GENERAL";
+/** What the locator observed, carried into every answer that has to describe it. `bodies` is the readable body that
+ * decided each chain, `legs` is the configured endpoint that produced it, and `failed` is a chain every one of whose
+ * legs was tried and none of which gave a readable answer. */
+export interface ProbeRecord {
+  errors: number | null;
+  bodies: Record<string, string>;
+  failed?: string[];
+  legs?: Record<string, string>;
+}
 /** Whole-request budget: the locator and both quorums must answer inside it, or the answer is the limitation. The
  * number itself lives on the shared wrapper (src/core/requestBudget.ts) with the production latencies it came from. */
 const REQUEST_BUDGET_MS = budgetMsFor(INTENT);
@@ -437,7 +446,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
  * risk_score, signals, summary) with the scope disclosed, instead of a 422 that scores nothing and counts toward
  * disqualifying the intent. The score is the rubric's floor, not a claim that the transaction is safe.
  */
-async function notFoundAssessment(txHash: string, probe: { bodies: Record<string, string>; errors: number }, fetchedAt: string): Promise<Record<string, unknown>> {
+async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const risk_score = 0.2;
   const level = riskLevel(risk_score);
@@ -447,7 +456,7 @@ async function notFoundAssessment(txHash: string, probe: { bodies: Record<string
     `A hash absent from these chains is not proof it does not exist on another chain.`;
   const evidence = JSON.stringify({ transaction: txHash, found: false, verdict: "low_risk", risk_level: level, risk_score,
     narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; all ${PROBE_CHAINS.length} answered null`,
-    probe_errors: probe.errors, probe_bodies: probe.bodies, rubric: RUBRIC,
+    probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC,
     heuristic_notice: "no signal could be read because the hash was not found; LOW is the rubric floor, never a claim of safety",
     checked_at: now, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, `local:transaction-risk-not-found over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; no quorum read because no chain returned the hash`);
@@ -470,16 +479,17 @@ async function notFoundAssessment(txHash: string, probe: { bodies: Record<string
  * scan cannot claim the hash is absent either. So this answers with the limitation named once, null in every field
  * that would assert a grade, and found null - "could not look", never "looked and did not find".
  */
-async function incompleteProbeAssessment(txHash: string, probe: { bodies: Record<string, string>; errors: number; failed: string[] }, fetchedAt: string): Promise<Record<string, unknown>> {
+async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
-  const answered = PROBE_CHAINS.filter((c) => !probe.failed.includes(c));
-  const failing = probe.failed.join(", ");
+  const failedChains = probe.failed ?? [];
+  const answered = PROBE_CHAINS.filter((c) => !failedChains.includes(c));
+  const failing = failedChains.join(", ");
   const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
     (answered.length ? `The chains that answered cleanly returned no such transaction: ${answered.join(", ")}. ` : `No chain answered. `) +
     `risk_level and risk_score are null, not low: a partial scan cannot tell a hash that exists nowhere from one that exists on a chain that could not be read. This is not an assessment of this transaction.`;
   const evidence = JSON.stringify({ transaction: txHash, found: null, verdict: "unverified", risk_level: null, risk_score: null,
     narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; ${probe.errors} of ${PROBE_CHAINS.length} chains did not answer`,
-    probe_errors: probe.errors, probe_failed_chains: probe.failed, probe_answered_chains: answered, probe_bodies: probe.bodies,
+    probe_errors: probe.errors, probe_failed_chains: probe.failed, probe_answered_chains: answered, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {},
     rubric: RUBRIC, limitation: "a chain that could not be read is unknown, never absence, so no grade and no absence claim is served",
     checked_at: now, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
@@ -498,31 +508,42 @@ async function incompleteProbeAssessment(txHash: string, probe: { bodies: Record
 }
 
 /** Probe phase: ONE eth_getTransactionByHash per chain, sequential, 4s each. A non-null body that is not this transaction is unknown, never a hit. */
-async function probeChains(hash: string, deadline: number): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string>; failed: string[]; budgetCut: boolean }> {
-  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {}, failed: string[] = [];
+async function probeChains(hash: string, deadline: number): Promise<{ hits: { chain: string; body: string }[]; errors: number; bodies: Record<string, string>; failed: string[]; legs: Record<string, string>; budgetCut: boolean }> {
+  const hits: { chain: string; body: string }[] = [], bodies: Record<string, string> = {}, failed: string[] = [], legs: Record<string, string> = {};
   let errors = 0, budgetCut = false;
   for (const chain of PROBE_CHAINS) {
-    const url = CHAIN_RPCS[chain]?.[0];
-    if (!url) { errors++; failed.push(chain); continue; }
-    // The scan is sequential, so the budget is checked before each chain and the per-chain ceiling is clamped to
-    // whatever is left: a chain that cannot be read inside the budget is not read at all.
-    const left = deadline - Date.now();
-    if (left <= 0) { budgetCut = true; break; }
-    try {
-      const { body, result } = await rpcCall(url, "eth_getTransactionByHash", [hash], Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)));
-      bodies[chain] = body;
-      if (result === null) continue;
-      const hashField = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).hash : undefined;
-      if (typeof hashField === "string" && hashField.toLowerCase() === hash.toLowerCase()) hits.push({ chain, body });
-      else { errors++; failed.push(chain); }
-    } catch { errors++; failed.push(chain); }
+    const urls = CHAIN_RPCS[chain] ?? [];
+    if (!urls.length) { errors++; failed.push(chain); continue; }
+    // A chain has more than one configured leg. One leg that blinks (a 5xx, a timeout, an unparseable body, or a body
+    // about some other transaction) used to fail the chain and turn the whole answer into a limitation that scores
+    // nothing, even though the same chain would have answered from its next leg a few hundred milliseconds later. So
+    // the legs are tried in their configured order and the first readable answer decides the chain; only a chain with
+    // no readable leg left is failed.
+    let answered = false;
+    for (const url of urls) {
+      const left = deadline - Date.now();
+      if (left <= 0) { budgetCut = true; break; }
+      try {
+        const { body, result } = await rpcCall(url, "eth_getTransactionByHash", [hash], Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)));
+        bodies[chain] = body;
+        legs[chain] = url;
+        answered = true;
+        if (result === null) break;
+        const hashField = result && typeof result === "object" && !Array.isArray(result) ? (result as Record<string, unknown>).hash : undefined;
+        if (typeof hashField === "string" && hashField.toLowerCase() === hash.toLowerCase()) { hits.push({ chain, body }); break; }
+        // A non-null body that is not this transaction is not a readable answer about this hash: try the next leg.
+        answered = false;
+      } catch { answered = false; }
+    }
+    if (!answered) { errors++; failed.push(chain); }
+    if (budgetCut) break;
   }
-  return { hits, errors, bodies, failed, budgetCut };
+  return { hits, errors, bodies, failed, legs, budgetCut };
 }
 
 /** The request ran out of its own budget. Same shape as every other limitation answer, with the stage named, and one
  * structured log line per request so the budget can be judged from data instead of from judgement. */
-async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: { errors: number | null; bodies: Record<string, string> }, fetchedAt: string, startedAt: number, note = "", quorumRan = false): Promise<Record<string, unknown>> {
+async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: ProbeRecord, fetchedAt: string, startedAt: number, note = "", quorumRan = false): Promise<Record<string, unknown>> {
   const elapsed = Date.now() - startedAt;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: elapsed, stage, cut: true, chain }));
   return quorumLimitationAnswer(txHash, chain, "REQUEST_BUDGET_EXCEEDED", null,
@@ -533,13 +554,13 @@ async function budgetLimitationAnswer(txHash: string, chain: string | null, stag
  * limitation of the measurement, not a finding and not a refusal: a non-2xx here counts at the node as no answer at
  * all, and two of them in a row take the intent out. One shape, one place, with a reason code that says which of the
  * causes it was so the four remain distinguishable in the answer and in the logs. */
-async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: { errors: number | null; bodies: Record<string, string> }, fetchedAt: string, quorumRan = true): Promise<Record<string, unknown>> {
+async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: ProbeRecord, fetchedAt: string, quorumRan = true): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const where = chain ? ` on ${chain}` : "";
   const answer = `Transaction risk was not assessed: ${reason}. risk_level and risk_score are null, not low: this is a limitation of the measurement${where}, not a finding about this transaction.` +
     (found === false ? ` The sources that answered${where} did not confirm this transaction, so nothing is graded and nothing is called safe.` : "");
   const evidence = JSON.stringify({ transaction: txHash, chain, found, verdict: "unverified", risk_level: null, risk_score: null,
-    reason_code: code, reason, probe_errors: probe.errors, probe_bodies: probe.bodies, rubric: RUBRIC, checked_at: now, fetched_at: fetchedAt,
+    reason_code: code, reason, probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC, checked_at: now, fetched_at: fetchedAt,
     scope: chain
       ? "the hash was located on this chain and the 2-of-N quorum could not produce a grade; nothing is asserted about this transaction"
       : `no chain was settled and no quorum produced a grade (${reason}); nothing is asserted about this transaction` });
@@ -575,7 +596,7 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
-async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: { errors: number; bodies: Record<string, string> }, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
+async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
   const rpcs = CHAIN_RPCS[chain];
   const unit = NATIVE_UNIT[chain] ?? "native units";
   let tx: Awaited<ReturnType<typeof transactionQuorum>>;
@@ -635,7 +656,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   const evidence = JSON.stringify({ transaction: txHash, chain,
     as_of: asOf,
     narrowing: "located by sequential single-probe scan over 5 EVM chains (one RPC per chain); graded on 2-of-N quorum on the found chain",
-    probe_errors: probe.errors, probe_bodies: probe.bodies,
+    probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {},
     rubric: RUBRIC,receipt_quorum_policy:receipt.policy,
     heuristic_notice: "only the OFAC SDN exact address match is ground truth; every other signal is a heuristic flag with a published weight, and a LOW grade means no listed signal fired, never that the transaction is safe",
     from, to, value_wei: valueWei.toString(), native_unit: unit, reverted, log_count: logs.length,
@@ -667,5 +688,5 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),
   }, servedReceipt as unknown as typeof receipt_, { answer: summary, verdict: "verified", confidence: receiptStatus === "stored" ? 0.9 : 0.85,
     source: `${chain} RPC quorum (${rpcs.join(", ")}) + OFAC SDN ${SDN_URL}; located by sequential single-probe scan over ${PROBED}; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: chain, probe_errors_bucket: probe.errors > 0 ? "1+" : "0" });
+    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: chain, probe_errors_bucket: (probe.errors ?? 0) > 0 ? "1+" : "0" });
 }

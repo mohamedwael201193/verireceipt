@@ -279,10 +279,14 @@ describe("pins: unknown probe bodies and unread wallet state are never turned in
     expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (base)");
     expect(String(out.answer)).toContain("absence from the probed chains is not established");
     expect(String(out.answer)).not.toContain("every probe answered cleanly");
-    // the mismatched chain is unknown: never graded, never quorum-polled, no receipt read
-    expect(calls.filter((c) => c.method === "eth_getTransactionByHash")).toHaveLength(PROBE_CHAINS.length);
+    // the mismatched chain is unknown: never graded, never quorum-polled, no receipt read. Its legs are tried in
+    // configured order before it is failed, so the locator makes one call per chain plus base's remaining legs, and
+    // the last word on base is still "unknown", never a hit and never an absence.
+    const locatorCalls = calls.filter((c) => c.method === "eth_getTransactionByHash");
+    expect(locatorCalls).toHaveLength(PROBE_CHAINS.length - 1 + CHAIN_RPCS.base.length);
+    expect(new Set(locatorCalls.filter((c) => CHAIN_RPCS.base.includes(c.url)).map((c) => c.url)).size).toBe(CHAIN_RPCS.base.length);
     expect(calls.some((c) => c.method === "eth_getTransactionReceipt")).toBe(false);
-    expect(calls.filter((c) => chainOf(c.url) === "base" && c.method === "eth_getTransactionByHash")).toHaveLength(1);
+    expect(calls.filter((c) => chainOf(c.url) === "base" && c.method === "eth_getTransactionByHash")).toHaveLength(CHAIN_RPCS.base.length);
   });
 
   it("a nonce read that errors is never printed as WALLET_QUIET, even when the balance reads 0", async () => {
