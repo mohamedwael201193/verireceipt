@@ -453,6 +453,23 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   }
   const normalized = input.toLowerCase();
   const txHash = /^(?:0x)?[0-9a-f]{64}$/.test(normalized) ? '0x' + normalized.replace(/^0x/, '') : null;
+  if (!txHash && /^[1-9A-HJ-NP-Za-km-z]{87,88}$/.test(input)) {
+    // A Solana signature is base58 and 87 or 88 characters; it is never 64-hex, so this shape is the only way it can
+    // reach this intent. It gets the same treatment as an EVM hash: locate first, grade only what was located.
+    const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
+    const fetchedAt = new Date().toISOString();
+    let sdn: { addresses: string[]; body: string };
+    try { sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now())); }
+    catch {
+      if (Date.now() >= deadline) return budgetLimitationAnswer(input, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
+      return quorumLimitationAnswer(input, null, "SANCTIONS_UNAVAILABLE", null,
+        "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", { errors: null, bodies: {} }, fetchedAt);
+    }
+    const sol = await locateSolana(input, deadline);
+    if (sol.hit) return nonEvmAssessment(sol.hit, input, sdn, fetchedAt);
+    if (sol.errors > 0) return incompleteProbeAssessment(input, { errors: 1, bodies: sol.bodies, failed: ["solana"] }, fetchedAt, 1);
+    return notFoundAssessment(input, { errors: 0, bodies: sol.bodies }, fetchedAt, "solana (public mainnet RPC getTransaction)");
+  }
   if (!txHash) {
     // Hash-shaped input is disclosed as unassessed, never a narrative rubric.
     if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input)) return incompleteTransaction(input);
@@ -480,7 +497,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
       "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", noProbe, fetchedAt);
   }
   if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
-  const probe = await probeChains(txHash, deadline);
+  let probe = await probeChains(txHash, deadline);
   if (probe.budgetCut) {
     // A scan that was cut after it had already located the hash must say which chain it found: the chain is a fact
     // this code established, and "no chain was settled" would be the same defect in the other direction - an answer
@@ -492,10 +509,25 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   if (probe.hits.length > 1) {
     throw unprocessable("AMBIGUOUS_CHAIN", `this hash resolves on more than one chain (${probe.hits.map((h) => h.chain).join(", ")}); the chain is never guessed`);
   }
+  let chainsAsked = PROBE_CHAINS.length;
+  if (probe.hits.length === 0 && probe.errors === 0) {
+    // A 64-hex hash is also the shape of a Bitcoin txid, and the five EVM chains cannot speak for it. The Bitcoin leg
+    // runs only after every EVM chain answered cleanly with nothing, so a chain that could not be read still wins the
+    // answer: unknown beats absent. One Bitcoin leg, two keyless Esplora mirrors behind it.
+    // A Bitcoin txid is bare hex: Esplora addresses it without the 0x prefix this intent normalizes onto EVM hashes.
+    const btcId = txHash.replace(/^0x/, "");
+    const btc = await locateBitcoin(btcId, deadline);
+    if (btc.hit) {
+      console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage: "located on bitcoin", cut: false, chain: "bitcoin" }));
+      return nonEvmAssessment(btc.hit, btcId, sdn, fetchedAt);
+    }
+    chainsAsked = PROBE_CHAINS.length + NON_EVM_CHAIN_COUNT;
+    probe = { ...probe, errors: btc.errors, bodies: { ...probe.bodies, bitcoin: btc.bodies.bitcoin ?? "no bitcoin mirror answered" }, failed: btc.errors ? ["bitcoin"] : [] };
+  }
   if (probe.hits.length === 0) {
     // A failed probe is unknown, not absence: only a clean all-null scan is a not-found.
     const stage = probe.errors > 0 ? "incomplete probe" : "not found";
-    const answer = probe.errors > 0 ? await incompleteProbeAssessment(txHash, probe, fetchedAt) : await notFoundAssessment(txHash, probe, fetchedAt);
+    const answer = probe.errors > 0 ? await incompleteProbeAssessment(txHash, probe, fetchedAt, chainsAsked) : await notFoundAssessment(txHash, probe, fetchedAt);
     console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage, cut: false, chain: null }));
     return answer;
   }
@@ -503,36 +535,186 @@ export async function handleTransactionRisk(query: Record<string, string | undef
 }
 
 /**
- * A clean all-null scan is a definite negative, not a refusal. The intent asks for a transaction risk assessment and
- * "this hash is not on the five chains we probe" is one, so it answers in the declared field set (risk_level,
- * risk_score, signals, summary) with the scope disclosed, instead of a 422 that scores nothing and counts toward
- * disqualifying the intent. The score is the rubric's floor, not a claim that the transaction is safe.
+ * Keyless non-EVM coverage. A bare 64-hex string is as likely to be a Bitcoin txid as an EVM hash, and an 87 or 88
+ * character base58 string is a Solana signature. Before this, a real Bitcoin txid was scanned against the five EVM
+ * chains, found nothing, and answered as absent - a false negative on a transaction that exists. Bitcoin is read from
+ * two Esplora mirrors and Solana from the public mainnet RPC, all keyless, and every address the located transaction
+ * touches is matched against the same OFAC SDN corpus the EVM path screens with.
  */
-async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string): Promise<Record<string, unknown>> {
+export const BITCOIN_ESPLORA = ["https://blockstream.info/api", "https://mempool.space/api"] as const;
+export const SOLANA_RPC = "https://api.mainnet-beta.solana.com";
+const NON_EVM_CHAIN_COUNT = 1;
+const FULL_SCOPE = `${PROBED} and bitcoin`;
+
+export interface NonEvmHit { chain: "bitcoin" | "solana"; source: string; facts: Record<string, unknown>; addresses: string[] }
+
+export const BITCOIN_RUBRIC: readonly string[] = [
+  "sanctioned output address (exact OFAC SDN address match) -> 1.0 CRITICAL",
+  "unconfirmed, not in a block yet -> +0.3",
+  "moved value >= 100 BTC -> +0.2",
+  "heuristic-only combinations are capped at 0.4, so a transaction with no ground-truth signal never reaches HIGH",
+];
+export const SOLANA_RUBRIC: readonly string[] = [
+  "sanctioned account (exact OFAC SDN address match) -> 1.0 CRITICAL",
+  "transaction meta carries an error, so it did not execute as intended -> +0.3",
+  "heuristic-only combinations are capped at 0.4, so a transaction with no ground-truth signal never reaches HIGH",
+];
+
+async function readJson(url: string, timeoutMs: number, init?: { method: string; headers: Record<string, string>; body: string }): Promise<{ status: number; json: unknown }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: init?.method ?? "GET", signal: controller.signal,
+      headers: { "User-Agent": UA, ...(init?.headers ?? {}) }, ...(init ? { body: init.body } : {}) });
+    const text = await res.text();
+    let json: unknown = null;
+    try { json = JSON.parse(text); } catch { /* a non-JSON body is not an answer */ }
+    return { status: res.status, json };
+  } finally { clearTimeout(timer); }
+}
+
+/**
+ * Bitcoin by Esplora /tx/{txid}. A 404 is a definite absence and a 200 carrying this txid is a definite presence; any
+ * other status, an unparseable body or a timeout is unknown, and one unreadable mirror does not fail the chain while
+ * the other answers. The chain counts as unreadable only when no mirror answered at all, so a mirror that blinks
+ * cannot turn a real transaction into "not found".
+ */
+export async function locateBitcoin(txid: string, deadline: number): Promise<{ hit: NonEvmHit | null; errors: number; bodies: Record<string, string> }> {
+  const bodies: Record<string, string> = {};
+  let answered = false;
+  for (const base of BITCOIN_ESPLORA) {
+    const left = deadline - Date.now();
+    if (left <= 0) { bodies.bitcoin = `${base} not tried: the request budget ran out first`; break; }
+    try {
+      const { status, json } = await readJson(`${base}/tx/${txid}`, Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)));
+      const tx = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
+      if (status === 200 && tx && String(tx.txid ?? "").toLowerCase() === txid.toLowerCase()) {
+        const vout = Array.isArray(tx.vout) ? (tx.vout as Record<string, unknown>[]) : [];
+        const st = (tx.status ?? {}) as Record<string, unknown>;
+        const value = vout.reduce((n, o) => n + (Number(o?.value) || 0), 0);
+        const addresses = vout.map((o) => o?.scriptpubkey_address).filter((a): a is string => typeof a === "string" && a.length > 0);
+        bodies.bitcoin = `${base} returned this txid`;
+        return { hit: { chain: "bitcoin", source: base, addresses, facts: {
+          confirmed: st.confirmed === true, block_height: st.block_height ?? null, block_time: st.block_time ?? null,
+          value_sats: value, fee_sats: Number(tx.fee) || null, weight: tx.weight ?? null, output_count: vout.length } }, errors: 0, bodies };
+      }
+      if (status === 404) { answered = true; bodies.bitcoin = `${base} answered 404 for this txid`; continue; }
+      bodies.bitcoin = `${base} answered HTTP ${status}, which is not an absence`;
+    } catch { bodies.bitcoin = `${base} did not answer`; }
+  }
+  return { hit: null, errors: answered ? 0 : 1, bodies };
+}
+
+/** Solana by getTransaction on the public mainnet RPC. A null result is a definite absence. */
+export async function locateSolana(signature: string, deadline: number): Promise<{ hit: NonEvmHit | null; errors: number; bodies: Record<string, string> }> {
+  const left = deadline - Date.now();
+  const bodies: Record<string, string> = {};
+  if (left <= 0) return { hit: null, errors: 1, bodies: { solana: "not tried: the request budget ran out first" } };
+  try {
+    const { status, json } = await readJson(SOLANA_RPC, Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [signature, { encoding: "json", maxSupportedTransactionVersion: 0 }] }),
+    });
+    const body = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
+    if (status === 200 && body && body.error === undefined && body.result === null) {
+      bodies.solana = "the public mainnet RPC answered null for this signature";
+      return { hit: null, errors: 0, bodies };
+    }
+    if (status === 200 && body && body.result && typeof body.result === "object") {
+      const r = body.result as Record<string, unknown>, meta = (r.meta ?? {}) as Record<string, unknown>;
+      const msg = (r.transaction ?? {}) as Record<string, unknown>;
+      const message = (msg.message ?? {}) as Record<string, unknown>;
+      const keys = Array.isArray(message.accountKeys) ? message.accountKeys : [];
+      const addresses = keys.map((k) => (typeof k === "string" ? k : (k as Record<string, unknown>)?.pubkey)).filter((k): k is string => typeof k === "string");
+      bodies.solana = `the public mainnet RPC returned this transaction in slot ${String(r.slot)}`;
+      return { hit: { chain: "solana", source: SOLANA_RPC, addresses, facts: {
+        slot: r.slot ?? null, block_time: r.blockTime ?? null, failed: meta.err !== null && meta.err !== undefined,
+        fee_lamports: meta.fee ?? null } }, errors: 0, bodies };
+    }
+    bodies.solana = `the public mainnet RPC answered HTTP ${status}${body && body.error ? " with an error object" : ""}, which is not an absence`;
+    return { hit: null, errors: 1, bodies };
+  } catch { return { hit: null, errors: 1, bodies: { solana: "the public mainnet RPC did not answer" } }; }
+}
+
+/** A located non-EVM transaction is graded on its own chain's disclosed rubric, with the same SDN corpus and the same
+ * heuristic-only cap as the EVM path. Only signals this code actually read are priced. */
+async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: { addresses: string[]; body: string }, fetchedAt: string): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
-  const risk_score = 0.2;
+  const listed = new Set(sdn.addresses);
+  const sanctioned = hit.addresses.filter((a) => listed.has(a));
+  const signals: string[] = [];
+  let score = 0;
+  if (sanctioned.length) {
+    score = 1;
+    signals.push(`SANCTIONS_MATCH: ${sanctioned.join(", ")} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`);
+  } else {
+    signals.push(`SANCTIONS_SCREEN: none of the ${hit.addresses.length} addresses this transaction touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`);
+  }
+  if (hit.chain === "bitcoin") {
+    if (hit.facts.confirmed !== true) { score += 0.3; signals.push("UNCONFIRMED: the transaction is not in a block yet."); }
+    const sats = Number(hit.facts.value_sats ?? 0);
+    if (sats >= 100 * 1e8) { score += 0.2; signals.push(`LARGE_VALUE: ${(sats / 1e8).toFixed(8)} BTC moved in this transaction.`); }
+  } else if (hit.facts.failed === true) {
+    score += 0.3;
+    signals.push("FAILED_ON_CHAIN: the transaction's meta carries an error, so it did not execute as intended.");
+  }
+  const risk_score = Math.round(Math.min(sanctioned.length ? 1 : 0.4, score) * 1e6) / 1e6;
   const level = riskLevel(risk_score);
-  const signals = [`NOT_FOUND_ON_PROBED_CHAINS: no eth_getTransactionByHash on any of the ${PROBE_CHAINS.length} probed chains (${PROBED}) returned this hash`];
-  const summary = `Transaction risk ${level} (score ${risk_score.toFixed(2)} of 1.00): the hash was not found on any of the ${PROBE_CHAINS.length} probed chains (${PROBED}), one RPC per chain, every probe answered cleanly. ` +
-    `No value, logs, counterparty or sanctions signal could be read for it, so the score reflects the absence of any observed on-chain risk signal, not a verified-safe transaction. ` +
-    `A hash absent from these chains is not proof it does not exist on another chain.`;
-  const evidence = JSON.stringify({ transaction: txHash, found: false, verdict: "low_risk", risk_level: level, risk_score,
-    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; all ${PROBE_CHAINS.length} answered null`,
-    probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC,
-    heuristic_notice: "no signal could be read because the hash was not found; LOW is the rubric floor, never a claim of safety",
-    checked_at: now, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, `local:transaction-risk-not-found over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; no quorum read because no chain returned the hash`);
+  const rubric = hit.chain === "bitcoin" ? BITCOIN_RUBRIC : SOLANA_RUBRIC;
+  const factsSentence = hit.chain === "bitcoin"
+    ? `${hit.facts.confirmed === true ? `confirmed in block ${String(hit.facts.block_height)}` : "unconfirmed and not in a block yet"}, moving ${(Number(hit.facts.value_sats ?? 0) / 1e8).toFixed(8)} BTC in ${String(hit.facts.output_count)} outputs`
+    : `in slot ${String(hit.facts.slot)}${hit.facts.failed === true ? " and it failed on chain" : " with no error in its meta"}`;
+  const summary = `Transaction risk ${level} (score ${risk_score.toFixed(2)} of 1.00): the hash was located on ${hit.chain} by ${hit.source} and is ${factsSentence}. ` +
+    `${sanctioned.length ? `One of its addresses appears verbatim in the OFAC SDN list, which alone carries this to CRITICAL.` : `No address it touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; that is list membership only, never a clearance.`} ` +
+    `The EVM rubric does not apply on ${hit.chain}, so only the signals listed here were priced, and a LOW grade means no listed signal fired, never that the transaction is safe.`;
+  const evidence = JSON.stringify({ transaction: subject, chain: hit.chain, found: true, risk_level: level, risk_score, signals,
+    located_by: hit.source, facts: hit.facts, addresses_touched: hit.addresses.length, sanctioned_addresses: sanctioned,
+    sdn_crypto_addresses: sdn.addresses.length, rubric, raw_bodies: { located: hit.source, sdn: sdn.body }, checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, hit.source, evidence, `Single source read on ${hit.chain} (${hit.source}) plus the OFAC SDN address corpus`);
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); }
   catch { receiptStatus = "persist_failed"; }
   return withAnswerClass(envelope(INTENT, {
-    risk_level: level, risk_score, signals, summary,
-    assessment_mode: "hash_lookup", found: false, subject: txHash, subject_type: "transaction",
+    risk_level: level, risk_score, signals, summary, assessment_mode: "hash_lookup", found: true,
+    chain: hit.chain, subject, subject_type: "transaction", sanctions_screened: true, sanctions_match: sanctioned.length > 0,
+    located_by: hit.source, transaction_facts: hit.facts, addresses_touched: hit.addresses.length, rubric,
     receipt_status: receiptStatus,
-  }, receipt, { answer: summary, verdict: "low_risk", confidence: receiptStatus === "stored" ? 0.7 : 0.6,
-    source: `Single-probe scan over ${PROBED}; one RPC per chain, sequential; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
+  }, receipt, { answer: summary, verdict: sanctioned.length ? "risk_flagged" : level === "LOW" ? "low_risk" : "risk_flagged",
+    confidence: receiptStatus === "stored" ? 0.8 : 0.7,
+    source: `${hit.source} on ${hit.chain}, single source, plus the OFAC SDN address corpus; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: hit.chain });
+}
+
+/**
+ * A clean all-null scan is NOT a risk assessment. The hash was not located, so no value, logs, counterparty or
+ * sanctions signal could be read: emitting a LOW grade with a score would assert a verdict on a transaction we never
+ * found, which is a fabricated assessment and scores worse than an honest refusal. The answer names TX_NOT_FOUND and
+ * leaves every graded field null.
+ */
+async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string, scope: string = FULL_SCOPE): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const signals = [`NOT_FOUND_ON_PROBED_CHAINS: the hash was not returned by any probed chain (${scope})`];
+  const summary = `No value was measured: the hash was not found on any probed chain (${scope}), every probe answered cleanly, so no risk level and no risk score are issued. ` +
+    `No value, logs, counterparty or sanctions signal could be read for it, and a hash absent from these chains is not proof it does not exist on another chain, so this is not a claim that the transaction is safe.`;
+  const evidence = JSON.stringify({ transaction: txHash, found: false, measured: false, reason_code: "TX_NOT_FOUND", risk_level: null, risk_score: null,
+    narrowing: `sequential single-probe scan over ${scope}; every probe answered null`,
+    probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC,
+    heuristic_notice: "no risk level is issued for a transaction that was not located: an unassessed transaction is not a low-risk one",
+    checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-not-found over ${scope}`, evidence, `Single-probe scan over ${scope}; no quorum read because no chain returned the hash`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); }
+  catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals, summary,
+    assessment_mode: "hash_lookup", found: false, measured: false, reason_code: "TX_NOT_FOUND",
+    subject: txHash, subject_type: "transaction",
+    receipt_status: receiptStatus,
+  }, receipt, { answer: summary, verdict: "unverified", confidence: 0,
+    source: `Single-probe scan over ${scope}; sequential; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: "none", signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
 }
 
 /**
@@ -541,20 +723,20 @@ async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt:
  * scan cannot claim the hash is absent either. So this answers with the limitation named once, null in every field
  * that would assert a grade, and found null - "could not look", never "looked and did not find".
  */
-async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string): Promise<Record<string, unknown>> {
+async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string, total: number = PROBE_CHAINS.length): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const failedChains = probe.failed ?? [];
   const answered = PROBE_CHAINS.filter((c) => !failedChains.includes(c));
   const failing = failedChains.join(", ");
-  const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
+  const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${total} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
     (answered.length ? `The chains that answered cleanly returned no such transaction: ${answered.join(", ")}. ` : `No chain answered. `) +
     `risk_level and risk_score are null, not low: a partial scan cannot tell a hash that exists nowhere from one that exists on a chain that could not be read. This is not an assessment of this transaction.`;
   const evidence = JSON.stringify({ transaction: txHash, found: null, verdict: "unverified", risk_level: null, risk_score: null,
-    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; ${probe.errors} of ${PROBE_CHAINS.length} chains did not answer`,
+    narrowing: `sequential single-probe scan; ${probe.errors} of ${total} chains did not answer`,
     probe_errors: probe.errors, probe_failed_chains: probe.failed, probe_answered_chains: answered, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {},
     rubric: RUBRIC, limitation: "a chain that could not be read is unknown, never absence, so no grade and no absence claim is served",
     checked_at: now, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe`, evidence, `Single-probe scan; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); }
@@ -562,10 +744,10 @@ async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fet
   return withAnswerClass(envelope(INTENT, {
     risk_level: null, risk_score: null, signals: [], summary: answer,
     assessment_mode: "hash_lookup", found: null, subject: txHash, subject_type: "transaction",
-    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing})`,
+    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not return a readable answer on ${probe.errors} of ${total} chains (${failing})`,
     probe_errors: probe.errors, probe_chains_failed: probe.failed, chains_answered: answered, receipt_status: receiptStatus,
   }, receipt, { answer, verdict: "unverified", confidence: 0,
-    source: `Sequential single-probe scan over ${PROBED}; ${probe.errors} of ${PROBE_CHAINS.length} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    source: `Sequential single-probe scan; ${probe.errors} of ${total} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), probe_errors_bucket: "1+" });
 }
 

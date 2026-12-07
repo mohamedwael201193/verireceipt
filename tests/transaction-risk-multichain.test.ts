@@ -34,6 +34,9 @@ function stub(plan: Plan): Call[] {
   vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
     const u = String(url);
     if (u.includes("ofac.treas.gov")) return new Response(plan.sdn ?? sdnWithout, { status: 200 });
+    // The Bitcoin leg: both Esplora mirrors answer 404 for an EVM hash, which is a definite absence, so a test that
+    // is about the EVM scan is not silently turned into an incomplete scan by the non-EVM coverage.
+    if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
     const method = JSON.parse(String(init?.body ?? "{}")).method as string;
     calls.push({ url: u, method });
     const chain = chainOf(u) ?? "";
@@ -76,13 +79,17 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     expect(answerDiagnostics("TRANSACTION_RISK_GENERAL", out).answerClass).toMatchObject({ mode: "hash_lookup", found_chain: "base", probe_errors_bucket: "0" });
   });
 
-  it("a clean all-null scan is a definite negative answer, not a refusal: LOW, found false, every probed chain named", async () => {
+  it("a clean all-null scan issues NO risk level or score: TX_NOT_FOUND, found false, every probed chain named", async () => {
     stub({ holds: [] });
     const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
-    expect(out.risk_level).toBe("LOW");
-    expect(out.risk_score).toBe(0.2);
+    // Rewritten 2026-12-07: this test used to pin risk_level LOW / risk_score 0.2 for a hash no chain returned, which
+    // asserted a verdict on a transaction that was never located. A not-found hash is now unassessed, not low-risk.
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
+    expect(out.reason_code).toBe("TX_NOT_FOUND");
+    expect(out.measured).toBe(false);
     expect(out.found).toBe(false);
-    expect(out.verdict).toBe("low_risk");
+    expect(out.verdict).toBe("unverified");
     expect(out.subject).toBe(HASH);
     expect(out.subject_type).toBe("transaction");
     expect(Array.isArray(out.signals)).toBe(true);
@@ -90,6 +97,8 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     expect(out.signals.join(" ")).toContain("ethereum, base, arbitrum, optimism, polygon");
     expect(String(out.summary)).toContain("ethereum, base, arbitrum, optimism, polygon");
     expect(String(out.summary)).toContain("not proof it does not exist on another chain");
+    expect(String(out.summary)).toContain("no risk level and no risk score are issued");
+    expect(out.confidence).toBe(0);
     const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
     expect(ev.found).toBe(false);
     expect(ev.probe_errors).toBe(0);
