@@ -67,7 +67,11 @@ export function ukVatChecksum(num: string): 'valid' | 'invalid' | 'not_applicabl
   const check = Number(num.slice(7, 9));
   let total = 0;
   for (let i = 0; i < 7; i++) total += digits[i] * (8 - i);
-  return (total + check) % 97 === 0 || (total - 55 + check) % 97 === 0 ? 'valid' : 'invalid';
+  // The published UK rule accepts a remainder of 0 or 42, which is the same as adding the 55 variant: (total + check + 55)
+  // is 0 mod 97 exactly when the remainder is 42. Subtracting 55 accepts remainder 55 instead, so it rejected three real
+  // registrations (GB100195075, GB100190874, GB102675046, remainder 42) and accepted GB500100010, which the real rule
+  // rejects. Checked against python-stdnum's gb/vat.py, weights 8,7,6,5,4,3,2 with remainder in {0, 42}.
+  return (total + check) % 97 === 0 || (total + check + 55) % 97 === 0 ? 'valid' : 'invalid';
 }
 const VIES_STATES = new Set(["AT","BE","BG","CY","CZ","DE","DK","EE","EL","ES","FI","FR","HR","HU","IE","IT","LT","LU","LV","MT","NL","PL","PT","RO","SE","SI","SK","XI"]);
 
@@ -506,15 +510,18 @@ export async function handleVendorVerify(query: Record<string, string | undefine
   // registration status is named as unchecked instead of guessed.
   if (parsed.cc === 'GB') {
     const asOfGb = new Date().toISOString();
-    const wellFormed = /^(?:GD|HA)\d{3}$/.test(parsed.num) || /^\d{9}$/.test(parsed.num) || /^\d{12}$/.test(parsed.num);
-    const shape = /^(?:GD|HA)\d{3}$/.test(parsed.num) ? 'a government-department form (GD or HA plus three digits)'
+    // The departmental forms are GD000 to GD499 and HA500 to HA999, not any GD or HA plus three digits.
+    const govForm = /^GD(?:\d{3})$/.test(parsed.num) && Number(parsed.num.slice(2)) <= 499
+      || /^HA(?:\d{3})$/.test(parsed.num) && Number(parsed.num.slice(2)) >= 500;
+    const wellFormed = govForm || /^\d{9}$/.test(parsed.num) || /^\d{12}$/.test(parsed.num);
+    const shape = govForm ? 'a government-department form (GD000 to GD499 or HA500 to HA999)'
       : /^\d{12}$/.test(parsed.num) ? 'a twelve-digit branch-trader form' : 'a nine-digit number';
     // The UK modulus-97 checksum is offline arithmetic on the first nine digits (weights 8..2, then the two check
     // digits), so it is a measurement we can make without HMRC. Saying only "well formed" leaves the one positive
     // statement in this answer checkable and false: GB123456789 passes the shape test and fails the checksum.
     const checksum = ukVatChecksum(parsed.num);
     const checksumClaim = checksum === 'valid' ? ' and it passes the UK modulus-97 checksum'
-      : checksum === 'invalid' ? ', but it fails the UK modulus-97 checksum, so no UK registry would accept it as a VAT registration number'
+      : checksum === 'invalid' ? ', but it fails the UK modulus-97 checksum, so it is not a number HMRC could have issued'
       : ', a form for which the UK modulus-97 checksum does not apply';
     return {
       intent: INTENT, vendor: vendor || null, vat_number: `GB${parsed.num}`, valid: null, receipt: null,
