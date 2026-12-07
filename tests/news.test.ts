@@ -6,7 +6,7 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); resetNewsCircuitForTests(); resetHeadlineFeedsForTests(); });
 import { resetHeadlineFeedsForTests } from "../src/handlers/newsHeadlineFeeds";
-import { handleNewsHeadlines } from "../src/handlers/newsHeadlines";
+import { handleNewsHeadlines, TOP_HEADLINE_MAX_BYTES } from "../src/handlers/newsHeadlines";
 import { handleNewsSearch, buildBrief } from "../src/handlers/newsSearch";
 import { resetNewsCircuitForTests, parseHn, parseBbcRss, parseGnewsRss, parseGdelt, gdeltSeendateToIso, topicMatches, HN_INDEX, BBC_INDEX, GNEWS_INDEX, GDELT_INDEX, NewsItem, rankRecent } from "../src/handlers/newsSources";
 import { buildServer } from "../src/server";
@@ -125,6 +125,51 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     expect(ev.raw_bodies.gdelt).toBe("");
     expect(ev.omitted_indexes[0]).toContain("GDELT omitted");
     expect(ev.raw_bodies.bbc).toBe(bbc);
+  });
+  it("top_headline fits the declared 256-byte on-chain field and stays the first headline listed", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(FROZEN);
+    // The contract's onchain response block declares top_headline max_bytes 256.
+    // A longer title would be cut by the ABI after we served it, and a cut through
+    // a multi-byte character would not be the title at all.
+    const longTitle = `Omega project ships ${"\u03a9".repeat(180)} to production`;
+    expect(new TextEncoder().encode(longTitle).length).toBeGreaterThan(256);
+    const hnLong = JSON.stringify({ hits: [{ title: longTitle, url: "https://example.com/omega", created_at: "2026-11-22T23:00:00Z", points: 900, objectID: "44001" }] });
+    const emptyRss = `<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`;
+    stub({ hn: hnLong, gnews: emptyRss, gdelt: JSON.stringify({ articles: [] }), bbc: emptyRss });
+    const result = await handleNewsHeadlines({ topic: "omega", window_hours: "72" });
+    const field = String(result.top_headline);
+    expect(new TextEncoder().encode(field).length).toBeLessThanOrEqual(256);
+    expect((result.headlines as string[])[0]).toBe(field);
+    expect(field).not.toContain("\uFFFD");
+    expect(field.endsWith("\u2026")).toBe(true);
+    // The title as written survives where it is evidence, and the answer says the field was shortened.
+    const details = result.headline_details as { title: string }[];
+    expect(details[0].title).toBe(longTitle);
+    expect(String(result.answer)).toContain(`${TOP_HEADLINE_MAX_BYTES}-byte`);
+    expect(String(result.answer)).toContain(longTitle);
+    // The clause names the surface that actually holds the title: the served receipt object does
+    // not carry it, the raw evidence behind audit_url does.
+    expect(String(result.answer)).toContain("headline_details");
+    expect(String(result.answer)).toContain("audit_url");
+  });
+  it("a title of exactly the field's size is served intact, and a short one never gets the clause", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(FROZEN);
+    // The limit is a real number, not a description: pin it, and pin that a title at the limit is
+    // not touched, so a smaller constant cannot pass these tests.
+    expect(TOP_HEADLINE_MAX_BYTES).toBe(256);
+    const exact = `${"Omega ".repeat(42)}abcd`;
+    expect(new TextEncoder().encode(exact).length).toBe(256);
+    const hnExact = JSON.stringify({ hits: [{ title: exact, url: "https://example.com/exact", created_at: "2026-11-22T23:00:00Z", points: 900, objectID: "44002" }] });
+    const emptyRss = `<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>`;
+    stub({ hn: hnExact, gnews: emptyRss, gdelt: JSON.stringify({ articles: [] }), bbc: emptyRss });
+    const atLimit = await handleNewsHeadlines({ topic: "omega", window_hours: "72" });
+    expect(atLimit.top_headline).toBe(exact);
+    expect(String(atLimit.answer)).not.toContain("shortened");
+    // A short title takes the untouched path: no clause at all.
+    stub();
+    const short = await handleNewsHeadlines({ topic: "openai", window_hours: "168" });
+    expect(String(short.answer)).not.toContain("256-byte");
+    expect(String(short.answer)).not.toContain("shortened");
   });
   it("a topic with no HN match uses Google News when GDELT is omitted", async () => {
     vi.useFakeTimers(); vi.setSystemTime(FROZEN);

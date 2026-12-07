@@ -11,9 +11,12 @@ import { withAnswerClass } from "../core/answerClass";
 import { withinNewsDeadline, logNewsPersistFailure, BBC_INDEX, GNEWS_INDEX, HN_INDEX, NewsItem, fetchIndex, gnewsSearchUrl, hnSearchUrl, inWindow, parseBbcRss, parseGnewsRss, parseHn, parsedSource, rankHn, rankRecent, topicMatches } from "./newsSources";
 
 import {BBC_CATEGORIES,headlineFeed,headlineKeywords,anyHeadlineKeyword} from './newsHeadlineFeeds';
+import {capBytes} from './newsSearch';
 const BBC_URL = "https://feeds.bbci.co.uk/news/world/rss.xml";
 
 export const INTENT = "NEWS_HEADLINES_GENERAL";
+// The contract's on-chain response block declares top_headline max_bytes 256.
+export const TOP_HEADLINE_MAX_BYTES = 256;
 /** Logging labels only (closed enums, never topic text); never part of the response or the evidence. */
 export function relaxedKind(relaxed:string|null):'none'|'hn7_any_keyword'|'bbc_closest'|'other'{
   return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed'))?'bbc_closest':'other';
@@ -179,12 +182,20 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   const answer = firstSentence + (relaxed ? ` Not an exact match.` : "") + ` ${lead}` + (relaxed ? ` Topic "${topic}", closest-match scope as stated. ` : ` Topic "${topic}", last ${windowHours}h. `) +
     `Top rule: mapped topical BBC feed by recency when available, else highest-points matching HN story, else most recent named-source match. Topic mapping is category coverage, not an exact keyword search. ` +
     `Coverage: ${indexes.join('; ')}; named sources, never comprehensive news coverage; BBC feeds may be cached up to60seconds, original acquisition times retained in receipt${degraded}.`;
+  // top_headline is an on-chain string field of at most 256 bytes, so a longer
+  // title would be cut by the ABI after we had already served it. Clamp it here,
+  // say so, and keep the title as written in headline_details and the receipt.
+  const topHeadlineField = capBytes(top.title, TOP_HEADLINE_MAX_BYTES);
+  const topHeadlineClamped = topHeadlineField !== top.title;
+  const servedAnswer = topHeadlineClamped
+    ? `${answer} The top_headline field is shortened to the contract's ${TOP_HEADLINE_MAX_BYTES}-byte limit; the title as written is in headline_details, and the raw evidence behind the receipt's audit_url keeps the source body it came from.`
+    : answer;
   return withAnswerClass(envelope(INTENT, {
-    topic, top_headline: top.title,topic_feed:feed,match_scope:relaxed??"requested window",
-    headlines: orderedHeadlines.map((h) => h.title),
+    topic, top_headline: topHeadlineField,topic_feed:feed,match_scope:relaxed??"requested window",
+    headlines: orderedHeadlines.map((h, i) => (i === 0 ? topHeadlineField : h.title)),
     headline_details: leadItems.map(h=>({title:h.title,outlet:h.outlet??h.index,published:h.published,url:h.url})),
     urls: orderedHeadlines.map((h) => h.url),
     window: `${windowHours}h`,
-  }, receipt, { answer, verdict: "verified", confidence: relaxed ? 0.5 : 0.8,
+  }, receipt, { answer: servedAnswer, verdict: "verified", confidence: relaxed ? 0.5 : 0.8,
     source: `${hnUrl} + ${gnewsUrl} + ${BBC_CATEGORIES.map(c=>`https://feeds.bbci.co.uk/news/${c}/rss.xml`).join(" + ")}${relaxed?" + "+wideUrl:""}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:relaxed?'relaxed':'exact',relaxed_kind:relaxedKind(relaxed),source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:topAgeBucket(top.published,now),topic_feed_used:exactTopic.length>0&&top===exactTopic[0]});
 }
