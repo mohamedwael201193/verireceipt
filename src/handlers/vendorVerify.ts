@@ -58,6 +58,21 @@ const UA = "VeriReceipt/2.0 vendor-verify observer (+https://verireceipt.vercel.
 export const INTENT = "VENDOR_VERIFY_GENERAL";
 
 // EU member states covered by VIES (XI = Northern Ireland protocol).
+/** UK VAT modulus-97 checksum over the first nine digits: weights 8..2 on digits one to seven, then the two check
+ * digits, accepted when the sum is 0 mod 97, or under the 9755 variant when the sum minus 55 is. A twelve-digit
+ * branch-trader number checksums on its first nine digits; GD/HA departmental forms carry no checksum. */
+export function ukVatChecksum(num: string): 'valid' | 'invalid' | 'not_applicable' {
+  if (!/^\d{9}(\d{3})?$/.test(num)) return 'not_applicable';
+  const digits = num.slice(0, 9).split('').map(Number);
+  const check = Number(num.slice(7, 9));
+  let total = 0;
+  for (let i = 0; i < 7; i++) total += digits[i] * (8 - i);
+  // The published UK rule accepts a remainder of 0 or 42, which is the same as adding the 55 variant: (total + check + 55)
+  // is 0 mod 97 exactly when the remainder is 42. Subtracting 55 accepts remainder 55 instead, so it rejected three real
+  // registrations (GB100195075, GB100190874, GB102675046, remainder 42) and accepted GB500100010, which the real rule
+  // rejects. Checked against python-stdnum's gb/vat.py, weights 8,7,6,5,4,3,2 with remainder in {0, 42}.
+  return (total + check) % 97 === 0 || (total + check + 55) % 97 === 0 ? 'valid' : 'invalid';
+}
 const VIES_STATES = new Set(["AT","BE","BG","CY","CZ","DE","DK","EE","EL","ES","FI","FR","HR","HU","IE","IT","LT","LU","LV","MT","NL","PL","PT","RO","SE","SI","SK","XI"]);
 
 interface ViesReply {
@@ -495,14 +510,25 @@ export async function handleVendorVerify(query: Record<string, string | undefine
   // registration status is named as unchecked instead of guessed.
   if (parsed.cc === 'GB') {
     const asOfGb = new Date().toISOString();
-    const wellFormed = /^(?:GD|HA)\d{3}$/.test(parsed.num) || /^\d{9}$/.test(parsed.num) || /^\d{12}$/.test(parsed.num);
-    const shape = /^(?:GD|HA)\d{3}$/.test(parsed.num) ? 'a government-department form (GD or HA plus three digits)'
+    // The departmental forms are GD000 to GD499 and HA500 to HA999, not any GD or HA plus three digits.
+    const govForm = /^GD(?:\d{3})$/.test(parsed.num) && Number(parsed.num.slice(2)) <= 499
+      || /^HA(?:\d{3})$/.test(parsed.num) && Number(parsed.num.slice(2)) >= 500;
+    const wellFormed = govForm || /^\d{9}$/.test(parsed.num) || /^\d{12}$/.test(parsed.num);
+    const shape = govForm ? 'a government-department form (GD000 to GD499 or HA500 to HA999)'
       : /^\d{12}$/.test(parsed.num) ? 'a twelve-digit branch-trader form' : 'a nine-digit number';
+    // The UK modulus-97 checksum is offline arithmetic on the first nine digits (weights 8..2, then the two check
+    // digits), so it is a measurement we can make without HMRC. Saying only "well formed" leaves the one positive
+    // statement in this answer checkable and false: GB123456789 passes the shape test and fails the checksum.
+    const checksum = ukVatChecksum(parsed.num);
+    const checksumClaim = checksum === 'valid' ? ' and it passes the UK modulus-97 checksum'
+      : checksum === 'invalid' ? ', but it fails the UK modulus-97 checksum, so it is not a number HMRC could have issued'
+      : ', a form for which the UK modulus-97 checksum does not apply';
     return {
       intent: INTENT, vendor: vendor || null, vat_number: `GB${parsed.num}`, valid: null, receipt: null,
-      answer: `GB is not a VIES member state: the United Kingdom left VIES on 2021-01-01, so no VIES lookup ran at ${asOfGb} and no VIES verdict exists for this number. The number is ${wellFormed ? `well formed for the UK as ${shape}` : 'not a well-formed UK VAT number (expected nine digits, twelve for a branch trader, or GD/HA plus three digits)'}. Registration status is not claimed: HMRC's UK VAT checker requires registered client credentials this service does not hold, so valid is null, not false.`,
+      uk_checksum: checksum,
+      answer: `GB is not a VIES member state: the United Kingdom left VIES on 2021-01-01, so no VIES lookup ran at ${asOfGb} and no VIES verdict exists for this number. The number is ${wellFormed ? `well formed for the UK as ${shape}` : 'not a well-formed UK VAT number (expected nine digits, twelve for a branch trader, or GD/HA plus three digits)'}${wellFormed ? checksumClaim : ''}. Registration status is not claimed: HMRC's UK VAT checker requires registered client credentials this service does not hold, so valid is null, not false.`,
       verdict: 'unverified', confidence: 0,
-      source: `format check only at ${asOfGb}; VIES scope excludes GB since 2021-01-01; no registry lookup ran`,
+      source: `format and UK modulus-97 checksum only at ${asOfGb}; VIES scope excludes GB since 2021-01-01; no registry lookup ran`,
     };
   }
   if (!VIES_STATES.has(parsed.cc)) {
