@@ -376,7 +376,7 @@ describe("quorum, retry, and the single-source floor", () => {
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
     expect(res.balance_base_units).toBe("100");
     expect(res.verdict).toBe("single_source");
-    expect(String(res.answer)).toContain("blockstream.info 100 sats had answered the same figure on the first poll and did not answer on the repoll");
+    expect(String(res.answer)).toContain("on the first poll blockstream.info 100 sats had answered the same figure and did not answer on the repoll");
     expect(String(res.answer)).toContain("mempool.space 101 sats had answered and disagreed with this figure, and did not answer on the repoll");
     // The equal-valued leg must not be swept into the plural disagreement claim.
     expect(String(res.answer)).not.toContain("blockstream.info 100 sats, mempool.space 101 sats had answered and disagreed");
@@ -394,7 +394,7 @@ describe("quorum, retry, and the single-source floor", () => {
     expect(res.balance_base_units).toBe("105");
     expect(res.verdict).toBe("single_source");
     expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 105 on the repoll");
-    expect(String(res.answer)).toContain("mempool.space 105 sats had answered the same figure on the first poll and did not answer on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 105 sats had answered the same figure and did not answer on the repoll");
     expect(String(res.answer)).not.toContain("mempool.space 105 sats had answered and disagreed");
     // Dropping the final-url filter from the changed list would quote a lost leg as "undefined on the repoll".
     expect(String(res.answer)).not.toContain("undefined");
