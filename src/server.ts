@@ -1,3 +1,4 @@
+import { admissionFromEnv, admissionLimitation, AdmissionRefused, isCappedRoute, noteRegisteredRoute } from "./core/admission";
 import { restoreLedgerEvidence } from "./core/evidenceRestore";
 import {startMacroBootWarm,stopMacroBootWarm} from './handlers/macroEconomic';
 import {handleReturnPolicy} from './handlers/returnPolicy';
@@ -197,7 +198,9 @@ function asQuery(raw: unknown): Query {
 
 /** Build (but do not listen on) the Fastify instance. Used by tests and scripts. */
 export function buildServer(): FastifyInstance {
-  const app = Fastify({ logger: false });
+  // keepAliveTimeout is left at Fastify's default: setting a server idle below the fronting
+  // proxy's idle is how a 502 gets manufactured, and Render's proxy idle is not visible from here.
+  const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: 10_000 });
   // A query parameter sent twice arrives as an array, and a handler that calls a string method on
   // it then throws a 500 we chose ourselves. Read the first value everywhere, before any handler
   // sees it; the route discloses the names it read once through withQueryNotes.
@@ -216,6 +219,38 @@ export function buildServer(): FastifyInstance {
       if (Array.isArray(value)) (query as Record<string, unknown>)[key] = value[0];
     }
   });
+  // Admission control: bounded concurrency with a short queue, so a burst produces our own
+  // limitation instead of Render's HTML 502. The state is on a local disk, so this one instance
+  // cannot scale out; the queue is the only lever that does not require moving that state.
+  const admission = admissionFromEnv();
+  // Every registered route is classified here, so the cap's coverage is checked by the tests
+  // rather than assumed from a hand map that had already missed seven intent routes.
+  app.addHook("onRoute", (route) => { if (typeof route.url === "string") noteRegisteredRoute(route.url); });
+  const admissionReleases = new WeakMap<object, () => void>();
+  app.addHook("onRequest", async (request, reply) => {
+    if (!isCappedRoute(request.routeOptions.url)) return;
+    let release: (() => void) | undefined;
+    let released = false;
+    // The slot comes back on the socket as well as on the response. onResponse does not fire when
+    // the client disconnects before the reply is sent, and requestTimeout destroys the socket the
+    // same way, so both paths leaked a slot for the life of the process until this hook existed.
+    const free = () => { if (released) return; released = true; release?.(); };
+    reply.raw.once("close", free);
+    try { release = await admission.acquire(); }
+    catch (error) {
+      const refusal = error instanceof AdmissionRefused ? error : { reason: 'full' as const, snapshot: { ...admission.stats(), waitedMs: 0 } };
+      void reply.code(200).send(admissionLimitation(refusal));
+      return;
+    }
+    // The socket went away while this request waited: the slot is worthless to a caller who is
+    // gone, so hand it back instead of holding it until a reply nobody will read.
+    if (released) { release(); return; }
+    admissionReleases.set(request, free);
+    // Defensive: a socket that is already gone when the slot is granted changes no outcome we can
+    // build, because reply.raw 'close' has already freed the slot above. Kept as a guard, not as a path.
+    if (request.raw.socket?.destroyed) free();
+  });
+  app.addHook("onResponse", async (request) => { admissionReleases.get(request)?.(); admissionReleases.delete(request); });
   const requestStart = new WeakMap<object, bigint>();
   const requestErrors = new WeakMap<object, string>();
   const requestRawErrors = new WeakMap<object, string>(); // server-owned error constants, for the refusal_param_class log line only
