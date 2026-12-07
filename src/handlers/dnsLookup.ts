@@ -369,7 +369,7 @@ export async function handleDns(
       `${v.resolver} [DNS status ${v.status}]: ${v.records.length ? v.records.slice(0, 10).join(", ") + (v.records.length > 10 ? ` (10 of ${v.records.length} shown)` : "") : "no matching records"}`,
     ).join("; ") + "." +
     (typeRaw === "MX" && serving.records.includes("0 .") ? " Null MX explicitly indicates this domain accepts no email." : "") +
-    (derivedFrom ? ` The name "${name}" was read from the supplied text, which carried a sentence rather than a bare name; nothing else in that text was used.` : "") +
+    (derivedFrom ? ` The name "${name}" was read from the supplied text, which carried a sentence rather than a bare name; no other part of that text was used to derive the name.` : "") +
     (typeSource === "question_text" ? ` The record type ${typeRaw} was read from the supplied text; no other part of that text was used to choose it.` : "");
 
   // Receipt over the exact evidence bytes: every answering resolver's
