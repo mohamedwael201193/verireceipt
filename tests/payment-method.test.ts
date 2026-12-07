@@ -336,3 +336,17 @@ it("a LOCAL BRAND range bucket is not an allocation even when the source names a
   expect(String(out.answer)).not.toContain("LOCAL BRAND");
   expect(String(out.answer)).toContain("not an issuer allocation");
 });
+
+for (const bin of ["300100", "100100"]) it(`a real open-list allocation on ${bin} is not demoted to a range row`, async () => {
+  const raw = readFileSync(join(FX, `open-bin-${bin}.json`), "utf8");
+  const data = JSON.parse(raw).data as { network: string; issuer: string; country_name: string };
+  vi.stubGlobal("fetch", async (u: unknown) => new Response(String(u).includes("api.dharun.dev") ? raw : "{}"));
+  const out = await handlePaymentMethod({ bin });
+  expect(out.allocation_known).toBe(true);
+  expect(out.valid).toBe(true);
+  expect(out.network).toBe(data.network.toLowerCase());
+  expect(out.issuing_bank).toBe(data.issuer);
+  expect(out.issuing_country).toBe(data.country_name);
+  expect(String(out.answer)).toContain("allocated, known card prefix");
+  expect(out.range_label_sources).toEqual([]);
+});

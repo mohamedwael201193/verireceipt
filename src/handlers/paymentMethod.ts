@@ -88,22 +88,20 @@ interface SourceResult { name: string; url: string; body: string; found: boolean
 const openCache = new Map<string, SourceResult>();
 const credit = "Card prefixes from BIN List Data by Venelin Kochev (binlookup.io), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), via api.dharun.dev; fields normalized and merged.";
 const text = (v: unknown): string | undefined => typeof v === "string" && v.trim() ? v.trim() : undefined;
-/** Card networks a card can actually be issued on. The open list also carries generic
- * range buckets such as "LOCAL BRAND", which are prefix ranges, not issuer allocations. */
-const RECOGNIZED_NETWORKS = new Set(["visa","mastercard","maestro","american express","amex","discover","rupay","jcb","unionpay","diners club","elo","hipercard","mir","cartes bancaires","cartebancaires","dankort","interpayment"]);
-/** A record is an issuer allocation only when it names an issuer and its network label is a real
- * card network. A range bucket, or a record with no issuer, is not an allocation and is never
- * reported as one: no brand, issuer or country is filled from it. */
+/** Generic bucket labels in the open list. These are prefix ranges, not card networks:
+ * "LOCAL BRAND" carries rows with no network identity at all, so a row labelled with it is
+ * a range row even when it names an issuer. Every other label the corpus uses (DINERS CLUB
+ * INTERNATIONAL, CHINA UNION PAY, UATP, NSPK MIR, VERVE, CABAL, PRIVATE LABEL, EBT, the fuel
+ * families) is a real brand, so the rule cannot be a hand-kept allowlist of network names. */
+const GENERIC_RANGE_LABELS = new Set(["local brand", ""]);
+/** A record is an issuer allocation when it names an issuer and is not a generic bucket row.
+ * binlist.net legitimately omits the bank for some networks (American Express), so there the
+ * test is the label alone. A range row fills no brand, issuer or country. */
 export function recordIsAllocation(info: BinlistReply, sourceName: string): boolean {
-  const scheme = text(info.scheme)?.toLowerCase();
-  if (!scheme) return false;
-  if (!RECOGNIZED_NETWORKS.has(scheme.split("/")[0].trim())) return false;
-  // binlist.net legitimately omits the bank for some networks (American Express, for one),
-  // so a missing issuer is not disqualifying there. The open list instead carries range rows:
-  // a row with no issuer, or a generic bucket such as "LOCAL BRAND", is a prefix range and
-  // not an issuer allocation, so it never becomes a brand, issuer or country in the answer.
+  const scheme = text(info.scheme)?.toLowerCase() ?? "";
+  if (GENERIC_RANGE_LABELS.has(scheme)) return false;
   const issuer = text(info.bank?.name);
-  return sourceName === "binlist.net" ? true : !!issuer;
+  return sourceName === "binlist.net" ? !!scheme : !!issuer;
 }
 async function openLookup(bin: string): Promise<SourceResult> {
   const hit = openCache.get(bin);
