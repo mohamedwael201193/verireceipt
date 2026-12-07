@@ -43,6 +43,7 @@ import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import {resolveRoutePlace,ROUTE_GEOCODE_BUDGET_MS,ROUTE_GEOCODER_ATTRIBUTION,foldPlaceName,type RouteCandidate} from "./routeGeocoder";
+import {airportByCode,isAirportCodeShape,AIRPORT_TABLE_SOURCE,type AirportCodeEntry} from "../data/airportCodes";
 
 const SOURCE_TIMEOUT_MS = 6000;
 // Assumed response budget (the contract publishes none): geocoding may use up to ROUTE_GEOCODE_BUDGET_MS, the route read gets what is left (at least 1.5 s, because geocode reads end by 7.5 s), so the worst case is 9 s.
@@ -157,10 +158,10 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  // What settles a side, in order: a candidate the provider's own population makes unambiguously the largest; then a
  // single candidate whose own name is a name this location string asks for; then distance. Proximity to the other
  // endpoint is the last resort, not the first rule: it is what routed Kerman to a park and Austin to Pennsylvania.
- const settle=(p:ResolvedPoint,cands:RouteCandidate[],amb:boolean,side:string)=>{
-  if(!amb||cands.length<2)return{cands,note:''};
+ const settle=(p:ResolvedPoint,cands:RouteCandidate[],amb:boolean,side:string):{cands:RouteCandidate[];note:string;settledBy:EndpointSettlement}=>{
+  if(!amb||cands.length<2)return{cands,note:'',settledBy:p.settledBy??'single_name'};
   const dom=dominantCandidate(cands);
-  if(dom)return{cands:[dom],note:`; the ${side} is the one candidate the provider's own population makes unambiguously the largest (${dom.population})`};
+  if(dom)return{cands:[dom],settledBy:'dominant',note:`; the ${side} is the one candidate the provider's own population makes unambiguously the largest (${dom.population})`};
   // Only the city index names a place the way the string does. A street-geocoder row called "Zocalo" can be a lane in
   // Guerrero, so its own name is not evidence that it is the place the string asks for; those rows are left to the
   // prominence rule above and to distance.
@@ -170,9 +171,9 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
   // Two or more rows carrying the name is the case this rule is for: the same name in several regions, decided by
   // distance among the rows that carry it. One row carrying it settles nothing on its own - a village can share a name
   // with a city square - so distance keeps deciding, and the answer says which case it was.
-  if(named.length>1)return{cands:named,note:`; ${named.length} ${side} candidates carry a name read from "${head}", so distance decided among them`};
-  if(named.length===1)return{cands,note:`; only one ${side} candidate carries a name read from "${head}", and that alone does not settle it, so distance decided among ${cands.length}`};
-  return{cands,note:`; no ${side} candidate carries a name read from "${head}" and none is unambiguously the largest by the provider's own population, so distance decided among ${cands.length}`};
+  if(named.length>1)return{cands:named,settledBy:'proximity',note:`; ${named.length} ${side} candidates carry a name read from "${head}", so distance decided among them`};
+  if(named.length===1)return{cands,settledBy:'proximity',note:`; only one ${side} candidate carries a name read from "${head}", and that alone does not settle it, so distance decided among ${cands.length}`};
+  return{cands,settledBy:'proximity',note:`; no ${side} candidate carries a name read from "${head}" and none is unambiguously the largest by the provider's own population, so distance decided among ${cands.length}`};
  };
  // A country and an administrative country are not places to route to: their population is not a city's population and
  // they are removed by feature class before anything else runs.
@@ -234,9 +235,9 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  const b=best!,lab=(c:RouteCandidate)=>c.label+' ('+c.latitude+', '+c.longitude+')';
  const pairLabel=(c:RouteCandidate,p:ResolvedPoint,amb:boolean)=>amb?lab(c):p.label;
  const pair='chose the closest pair among '+oc.length+' x '+dc.length+' candidates ('+pairLabel(b.a,o,oAmb)+' to '+pairLabel(b.b,d,dAmb)+', great-circle '+b.km.toFixed(1)+' km)'+prominenceNote+settledNote+'; not confirmed unique';
- const mk=(p:ResolvedPoint,c:RouteCandidate):ResolvedPoint=>({...p,lat:c.latitude,lon:c.longitude,label:lab(c),
+ const mk=(p:ResolvedPoint,c:RouteCandidate,settledBy:EndpointSettlement):ResolvedPoint=>({...p,lat:c.latitude,lon:c.longitude,label:lab(c),settledBy,
   selection:'chose '+lab(c)+' ('+c.provider+' rank '+c.rank+' of the first rows it returned); '+pair+(p.qualNote??'')});
- return {o:oAmb?mk(o,b.a):o,d:dAmb?mk(d,b.b):d};
+ return {o:oAmb?mk(o,b.a,oS.settledBy):o,d:dAmb?mk(d,b.b,dS.settledBy):d};
 }
 
 // ---- Route-local administrative-centroid resolution (2026-12-07) ----
@@ -367,7 +368,53 @@ const osrmUrlFor = (a: { lat: number; lon: number }, b: { lat: number; lon: numb
   `https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=false&steps=false`;
 const samePoint = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) => Math.abs(a.lat - b.lat) < 1e-7 && Math.abs(a.lon - b.lon) < 1e-7;
 
-interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string;/** The location string this side was given, kept so the pair chooser can ask which candidate carries the name it asks for. */head:string }
+/** How this endpoint's position was settled. Only the first three are fixed points: a coordinate literal, a code read
+ * from the bundled airport table, or a single exact-name candidate. "proximity" means a distance between candidates
+ * decided it, which is a guess and can never be reported as verified. */
+export type EndpointSettlement = "coordinates" | "table_code" | "single_name" | "dominant" | "proximity";
+interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string;/** The location string this side was given, kept so the pair chooser can ask which candidate carries the name it asks for. */head:string;
+ /** What fixed this endpoint, before the pair chooser runs. */settledBy?:EndpointSettlement;
+ /** Set only for a code-shaped token: the bundled row that answered, and the geocoder's own row for the same token when
+  * one was read, recorded as a disagreement with its distance rather than blended or allowed to override. */
+ codeEvidence?:{code:string;entry:AirportCodeEntry;table_source:string;geocoder:{status:"read";label:string;lat:number;lon:number;distance_km:number;disagrees:boolean}|{status:"not_read";reason:string}} }
+
+/** Beyond this distance the geocoder's row and the bundled airport coordinate are not describing the same place, and the
+ * answer says the sources disagree instead of claiming verified. Stated here, not inferred per answer. */
+export const AIRPORT_TABLE_DISAGREEMENT_KM = 50;
+/** The geocoder read that produces the disagreement record is evidence, never the position, so it is bounded tightly and
+ * its failure changes nothing about the route. */
+const AIRPORT_EVIDENCE_READ_MS = 2000;
+/** Strip only edge punctuation from an endpoint span. Nothing inside the span is rewritten. */
+export function stripSpanEdges(text: string): string {
+  return text.trim().replace(/^[\s"'“”‘’(\[]+/, "").replace(/[\s"'“”‘’)\].,;:?!]+$/, "").trim();
+}
+
+/** Read the two endpoints out of a sentence of the form the draws use ("from Burbank airport to LAX", "Burbank airport
+ * to LAX"). Exactly one span per side is accepted. A sentence that yields zero or two pairs, or a sentence in the origin
+ * while a destination was also supplied, refuses and names what it found rather than guessing. A plain place name is
+ * returned unchanged: this reader only fires when the string actually reads as a sentence. */
+export function extractRouteProse(originRaw: string | undefined, destinationRaw: string | undefined): { origin: string; destination: string; derivation: string | null } {
+  const o = stripSpanEdges(originRaw ?? ""), d = stripSpanEdges(destinationRaw ?? "");
+  const sentence = (text: string): [string, string] | null => {
+    const m = /^(?:.*?\bfrom\s+)?(.+?)\s+to\s+(.+)$/i.exec(text);
+    if (!m) return null;
+    const a = stripSpanEdges(m[1]), b = stripSpanEdges(m[2]);
+    return a && b ? [a, b] : null;
+  };
+  // Nothing supplied is a missing parameter, not an unreadable sentence: leave it for the endpoint resolver to refuse.
+  if (!o) return { origin: o, destination: d, derivation: null };
+  if (d) {
+    const both = sentence(o);
+    if (both) throw unprocessable("PROSE_ENDPOINTS_AMBIGUOUS", `the origin "${o}" reads as two endpoints ("${both[0]}" to "${both[1]}") and a destination "${d}" was supplied as well; nothing was routed`);
+    return { origin: o, destination: d, derivation: null };
+  }
+  const spans = sentence(o);
+  // A string that does not read as a sentence is left exactly as it was: the missing destination is refused as a missing
+  // parameter, which is what happened, rather than reported as an unreadable sentence that was never there.
+  if (!spans) return { origin: o, destination: d, derivation: null };
+  return { origin: spans[0], destination: spans[1], derivation: `read the sentence "${o}" as two endpoints, origin "${spans[0]}" and destination "${spans[1]}"` };
+}
+
 async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'):Promise<ResolvedPoint> {
  if(!raw?.trim())throw badRequest('MISSING_PARAM',which+' is required: lat,lon or a place/street');
  const trimmed=raw.trim();
@@ -376,12 +423,23 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
   // A comma, or plain whitespace, separates the pair: the same two numbers, re-spelled. Order is never swapped.
   if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed))throw badRequest('BAD_LOCATION','invalid coordinates; expected latitude,longitude');
   const [lat,lon]=trimmed.split(/\s*,\s*|\s+/).map(Number);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)throw badRequest('BAD_LOCATION','coordinates outside latitude/longitude bounds');
-  return {lat,lon,label:lat+','+lon,selection:'coordinates given directly',geocoders:[],candidates:[],count:0,provider:'',head:''};
+  return {lat,lon,label:lat+','+lon,selection:'coordinates given directly',geocoders:[],candidates:[],count:0,provider:'',head:'',settledBy:'coordinates'};
  }
  if(trimmed.length>250)throw badRequest('BAD_LOCATION','location name too long');
+ // A token that is exactly three ASCII letters is a code question before it is a place name: it is answered from the
+ // bundled table and never handed to the city geocoder, which is what turned BUR into Bursa. A code is never repaired
+ // into a name, and a code-shaped token that is not in the table is unmeasured rather than geocoded.
+ if(isAirportCodeShape(trimmed)){
+  const entry=airportByCode(trimmed);
+  if(!entry)throw unprocessable('CODE_NOT_IN_TABLE',`the ${which} "${trimmed}" is code-shaped and not in the bundled code table (${AIRPORT_TABLE_SOURCE.name}, ${AIRPORT_TABLE_SOURCE.entries} entries); it was not geocoded as a place name, so no position was taken`);
+  const codeEvidence:NonNullable<ResolvedPoint['codeEvidence']>={code:trimmed.toUpperCase(),entry,table_source:`${AIRPORT_TABLE_SOURCE.name} ${AIRPORT_TABLE_SOURCE.url} sha256 ${AIRPORT_TABLE_SOURCE.sha256}`,geocoder:{status:'not_read',reason:'the geocoder was not read for this code'}};
+  const label=`${entry.name} (${entry.lat}, ${entry.lon})`;
+  const selection=`read "${trimmed}" as the IATA code ${codeEvidence.code} and took the airport's own coordinate from the bundled ${AIRPORT_TABLE_SOURCE.name} table (${AIRPORT_TABLE_SOURCE.entries} entries, sha256 ${AIRPORT_TABLE_SOURCE.sha256.slice(0,12)}); the city geocoder was not used to place it`;
+  return {lat:entry.lat,lon:entry.lon,label,selection,geocoders:[],candidates:[],count:1,provider:'bundled airport code table',head:trimmed,settledBy:'table_code',codeEvidence};
+ }
  const {hit,candidates,captures}=await resolveRoutePlace(trimmed,undefined,which);
  const label=hit.label+' ('+hit.latitude+', '+hit.longitude+')';
- return {head:trimmed,lat:hit.latitude,lon:hit.longitude,label,selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
+ return {head:trimmed,lat:hit.latitude,lon:hit.longitude,label,settledBy:'single_name',selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
 }
 
 // At most four demo-server operations, no queue. A timed-out read retains
@@ -423,6 +481,8 @@ function routeReason(code: string, which: "origin" | "destination" | null): [str
     case "MISSING_PARAM": return ["MISSING_PLACE", `the ${side} was not supplied, so no route was measured; send a place name or lat,lon for both`];
     case "BAD_LOCATION": return ["UNREADABLE_PLACE", `the ${side} could not be read as a place name or as latitude,longitude, so no route was measured`];
     case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", `neither geocoder returned a location for the ${side}, so no route was measured; a place name with its city, or lat,lon, may resolve`];
+    case "CODE_NOT_IN_TABLE": return ["CODE_NOT_IN_TABLE", `the ${side} is code-shaped and not in the bundled airport code table, so it is unmeasured; it is not geocoded as a place name, because that is what turned a code into a distant city`];
+    case "PROSE_ENDPOINTS_AMBIGUOUS": return ["PROSE_ENDPOINTS_AMBIGUOUS", `the ${side} could not be read as exactly one origin-to-destination pair, so no route was measured`];
     case "GEOCODER_UNREACHABLE": case "GEOCODER_BUSY": return ["GEOCODER_UNAVAILABLE", `the geocoders could not be read for the ${side} within the time budget, so no route was measured`];
     case "NO_ROUTE": return ["NO_ROUTE", "the routing source found no driving route between the two places, so no duration was measured"];
     case "NO_USABLE_ROUTE": return ["NO_USABLE_ROUTE", "the routing source answered without a usable duration or waypoint, so no duration was measured"];
@@ -449,9 +509,46 @@ export async function handleRouteEta(query: Record<string, string | undefined>):
 }
 async function routeEta(query: Record<string, string | undefined>, failedSide: (which: "origin" | "destination") => void): Promise<Record<string, unknown>> {
   const startedAt = Date.now();
-  const tag = (which: "origin" | "destination") => resolveEndpoint(query[which], which).catch((e: unknown) => { failedSide(which); throw e; });
+  // A sentence is read into exactly one span per side before anything is geocoded; a sentence never reaches a geocoder whole.
+  const prose = extractRouteProse(query.origin, query.destination);
+  const source: Record<string, string | undefined> = { ...query, origin: prose.origin, destination: prose.destination };
+  const tag = (which: "origin" | "destination") => resolveEndpoint(source[which], which).catch((e: unknown) => { failedSide(which); throw e; });
   const [o0,d0] = await Promise.all([tag("origin"),tag("destination")]);
   const {o,d:dst}=chooseClosestPair(o0,d0);
+  // The geocoder's own row for a code token is evidence, not a position: it is read here, after both sides have resolved,
+  // so a code's evidence read can never take the geocoder away from a name side that still needs it. Each read is bounded
+  // and a failure is recorded as "not read" without touching the table's coordinate.
+  await Promise.all([o,dst].map(async (p) => {
+    const ev = p.codeEvidence;
+    if (!ev) return;
+    try {
+      const read = await Promise.race([
+        resolveRoutePlace(ev.code, undefined, "origin"),
+        new Promise<never>((_, reject) => setTimeout(() => reject(Error("geocoder evidence deadline")), AIRPORT_EVIDENCE_READ_MS)),
+      ]);
+      const km = greatCircleKm({ latitude: ev.entry.lat, longitude: ev.entry.lon }, { latitude: read.hit.latitude, longitude: read.hit.longitude });
+      ev.geocoder = { status: "read", label: read.hit.label, lat: read.hit.latitude, lon: read.hit.longitude, distance_km: Math.round(km * 100) / 100, disagrees: km > AIRPORT_TABLE_DISAGREEMENT_KM };
+    } catch {
+      ev.geocoder = { status: "not_read", reason: "the geocoder did not answer for this code within the evidence bound" };
+    }
+  }));
+  // Verdict as a function of how each side was settled. Verified needs both sides fixed without a proximity guess: a
+  // coordinate literal, a code read from the bundled table, a candidate the provider's own population settled, or a
+  // single exact-name candidate. A side settled by distance between candidates is a guess, and so is a code whose
+  // geocoder row sits beyond the stated bound from the table coordinate.
+  const settlement = { origin: (o.settledBy ?? "single_name") as EndpointSettlement, destination: (dst.settledBy ?? "single_name") as EndpointSettlement };
+  const codeRows = [o.codeEvidence, dst.codeEvidence].filter((c): c is NonNullable<ResolvedPoint["codeEvidence"]> => !!c);
+  const codeDisagrees = codeRows.some((c) => c.geocoder.status === "read" && c.geocoder.disagrees);
+  const proximitySides = (Object.entries(settlement) as [string, EndpointSettlement][]).filter(([, v]) => v === "proximity").map(([k]) => k);
+  const verdict: "verified" | "unverified" = proximitySides.length || codeDisagrees ? "unverified" : "verified";
+  const verdictReason = proximitySides.length
+    ? `the ${proximitySides.join(" and ")} was settled by distance between candidates rather than fixed, so the point routed may not be the place the question named`
+    : codeDisagrees
+      ? `the geocoder row for a code sits more than ${AIRPORT_TABLE_DISAGREEMENT_KM} km from that code's coordinate in the bundled table, so the sources disagree and neither is asserted as the place`
+      : null;
+  const settlementNote = verdict === "verified"
+    ? ` Verdict: verified, because both endpoints were fixed without a proximity guess (origin: ${settlement.origin}, destination: ${settlement.destination}).`
+    : ` Verdict: unverified, because ${verdictReason}.`;
   // Administrative-centroid step: the place the city geocoder chose is unchanged; only the point inside it moves.
   const centroidDeadline = startedAt + ROUTE_GEOCODE_BUDGET_MS;
   const centroidOrigin = await centroidFor(o, centroidDeadline);
@@ -492,6 +589,9 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
         ? { status: "measured", coordinates: { origin: `${o.lat},${o.lon}`, destination: `${dst.lat},${dst.lon}` }, duration_s: altRoute.duration_s, distance_m: altRoute.distance_m, raw_body_sha256: sha256Hex(Buffer.from(altBody, "utf8")), raw_body: altBody }
         : { status: wantAlternative ? "not_measured" : "not_needed", reason: wantAlternative ? "the city geocoder's own point was requested as a second OSRM read and did not answer with a usable duration" : "the routed coordinates are the city geocoder's own point" },
     },
+    endpoint_settlement: { origin: settlement.origin, destination: settlement.destination, verdict, reason: verdictReason, policy: "verified requires both sides fixed without a proximity guess: a coordinate literal, a code from the bundled airport table, a candidate settled by the provider's own population, or a single exact-name candidate; a side settled by distance makes the answer unverified", airport_table_disagreement_km: AIRPORT_TABLE_DISAGREEMENT_KM },
+    airport_codes: codeRows.length ? codeRows.map((c) => ({ code: c.code, entry: c.entry, table_source: c.table_source, geocoder: c.geocoder })) : "no endpoint was a code-shaped token",
+    prose: prose.derivation ?? "no sentence was read; both endpoints were supplied separately",
     as_of: asOf, route,geocoder_policy:ROUTE_GEOCODER_ATTRIBUTION,geocoder_terms:{photon:'https://photon.komoot.io/',nominatim:'https://nominatim.org/release-docs/latest/api/Overview/',open_meteo:'https://open-meteo.com/en/terms',odbl:'https://opendatacommons.org/licenses/odbl/1-0/',checked_at:'2026-11-24',photon_project_use:'fair use, throttling and no availability guarantee',nominatim_policy:'at most one request per second, identifying User-Agent, no bulk geocoding',open_meteo_free_commercial_use:false},
     source_policy: "OSRM demo server static car-profile model estimate; no live traffic; snapped waypoints disclosed; fair use: one lightweight request per coordinate pair (two when the city geocoder's own point differs from the administrative centroid)",
     raw_bodies: altBody !== null ? { route: body, alternative_route: altBody } : { route: body }, fetched_at: fetchedAt });
@@ -512,7 +612,7 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
     (moved(p, r) ? `${placeNameFromLabel(p.label)} (${r.lat}, ${r.lon})` : withCoords(p));
   const placeName = (p: {label: string; lat: number; lon: number}, r: {lat: number; lon: number}) =>
     moved(p, r) ? placeNameFromLabel(p.label) : p.label;
-  const routed = ` Routed origin "${String(query.origin).trim()}" as ${asRouted(o, primaryOrigin)}${centroidOrigin.status === "resolved" && moved(o, primaryOrigin) ? ", the OSM administrative-area centroid of that place" : ""} and destination "${String(query.destination).trim()}" as ${asRouted(dst, primaryDest)}${centroidDest.status === "resolved" && moved(dst, primaryDest) ? ", the OSM administrative-area centroid of that place" : ""}.`;
+  const routed = `${prose.derivation ? " " + prose.derivation + "." : ""} Routed origin "${String(source.origin).trim()}" as ${asRouted(o, primaryOrigin)}${centroidOrigin.status === "resolved" && moved(o, primaryOrigin) ? ", the OSM administrative-area centroid of that place" : ""} and destination "${String(source.destination).trim()}" as ${asRouted(dst, primaryDest)}${centroidDest.status === "resolved" && moved(dst, primaryDest) ? ", the OSM administrative-area centroid of that place" : ""}.`;
   // Which sides the centroid step actually moved, so the basis sentence cannot describe a basis it did not use, and
   // cannot claim an alternative request that was never made (with no side moved there is no alternative pair to ask for).
   const movedSides = [moved(o, primaryOrigin) && centroidOrigin.status === "resolved" ? "origin" : null,
@@ -531,10 +631,12 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
     `This is the OSRM routing model's static car-profile estimate — no live traffic or closures — from the public demo server. ` +
     `Origin: ${o.selection}. Destination: ${dst.selection}. ${ROUTE_GEOCODER_ATTRIBUTION} ` +
     `OSRM snapped the origin to ${route.origin_snapped[1]}, ${route.origin_snapped[0]} (${Math.round(route.origin_snap_m)} m away) ` +
-    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}${basis}`;
+    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}${basis}${settlementNote}`;
   const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${placeName(o, primaryOrigin)} to ${placeName(dst, primaryDest)}.`;
   return envelope(INTENT, {
     answer_detail: answerDetail, routed_as: routed.trim(), attribution: ROUTE_GEOCODER_ATTRIBUTION,
+    endpoint_settlement: { origin: settlement.origin, destination: settlement.destination, verdict, reason: verdictReason },
+    ...(codeRows.length ? { airport_codes: codeRows.map((c) => ({ code: c.code, airport: c.entry.name, city: c.entry.city, country: c.entry.country, lat: c.entry.lat, lon: c.entry.lon, table_source: c.table_source, geocoder: c.geocoder })) } : {}),
     duration: durationS, duration_seconds:durationS,duration_minutes:durationS/60,distance_km:route.distance_m/1000,
     distance_m: route.distance_m,
     origin: `${primaryOrigin.lat},${primaryOrigin.lon}`,
@@ -543,6 +645,6 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
     destination_snapped_lonlat: route.destination_snapped,
     origin_snap_m: route.origin_snap_m,
     destination_snap_m: route.destination_snap_m,
-  }, receipt, { omitCheckedAt: true, answer, verdict: "verified", confidence: 0.7,
+  }, receipt, { omitCheckedAt: true, answer, verdict, confidence: verdict === "verified" ? 0.7 : 0.35,
     source: `${primaryUrl}; OSRM demo server static model estimate, no live traffic; fetched ${fetchedAt}` });
 }
