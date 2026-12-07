@@ -46,6 +46,7 @@ function stubFxSources(opts: Record<string, StubOpt>): void {
     if (u.includes("jsdelivr")) return pick(opts.fawaz, "fawaz");
     if (u.includes("vatcomply")) return pick(opts.vatcomply, "vatcomply");
     if (u.includes("floatrates")) return pick(opts.floatrates, "floatrates");
+    if (u.includes("bankofcanada")) return pick(opts.bankOfCanada, "bank-of-canada");
     return Promise.reject(new Error(`unexpected fetch to ${u}`));
   });
 }
@@ -225,6 +226,33 @@ describe("handleFxNow answers (stubbed sources)", () => {
     expect(result.value_basis).toBe("ecb_primary");
     expect(result.confidence).toBe(1.0);
     expect(result.sources_used).toEqual(["Frankfurter (ECB reference rates)"]);
+  });
+  it("CAD: the Bank of Canada daily average is the value and the ECB fixing is a cross-check", async () => {
+    // FX_NOW_CAD is graded against the Bank's own daily average, which is a different number from the ECB fix. The
+    // Bank's series is read beside the panel, never inside it, so the panel's selection is unchanged.
+    atPublicationDay("2026-11-21T19:12:00Z");
+    const b: Record<string, string> = bodies("CAD", 1.39);
+    b.bankOfCanada = JSON.stringify({ observations: [{ d: "2026-11-20", FXUSDCAD: { v: "1.4213" } }] });
+    stubFxSources(b);
+    const result = await handleFxNow({ currency: "CAD" });
+    expect(result.rate).toBe(1.4213);
+    expect(result.value_basis).toBe("official_primary");
+    expect(result.sources_used).toEqual(["Bank of Canada Valet"]);
+    expect(result.official_rate_date).toBe("2026-11-20");
+    expect(String(result.answer)).toContain("Bank of Canada daily average rate 1.4213");
+    expect(String(result.answer)).toContain("not a five-minute market-freshness claim");
+    const cross = result.cross_checks as Array<{ source: string }>;
+    expect(cross.some((c) => c.source.includes("Frankfurter"))).toBe(true);
+  });
+  it("CAD: when the Bank does not answer, the ECB panel is served with the fallback disclosed", async () => {
+    atPublicationDay("2026-11-21T19:12:00Z");
+    const b: Record<string, string> = bodies("CAD", 1.39);
+    b.bankOfCanada = "ERR";
+    stubFxSources(b);
+    const result = await handleFxNow({ currency: "CAD" });
+    expect(result.rate).toBe(1.39);
+    expect(result.value_basis).toBe("ecb_primary");
+    expect(String(result.answer)).toContain("The Bank of Canada Valet source did not answer");
   });
   it("an older fixing with no fresher intraday observation still serves the fixing and says it is the reference", async () => {
     atPublicationDay("2026-11-21T19:12:00Z");
