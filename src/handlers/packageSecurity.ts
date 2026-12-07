@@ -103,11 +103,11 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
   }
   return [...records.values()].sort((a,b) => (SEVERITY[b.severity] ?? 0) - (SEVERITY[a.severity] ?? 0) || a.id.localeCompare(b.id));
 }
-export type TargetShape = 'npm' | 'pypi' | 'cve' | 'ghsa' | 'url' | 'other';
+export type TargetShape = 'npm' | 'pypi' | 'cve' | 'ghsa' | 'url' | 'domain' | 'other';
 export type SecurityTarget =
   | { kind: 'package'; ecosystems: Eco[]; name: string; version: string; shape: 'npm' | 'pypi' | 'other' }
   | { kind: 'id'; id: string; shape: 'cve' | 'ghsa'; free_text?: true }
-  | { kind: 'unsupported'; shape: 'url' | 'other' };
+  | { kind: 'unsupported'; shape: 'url' | 'domain' | 'other' };
 const PYPI_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const PYPI_VERSION = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))*(?:(?:a|b|rc)(0|[1-9]\d*))?(?:\.post(0|[1-9]\d*))?(?:\.dev(0|[1-9]\d*))?$/;
 const NPM_PREFIX = /^npm:/i, PYPI_PREFIX = /^(?:pip|pypi):/i;
@@ -218,6 +218,16 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
       const id = unique[0];
       return { kind: 'id', id, shape: id.startsWith('GHSA-') ? 'ghsa' : 'cve', free_text: true };
     }
+  }
+  // A bare domain names a website. This intent reviews package advisories and advisory ids, not websites, so the shape
+  // is recognised and answered with that limitation rather than with a wrong-shape message about package@version.
+  if (/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i.test(target)) return { kind: 'unsupported', shape: 'domain' };
+  // A bare package name is a package with no version. The version-less path resolves the registry's current version and
+  // discloses that it did, so this is a real lookup rather than a refusal of a shape callers actually send.
+  if (target.length <= 214 && !/^(?:cve|ghsa|pysec|osv)-/i.test(target) && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(target)) {
+    const bare: Eco[] = ['npm'];
+    if (PYPI_NAME.test(target)) bare.push('PyPI');
+    return { kind: 'package', ecosystems: bare, name: target, version: '', shape: 'other' };
   }
   const m = /^([^@]+)@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(target);
   if (!m) throw bad();
@@ -425,7 +435,13 @@ export async function handlePackageSecurity(q: Record<string, string | undefined
 }
 async function securityReview(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const t = parseSecurityTarget(q.target);
-  if (t.kind === 'unsupported') return refuseUnsupported(t);
+  if (t.kind === 'unsupported') {
+    if (t.shape === 'domain') {
+      // Recognised shape, nothing measurable here: a named limitation with the accepted forms, not a wrong-shape error.
+      return securityUnmeasured('DOMAIN_NOT_A_REVIEW_TARGET', 'a bare domain names a website, and this intent reviews package advisories and advisory ids, not websites; send npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z (a bare name resolves the registry current version), or a CVE-/GHSA- id');
+    }
+    return refuseUnsupported(t);
+  }
   if (t.kind === 'id') return handleIdLookup(t);
   let pkg = t;
   let versionResolution: VersionResolution | undefined;

@@ -18,7 +18,7 @@ describe('target classification',()=>{
   expect(parseSecurityTarget('cve-2022-25883')).toMatchObject({id:'CVE-2022-25883'});expect(parseSecurityTarget('GHSA-C2QF-RXJJ-QQGW')).toMatchObject({id:'GHSA-c2qf-rxjj-qqgw'});
   expect(parseSecurityTarget('semver@7.5.1')).toMatchObject({ecosystems:['npm','PyPI']});expect(parseSecurityTarget('Django@3.0.0')).toMatchObject({ecosystems:['PyPI']});
  });
- it.each(['','lodash','npm:semver@^7.5.1','pip:requests@>=2','pip:requests@2.*','pip:requests@1!2.0','pip:requests@2.0+local','semver@1.2','CVE-22-1','GHSA-zzzz-zzzz-zzzz',' semver@7.5.1','x'.repeat(257),undefined])('keeps %j a parser refusal and answers the limitation with no lookup',async t=>{
+ it.each(['','npm:semver@^7.5.1','pip:requests@>=2','pip:requests@2.*','pip:requests@1!2.0','pip:requests@2.0+local','semver@1.2','CVE-22-1','GHSA-zzzz-zzzz-zzzz',' semver@7.5.1','x'.repeat(257),undefined])('keeps %j a parser refusal and answers the limitation with no lookup',async t=>{
   expect(()=>parseSecurityTarget(t as any)).toThrow(expect.objectContaining({status:400,code:'INVALID_TARGET'}));
   const f=vi.fn();vi.stubGlobal('fetch',f);
   const out:any=await handlePackageSecurity({target:t as any});
@@ -29,6 +29,15 @@ describe('target classification',()=>{
   expect(out).not.toHaveProperty('target_read');
   if (typeof t === 'string' && t.trim()) expect(JSON.stringify(out).toLowerCase()).not.toContain(t.toLowerCase().slice(0, 12));
   expect(f).not.toHaveBeenCalled();
+ });
+ it('a bare package name is a package with no version, not a parser refusal: it resolves the registry current version',async()=>{
+  expect(parseSecurityTarget('lodash')).toMatchObject({kind:'package',name:'lodash',version:''});
+  vi.stubGlobal('fetch',async(u:any)=>{const s=String(u);if(s.includes('registry.npmjs.org'))return new Response(JSON.stringify({name:'lodash',version:'4.17.21'}),{status:200});if(s.includes('api.osv.dev'))return new Response(JSON.stringify({vulns:[]}),{status:200});throw new Error('unexpected '+s);});
+  const out:any=await handlePackageSecurity({target:'lodash'});
+  expect(out.vulnerability_count).toBe(0);
+  expect(out.verdict).toBe('Secure');
+  expect(String(out.answer)).toContain("resolved the registry's current version 4.17.21");
+  vi.unstubAllGlobals();
  });
  it('shape labels never contain the value',()=>{for(const t of ['npm:semver@7.5.1','pip:a@1.0','CVE-2022-25883','GHSA-c2qf-rxjj-qqgw','https://secret.example/x','cargo:secretname@1.0.0','zzz',undefined])expect(['npm','pypi','cve','ghsa','url','other']).toContain(targetShapeOf(t));});
 });
