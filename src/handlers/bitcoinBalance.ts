@@ -144,6 +144,11 @@ const blockchainInfoLeg: Leg = {
   },
 };
 export const BITCOIN_LEGS: readonly Leg[] = [esploraLeg("https://blockstream.info/api"), esploraLeg("https://mempool.space/api"), blockchainInfoLeg];
+/** Esplora-compatible mirrors asked only when fewer than two of the primary legs answered. On 2026-12-07 both
+ * primary Esplora legs were down at once and the read could only serve blockchain.info alone; these keep a second
+ * UTXO-set answer available. They are the same implementation as mempool.space, so a pair with it is not described
+ * as crossing implementations, and they are never asked when the primaries already agree. */
+export const BITCOIN_SPARE_LEGS: readonly Leg[] = [esploraLeg("https://mempool.emzy.de/api"), esploraLeg("https://mempool.ninja/api")];
 
 async function readSource(leg: Leg, address: string, fetchImpl: typeof fetch): Promise<SourceReading> {
   const controller = new AbortController();
@@ -171,6 +176,8 @@ export interface BitcoinRead {
   repoll: boolean;
   fetchedAt: string;
   readings: { url: string; confirmed_sats: string; tx_count: number | null }[];
+  /** How many legs were actually asked, primaries plus any spares: the denominator the answer reports. */
+  legs_asked: number;
   /** True when exactly one leg answered: the figure is that leg's confirmed balance, not a quorum. */
   single_source: boolean;
   /** Every leg that did not answer, with the class of its failure, so the receipt records who was asked and who was not. */
@@ -236,6 +243,14 @@ async function readUncached(address: string, d: Required<BitcoinDeps>): Promise<
       : await pollAll(address, d);
     group = agreeingGroup(rs);
   }
+  // Fewer than two answers after the retry: ask the Esplora-compatible spares, so a pair of primary legs being
+  // down at once does not leave the intent with a single-source answer when a second UTXO-set answer exists.
+  if (rs.filter((r) => r.ok).length < 2 && canRetry()) {
+    const spares = await Promise.all(BITCOIN_SPARE_LEGS.map((leg) => readSource(leg, address, d.fetchImpl)));
+    rs = [...rs, ...spares];
+    if (!group) group = agreeingGroup(rs);
+  }
+  const legsAsked = rs.length;
   const okLegs = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
   const unanswered = rs.filter((r): r is SourceReading & { ok: false } => !r.ok)
     .map((r) => ({ url: r.leg.url(address), failure: r.failure }));
@@ -269,6 +284,7 @@ async function readUncached(address: string, d: Required<BitcoinDeps>): Promise<
       fetchedAt: new Date(d.nowFn()).toISOString(),
       readings: okLegs.map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
       single_source: true,
+      legs_asked: legsAsked,
       sources_unanswered: unanswered,
       retry_skipped_for_budget: budgetSkipped,
       prior_readings: priorReadings,
@@ -282,6 +298,7 @@ async function readUncached(address: string, d: Required<BitcoinDeps>): Promise<
     fetchedAt: new Date(d.nowFn()).toISOString(),
     readings: okLegs.map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
     single_source: false,
+    legs_asked: legsAsked,
     sources_unanswered: unanswered,
     retry_skipped_for_budget: budgetSkipped,
     prior_readings: priorReadings,

@@ -166,9 +166,11 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
   const agreed = read.readings.filter((r) => r.confirmed_sats === read.sats.toString());
   const dissenting = read.readings.filter((r) => r.confirmed_sats !== read.sats.toString());
   const crossed = agreed.length >= 2 && new Set(agreed.map((r) => isEsplora(r.url))).size > 1;
+  // The denominator is the legs actually asked, which is the three primaries plus any spares that were needed.
+  const legsAsked = read.legs_asked ?? BITCOIN_LEGS.length;
   const votes = read.single_source
-    ? `1/${BITCOIN_LEGS.length} sources answered (${agreed.map((r) => host(r.url)).join(" + ")}); a single source is not a quorum`
-    : `${agreed.length}/${BITCOIN_LEGS.length} sources agreed (${agreed.map((r) => host(r.url)).join(" + ")}${agreed.length >= 3 ? "; all three agreed and the set crosses implementations" : agreed.length === 2 ? (crossed ? "; the agreeing pair crossed implementations" : "; one implementation confirming itself") : ""})`;
+    ? `1/${legsAsked} sources answered (${agreed.map((r) => host(r.url)).join(" + ")}); a single source is not a quorum`
+    : `${agreed.length}/${legsAsked} sources agreed (${agreed.map((r) => host(r.url)).join(" + ")}${agreed.length >= 3 ? "; all three agreed and the set crosses implementations" : agreed.length === 2 ? (crossed ? "; the agreeing pair crossed implementations" : "; one implementation confirming itself") : ""})`;
   // A leg that never answered is named with the class of its failure, so a receipt with fewer agreeing sources than legs
   // says which legs were asked and what came back, rather than leaving the count unexplained.
   // What the first poll said is only worth a clause for the legs it LOST: a leg that answered on both polls is part of the
