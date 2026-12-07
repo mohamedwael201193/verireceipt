@@ -16,6 +16,9 @@ export function retryAfterBucketOf(header:string|null):RetryAfterBucket{
   const n=Number(v);
   return n<=60?'le_60s':n<=900?'le_900s':'gt_900s';
 }
+// Retry-After in milliseconds when the header is whole seconds (never the header text). Read only by the bounded Gecko retry.
+const retryAfterMsByError=new WeakMap<object,number>();
+export function retryAfterMsOf(error:unknown):number|undefined {try{return error!==null&&typeof error==='object'?retryAfterMsByError.get(error):undefined;}catch{return undefined;}}
 export function retryAfterBucket(error:unknown):RetryAfterBucket|undefined {try{return error!==null&&typeof error==='object'?retryAfterBuckets.get(error):undefined;}catch{return undefined;}}
 // Which Open-Meteo limit a 429 body names, reduced to a fixed label from at most the first 512 bytes. Body text is never stored or logged.
 export type LimitScope='minutely'|'hourly'|'daily'|'other';
@@ -42,10 +45,10 @@ export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutM
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let failure="transport";
-  let retryBucket:RetryAfterBucket|undefined,scope:LimitScope|undefined;
+  let retryBucket:RetryAfterBucket|undefined,scope:LimitScope|undefined,retryMs:number|undefined;
   try {
     const response = await fetch(url, { signal: controller.signal, redirect: 'error', headers: { accept, 'user-agent': userAgent } });
-    if (!response.ok) { if(response.status===429){retryBucket=retryAfterBucketOf(response.headers.get('retry-after'));scope=await readLimitScope(response);} failure=response.status===403?'http_403':response.status===429?'http_429':response.status>=400&&response.status<500?'http_4xx':response.status>=500?'http_5xx':'http_other'; const failed=upstreamUnavailable('PUBLIC_SOURCE_HTTP', `public source returned HTTP ${response.status}`); try{publicStatuses.set(failed,response.status);}catch{} throw failed; }
+    if (!response.ok) { if(response.status===429||response.status===503){const ra=response.headers.get('retry-after');if(ra!==null&&/^\d{1,6}$/.test(ra.trim()))retryMs=Number(ra.trim())*1000;}if(response.status===429){retryBucket=retryAfterBucketOf(response.headers.get('retry-after'));scope=await readLimitScope(response);} failure=response.status===403?'http_403':response.status===429?'http_429':response.status>=400&&response.status<500?'http_4xx':response.status>=500?'http_5xx':'http_other'; const failed=upstreamUnavailable('PUBLIC_SOURCE_HTTP', `public source returned HTTP ${response.status}`); try{publicStatuses.set(failed,response.status);}catch{} throw failed; }
     failure="body_read";
     const size = response.headers.get('content-length');
     if (size && Number(size) > maxBytes) { await response.body?.cancel(); throw new Error('source body exceeds limit'); }
@@ -61,7 +64,7 @@ export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutM
       }
     } finally { reader.releaseLock(); }
     return { url, raw: Buffer.concat(parts).toString('utf8'), fetchedAt: new Date().toISOString() };
-  } catch(error) {try{if(error!==null&&typeof error==='object'){publicFailures.set(error,controller.signal.aborted?'timeout':failure);if(retryBucket!==undefined)retryAfterBuckets.set(error,retryBucket);if(scope!==undefined)limitScopes.set(error,scope);}}catch{}throw error;} finally { clearTimeout(timer); }
+  } catch(error) {try{if(error!==null&&typeof error==='object'){publicFailures.set(error,controller.signal.aborted?'timeout':failure);if(retryBucket!==undefined)retryAfterBuckets.set(error,retryBucket);if(scope!==undefined)limitScopes.set(error,scope);if(retryMs!==undefined)retryAfterMsByError.set(error,retryMs);}}catch{}throw error;} finally { clearTimeout(timer); }
 }
 
 /** Single-process start budget; never queues callers past their response budget. */

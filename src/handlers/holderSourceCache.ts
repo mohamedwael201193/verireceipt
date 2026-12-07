@@ -1,4 +1,5 @@
 import {markFailure} from '../core/upstreamFailureDiagnostics';
+import {geckoRetryDelayMs} from '../core/geckoRetry';
 // Process-local provider pacing; cached bytes and acquisition time are atomic.
 const TTL_MS = 5 * 60_000;
 const MAX_STALE_AGE_MS = 10 * 60_000;
@@ -51,7 +52,7 @@ function applyRateLimitCooldown(error: RetryMeta): void {
 export async function cachedHolderBody(url: string, load: (remainingMs: number) => Promise<string>, validate: (body: string) => void,
   deadlineAt = Date.now() + 7_500): Promise<HolderObservation> {
   const hit = cache.get(url);
-  if (hit && Date.now() < hit.expires) {
+  if (hit && Date.now() < hit.expires && hit.fetchedAt.slice(0, 10) === new Date(Date.now()).toISOString().slice(0, 10)) {
     try { validate(hit.body); return { body: hit.body, fetchedAt: hit.fetchedAt }; } catch { cache.delete(url); }
   }
   const staleFallback = (reason: string): HolderObservation | null => {
@@ -103,7 +104,8 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
         let retryError: RetryMeta | undefined;
         const fastFailure = Date.now() - attemptStartedAt < 1_000;
         const transient = error.status === undefined || error.status >= 500;
-        // An actively rate-limiting provider never gets a second request, even a wait-free one.
+        // A wait-free retry is only for a transient class. A 429 is handled below instead: one backed-off
+        // re-read, then the cooldown answer, with the first error kept as the one that is thrown.
         if (transient && fastFailure && Date.now() >= rateLimitedUntil && Date.now() + 500 < deadlineAt) {
           holderRetryStats.retries++;
           try { console.info(JSON.stringify({ event: "holder_wait_free_retry", source: "geckoterminal", reason: error.status === undefined ? "transport" : `http_${error.status}`, retries_total: holderRetryStats.retries })); } catch { /* observability never changes an answer */ }
@@ -123,6 +125,29 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
           const rateLimited = retryError?.status === 429 || error.status === 429;
           const prior = staleFallback(rateLimited ? "GeckoTerminal HTTP 429" : "GeckoTerminal request failed");
           if (prior) return prior;
+          // No cached observation to fall back on. The egress address is shared, so a 429 is often another
+          // tenant's burst: ONE re-read after a short jittered wait that honours Retry-After, only when the
+          // wait and the re-read both fit this request's own deadline. A longer Retry-After means no retry.
+          if (error.status === 429 && !retryError) {
+            const wait = geckoRetryDelayMs({ retryAfterMs: error.retryAfterMs }, 0, { baseMs: 1_000, maxWaitMs: 2_500 });
+            if (wait !== undefined && Date.now() + wait + 1_500 < deadlineAt) {
+              holderRetryStats.retries++;
+              try { console.info(JSON.stringify({ event: "holder_429_backoff_retry", wait_ms: wait, retries_total: holderRetryStats.retries })); } catch { /* observability never changes an answer */ }
+              await sleep(wait);
+              nextAllowed = Math.max(nextAllowed, Date.now() + SPACING_MS);
+              try {
+                body = await load(Math.max(1, Math.min(4_000, deadlineAt - Date.now() - 100)));
+                retried = true;
+              } catch (e3) {
+                // The first failure stays the one that is thrown; only the cooldown a 429 earns is recorded.
+                const again = readRetryMeta(e3);
+                if (again.status === 429) applyRateLimitCooldown(again);
+              }
+            }
+          }
+        }
+        if (!retried) {
+          const rateLimited = retryError?.status === 429 || error.status === 429;
           throw retryError?.status === 429 ? retryRaw : e;
         }
       }

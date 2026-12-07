@@ -7,7 +7,19 @@ import {createWiredFinanceHandlers,DEXSCREENER_POOLS,GECKOTERMINAL_APPROVAL} fro
 const raw=readFileSync('tests/fixtures/gecko-pool-bound.json','utf8');
 const address=JSON.parse(raw).data.attributes.address;
 const query={pool:address,chain:'ethereum'};
-afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();resetGeckoPoolBudgetForTests();});
+afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();resetGeckoPoolBudgetForTests();});
+it('a retried read cannot run past the declared 2500 ms source deadline',async()=>{
+ vi.useFakeTimers();const t0=Date.now();let n=0;
+ // First answer is a 429 from the shared egress; the retry hangs and ignores abort, so only the clamped
+ // read timeout can end it. The whole call must still finish inside the 2500 ms the source declares.
+ vi.stubGlobal('fetch',async(_u:unknown,init:any)=>{if(n++===0)return new Response('',{status:429});return new Promise<Response>((_res,rej)=>{init?.signal?.addEventListener('abort',()=>rej(new Error('aborted')));});});
+ let settledAt=0;
+ const p=geckoPoolLiquiditySource([],GECKOTERMINAL_APPROVAL).read(query,new AbortController().signal).then(()=>{settledAt=Date.now();},()=>{settledAt=Date.now();});
+ await vi.advanceTimersByTimeAsync(10000);await p;
+ expect(n).toBe(2);
+ expect(settledAt-t0).toBeLessThanOrEqual(2500);
+ expect(settledAt-t0).toBeGreaterThan(2000);
+});
 it('real exact-pool source returns numeric reserves and preserves exact raw bytes',async()=>{
  const f=vi.fn(async()=>new Response(raw));vi.stubGlobal('fetch',f);
  const s=geckoPoolLiquiditySource([],GECKOTERMINAL_APPROVAL);const r=await s.read(query,new AbortController().signal);

@@ -356,7 +356,7 @@ async function holderLookup(
   const resultKey=`${chain}:${contract.toLowerCase()}`;
   const prior=holderResults.get(resultKey);
   const age=prior?Date.now()-Date.parse(prior.fetchedAt):Infinity;
-  const fresh=prior && age>=0 && age<RESULT_TTL_MS;
+  const fresh=prior && age>=0 && age<RESULT_TTL_MS && prior.fetchedAt.slice(0,10)===new Date(Date.now()).toISOString().slice(0,10);
   let url = network
     ? `https://api.geckoterminal.com/api/v2/networks/${network}/tokens/${contract}/info`
     : `${indexer}/api/v2/tokens/${contract}`;

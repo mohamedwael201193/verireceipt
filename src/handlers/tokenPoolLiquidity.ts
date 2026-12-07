@@ -7,6 +7,7 @@ import { envelope, makeReceipt, unstoredReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { unprocessable, upstreamUnavailable } from '../core/errors';
 import { recordGeckoCall, logGecko429 } from '../core/geckoCallCounter';
+import { withGeckoRetry } from '../core/geckoRetry';
 import { recordUpstreamError } from '../core/upstreams';
 
 const INTENT = 'TVL_LOOKUP_GENERAL';
@@ -102,11 +103,10 @@ async function readToken(url: string, key: string) {
     const now = Date.now();
     if (now < backoffUntil) throw Object.assign(new Error('token liquidity backoff'), { tokenLiquidityStage: 'backoff' });
     if (!budget.take()) throw Object.assign(new Error('token liquidity budget'), { tokenLiquidityStage: 'budget' });
-    recordGeckoCall();
     let timer: ReturnType<typeof setTimeout>;
     try {
       return await Promise.race([
-        readPublicBody(url, 300_000, READ_TIMEOUT_MS, undefined, ACCEPT),
+        withGeckoRetry((_a, rem) => { recordGeckoCall(); return readPublicBody(url, 300_000, Math.min(READ_TIMEOUT_MS, rem), undefined, ACCEPT); }, { deadlineAt: Date.now() + READ_DEADLINE_MS, retryTransport: false, canStart: () => budget.take() }),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('token liquidity deadline'), { tokenLiquidityStage: 'timeout' })), READ_DEADLINE_MS); }),
       ]).finally(() => clearTimeout(timer!));
     } catch (e) {

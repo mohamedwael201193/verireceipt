@@ -31,12 +31,12 @@ describe("wait-free retry on the transient class", () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(holderRetryStats.retries).toBe(1);
   });
-  it("a 429 never retries, even when a retry would fit the budget", async () => {
+  it("a persistent 429 gets exactly one backed-off re-read (never wait-free), then fails", async () => {
     const load = vi.fn(async () => { throw Object.assign(new Error("limited"), { status: 429 }); });
     const failed = expect(cachedHolderBody("retry-429", load, accept)).rejects.toThrow("limited");
     await settle(failed);
-    expect(load).toHaveBeenCalledTimes(1);
-    expect(holderRetryStats.retries).toBe(0);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(holderRetryStats.retries).toBe(1);
   });
   it("a 4xx never retries", async () => {
     const load = vi.fn(async () => { throw Object.assign(new Error("forbidden"), { status: 403 }); });

@@ -9,7 +9,7 @@ afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();vi.clearAllMocks();});
 it.each([[403,'http_403'],[429,'http_429'],[404,'http_4xx'],[503,'http_5xx'],[302,'http_other']])('keeps public refusal and safe HTTP%s leg class only',async(status,category)=>{
  const f=vi.fn(async()=>new Response('PRIVATE_SOURCE',{status:status as number}));vi.stubGlobal('fetch',f);
  const e=await createWiredFinanceHandlers({}).liquidity(query).catch(e=>e);
- expect(e.verdict).toBe('unverified');expect(e.reason_code).toBe('NO_APPROVED_SOURCE_OBSERVATION');expect(e.liquidity_usd).toBeNull();expect(diagnostics(e)).toEqual({dexscreener_failure:category});expect(JSON.stringify(e)).not.toContain('PRIVATE');expect(saveReceipt).not.toHaveBeenCalled();expect(f).toHaveBeenCalledTimes(2);
+ expect(e.verdict).toBe('unverified');expect(e.reason_code).toBe('NO_APPROVED_SOURCE_OBSERVATION');expect(e.liquidity_usd).toBeNull();expect(diagnostics(e)).toEqual({dexscreener_failure:category});expect(JSON.stringify(e)).not.toContain('PRIVATE');expect(saveReceipt).not.toHaveBeenCalled();expect(f).toHaveBeenCalledTimes([429,503].includes(status as number)?4:2);
 });
 it.each(['transport','body_read','malformed','identity_or_value','binding'])('closed %s classification never exposes input or arbitrary errors',async category=>{
  const bad=Object.defineProperty(Error('PRIVATE'),'status',{get(){throw Error('must not inspect');}});

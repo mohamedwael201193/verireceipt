@@ -29,10 +29,10 @@ describe("holder source bounded cache and pacing", () => {
   expect(maxActive).toBe(1);expect(starts).toHaveLength(2);
   for(let i=1;i<starts.length;i++)expect(starts[i]-starts[i-1]).toBeGreaterThanOrEqual(2100);
  });
- it("makes only one attempt on HTTP429 even when retry fits the budget",async()=>{
+ it("makes exactly one backed-off re-read on a persistent HTTP429 when it fits the budget, then gives up",async()=>{
   const load=vi.fn(async()=>{throw Object.assign(new Error("limited"),{status:429});});
   const failed=expect(cachedHolderBody("base",load,accept)).rejects.toThrow("limited");await settle(failed);
-  expect(load).toHaveBeenCalledTimes(1);
+  expect(load).toHaveBeenCalledTimes(2);
  });
  it("caps a long Retry-After at five seconds without an early second request",async()=>{
   const load=vi.fn(async()=>{throw Object.assign(new Error("limited"),{status:429,retryAfterMs:60000});});

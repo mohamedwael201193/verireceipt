@@ -20,6 +20,7 @@ import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { publicSourceFailure, readPublicBody, StartBudget } from "../core/publicSource";
 import { recordGeckoCall, geckoCallsLast60sBucket } from "../core/geckoCallCounter";
+import { withGeckoRetry } from "../core/geckoRetry";
 import { recordUpstreamError } from "../core/upstreams";
 
 export const INTENT = "WASH_TRADING_DETECTION_GENERAL";
@@ -90,11 +91,16 @@ export function washVerdict(s: WashStats): "wash_trading" | "likely_wash_trading
 
 interface Computed { rowsReturned: number; windowRows: number; zeroPriced: number; span: { oldest: string | null; newest: string | null }; unpriced: number; network: string; pool: string; poolName: string; selection: string; stats: WashStats; rawBody: string; tradesUrl: string; fetchedAt: string }
 
-async function get(url: string, timeoutMs: number): Promise<string> {
-  if (fetchImpl) return fetchImpl(url, timeoutMs);
-  if (!starts.take()) throw Object.assign(new Error("wash start budget"), { status: 429 });
-  recordGeckoCall();
-  return (await readPublicBody(url, 600_000, timeoutMs)).raw;
+async function get(url: string, timeoutMs: number, deadlineAt?: number): Promise<string> {
+  const once = async (t: number): Promise<string> => {
+    if (fetchImpl) return fetchImpl(url, t);
+    if (!starts.take()) throw Object.assign(new Error("wash start budget"), { status: 429, ownBudget: true });
+    recordGeckoCall();
+    return (await readPublicBody(url, 600_000, t)).raw;
+  };
+  if (deadlineAt === undefined) return once(timeoutMs);
+  // A 429 or 5xx from the shared egress gets a short jittered retry inside the request's own deadline.
+  return withGeckoRetry((_a, rem) => once(Math.max(1, Math.min(timeoutMs, rem))), { deadlineAt });
 }
 
 function parseJson(raw: string): any { try { return JSON.parse(raw); } catch { throw upstreamUnavailable("INVALID_SOURCE_BODY", "trade source returned a body that is not JSON; no answer is guessed"); } }
@@ -103,7 +109,7 @@ async function compute(subject: string, deadlineAt: number): Promise<Computed> {
   const addr = subject.toLowerCase();
   const searchUrl = `${GECKO}/search/pools?query=${addr}`;
   let searchRaw: string;
-  try { searchRaw = await get(searchUrl, Math.max(1, Math.min(2500, deadlineAt - Date.now()))); }
+  try { searchRaw = await get(searchUrl, Math.max(1, Math.min(2500, deadlineAt - Date.now())), deadlineAt); }
   catch (e) { throw sourceFailure(e, "search"); }
   const pools: any[] = parseJson(searchRaw)?.data;
   if (!Array.isArray(pools)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool search returned no data array; no answer is guessed");
@@ -126,7 +132,7 @@ async function compute(subject: string, deadlineAt: number): Promise<Computed> {
   if (!/^[a-z0-9_-]{2,24}$/.test(network) || !POOL_ID.test(pool)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool identity in the search result is malformed; no answer is guessed");
   const tradesUrl = `${GECKO}/networks/${network}/pools/${pool}/trades`;
   let tradesRaw: string;
-  try { tradesRaw = await get(tradesUrl, Math.max(1, Math.min(3500, deadlineAt - Date.now()))); }
+  try { tradesRaw = await get(tradesUrl, Math.max(1, Math.min(3500, deadlineAt - Date.now())), deadlineAt); }
   catch (e) { throw sourceFailure(e, "trades"); }
   const rows: any[] = parseJson(tradesRaw)?.data;
   if (!Array.isArray(rows)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "trades source returned no data array; no answer is guessed");
@@ -268,7 +274,7 @@ export async function handleWashTrading(query: Record<string, string | undefined
   const address = ADDR.test(subject) ? subject : parsed!.address;
   const key = address.toLowerCase();
   let hit = cache.get(key);
-  if (hit && Date.now() - hit.at > CACHE_MS) { cache.delete(key); hit = undefined; }
+  if (hit && (Date.now() - hit.at > CACHE_MS || new Date(hit.at).toISOString().slice(0, 10) !== new Date(Date.now()).toISOString().slice(0, 10))) { cache.delete(key); hit = undefined; }
   let computed = hit?.value;
   if (!computed) {
     try {
