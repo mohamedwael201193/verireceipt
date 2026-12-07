@@ -135,8 +135,12 @@ export const CENTROID_READ_TIMEOUT_MS = 2000;
 export const CENTROID_MIN_GAP_MS = 1100;
 const NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search";
 /** Settlement-level administrative areas only: a province, state, region or county is a different place from the city the
- * city geocoder named, and its centre would be an answer to a different question. */
-const SETTLEMENT_TYPES = new Set(["city", "town", "village", "hamlet", "municipality", "borough"]);
+ * city geocoder named, and its centre would be an answer to a different question. An OSM municipality or borough is out
+ * too: in many countries that is the county-sized unit that contains the settlement rather than the settlement itself,
+ * and the row does not say which of the two it is - the real OSM row for Bergen, Norway is addresstype "municipality" at
+ * place_rank 14, the same rank the Kerman city row carries, so rank cannot separate them either. Its centroid would be a
+ * point in a place the city geocoder did not name, so it is refused rather than routed. */
+const SETTLEMENT_TYPES = new Set(["city", "town", "village", "hamlet"]);
 let lastCentroidReadAt = 0;
 export function resetCentroidLookupForTests() { lastCentroidReadAt = 0; }
 
@@ -158,7 +162,10 @@ async function readCentroidBody(url: string, timeoutMs: number): Promise<string>
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const io = (async () => {
-    const res = await fetch(url, { redirect: "error", signal: controller.signal, headers: { "User-Agent": UA, Accept: "application/json" } });
+    // Accept-Language: en is not cosmetic. The label this query came from is English ("Munich, Bavaria, Germany"),
+    // and the row's name and display name are compared against it: without the header the OSM geocoder answers in the
+    // place's own language ("München", "Norge"), and a correct place then fails a name comparison it should pass.
+    const res = await fetch(url, { redirect: "error", signal: controller.signal, headers: { "User-Agent": UA, Accept: "application/json", "Accept-Language": "en" } });
     if (!res.ok || !res.body) throw Error("centroid source unavailable");
     const text = await res.text();
     if (text.length > 65536) throw Error("centroid body limit");
@@ -200,9 +207,29 @@ export async function resolveAdminCentroid(label: string, deadlineAt: number): P
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
     return { status: "refused", query, url, body, fetched_at: at, addresstype, display_name: displayName, note: "the OSM geocoder's first row carried no usable coordinates, so the city geocoder's own point was routed" };
   const head = query.split(",")[0].trim().toLowerCase();
-  const sameName = name.toLowerCase() === head || displayName.toLowerCase().includes(head);
-  if (!SETTLEMENT_TYPES.has(addresstype) || !sameName)
-    return { status: "refused", query, url, body, fetched_at: at, addresstype, display_name: displayName, note: `the OSM geocoder's first row is a ${addresstype || "different kind of"} place rather than the settlement the city geocoder named, so the city geocoder's own point was routed` };
+  const components = displayName.split(",").map((c) => c.trim().toLowerCase()).filter(Boolean);
+  // The row's own name, or the first component of its display name (which is the place's own name), has to BE the name
+  // the city geocoder chose. A substring test is not enough: "Kermanshah" contains "kerman", and so does the display
+  // name of every place named after it.
+  const sameName = (name.trim().toLowerCase() !== "" && name.trim().toLowerCase() === head) || components[0] === head;
+  // Region and country agreement. The city geocoder's label carries the place's own qualifiers ("Kerman, California,
+  // United States"), and every one of them has to appear as a component of the OSM row's display name: a same-named
+  // settlement in another state or another country must not supply the centroid for this one. A label with no qualifier
+  // has nothing to agree on, and that is the only case where this check passes vacuously.
+  const qualifiers = query.split(",").slice(1).map((c) => c.trim().toLowerCase()).filter(Boolean);
+  const qualifiersAgree = qualifiers.every((q) => components.includes(q));
+  const rowName = name.trim() || displayName.split(",")[0].trim();
+  // Every sentence below states what this response shows about the match - a name component that does not match, a
+  // qualifier that is absent, an address type that is not a settlement - and never what the place itself is. One
+  // geocoder's first row is not enough to say that two places are different; it is enough to say this row is not
+  // confirmed to be the place the city geocoder named.
+  const why = !sameName
+    ? `the OSM geocoder's first row is named "${rowName}", which does not match the "${query.split(",")[0].trim()}" the city geocoder named`
+    : !qualifiersAgree
+      ? `the OSM geocoder's first row's display name does not carry ${qualifiers.join(" or ")} from the city geocoder's label`
+      : `the OSM geocoder's first row is a ${addresstype || "different kind of"} place rather than a city, town, village or hamlet`;
+  if (!SETTLEMENT_TYPES.has(addresstype) || !sameName || !qualifiersAgree)
+    return { status: "refused", query, url, body, fetched_at: at, addresstype, display_name: displayName, note: `${why}, so this row is not confirmed to be the place the city geocoder named and its centre was not used; the city geocoder's own point was routed` };
   return { status: "resolved", query, url, body, fetched_at: at, lat, lon, name, display_name: displayName, addresstype, note: "the routed coordinates are the centroid of this administrative area" };
 }
 
@@ -365,19 +392,34 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
   const km = (route.distance_m / 1000).toFixed(1);
   const mins = Math.round(durationS / 60);
   const withCoords = (p: {label: string; lat: number; lon: number}) => coordsInLabel(p.label, p.lat, p.lon) ? p.label : `${p.label} (${p.lat}, ${p.lon})`;
-  const routed = ` Routed origin "${String(query.origin).trim()}" as ${withCoords(o)} and destination "${String(query.destination).trim()}" as ${withCoords(dst)}.`;
-  const basis = centroidOrigin.status === "resolved" || centroidDest.status === "resolved"
-    ? altRoute
-      ? ` The coordinates routed are the OSM administrative-area centroids of the resolved places; the city geocoder's own point for the same pair gives ${altRoute.duration_s}s over ${(altRoute.distance_m / 1000).toFixed(1)} km, recorded in the receipt as the alternative.`
-      : ` The coordinates routed are the OSM administrative-area centroids of the resolved places; the city geocoder's own point for the same pair was also requested and did not answer with a usable duration, which the receipt records.`
-    : "";
+  const moved = (p: {lat: number; lon: number}, r: {lat: number; lon: number}) => !samePoint(p, r);
+  // The point actually sent to OSRM, named as such: the place's own name with the routed coordinates. A label that still
+  // carries the city geocoder's own point would describe a point the route was not measured from.
+  const asRouted = (p: {label: string; lat: number; lon: number}, r: {lat: number; lon: number}) =>
+    (moved(p, r) ? `${placeNameFromLabel(p.label)} (${r.lat}, ${r.lon})` : withCoords(p));
+  const placeName = (p: {label: string; lat: number; lon: number}, r: {lat: number; lon: number}) =>
+    moved(p, r) ? placeNameFromLabel(p.label) : p.label;
+  const routed = ` Routed origin "${String(query.origin).trim()}" as ${asRouted(o, primaryOrigin)}${centroidOrigin.status === "resolved" && moved(o, primaryOrigin) ? ", the OSM administrative-area centroid of that place" : ""} and destination "${String(query.destination).trim()}" as ${asRouted(dst, primaryDest)}${centroidDest.status === "resolved" && moved(dst, primaryDest) ? ", the OSM administrative-area centroid of that place" : ""}.`;
+  // Which sides the centroid step actually moved, so the basis sentence cannot describe a basis it did not use, and
+  // cannot claim an alternative request that was never made (with no side moved there is no alternative pair to ask for).
+  const movedSides = [moved(o, primaryOrigin) && centroidOrigin.status === "resolved" ? "origin" : null,
+    moved(dst, primaryDest) && centroidDest.status === "resolved" ? "destination" : null]
+    .filter((side): side is "origin" | "destination" => side !== null);
+  const movedSubject = movedSides.length === 2
+    ? "the OSM administrative-area centroids of the resolved places"
+    : `the OSM administrative-area centroid of the resolved ${movedSides[0]}, with the other endpoint routed at the city geocoder's own point`;
+  const basis = movedSides.length === 0
+    ? ""
+    : altRoute
+      ? ` The coordinates routed are ${movedSubject}; the city geocoder's own point for the same pair gives ${altRoute.duration_s}s over ${(altRoute.distance_m / 1000).toFixed(1)} km, recorded in the receipt as the alternative.`
+      : ` The coordinates routed are ${movedSubject}; the city geocoder's own point for the same pair was also requested and did not answer with a usable duration, which the receipt records.`;
   const answerDetail =
-    `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}. ` +
+    `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${placeName(o, primaryOrigin)} to ${placeName(dst, primaryDest)}. ` +
     `This is the OSRM routing model's static car-profile estimate — no live traffic or closures — from the public demo server. ` +
     `Origin: ${o.selection}. Destination: ${dst.selection}. ${ROUTE_GEOCODER_ATTRIBUTION} ` +
     `OSRM snapped the origin to ${route.origin_snapped[1]}, ${route.origin_snapped[0]} (${Math.round(route.origin_snap_m)} m away) ` +
     `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}${basis}`;
-  const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}.`;
+  const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${placeName(o, primaryOrigin)} to ${placeName(dst, primaryDest)}.`;
   return envelope(INTENT, {
     answer_detail: answerDetail, routed_as: routed.trim(), attribution: ROUTE_GEOCODER_ATTRIBUTION,
     duration: durationS, duration_seconds:durationS,duration_minutes:durationS/60,distance_km:route.distance_m/1000,
