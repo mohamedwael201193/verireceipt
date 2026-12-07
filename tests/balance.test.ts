@@ -99,10 +99,13 @@ function stubBalanceFetch(
         } as Response;
       }
     }
+    const body = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
+    // The pin stage asks every configured leg for a finalized head before any balance read. A leg
+    // the test did not stub still has to answer that question, or the sample dies at the pin and
+    // the test never reaches the balance it means to measure.
+    if(body.method==='eth_getBlockByNumber')return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:{number:body.params[0]==='finalized'?'0x100':body.params[0],hash:'0x'+'a'.repeat(64)}}));
     const queue = rpcQueues.get(u);
     if (!queue) throw new Error(`unexpected fetch to ${u}`);
-    const body = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
-    if(body.method==='eth_getBlockByNumber')return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:{number:body.params[0]==='finalized'?'0x100':body.params[0],hash:'0x'+'a'.repeat(64)}}));
     const behavior = queue.length > 1 ? queue.shift()! : queue[0];
     let key = body.method;
     if (body.method === "eth_call") {
