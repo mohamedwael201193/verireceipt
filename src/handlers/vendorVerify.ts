@@ -489,6 +489,22 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     answer:`No VAT number was supplied (vendor: ${vendor || 'none given'}). VIES verifies EU VAT numbers only and a vendor name alone is never matched to a registration; no validity verdict is given.`,
     verdict:'no_data',confidence:0,source:'no VAT number supplied; no registry lookup',
   };
+  // GB left VIES on 2021-01-01, so a perfectly ordinary UK VAT number is not a VIES question. Refusing it throws away
+  // an answer we can partly give: the format check is real, the scope statement is real, and the field's valid is null
+  // rather than false. HMRC's own checker needs registered client credentials this service does not hold, so the
+  // registration status is named as unchecked instead of guessed.
+  if (parsed.cc === 'GB') {
+    const asOfGb = new Date().toISOString();
+    const wellFormed = /^(?:GD|HA)\d{3}$/.test(parsed.num) || /^\d{9}$/.test(parsed.num) || /^\d{12}$/.test(parsed.num);
+    const shape = /^(?:GD|HA)\d{3}$/.test(parsed.num) ? 'a government-department form (GD or HA plus three digits)'
+      : /^\d{12}$/.test(parsed.num) ? 'a twelve-digit branch-trader form' : 'a nine-digit number';
+    return {
+      intent: INTENT, vendor: vendor || null, vat_number: `GB${parsed.num}`, valid: null, receipt: null,
+      answer: `GB is not a VIES member state: the United Kingdom left VIES on 2021-01-01, so no VIES lookup ran at ${asOfGb} and no VIES verdict exists for this number. The number is ${wellFormed ? `well formed for the UK as ${shape}` : 'not a well-formed UK VAT number (expected nine digits, twelve for a branch trader, or GD/HA plus three digits)'}. Registration status is not claimed: HMRC's UK VAT checker requires registered client credentials this service does not hold, so valid is null, not false.`,
+      verdict: 'unverified', confidence: 0,
+      source: `format check only at ${asOfGb}; VIES scope excludes GB since 2021-01-01; no registry lookup ran`,
+    };
+  }
   if (!VIES_STATES.has(parsed.cc)) {
     throw unprocessable("VIES_SCOPE", `${parsed.cc} is not a VIES member-state code; only VIES-supported VAT numbers are served; GB HMRC lookup required authentication in the live probe, so no result is guessed`);
   }
