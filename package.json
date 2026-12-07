@@ -27,7 +27,8 @@
     "start": "node dist/server.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
-    "test:parse": "node scripts/parse-tests.mjs"
+    "test:parse": "node scripts/parse-tests.mjs",
+    "pretest": "node scripts/parse-tests.mjs"
   },
   "type": "commonjs",
   "version": "2.0.0"
