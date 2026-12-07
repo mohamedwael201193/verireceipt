@@ -119,6 +119,6 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  // The answer carries the news, not a single headline: up to four items as title, host and date,
  // and no scope or window sentence - those live in the receipt.
  const shown=selected.slice(0,4);
- const answer=top?`${selected.length} matching ${selected.length===1?'item':'items'} for "${q}": ${shown.map((i:any)=>`"${i.title}" (${hostOf(i.url)}, ${realDate(i,true)||'date unknown'})`).join('; ')}.`:`0 matching items for "${q}" across ${indexes.length} named sources.`;
- return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:hnWindowDays,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:'verified',confidence:exact.length?0.8:0.5,source:indexes.join(' + ')});
+ const answer=top?`${selected.length} matching ${selected.length===1?'item':'items'} for "${q}": ${shown.map((i:any)=>`"${i.title}" (${hostOf(i.url)}, ${realDate(i,true)||'date unknown'})`).join('; ')}.`:`0 matching items for "${q}" across ${indexes.length} named sources. Nothing matched, so no result is asserted.`;
+ return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:hnWindowDays,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:top?'verified':'no_data',confidence:top?(exact.length?0.8:0.5):0,source:indexes.join(' + ')});
 }

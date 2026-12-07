@@ -272,9 +272,11 @@ describe("NEWS_SEARCH_GENERAL", () => {
     const brief = String(result.brief);
     expect(brief).toBe('No recent news found for "zzq nonexistent".');
     expect(Array.from(brief).length).toBeLessThanOrEqual(80);
-    expect(String(result.answer)).toMatch(/^0 matching items for "zzq nonexistent" across \d+ named sources\.$/);
+    expect(String(result.answer)).toMatch(/^0 matching items for "zzq nonexistent" across \d+ named sources\. Nothing matched, so no result is asserted\.$/);
     expect((result.sources as string[]).length).toBeGreaterThan(0);
-    expect(result.confidence).toBe(0.5);
+    // result_count 0 is a measured zero, not a verified answer: the claim layer says no_data at confidence 0.
+    expect(result.verdict).toBe("no_data");
+    expect(result.confidence).toBe(0);
   });
   it("GET routes are wired", async () => {
     const app = buildServer();
