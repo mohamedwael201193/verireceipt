@@ -103,11 +103,11 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
   }
   return [...records.values()].sort((a,b) => (SEVERITY[b.severity] ?? 0) - (SEVERITY[a.severity] ?? 0) || a.id.localeCompare(b.id));
 }
-export type TargetShape = 'npm' | 'pypi' | 'cve' | 'ghsa' | 'url' | 'other';
+export type TargetShape = 'npm' | 'pypi' | 'cve' | 'ghsa' | 'url' | 'domain' | 'other';
 export type SecurityTarget =
   | { kind: 'package'; ecosystems: Eco[]; name: string; version: string; shape: 'npm' | 'pypi' | 'other' }
   | { kind: 'id'; id: string; shape: 'cve' | 'ghsa'; free_text?: true }
-  | { kind: 'unsupported'; shape: 'url' | 'other' };
+  | { kind: 'unsupported'; shape: 'url' | 'domain' | 'other' };
 const PYPI_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const PYPI_VERSION = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))*(?:(?:a|b|rc)(0|[1-9]\d*))?(?:\.post(0|[1-9]\d*))?(?:\.dev(0|[1-9]\d*))?$/;
 const NPM_PREFIX = /^npm:/i, PYPI_PREFIX = /^(?:pip|pypi):/i;
@@ -151,7 +151,14 @@ export function parseSecurityUrl(target: string): { ecosystems: Eco[]; name: str
 /** The registry's current version for a package a URL named without one, with the moment the registry said so. The
  * version is read out of the body, never assumed, and the answer has to be able to name the version it measured and when
  * that version was current: a version-less target is a moving target. */
-async function latestPublishedVersion(eco: Eco, name: string): Promise<{ version: string; url: string; fetchedAt: string } | null> {
+type LatestLookup =
+  | { ok: true; version: string; url: string; fetchedAt: string }
+  // The three ways a version-less target can fail are three different facts and get three different
+  // answers: the registry does not know the name, the registry knows it but its current version is not
+  // a plain x.y.z to pin, or the registry could not be read at all.
+  | { ok: false; reason: 'not_published' | 'unpinnable' | 'unreadable' | 'unreachable'; registryVersion?: string };
+
+async function latestPublishedVersion(eco: Eco, name: string): Promise<LatestLookup> {
   const url = eco === 'npm'
     ? `https://registry.npmjs.org/${name.startsWith('@') ? name.replace('/', '%2F') : name}/latest`
     : eco === 'RubyGems'
@@ -167,12 +174,19 @@ async function latestPublishedVersion(eco: Eco, name: string): Promise<{ version
         return { url, raw: await r.text(), fetchedAt: new Date().toISOString() };
       } finally { clearTimeout(timer); }
     });
-  } catch { return null; }
+  } catch (err) {
+    // A 404 is the registry saying it does not publish the name; anything else is a read that failed.
+    const m = err instanceof Error ? err.message : '';
+    return { ok: false, reason: /HTTP 404\b/.test(m) ? 'not_published' : 'unreachable' };
+  }
   try {
     const j = JSON.parse(obs.raw);
     const v = eco === 'npm' ? j?.version : eco === 'RubyGems' ? j?.version : j?.info?.version;
-    return typeof v === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) ? { version: v, url: obs.url, fetchedAt: obs.fetchedAt } : null;
-  } catch { return null; }
+    // A 200 body that carries no version string is not the registry saying it does not publish the name.
+    if (typeof v !== 'string' || !v) return { ok: false, reason: 'unreadable' };
+    if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v)) return { ok: false, reason: 'unpinnable', registryVersion: v };
+    return { ok: true, version: v, url: obs.url, fetchedAt: obs.fetchedAt };
+  } catch { return { ok: false, reason: 'unreachable' }; }
 }
 
 export function parseSecurityTarget(target: string | undefined): SecurityTarget {
@@ -187,7 +201,19 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
     if (!resolved) return { kind: 'unsupported', shape: 'url' };
     return { kind: 'package', ecosystems: resolved.ecosystems, name: resolved.name, version: resolved.version ?? '', shape: 'other' };
   }
+  // A prefixed name with no version is the same version-less shape as a bare name: the registry's
+  // current version is resolved and named in the answer, not refused for want of a version.
+  if (NPM_PREFIX.test(target) && target.slice(4).indexOf("@", 1) === -1) {
+    const name = target.slice(4);
+    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) throw bad();
+    return { kind: 'package', ecosystems: ['npm'], name, version: '', shape: 'npm' };
+  }
   if (NPM_PREFIX.test(target)) { const p = parsePackageTarget(target); return { kind: 'package', ecosystems: ['npm'], ...p, shape: 'npm' }; }
+  if (PYPI_PREFIX.test(target) && !/@/.test(target.slice(target.indexOf(':') + 1))) {
+    const name = target.slice(target.indexOf(':') + 1);
+    if (!PYPI_NAME.test(name)) throw bad();
+    return { kind: 'package', ecosystems: ['PyPI'], name, version: '', shape: 'pypi' };
+  }
   if (PYPI_PREFIX.test(target)) {
     const m = /^[^:]+:([^@]+)@([^@]+)$/.exec(target);
     if (!m || !PYPI_NAME.test(m[1]) || !PYPI_VERSION.test(m[2])) throw bad();
@@ -218,6 +244,16 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
       const id = unique[0];
       return { kind: 'id', id, shape: id.startsWith('GHSA-') ? 'ghsa' : 'cve', free_text: true };
     }
+  }
+  // A bare domain names a website. This intent reviews package advisories and advisory ids, not websites, so the shape
+  // is recognised and answered with that limitation rather than with a wrong-shape message about package@version.
+  if (/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i.test(target)) return { kind: 'unsupported', shape: 'domain' };
+  // A bare package name is a package with no version. The version-less path resolves the registry's current version and
+  // discloses that it did, so this is a real lookup rather than a refusal of a shape callers actually send.
+  if (target.length <= 214 && !/^(?:cve|ghsa|pysec|osv)-/i.test(target) && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(target)) {
+    const bare: Eco[] = ['npm'];
+    if (PYPI_NAME.test(target)) bare.push('PyPI');
+    return { kind: 'package', ecosystems: bare, name: target, version: '', shape: 'other' };
   }
   const m = /^([^@]+)@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(target);
   if (!m) throw bad();
@@ -417,7 +453,7 @@ async function secureReview(eco: Eco, name: string, version: string, observation
 export async function handlePackageSecurity(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await securityReview(q); }
   catch (error) {
-    if (error instanceof ApiError && (error.code === 'INVALID_TARGET' || error.code === 'ECOSYSTEM_NOT_COVERED')) {
+    if (error instanceof ApiError && (error.code === 'INVALID_TARGET' || error.code === 'ECOSYSTEM_NOT_COVERED' || error.code === 'CURRENT_VERSION_NOT_PINNABLE' || error.code === 'REGISTRY_UNREACHABLE' || error.code === 'REGISTRY_BODY_UNREADABLE')) {
       return securityUnmeasured(error.code, error.message);
     }
     throw error;
@@ -425,7 +461,13 @@ export async function handlePackageSecurity(q: Record<string, string | undefined
 }
 async function securityReview(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const t = parseSecurityTarget(q.target);
-  if (t.kind === 'unsupported') return refuseUnsupported(t);
+  if (t.kind === 'unsupported') {
+    if (t.shape === 'domain') {
+      // Recognised shape, nothing measurable here: a named limitation with the accepted forms, not a wrong-shape error.
+      return securityUnmeasured('DOMAIN_NOT_A_REVIEW_TARGET', 'a bare domain names a website, and this intent reviews package advisories and advisory ids, not websites; send npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z (a bare name, or npm:name or pip:name with no version, resolves the registry current version), or a CVE-/GHSA- id');
+    }
+    return refuseUnsupported(t);
+  }
   if (t.kind === 'id') return handleIdLookup(t);
   let pkg = t;
   let versionResolution: VersionResolution | undefined;
@@ -433,11 +475,33 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     // A URL that names a package but no version: ask the registry which version is current. A name
     // the registry does not publish resolves to nothing and keeps the refusal.
     let found: { eco: Eco; version: string; url: string; fetchedAt: string } | null = null;
+    // Every registry's own outcome is kept. The answer is chosen by the strength of the fact, not by the
+    // order the ecosystems happen to be listed in: a package npm published with an unpinnable version must
+    // not be reported as unpublished just because PyPI answered 404 afterwards.
+    const outcomes: { eco: Eco; result: Exclude<LatestLookup, { ok: true }> }[] = [];
     for (const candidate of pkg.ecosystems) {
       const latest = await latestPublishedVersion(candidate, pkg.name);
-      if (latest) { found = { eco: candidate, ...latest }; break; }
+      if (latest.ok) { found = { eco: candidate, ...latest }; break; }
+      outcomes.push({ eco: candidate, result: latest });
     }
-    if (!found) throw unprocessable('ECOSYSTEM_NOT_COVERED', `${pkg.name} is not published in ${pkg.ecosystems.join(' or ')}; no lookup ran, so no vulnerability count or verdict is issued`);
+    if (!found) {
+      const byReason = (r: string) => outcomes.find((o) => o.result.reason === r);
+      const unpinnable = byReason('unpinnable');
+      const unreadable = byReason('unreadable');
+      const unreachable = byReason('unreachable');
+      // A published package whose current version cannot be pinned is never reported as unpublished, and each
+      // sentence names only the registry that actually answered. No version string reaches the refusal.
+      if (unpinnable) {
+        throw unprocessable('CURRENT_VERSION_NOT_PINNABLE', `${pkg.name} is published in ${unpinnable.eco}, but its current version is not a plain major.minor.patch release, so no exact version could be pinned and no advisory lookup ran; no vulnerability count or verdict is issued. Pass an exact version, ${unpinnable.eco === 'npm' ? 'npm:name@x.y.z' : 'pip:name@version'}, to review a release`);
+      }
+      if (unreadable) {
+        throw upstreamUnavailable('REGISTRY_BODY_UNREADABLE', `${unreadable.eco} answered a body for ${pkg.name} that carries no current version, so no version was pinned and no advisory lookup ran; no vulnerability count or verdict is issued`);
+      }
+      if (unreachable) {
+        throw upstreamUnavailable('REGISTRY_UNREACHABLE', `${unreachable.eco} could not be read to resolve the current version of ${pkg.name}, so no version was pinned and no advisory lookup ran; no vulnerability count or verdict is issued`);
+      }
+      throw unprocessable('ECOSYSTEM_NOT_COVERED', `${pkg.name} is not published in ${outcomes.map((o) => o.eco).join(' or ')}; no lookup ran, so no vulnerability count or verdict is issued`);
+    }
     pkg = { ...pkg, ecosystems: [found.eco], version: found.version };
     versionResolution = { resolved_from: 'registry_latest', ecosystem: found.eco, version: found.version, resolved_at: found.fetchedAt, registry_url: found.url };
   }
