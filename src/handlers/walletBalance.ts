@@ -788,9 +788,10 @@ export async function handleBalance(
       const soloSymbol = contract === null ? NATIVE_SYMBOL[chain] : (solo.symbol ?? "UNKNOWN");
       const soloBalance = toWholeUnits(solo.balance, soloDecimals);
       const soloHost = (() => { try { return new URL(solo.rpcUrl).hostname.replace(/^www\./, ""); } catch { return "a source"; } })();
-      const unanswered = total - 1;
       const asOfSolo = new Date().toISOString();
-      const soloVotes = `1/${total} sources answered (${soloHost}); a single source is not a quorum`;
+      const asked = walletCandidates(chain, rpcs).length;
+      const unanswered = asked - 1;
+      const soloVotes = `1/${asked} sources asked answered (${soloHost}); a single source is not a quorum`;
       const soloEvidence = stableStringify({
         address, as_of: asOfSolo, balance_base_units_hex: solo.balanceHex, block_tag: blockTag, block_number: Number(blockNumber),
         block_selection: pin, chain, decimals: soloDecimals, ens: ens ? { name: ens.name, resolved_address: ens.address, sources: ens.sources } : null,
@@ -809,7 +810,7 @@ export async function handleBalance(
         balance_base_units: solo.balance.toString(), block_number: Number(blockNumber), funded: solo.balance > 0n,
         funding_status: solo.balance > 0n ? "funded" : "zero_balance", address, chain, balance: soloBalance, token_symbol: soloSymbol, as_of: asOfSolo,
       }, soloReceipt, {
-        answer: `${address} holds ${soloBalance} ${soloSymbol} on ${chain} (fixed block ${blockNumber}, ${pin.scope}; ${soloVotes}). ${solo.balance > 0n ? "Funded" : "Zero balance"}; ${soloContext.account_type}; outgoing transaction count ${soloContext.transaction_count ?? "unavailable"}. balance is one source's reading at a fixed block; no second source agreed.`,
+        answer: `${address} holds ${soloBalance} ${soloSymbol} on ${chain} (fixed block ${blockNumber}; ${soloVotes}). ${solo.balance > 0n ? "Funded" : "Zero balance"}; ${soloContext.account_type}; outgoing transaction count ${soloContext.transaction_count ?? "unavailable"}. balance is one source's reading at a fixed block; no second source agreed.`,
         verdict: "single_source", confidence: 0.6,
         source: `EVM RPC single source (${soloHost}), fixed block ${blockNumber}; ${unanswered} other source(s) answered nothing; no quorum claimed`,
       });
@@ -874,7 +875,7 @@ export async function handleBalance(
   }
 
   return envelope(INTENT, fields, receiptDoc, {
-    answer: `${address} holds ${balance} ${symbol} on ${chain} (fixed block ${blockNumber}, selected below observed finalized heads, ${votes}). ${winner.balance > 0n ? "Funded" : "Zero balance"}; ${context.account_type}; outgoing transaction count ${context.transaction_count ?? "unavailable"}. ${context.context_scope}.`,
+    answer: `${address} holds ${balance} ${symbol} on ${chain} (fixed block ${blockNumber}, selected below ${pin.heads.length >= 2 ? "observed finalized heads" : "the one observed finalized head"}, ${votes}). ${winner.balance > 0n ? "Funded" : "Zero balance"}; ${context.account_type}; outgoing transaction count ${context.transaction_count ?? "unavailable"}. ${context.context_scope}.`,
     verdict: "verified",
     confidence: pair.count === total ? 1.0 : 0.9,
     source: `EVM RPC quorum (${chain}, 2-of-${total}, fixed block ${blockNumber} below finalized heads)`,

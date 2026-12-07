@@ -133,5 +133,5 @@ export async function pinWalletBlock(rpcs:string[],chain='ethereum',deadlineMs=L
  const good=picked.values;
  if(good.length<2)throw Object.assign(Error('finalized heads unavailable'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
  const low=good.reduce((a,b)=>a.number<b.number?a:b).number;if(low<5n)throw Object.assign(Error('finalized head too low'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
- return{number:low-3n,heads:good.map(h=>({...h,number:h.number.toString()})),scope:'fixed block3below lowest of at least2observed finalized heads; retry once2blocks earlier if no balance quorum'};
+ return{number:low-3n,heads:good.map(h=>({...h,number:h.number.toString()})),scope:'fixed block 3 below the lowest of at least 2 observed finalized heads; retry once 2 blocks earlier if no balance quorum'};
 }

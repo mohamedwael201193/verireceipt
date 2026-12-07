@@ -9,7 +9,7 @@ const scratch = mkdtempSync("/tmp/evm-single-source-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 import { handleBalance } from "../src/handlers/walletBalance";
-import { resetWalletBudgetForTests, resetWalletFailoverForTests } from "../src/handlers/walletPinnedRpc";
+import { resetWalletBudgetForTests, resetWalletFailoverForTests, walletCandidates } from "../src/handlers/walletPinnedRpc";
 import { getReceiptEvidence } from "../src/core/storage";
 import { CHAIN_RPCS } from "../src/config/chains";
 const ADDR = "0xd8da6bf26964af9d7eed9e03e53415d37aa96045";
@@ -38,6 +38,10 @@ it("one source answering a finalized head and a balance is served as single_sour
   expect(res.reason_code).toBeUndefined();
   expect(String(res.answer)).toContain("a single source is not a quorum");
   expect(String(res.answer)).toContain(host);
+  // The denominator is the legs actually asked, primaries plus spares, not the configured primaries.
+  const asked = walletCandidates("ethereum", CHAIN_RPCS.ethereum).length;
+  expect(String(res.answer)).toContain(`1/${asked} sources asked answered`);
+  expect(String(res.answer)).not.toContain(`1/${CHAIN_RPCS.ethereum.length} sources answered`);
   // A single-leg pin is never described as certified by a quorum.
   expect(String(res.answer)).not.toContain("finalized heads");
   expect(String(res.answer)).not.toContain("sources agreed");
@@ -74,4 +78,61 @@ it("two sources answering different balances still refuse with QUORUM_DISAGREEME
   expect(res.reason_code).toBe("QUORUM_DISAGREEMENT");
   expect(res.balance).toBeNull();
   expect(res.verdict).toBe("unverified");
+});
+
+it("the ERC-20 solo path is served as single_source with the token symbol and balance it read", async () => {
+  const answered = CHAIN_RPCS.ethereum[0];
+  vi.stubGlobal("fetch", (u: unknown, init: { body: string }) => {
+    const req = JSON.parse(init.body) as { method: string; params: any[] };
+    if (String(u) !== answered) return Promise.resolve(limited());
+    let result: unknown = "0x0";
+    if (req.method === "eth_getBlockByNumber") result = { number: "0x1000", hash: "0x" + "a".repeat(64) };
+    else if (req.method === "eth_call") {
+      const selector = String(req.params[0].data).slice(0, 10);
+      result = selector === "0x70a08231" ? "0xf4240" : selector === "0x313ce567" ? "0x6"
+        : "0x" + "20".padStart(64, "0") + "4".padStart(64, "0") + Buffer.from("USDC").toString("hex").padEnd(64, "0");
+    }
+    return Promise.resolve(ok(result));
+  });
+  const res = await handleBalance({ address: ADDR, chain: "ethereum", token: "USDC" }) as any;
+  expect(res.verdict).toBe("single_source");
+  expect(res.token_symbol).toBe("USDC");
+  expect(res.balance).toBe(1);
+  expect(res.balance_base_units).toBe("1000000");
+  expect(String(res.answer)).toContain("a single source is not a quorum");
+  expect(String(res.answer)).not.toContain("finalized heads");
+  expect(String(res.answer)).not.toContain("sources agreed");
+  expect(String(res.answer)).not.toContain("independently fixed-block agreed");
+});
+
+it("a single source whose finalized head is too low to read below is not pinned at a negative block", async () => {
+  const answered = CHAIN_RPCS.ethereum[0];
+  vi.stubGlobal("fetch", (u: unknown, init: { body: string }) => {
+    const req = JSON.parse(init.body) as { method: string; params: any[] };
+    if (String(u) !== answered) return Promise.resolve(limited());
+    if (req.method === "eth_getBlockByNumber") return Promise.resolve(ok({ number: "0x2", hash: "0x" + "b".repeat(64) }));
+    return Promise.resolve(ok("0xde0b6b3a7640000"));
+  });
+  const res = await handleBalance({ address: ADDR, chain: "ethereum" }) as any;
+  expect(res.reason_code).toBe("PIN_HEADS_UNAVAILABLE");
+  expect(res.verdict).not.toBe("single_source");
+  expect(res.balance ?? null).toBeNull();
+});
+
+it("a single-leg pin whose two balance legs agree never claims a head quorum", async () => {
+  const [a, b] = CHAIN_RPCS.ethereum;
+  vi.stubGlobal("fetch", (u: unknown, init: { body: string }) => {
+    const req = JSON.parse(init.body) as { method: string; params: any[] };
+    const url = String(u);
+    if (req.method === "eth_getBlockByNumber") {
+      return Promise.resolve(url === a ? ok({ number: "0x1000", hash: "0x" + "a".repeat(64) }) : Promise.resolve(limited()));
+    }
+    if (url === a || url === b) return Promise.resolve(ok("0xde0b6b3a7640000"));
+    return Promise.resolve(limited());
+  });
+  const res = await handleBalance({ address: ADDR, chain: "ethereum" }) as any;
+  // Two sources agreed on the balance, but only one named the head, so the answer says so in the singular.
+  expect(String(res.answer)).toContain("selected below the one observed finalized head");
+  expect(String(res.answer)).not.toContain("selected below observed finalized heads");
+  expect(String(res.answer)).not.toContain("no second source agreed");
 });
