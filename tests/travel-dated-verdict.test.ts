@@ -99,12 +99,15 @@ it('a written airport name is compared as codes, so a city pair agrees instead o
   expect(r.answer).not.toContain('disagrees');
 });
 
-it('a written name that resolves to codes the published sector is not inside is a stated disagreement',async()=>{
+it('a written name that resolves to codes the published sector is not inside is unknown, not a disagreement',async()=>{
+  // Rewritten to the settled rule: only a written code pair may disagree, because a disagreement is a claim about
+  // the question's own premise and a name cannot support it. The resolution is still shown on the wire.
   run('2026-12-07T12:00:00Z',{adsbdb:ba117Route});
   const r:any=await handleTravelDisruption({route_or_flight:'BA117 London to Madrid on 2026-12-02'});
-  expect(r).toMatchObject({sector_written:'LONDON-MADRID',sector_agreement:'disagrees'});
+  expect(r).toMatchObject({sector_written:'LONDON-MADRID',sector_agreement:'unknown'});
   expect(r.sector_written_codes.destination).toContain('MAD');
   expect(r.answer).toContain('which does not contain the sector the public callsign database publishes for this flight (LHR-JFK)');
+  expect(r.answer).toContain('a written name is not a code, so neither agreement nor disagreement is stated for it');
 });
 
 it('a written name that resolves to nothing is uncomparable, never a disagreement',async()=>{
@@ -137,4 +140,36 @@ it('a word that names a class of airports is uncomparable, never a confirmation'
   expect(r.sector_written_codes.origin).toBeNull();
   expect(r.answer).toContain('did not resolve to airport codes, so no agreement or disagreement is stated');
   expect(r.answer).not.toContain('which contains the sector');
+});
+
+// SYNTHETIC EDITS of the recorded AA100 route: callsigns relabelled BA117 and the airports rewritten, so the
+// fixture publishes MAF-LHR and FCO-LHR. Labelled, and no live call.
+const routeWith=(o:[string,string,string],d:[string,string,string])=>{const x=JSON.parse(route),r=x.response.flightroute;
+  x.response.flightroute={...r,callsign:'BAW117',callsign_icao:'BAW117',callsign_iata:'BA117',
+    origin:{...r.origin,iata_code:o[0],icao_code:o[1],country_iso_name:o[2]},
+    destination:{...r.destination,iata_code:d[0],icao_code:d[1],country_iso_name:d[2]}};return JSON.stringify(x);};
+const mafLhrRoute=routeWith(['MAF','KMAF','US'],['LHR','EGLL','GB']);
+const fcoLhrRoute=routeWith(['FCO','LIRF','IT'],['LHR','EGLL','GB']);
+
+it('a written name is never a disagreement: Port to London against MAF-LHR is unknown',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:mafLhrRoute});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 Port to London on 2026-12-02'});
+  expect(r.sector_agreement).toBe('unknown');
+  expect(r.sector_written_codes.origin).toBeNull();
+});
+
+it('a written name outside the published sector carries no disagreement sentence',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:cdgLhrRoute});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 Port to London on 2026-12-02'});
+  expect(r.sector_agreement).toBe('unknown');
+  expect(r.answer).not.toContain('disagrees');
+  expect(r.answer).not.toContain('disagreement is stated rather than resolved');
+});
+
+it('a real two-code city still agrees',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:fcoLhrRoute});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 Rome to London on 2026-12-02'});
+  expect(r.sector_agreement).toBe('agrees');
+  expect(r.sector_written_codes.origin).toEqual(['CIA','FCO']);
+  expect(r.answer).toContain('which contains the sector the public callsign database publishes for this flight (FCO-LHR)');
 });

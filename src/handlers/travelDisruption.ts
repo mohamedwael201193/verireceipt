@@ -87,7 +87,7 @@ const nameKey = (text: string): string => String(text ?? "").toLowerCase().repla
 const cityKey = (city: string): string => nameKey(String(city ?? "").split("(")[0]);
 /** A whole-word name match is only a comparison when it is specific. Past this many codes the word names a class
  *  of airports ("port"), not a place, and a set that large would rubber-stamp any published sector as agreeing. */
-const NAME_MATCH_CAP = 25;
+const NAME_MATCH_CAP = 2;
 
 /** The airport codes one written sector endpoint stands for. The US metro table and the bundled airport-name
  *  list are tried first, because they carry the coverage the verdict is drawn from; a name neither knows is
@@ -140,11 +140,19 @@ export function sectorAgreementOf(writtenOrigin: string, writtenDestination: str
       written_codes,
     };
   }
+  // A disagreement is a claim about the question's own premise, so it is only made when the question wrote a
+  // code pair. A written name that resolves to a set which does not contain the published sector is stated as
+  // uncomparable: a name is not a code, and calling it a disagreement would be a claim the name cannot support.
+  if (!plainCodes) {
+    return {
+      state: "unknown",
+      sentence: ` The sector written in the question (${written}) resolves to ${originCodes.join("/")} and ${destinationCodes.join("/")}, which does not contain the sector the public callsign database publishes for this flight (${callsignSector}); a written name is not a code, so neither agreement nor disagreement is stated for it.`,
+      written_codes,
+    };
+  }
   return {
     state: "disagrees",
-    sentence: plainCodes
-      ? ` The sector written in the question (${written}) disagrees with the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.`
-      : ` The sector written in the question (${written}) resolves to ${originCodes.join("/")} and ${destinationCodes.join("/")}, which does not contain the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.`,
+    sentence: ` The sector written in the question (${written}) disagrees with the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.`,
     written_codes,
   };
 }
