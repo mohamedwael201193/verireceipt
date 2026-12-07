@@ -10,7 +10,7 @@ export function parseRankedLocation(raw:string,provider:'Open-Meteo'|'Photon'):R
  if(typeof lat!=='number'||typeof lon!=='number'||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||!label|| (provider==='Photon'&&(h.geometry?.type!=='Point'||!Array.isArray(h.geometry.coordinates)||h.geometry.coordinates.some((x:unknown)=>typeof x!=='number'))))throw new Error('invalid top geocoder result');
  return {latitude:lat,longitude:lon,label,count:rows.length,rank:1,provider};
 }
-export interface RouteCandidate {latitude:number;longitude:number;label:string;rank:number;provider:string;/** Set only on the street geocoder's own rank-1 row when the city index held nothing but small places for this name: the prominence evidence the pair chooser prefers. */prominent?:true;/** The population the provider itself published for this row, where it publishes one. Absent is absent: it is never filled in from anywhere else. */population?:number}
+export interface RouteCandidate {latitude:number;longitude:number;label:string;rank:number;provider:string;/** Set only on the street geocoder's own rank-1 row when the city index held nothing but small places for this name: the prominence evidence the pair chooser prefers. */prominent?:true;/** The population the provider itself published for this row, where it publishes one. Absent is absent: it is never filled in from anywhere else. */population?:number;/** The provider's own feature class and country for this row, where it publishes them. A country is not a city: it is excluded by class before any population is consulted. */feature?:string;country?:string}
 /** A city-index row with fewer people than this is a small place. When every row a name returns is small, the name most
  * likely belongs to a feature the city index does not hold (a park, a square, a monument), so the street geocoder's own
  * rank-1 row is the better evidence of what the name means. The number is a policy threshold, not a place. */
@@ -36,7 +36,12 @@ export function cityRowsAreSmallPlaces(raw:string):boolean{
  * Rank is the provider's own position. No extra call. The candidates deliberately include non-city Open-Meteo rows (parks, mountains,
  * monuments): the closest-pair chooser picks by distance, and those are real places. Rank-1 selection (resolveEndpoint) still applies isCityRow. */
 /** The population the city index published for this row, where it published one. Absent is absent: it is never filled in from anywhere else, and the street geocoder publishes none. */
-const publishedPopulation=(provider:'Open-Meteo'|'Photon',r:any):{population?:number}=>provider==='Open-Meteo'&&typeof r?.population==='number'&&Number.isFinite(r.population)&&r.population>0?{population:r.population}:{};
+const publishedPopulation=(provider:'Open-Meteo'|'Photon',r:any):{population?:number;feature?:string;country?:string}=>{
+ const base=provider==='Open-Meteo'
+  ?{...(typeof r?.feature_code==='string'?{feature:r.feature_code}:{}),...(typeof r?.country_code==='string'?{country:r.country_code}:{})}
+  :{...(typeof r?.properties?.osm_value==='string'?{feature:r.properties.osm_value}:{}),...(typeof r?.properties?.countrycode==='string'?{country:r.properties.countrycode}:{})};
+ return provider==='Open-Meteo'&&typeof r?.population==='number'&&Number.isFinite(r.population)&&r.population>0?{...base,population:r.population}:base;
+};
 export function rankedCandidates(raw:string,provider:'Open-Meteo'|'Photon',max:number=5):RouteCandidate[]{
  const j=JSON.parse(raw);const rows=provider==='Open-Meteo'?j.results:j.features;if(!Array.isArray(rows))return [];
  const out:RouteCandidate[]=[];

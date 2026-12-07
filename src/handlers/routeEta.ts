@@ -116,7 +116,9 @@ export function askedPlaceNames(query: string, candidates: { label: string }[]):
   for (const n of [1, 2]) {
     if (tokens.length <= n) continue;
     const tail = tokens.slice(-n).join(" ");
-    const rest = tokens.slice(0, -n).join(" ").trim();
+    // A string like "Austin, PA" splits on spaces into "Austin," and "PA", so the name left after the region token
+    // keeps its comma. A trailing comma is punctuation, not part of the name, and a name carrying it matches no row.
+    const rest = tokens.slice(0, -n).join(" ").trim().replace(/,$/, "");
     if (!rest) continue;
     if (n === 1 && /^[A-Za-z]{2}$/.test(tail)) names.add(rest);
     if (qualifiers.has(foldPlaceName(tail))) names.add(rest);
@@ -172,10 +174,58 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
   if(named.length===1)return{cands,note:`; only one ${side} candidate carries a name read from "${head}", and that alone does not settle it, so distance decided among ${cands.length}`};
   return{cands,note:`; no ${side} candidate carries a name read from "${head}" and none is unambiguously the largest by the provider's own population, so distance decided among ${cands.length}`};
  };
- const oS=settle(o,oc0,oAmb,'origin'),dS=settle(d,dc0,dAmb,'destination');
+ // A country and an administrative country are not places to route to: their population is not a city's population and
+ // they are removed by feature class before anything else runs.
+ const isCountryRow=(c:RouteCandidate)=>/^PCL/.test(c.feature??'');
+ /** The rows that carry the name this location string asks for. */
+ const namedOf=(p:ResolvedPoint,cands:RouteCandidate[]):RouteCandidate[]=>{
+  const head=(p.head??'').trim();
+  if(!head)return [];
+  const wanted=new Set(askedPlaceNames(head,cands).map(foldPlaceName));
+  return cands.filter(c=>!isCountryRow(c)&&wanted.has(foldPlaceName(c.label.split(",")[0])));
+ };
+ const oNamed=namedOf(o,oc0),dNamed=namedOf(d,dc0);
+ // Crossing a border is ordinary, so the country is a preference and never a veto. The side whose string is more
+ // distinctive - fewer rows carry its name - is resolved first and its country becomes the anchor; a tie goes to the
+ // origin. The other side is then offered the rows in that country, and only when it has none does the ordinary rule
+ // run over everything. Paris to London survives because there is no London in France; Washington to Alexandria never
+ // lets Egypt into the comparison because Alexandria, Virginia is in the anchor country.
+ // The anchor is the origin's own resolution. Choosing "the more distinctive side" instead was measured on the real
+ // bodies and breaks the New Mexico case worse than the bug: "New Mexico" carries three rows (New South Wales 54, and
+ // two with no population), so it would be the more distinctive side, today's rule answers it with the 54-person
+ // locality, and the anchor country becomes Australia - which then pulls Denver to Denver, Victoria (149). Origin is
+ // simple, non-circular, and leaves every case that already works exactly where it was.
+ // The anchor is the side today's dominance rule can actually settle: the origin when it has a dominant candidate,
+ // otherwise the destination when it has one, otherwise the origin. Non-circular - it asks today's rule a question it
+ // already answers - and it keeps the landmark cases (an airport, a square) where they are, because a landmark side has
+ // no city-index dominant of its own and the other side anchors instead.
+ const originFirst=dominantCandidate(oc0)?true:dominantCandidate(dc0)?false:true;
+ const anchorSide=originFirst?'origin':'destination';
+ const anchorRows=originFirst?oNamed:dNamed;
+ // The anchor side is resolved by today's ordinary dominance rule, unchanged - not by a better rule - so any change the
+ // preference makes shows up on the other side only.
+ const anchorCands=originFirst?oc0:dc0;
+ const anchorDom=dominantCandidate(anchorCands);
+ const anchorCountry=anchorDom?.country??anchorRows[0]?.country;
+ const prefFor=(cands:RouteCandidate[]):RouteCandidate[]=>{
+  if(!anchorCountry)return cands;
+  // Only the city index carries a country, so only the city index is restricted. A street-geocoder row carries none and
+  // is the prominence evidence for a name the city index does not hold; dropping it would lose the landmark.
+  const inCountry=cands.filter(c=>c.provider==='Open-Meteo'&&!isCountryRow(c)&&c.country===anchorCountry);
+  if(!inCountry.length)return cands;
+  return [...inCountry,...cands.filter(c=>c.provider!=='Open-Meteo')];
+ };
+ // The preference applies to the other side only. The anchor side keeps exactly today's candidate set, so its answer is
+ // byte-identical to the base build's.
+ const oPref=originFirst?oc0:prefFor(oc0),dPref=originFirst?prefFor(dc0):dc0;
+ const prefNote=(p:ResolvedPoint,pref:RouteCandidate[],all:RouteCandidate[],side:string):string=>{
+  if(!anchorCountry||pref.length===all.length)return '';
+  return `; the ${side} was offered the rows in ${anchorCountry}, the country of the ${anchorSide} (${pref.length} of ${all.length})`;
+ };
+ const oS=settle(o,oPref,oAmb,'origin'),dS=settle(d,dPref,dAmb,'destination');
  const oc=oS.cands,dc=dS.cands;
  const prominenceNote=oc0.length<ocAll.length||dc0.length<dcAll.length?'; the street geocoder\'s own rank-1 row was preferred because the city index held only small places for that name, and every other row is listed in the receipt':'';
- const settledNote=oS.note+dS.note;
+ const settledNote=oS.note+dS.note+prefNote(o,oPref,oc0,'origin')+prefNote(d,dPref,dc0,'destination');
  let best:{a:RouteCandidate;b:RouteCandidate;km:number}|undefined;
  for(const a of oc)for(const b of dc){
   const km=greatCircleKm(a,b);

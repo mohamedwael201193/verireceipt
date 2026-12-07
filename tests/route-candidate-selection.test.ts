@@ -19,6 +19,8 @@ const OM=new Map<string,string>([
  ['Kerman, CA',geo('om-kerman-comma-ca')],['Fresno, CA',geo('om-fresno-comma-ca')],
  ['Kerman CA',geo('om-kerman-ca-noComma')],['Fresno CA',geo('om-fresno-ca-noComma')],
  ['Munich',geo('om-munich')],['Berlin',geo('om-berlin')],
+ ['Paris',geo('om-paris')],['London',geo('om-london')],['Nashville',geo('om-nashville')],['Lebanon',geo('om-lebanon')],
+ ['Washington',geo('om-washington')],['Alexandria',geo('om-alexandria')],
  ['Empire State Building',geo('om-empire-state')],['JFK Airport',geo('om-jfk-airport')],
 ]);
 const PH=new Map<string,string>([
@@ -48,6 +50,13 @@ it('reads the asked place name the way a person does: the whole string, the part
  expect(askedPlaceNames('Austin TX',[{label:'Austin, Texas, United States'}]).map(foldPlaceName)).toContain('austin');
  expect(askedPlaceNames('Austin, PA',[{label:'Austin, Pennsylvania, United States'}]).map(foldPlaceName)).toContain('austin');
  expect(askedPlaceNames('',cands)).toEqual([]);
+});
+it('reads "Austin, PA" as Austin: a trailing comma is punctuation, not part of the name',()=>{
+ const names=askedPlaceNames('Austin, PA',[{label:'Austin, Pennsylvania, United States'}]);
+ expect(names).not.toContain('Austin,');
+ expect(names.map(n=>n.toLowerCase())).toContain('austin');
+ // the same reader on the forms the intent actually receives
+ expect(askedPlaceNames('Kerman, CA',[{label:'Kerman, California, United States'}]).map(n=>n.toLowerCase())).toContain('kerman');
 });
 it('prefers the row the provider makes unambiguously the largest, and prefers nothing when there is no such row',()=>{
  const tx=cand(30.26715,-97.74306,'Austin, Texas, United States',1,'Open-Meteo',974447),pa=cand(41.4,-79.9,'Austin, Pennsylvania, United States',5,'Open-Meteo',550);
@@ -114,4 +123,25 @@ it('NEGATIVE: when no candidate carries the asked name, the answer still gives t
  expect(a).toContain('great-circle');expect(a).toContain('not confirmed unique');
  const [olat,olon]=String(r.v.origin).split(','),[dlat,dlon]=String(r.v.destination).split(',');
  expect(a).toContain('('+olat+', '+olon+')');expect(a).toContain('('+dlat+', '+dlon+')');
+});
+
+// The three live regressions the reviewer found, from the live geocoder bodies captured 2026-12-07. Each one asserted the
+// wrong place under the first candidate-selection patch: a country row winning a city's question, and dominance running
+// before the name check. Real timers here: the stubbed reads resolve immediately and there is nothing to advance.
+const runLive=async(q:Record<string,string>)=>{vi.useRealTimers();try{return await handleRouteEta(q) as any;}finally{vi.useFakeTimers();}};
+it('REGRESSION Paris to London: a legitimate border crossing is not turned into two Texas towns',async()=>{
+ const v=await runLive({origin:'Paris',destination:'London'});
+ expect(v.reason_code).toBeUndefined();
+ expect(String(v.answer)).toContain('Paris, Île-de-France Region, France');
+ expect(String(v.answer)).toContain('London, England, United Kingdom'); // not London, Ontario or a Texas town
+});
+it('REGRESSION Nashville to Lebanon: the country row never competes, so the destination is Lebanon, Tennessee',async()=>{
+ const v=await runLive({origin:'Nashville',destination:'Lebanon'});
+ expect(v.reason_code).toBeUndefined();
+ expect(String(v.answer)).toContain('Lebanon, Tennessee'); // 48 km from Nashville, not the country and not Pennsylvania
+});
+it('REGRESSION Washington to Alexandria: the preference keeps Egypt out, so the destination is Alexandria, Virginia',async()=>{
+ const v=await runLive({origin:'Washington',destination:'Alexandria'});
+ expect(v.reason_code).toBeUndefined();
+ expect(String(v.answer)).toContain('Alexandria, Virginia'); // not Alexandria, Egypt
 });
