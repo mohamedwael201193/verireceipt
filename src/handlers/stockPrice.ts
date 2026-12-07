@@ -106,7 +106,9 @@ export function yahooFailureLabel(err: unknown): YahooFailureLabel {
 }
 
 /** Every field a caller reads for this intent stays present and null when no quote could be read. */
-const STOCK_EMPTY = { ticker: null, price_usd: null, currency: "USD", exchange: null, market_time: null, as_of: null, fetched_at: null, stale: false, quote_age_seconds: null, acquisition_age_seconds: null, source_market_age_seconds: null };
+/** stale is null, not false: no quote was read, so there is no observation whose staleness could be
+ *  false, and false beside "no price was measured" reads as a fresh measurement of nothing. */
+const STOCK_EMPTY = { ticker: null, price_usd: null, currency: "USD", exchange: null, market_time: null, as_of: null, fetched_at: null, stale: null as boolean | null, quote_age_seconds: null, acquisition_age_seconds: null, source_market_age_seconds: null };
 /** Why no price was measured, in the caller's words. A source that did not answer, or answered a body we
  *  cannot read as a quote, is a limitation of the answer, not a refusal of it: a 5xx disqualifies the intent
  *  at the node, and a price that is unknown must never read as a price of zero. */

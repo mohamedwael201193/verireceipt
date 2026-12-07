@@ -160,8 +160,11 @@ describe("display-label input validation", () => {
     expect(String(out.answer)).toContain("canonical home chain arbitrum");
   });
 
-  it("a chainless UNLISTED symbol refuses; raw address discloses incomplete discovery", async () => {
-    await expectUnmeasured(handleTokenSupply({ token: "NOSUCHTOKEN" }), "MISSING_TOKEN");
+  it("a chainless UNLISTED symbol refuses as an unknown token, not as an absent one", async () => {
+    const out = await expectUnmeasured(handleTokenSupply({ token: "NOSUCHTOKEN" }), "MISSING_CHAIN");
+    expect(String(out.answer)).toContain("unknown here rather than absent from the request");
+    expect(String(out.answer)).not.toContain("no token was supplied");
+    expect(out.total_supply).toBeNull();
     vi.stubGlobal('fetch',async()=>new Response('',{status:503}));
     const out=await handleTokenSupply({token:USDC_ETH});
     expect(out).toMatchObject({total_supply:null,chain:null,matched_chains:[],verdict:'no_data'});

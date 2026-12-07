@@ -36,7 +36,8 @@ describe("TOKEN_TOTAL_SUPPLY answers 200 with nothing measured", () => {
   it("a bare symbol the registry does not know", async () => {
     const f = noNetwork();
     const out = await handleTokenSupply({ token: "NOSUCHTOKEN" });
-    expect(out.reason_code).toBe("MISSING_TOKEN");
+    expect(out.reason_code).toBe("MISSING_CHAIN");
+    expect(String(out.answer)).toContain("unknown here rather than absent from the request");
     expect(out.measured).toBe(false);
     expect(f).not.toHaveBeenCalled();
   });
@@ -234,8 +235,8 @@ describe("a solana mint packed with its chain in the token string", () => {
     const fetchStub = vi.fn();
     vi.stubGlobal("fetch", fetchStub);
     const out: any = await handleTokenSupply({ token: `${mints[0]}solana` });
-    expect(out.answer).toBe(S('no token was supplied, so no total supply was measured; send a symbol with its chain ("USDC on ethereum") or a 0x contract address with a chain'));
-    expect(out).toMatchObject({ ...NOTHING, reason_code: "MISSING_TOKEN" });
+    expect(out.answer).toBe(S('a token was supplied but no chain was named, and it is not one of the tokens this intent places on a chain, so it is unknown here rather than absent from the request: no total supply was measured. Send a supported symbol with its chain, or a 0x contract address with a chain. The supply is unknown, not zero'));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "MISSING_CHAIN" });
     expect(out.token_address).toBeUndefined();
     expect(fetchStub).not.toHaveBeenCalled();
   });
@@ -253,7 +254,7 @@ describe("a solana mint packed with its chain in the token string", () => {
     }
     for (const n of [31, 45]) {
       const out: any = await handleTokenSupply({ token: `${b.slice(0, n)} solana` });
-      expect(out).toMatchObject({ reason_code: "MISSING_TOKEN", chain: null, measured: false });
+      expect(out).toMatchObject({ reason_code: "MISSING_CHAIN", chain: null, measured: false });
       expect(out.token_address).toBeUndefined();
     }
   });
@@ -274,7 +275,7 @@ describe("a solana mint packed with its chain in the token string", () => {
     const fetchStub = vi.fn();
     vi.stubGlobal("fetch", fetchStub);
     const out: any = await handleTokenSupply({ token: "USDC0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48" });
-    expect(out.reason_code).toBe("MISSING_TOKEN");
+    expect(out.reason_code).toBe("MISSING_CHAIN");
     expect(out.token_symbol).toBeNull();
     expect(out.token_address).toBeUndefined();
     expect(fetchStub).not.toHaveBeenCalled();
