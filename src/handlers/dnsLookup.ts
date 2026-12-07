@@ -291,13 +291,19 @@ export async function handleDns(
   if (failedResolvers.length > 0) {
     degradedReasons.push(`resolvers failed: ${failedResolvers.join(", ")}`);
   }
-  const confidence = verdicts.length >= 2 && agree && failedResolvers.length === 0 ? 1.0 : 0.9;
+  const confidenceBase = verdicts.length >= 2 && agree && failedResolvers.length === 0 ? 1.0 : 0.9;
 
   const serving = verdicts.find((v) => v.hasRecord === hasRecord) ?? verdicts[0];
   const nxdomain = serving.status === 3;
   // Equality of observed data strings only, not an assertion of global DNS consistency.
   const recordKey = (v: ResolverVerdict) => JSON.stringify([...new Set(v.records)].sort());
   const recordValuesAgree = verdicts.length >= 2 ? verdicts.every(v => recordKey(v) === recordKey(serving)) : null;
+  // A value disagreement is a real observation about the name, not a failure of the answer: it is served, the prose names
+  // which thing the resolvers agreed on and which they did not, the differing values are added to the source line, and
+  // confidence is capped below a clean match. The verdict stays on what was observed - the name exists and records came
+  // back - because downgrading it to unverified would say nothing was measured when something was.
+  if (recordValuesAgree === false) degradedReasons.push(`record values differ across resolvers (${verdicts.map(v => `${v.resolver}=${v.records.length ? v.records.join("|") : "no matching records"}`).join("; ")})`);
+  const confidence = recordValuesAgree === false ? Math.min(confidenceBase, 0.9) : confidenceBase;
   const resolverDetails = verdicts.map(v => ({
     resolver: v.resolver, status: v.status, has_record: v.hasRecord,
     records: v.records, ttl: v.ttl, dnssec_validated: v.dnssecValidated, cname_chain: v.cnameChain,
@@ -309,10 +315,18 @@ export async function handleDns(
       : nxdomain
         ? " (NXDOMAIN — the name itself does not exist)"
         : "";
+  // What the resolvers actually agreed on, said exactly: existence, and separately the values. A single answering
+  // resolver is not a comparison, and values that differ are named as differing rather than folded into "agree".
+  const valuesClause =
+    recordValuesAgree === true
+      ? " (all answering resolvers agree on existence, and the record values they returned match)"
+      : recordValuesAgree === false
+        ? ` (all answering resolvers agree the name exists, but their record values differ: the record${serving.records.length === 1 ? "" : "s"} above ${serving.records.length === 1 ? "is" : "are"} ${serving.resolver}'s own, and each resolver's own values are listed below)`
+        : " (a single resolver answered, so no cross-resolver comparison was made)";
   const answer =
     `${name} ${hasRecord ? `has ${serving.records.length > 0 ? serving.records.length : "at least one"} ${typeRaw} record${serving.records.length === 1 ? "" : "s"}` : `has no ${typeRaw} record`}` +
     recordsText +
-    ` according to ${verdicts.map((v) => v.resolver).join(" + ")} (all answering resolvers agree on existence). ` +
+    ` according to ${verdicts.map((v) => v.resolver).join(" + ")}` + valuesClause + ". " +
     "Resolver evidence: " + verdicts.map((v) =>
       `${v.resolver} [DNS status ${v.status}]: ${v.records.length ? v.records.slice(0, 10).join(", ") + (v.records.length > 10 ? ` (10 of ${v.records.length} shown)` : "") : "no matching records"}`,
     ).join("; ") + "." +
