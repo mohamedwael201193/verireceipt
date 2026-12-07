@@ -117,3 +117,53 @@ describe('stock source time and result identity boundaries',()=>{
   const j=JSON.parse(aapl);j.chart.result=result;expect(()=>parseYahooChart(JSON.stringify(j),'AAPL')).toThrowError(expect.objectContaining({code:'YAHOO_BAD_BODY'}));
  });
 });
+
+// The second leg: Yahoo is primary, and when Yahoo cannot be read at all the Nasdaq quote keeps the
+// intent alive instead of answering a null price. The answer names the leg that served, that leg's own
+// timestamp and the age of the read, and claims no quorum.
+const nasdaqBody = JSON.stringify({ data: { symbol: "AAPL", primaryData: { lastSalePrice: "$347.79", lastTradeTimestamp: "Dec 7, 2026 6:45 AM ET", isRealTime: true } } });
+function stubLegs(plan: { yahoo: number | "network"; nasdaq?: { status: number; body?: string } }) {
+  vi.stubGlobal("fetch", async (u: unknown) => {
+    const url = String(u);
+    if (url.includes("api.nasdaq.com")) {
+      const n = plan.nasdaq ?? { status: 500 };
+      return new Response(n.body ?? "{}", { status: n.status });
+    }
+    if (plan.yahoo === "network") throw new Error("test yahoo outage");
+    return new Response(plan.yahoo === 429 ? "Too Many Requests" : "{}", { status: plan.yahoo });
+  });
+}
+describe("second equity quote leg", () => {
+  it("serves the Nasdaq quote as single_source when Yahoo refuses, naming the source and its own timestamp", async () => {
+    stubLegs({ yahoo: 429, nasdaq: { status: 200, body: nasdaqBody } });
+    const out = await handleStockPrice({ ticker: "AAPL" }) as any;
+    expect(out.verdict).toBe("single_source");
+    expect(out.confidence).toBe(0.6);
+    expect(out.price_usd).toBe(347.79);
+    expect(out.price_source).toBe("nasdaq");
+    expect(String(out.answer)).toContain("Nasdaq's own last sale timestamped Dec 7, 2026 6:45 AM ET");
+    expect(String(out.answer)).toContain("A single source is not a quorum");
+    expect(String(out.answer)).toContain("http_429");
+    expect(String(out.answer)).toContain("may be delayed");
+    expect(String(out.answer)).not.toContain("real-time quote");
+    expect(String(out.source)).toContain("api.nasdaq.com");
+  });
+  it("answers unverified with the Yahoo class when both legs fail", async () => {
+    stubLegs({ yahoo: 429, nasdaq: { status: 500 } });
+    const out = await handleStockPrice({ ticker: "AAPL" }) as any;
+    expect(out.verdict).toBe("unverified");
+    expect(out.price_usd).toBeNull();
+    expect(out.upstream_failure).toBe("http_429");
+    expect(String(out.answer)).not.toContain("347.79");
+  });
+  it("does not serve a Nasdaq body that is not a quote", async () => {
+    stubLegs({ yahoo: 429, nasdaq: { status: 200, body: "<!DOCTYPE html><html><body>429</body></html>" } });
+    const out = await handleStockPrice({ ticker: "AAPL" }) as any;
+    expect(out.verdict).toBe("unverified");
+    expect(out.price_usd).toBeNull();
+  });
+  it("keeps a caller refusal a refusal: an unknown ticker is not rescued by the second leg", async () => {
+    stubLegs({ yahoo: 200, nasdaq: { status: 404 } });
+    await expect(handleStockPrice({ ticker: "ZZZZZ" })).rejects.toThrow();
+  });
+});

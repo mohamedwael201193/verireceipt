@@ -1,4 +1,5 @@
 import {fetchYahooBody} from './yahooTransport';
+import {fetchNasdaqQuote, nasdaqFailureLabel} from './nasdaqQuote';
 // STOCK_PRICE_US_EQUITY — GET /v1/stock-price?ticker=AAPL
 //
 // Zero-LLM. Serves the latest quote for a US-listed equity from the
@@ -136,6 +137,38 @@ export async function handleStockPrice(query: Record<string, string | undefined>
   }
 }
 
+/**
+ * The second leg. Yahoo is primary; this only runs when Yahoo could not be read at all, which is the
+ * failure that turns this intent into a zero at our egress (http_429 today). It is never a cross-check:
+ * a pre-market Nasdaq last sale and Yahoo's regular-market price differ by construction, so comparing
+ * them would refuse good quotes. One leg answers, the answer names that leg, its own timestamp and the
+ * age of the read, and the confidence is lower than a two-leg answer.
+ */
+async function nasdaqLegAnswer(ticker: string, yahooFailure: unknown): Promise<Record<string, unknown>> {
+  const quote = await fetchNasdaqQuote(ticker);
+  const fetchedAt = quote.fetchedAt;
+  const ageSeconds = Math.max(0, Math.floor((Date.now() - Date.parse(fetchedAt)) / 1000));
+  const evidence = JSON.stringify({ ticker: quote.symbol, as_of: fetchedAt, source: "nasdaq", price_usd: quote.price,
+    source_time_text: quote.sourceTimeText, is_real_time: quote.isRealTime, acquisition_age_seconds: ageSeconds,
+    yahoo_failure: yahooFailureLabel(yahooFailure),
+    source_policy: "Nasdaq public quote endpoint, keyless; single source, honestly named; last sale price, may be delayed, never presented as real-time",
+    raw_body: quote.raw, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, quote.url, evidence, "Nasdaq quote API single source; the quote is Nasdaq's own last sale, with Nasdaq's own timestamp");
+  receipt.fetched_at = fetchedAt;
+  try { await saveReceipt(receipt, evidence); }
+  catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
+  return envelope(INTENT, { ticker: quote.symbol, price_usd: quote.price, currency: "USD", instrument_type: null,
+    exchange: null, market_time: null, as_of: fetchedAt, fetched_at: fetchedAt, stale: false, quote_age_seconds: ageSeconds,
+    acquisition_age_seconds: ageSeconds, source_market_age_seconds: null, price_source: "nasdaq" }, receipt, {
+    answer: `${quote.symbol}: $${quote.price} USD, Nasdaq's own last sale timestamped ${quote.sourceTimeText || "not stated by Nasdaq"}. ` +
+      `Single source: Nasdaq quote API, served because the Yahoo chart source could not be read (${yahooFailureLabel(yahooFailure)}). ` +
+      `A single source is not a quorum: no second source agreed with this figure. The price may be delayed; it is NOT a guaranteed real-time quote. Read acquired ${fetchedAt}, age ${ageSeconds}s.`,
+    verdict: "single_source",
+    confidence: 0.6,
+    source: `${quote.url}; Nasdaq quote API single source (Yahoo unavailable: ${yahooFailureLabel(yahooFailure)}), last sale may be delayed, never presented as real-time; fetched ${fetchedAt}`,
+  });
+}
+
 async function stockPrice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawTicker = query.ticker?.trim();
   if (!rawTicker) throw badRequest("MISSING_PARAM", "ticker is required");
@@ -143,10 +176,21 @@ async function stockPrice(query: Record<string, string | undefined>): Promise<Re
   // Yahoo spells class shares with a dash (BRK-B); accept both, serve Yahoo's spelling.
   const ticker = rawTicker.toUpperCase().replace(".", "-");
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
-  const observation = await cachedEquityQuote(ticker, () => fetchText(url), body => { parseYahooChart(body, ticker); },{freshMs:55_000,maxAgeMs:60_000}).catch((err: unknown) => {
-    if (err instanceof Error && "code" in err) throw err;
-    throw withAnswerClass(upstreamUnavailable("YAHOO_UNREACHABLE", `Yahoo chart fetch failed: ${err instanceof Error ? err.message : "unknown error"}`), INTENT, { upstream_failure: yahooFailureLabel(err) });
+  const observation = await cachedEquityQuote(ticker, () => fetchText(url), body => { parseYahooChart(body, ticker); },{freshMs:55_000,maxAgeMs:60_000}).catch(async (err: unknown) => {
+    // A caller refusal (an unknown ticker, no usable price in a readable body) is the honest answer and
+    // must not be turned into a second-leg attempt. A rate limit or an outage is not a caller refusal,
+    // even though the source answered 429: that is exactly the case the second leg exists for.
+    const callerCode = (e: unknown) => (e instanceof ApiError ? e.code : "");
+    if (callerCode(err) === "TICKER_NOT_FOUND" || callerCode(err) === "NO_USABLE_PRICE") throw err;
+    // Yahoo could not be read: try the second leg before answering a null price.
+    try { return await nasdaqLegAnswer(ticker, err) as never; }
+    catch (nasdaqErr) {
+      if (callerCode(nasdaqErr) === "TICKER_NOT_FOUND" || callerCode(nasdaqErr) === "NO_USABLE_PRICE" || callerCode(nasdaqErr) === "RECEIPT_PERSIST_FAILED") throw nasdaqErr;
+      throw withAnswerClass(upstreamUnavailable("YAHOO_UNREACHABLE", `Yahoo chart fetch failed: ${err instanceof Error ? err.message : "unknown error"}; the Nasdaq leg also failed (${nasdaqFailureLabel(nasdaqErr)})`), INTENT, { upstream_failure: yahooFailureLabel(err) });
+    }
   });
+  // The Nasdaq leg returns a finished answer rather than a cached observation.
+  if ((observation as { receipt?: unknown }).receipt) return observation as unknown as Record<string, unknown>;
   const {body: raw, fetchedAt, staleReason} = observation;
   const quote = parseYahooChart(raw, ticker);
   const asOf = fetchedAt;
