@@ -4,8 +4,8 @@ import {openMeteoArchiveWithFallback} from './nasaPowerArchive';
 //
 // Enables the measured-weather handlers with reviewed station bindings
 // and NOAA source terms. Current observations remain measured-station only.
-// Past-day queries can use separately disclosed ERA5 reanalysis fallback. A location with no
-// reviewed NOAA binding is geocoded by Open-Meteo (unique populated place only) and served from ERA5 alone.
+// Past-day queries are read from the Open-Meteo archive best-match series. A location with no
+// reviewed NOAA binding is geocoded by Open-Meteo (unique populated place only) and served from the Open-Meteo archive alone.
 // No field-level blending or station-measurement claim for reanalysis; exact location
 // spellings only, no fuzzy city/station resolution; a location with no
 // reviewed binding fails closed.
@@ -80,12 +80,12 @@ export interface WiredWeatherHandlers {
     pastSourceNames: readonly string[];
 }
 
-/** Current NOAA METAR; past NOAA daily archive with disclosed ERA5 fallback. */
+/** Current NOAA METAR; past NOAA daily archive with the Open-Meteo archive as the single past source. */
 export function createWiredWeatherHandlers(options:{archiveFallback?:boolean,boundNoaaFirst?:boolean}={}): WiredWeatherHandlers {
     const noaa = noaaWeatherSources(WEATHER_STATION_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
     const archive = noaaWeatherSources(PAST_WEATHER_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
     const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[archive.past]:[archive.past,openMeteoArchiveWithFallback] }, weatherHistoryClass);
-    // Locations without a reviewed NOAA binding: a single source, Open-Meteo ERA5 at a geocoded point, never blended.
+    // Locations without a reviewed NOAA binding: a single source, Open-Meteo archive at a geocoded point, never blended.
     const bound = new Set(PAST_WEATHER_BINDINGS.map(b => b.location.toLowerCase()));
     const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback] }, weatherHistoryClass);
     return {

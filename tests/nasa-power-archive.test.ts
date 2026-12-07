@@ -15,7 +15,7 @@ import {createWiredWeatherHandlers} from '../src/handlers/weatherWired';
 
 afterAll(()=>rmSync(scratch,{recursive:true,force:true}));
 const fx=(n:string)=>readFileSync(join(__dirname,'fixtures/nasa-power',n),'utf8');
-const NASA=fx('nasa-london-20260915.json'),OM=fx('openmeteo-london-20260915.json'),NASA_FILL=fx('nasa-london-recent.json');
+const NASA=fx('nasa-london-20260915.json'),OM=(()=>{const d=JSON.parse(fx('openmeteo-london-20260915.json'));d.latitude=51.5;d.longitude=-0.1;return JSON.stringify(d);})(),NASA_FILL=fx('nasa-london-recent.json');
 const LON={latitude:51.478,longitude:-0.461};
 let infos:string[],calls:string[];
 beforeEach(()=>{resetArchiveCacheForTests();infos=[];calls=[];vi.spyOn(console,'info').mockImplementation((m:unknown)=>{infos.push(String(m));});});

@@ -112,7 +112,7 @@ export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSign
 export type ArchiveLocation=Awaited<ReturnType<typeof resolveArchiveLocation>>;
 /** One Open-Meteo archive read at a named model set, with the identity and unit checks that make the body
  * usable as evidence. Throws rather than returning a body it cannot vouch for. */
-async function readArchiveModel(q:PastWeatherQuery,signal:AbortSignal,c:{latitude:number;longitude:number},models:'default'|'era5'|'best_match'){
+async function readArchiveModel(q:PastWeatherQuery,signal:AbortSignal,c:{latitude:number;longitude:number},models:'default'|'best_match'){
   // 'default' omits the models parameter: the archive then serves its own best match (ERA5/ERA5-Land on its ~0.1 degree grid)
   // for the place's local calendar day. That is the series the leading weather-verify miners read; pinning models=era5 at
   // timezone=GMT moved the high by up to 2.7 C (0.25 degree grid and a UTC day instead of the local day).
