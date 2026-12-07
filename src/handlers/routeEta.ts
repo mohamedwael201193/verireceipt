@@ -42,7 +42,7 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import {resolveRoutePlace,ROUTE_GEOCODE_BUDGET_MS,ROUTE_GEOCODER_ATTRIBUTION,type RouteCandidate} from "./routeGeocoder";
+import {resolveRoutePlace,ROUTE_GEOCODE_BUDGET_MS,ROUTE_GEOCODER_ATTRIBUTION,foldPlaceName,type RouteCandidate} from "./routeGeocoder";
 
 const SOURCE_TIMEOUT_MS = 6000;
 // Assumed response budget (the contract publishes none): geocoding may use up to ROUTE_GEOCODE_BUDGET_MS, the route read gets what is left (at least 1.5 s, because geocode reads end by 7.5 s), so the worst case is 9 s.
@@ -99,6 +99,46 @@ const greatCircleKm=(a:{latitude:number;longitude:number},b:{latitude:number;lon
  const r=Math.PI/180,x=Math.sin((b.latitude-a.latitude)*r/2)**2+Math.cos(a.latitude*r)*Math.cos(b.latitude*r)*Math.sin((b.longitude-a.longitude)*r/2)**2;
  return 6371*2*Math.atan2(Math.sqrt(x),Math.sqrt(Math.max(0,1-x)));
 };
+/** The names a person reads a location string as, using only what this answer already has: the whole string, the part
+ * before the first comma, and the string with a trailing region or country token removed. The tokens it strips are the
+ * ones these rows themselves use as a region or country, plus a trailing two-letter token (the US state-code shape), so
+ * there is no table of place names here and no invented threshold. "Fresno", "Fresno CA", "Fresno, CA" and
+ * "Fresno, California, United States" all yield Fresno. */
+export function askedPlaceNames(query: string, candidates: { label: string }[]): string[] {
+  const q = typeof query === "string" ? query.replace(/\s+/g, " ").trim() : "";
+  if (!q) return [];
+  const names = new Set<string>([q]);
+  const comma = q.indexOf(",");
+  if (comma > 0) names.add(q.slice(0, comma).trim());
+  const qualifiers = new Set<string>();
+  for (const c of candidates) for (const part of c.label.split(",").slice(1)) qualifiers.add(foldPlaceName(part));
+  const tokens = q.split(" ");
+  for (const n of [1, 2]) {
+    if (tokens.length <= n) continue;
+    const tail = tokens.slice(-n).join(" ");
+    const rest = tokens.slice(0, -n).join(" ").trim();
+    if (!rest) continue;
+    if (n === 1 && /^[A-Za-z]{2}$/.test(tail)) names.add(rest);
+    if (qualifiers.has(foldPlaceName(tail))) names.add(rest);
+  }
+  return [...names];
+}
+
+/** The one candidate that is unambiguously the most populous of its side: the provider published a population for it,
+ * and it is at least ten times the next largest - the same ratio this codebase already uses to accept a geocode match.
+ * This is what keeps "Austin" from resolving to Austin, Pennsylvania: a town of 550 does not stand in for a city of
+ * 974,447. When no candidate dominates, or the provider published no populations, there is nothing to prefer. */
+export function dominantCandidate(cands: RouteCandidate[]): RouteCandidate | undefined {
+  const withPop = cands.filter((c) => (c.population ?? 0) > 0);
+  if (!withPop.length) return undefined;
+  const sorted = [...withPop].sort((a, b) => (b.population as number) - (a.population as number));
+  const top = sorted[0], next = sorted[1]?.population ?? 0;
+  if (next === top.population) return undefined; // a tie is not dominance
+  if (next > 0 && (top.population as number) < 10 * next) return undefined;
+  const winners = cands.filter((c) => c.population === top.population);
+  return winners.length === 1 ? winners[0] : undefined;
+}
+
 /** Pair choice from the candidates the geocoder already returned (top 5 per side, no extra call). A named side with 2+ candidates is
  * ambiguous. A coordinate endpoint or a named side with one candidate is fixed. When at least one side is ambiguous, the
  * origin/destination pair with the smallest great-circle distance is used (a fixed side contributes only itself). Ties go to the
@@ -111,8 +151,31 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  // prefer it over the smaller places that merely share the name. Distance still decides among equally prominent rows.
  const preferred=(cands:RouteCandidate[]):RouteCandidate[]=>{const prom=cands.filter(c=>c.prominent);return prom.length?prom:cands;};
  const ocAll=oAmb?o.candidates:fixed(o),dcAll=dAmb?d.candidates:fixed(d);
- const oc=oAmb?preferred(o.candidates):ocAll,dc=dAmb?preferred(d.candidates):dcAll;
- const prominenceNote=oc.length<ocAll.length||dc.length<dcAll.length?'; the street geocoder\'s own rank-1 row was preferred because the city index held only small places for that name, and every other row is listed in the receipt':'';
+ const oc0=oAmb?preferred(o.candidates):ocAll,dc0=dAmb?preferred(d.candidates):dcAll;
+ // What settles a side, in order: a candidate the provider's own population makes unambiguously the largest; then a
+ // single candidate whose own name is a name this location string asks for; then distance. Proximity to the other
+ // endpoint is the last resort, not the first rule: it is what routed Kerman to a park and Austin to Pennsylvania.
+ const settle=(p:ResolvedPoint,cands:RouteCandidate[],amb:boolean,side:string)=>{
+  if(!amb||cands.length<2)return{cands,note:''};
+  const dom=dominantCandidate(cands);
+  if(dom)return{cands:[dom],note:`; the ${side} is the one candidate the provider's own population makes unambiguously the largest (${dom.population})`};
+  // Only the city index names a place the way the string does. A street-geocoder row called "Zocalo" can be a lane in
+  // Guerrero, so its own name is not evidence that it is the place the string asks for; those rows are left to the
+  // prominence rule above and to distance.
+  const head=(p.head??'').trim();
+  const wanted=new Set(head?askedPlaceNames(head,cands).map(foldPlaceName):[]);
+  const named=head?cands.filter(c=>c.provider==='Open-Meteo'&&wanted.has(foldPlaceName(c.label.split(",")[0]))):[];
+  // Two or more rows carrying the name is the case this rule is for: the same name in several regions, decided by
+  // distance among the rows that carry it. One row carrying it settles nothing on its own - a village can share a name
+  // with a city square - so distance keeps deciding, and the answer says which case it was.
+  if(named.length>1)return{cands:named,note:`; ${named.length} ${side} candidates carry a name read from "${head}", so distance decided among them`};
+  if(named.length===1)return{cands,note:`; only one ${side} candidate carries a name read from "${head}", and that alone does not settle it, so distance decided among ${cands.length}`};
+  return{cands,note:`; no ${side} candidate carries a name read from "${head}" and none is unambiguously the largest by the provider's own population, so distance decided among ${cands.length}`};
+ };
+ const oS=settle(o,oc0,oAmb,'origin'),dS=settle(d,dc0,dAmb,'destination');
+ const oc=oS.cands,dc=dS.cands;
+ const prominenceNote=oc0.length<ocAll.length||dc0.length<dcAll.length?'; the street geocoder\'s own rank-1 row was preferred because the city index held only small places for that name, and every other row is listed in the receipt':'';
+ const settledNote=oS.note+dS.note;
  let best:{a:RouteCandidate;b:RouteCandidate;km:number}|undefined;
  for(const a of oc)for(const b of dc){
   const km=greatCircleKm(a,b);
@@ -120,7 +183,7 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
  }
  const b=best!,lab=(c:RouteCandidate)=>c.label+' ('+c.latitude+', '+c.longitude+')';
  const pairLabel=(c:RouteCandidate,p:ResolvedPoint,amb:boolean)=>amb?lab(c):p.label;
- const pair='chose the closest pair among '+oc.length+' x '+dc.length+' candidates ('+pairLabel(b.a,o,oAmb)+' to '+pairLabel(b.b,d,dAmb)+', great-circle '+b.km.toFixed(1)+' km)'+prominenceNote+'; not confirmed unique';
+ const pair='chose the closest pair among '+oc.length+' x '+dc.length+' candidates ('+pairLabel(b.a,o,oAmb)+' to '+pairLabel(b.b,d,dAmb)+', great-circle '+b.km.toFixed(1)+' km)'+prominenceNote+settledNote+'; not confirmed unique';
  const mk=(p:ResolvedPoint,c:RouteCandidate):ResolvedPoint=>({...p,lat:c.latitude,lon:c.longitude,label:lab(c),
   selection:'chose '+lab(c)+' ('+c.provider+' rank '+c.rank+' of the first rows it returned); '+pair+(p.qualNote??'')});
  return {o:oAmb?mk(o,b.a):o,d:dAmb?mk(d,b.b):d};
@@ -254,7 +317,7 @@ const osrmUrlFor = (a: { lat: number; lon: number }, b: { lat: number; lon: numb
   `https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=false&steps=false`;
 const samePoint = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) => Math.abs(a.lat - b.lat) < 1e-7 && Math.abs(a.lon - b.lon) < 1e-7;
 
-interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string }
+interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string;/** The location string this side was given, kept so the pair chooser can ask which candidate carries the name it asks for. */head:string }
 async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'):Promise<ResolvedPoint> {
  if(!raw?.trim())throw badRequest('MISSING_PARAM',which+' is required: lat,lon or a place/street');
  const trimmed=raw.trim();
@@ -263,12 +326,12 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
   // A comma, or plain whitespace, separates the pair: the same two numbers, re-spelled. Order is never swapped.
   if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:\s*,\s*|\s+)[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed))throw badRequest('BAD_LOCATION','invalid coordinates; expected latitude,longitude');
   const [lat,lon]=trimmed.split(/\s*,\s*|\s+/).map(Number);if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180)throw badRequest('BAD_LOCATION','coordinates outside latitude/longitude bounds');
-  return {lat,lon,label:lat+','+lon,selection:'coordinates given directly',geocoders:[],candidates:[],count:0,provider:''};
+  return {lat,lon,label:lat+','+lon,selection:'coordinates given directly',geocoders:[],candidates:[],count:0,provider:'',head:''};
  }
  if(trimmed.length>250)throw badRequest('BAD_LOCATION','location name too long');
  const {hit,candidates,captures}=await resolveRoutePlace(trimmed,undefined,which);
  const label=hit.label+' ('+hit.latitude+', '+hit.longitude+')';
- return {lat:hit.latitude,lon:hit.longitude,label,selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
+ return {head:trimmed,lat:hit.latitude,lon:hit.longitude,label,selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
 }
 
 // At most four demo-server operations, no queue. A timed-out read retains

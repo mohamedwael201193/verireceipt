@@ -10,7 +10,7 @@ export function parseRankedLocation(raw:string,provider:'Open-Meteo'|'Photon'):R
  if(typeof lat!=='number'||typeof lon!=='number'||!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||!label|| (provider==='Photon'&&(h.geometry?.type!=='Point'||!Array.isArray(h.geometry.coordinates)||h.geometry.coordinates.some((x:unknown)=>typeof x!=='number'))))throw new Error('invalid top geocoder result');
  return {latitude:lat,longitude:lon,label,count:rows.length,rank:1,provider};
 }
-export interface RouteCandidate {latitude:number;longitude:number;label:string;rank:number;provider:string;/** Set only on the street geocoder's own rank-1 row when the city index held nothing but small places for this name: the prominence evidence the pair chooser prefers. */prominent?:true}
+export interface RouteCandidate {latitude:number;longitude:number;label:string;rank:number;provider:string;/** Set only on the street geocoder's own rank-1 row when the city index held nothing but small places for this name: the prominence evidence the pair chooser prefers. */prominent?:true;/** The population the provider itself published for this row, where it publishes one. Absent is absent: it is never filled in from anywhere else. */population?:number}
 /** A city-index row with fewer people than this is a small place. When every row a name returns is small, the name most
  * likely belongs to a feature the city index does not hold (a park, a square, a monument), so the street geocoder's own
  * rank-1 row is the better evidence of what the name means. The number is a policy threshold, not a place. */
@@ -35,12 +35,14 @@ export function cityRowsAreSmallPlaces(raw:string):boolean{
 /** Up to the first 5 rows the provider already returned, in provider order, each validated exactly like rank 1
  * Rank is the provider's own position. No extra call. The candidates deliberately include non-city Open-Meteo rows (parks, mountains,
  * monuments): the closest-pair chooser picks by distance, and those are real places. Rank-1 selection (resolveEndpoint) still applies isCityRow. */
+/** The population the city index published for this row, where it published one. Absent is absent: it is never filled in from anywhere else, and the street geocoder publishes none. */
+const publishedPopulation=(provider:'Open-Meteo'|'Photon',r:any):{population?:number}=>provider==='Open-Meteo'&&typeof r?.population==='number'&&Number.isFinite(r.population)&&r.population>0?{population:r.population}:{};
 export function rankedCandidates(raw:string,provider:'Open-Meteo'|'Photon',max:number=5):RouteCandidate[]{
  const j=JSON.parse(raw);const rows=provider==='Open-Meteo'?j.results:j.features;if(!Array.isArray(rows))return [];
  const out:RouteCandidate[]=[];
  for(let i=0;i<Math.min(max,rows.length);i++){
   try{const h=parseRankedLocation(JSON.stringify(provider==='Open-Meteo'?{results:[rows[i]]}:{features:[rows[i]]}),provider);
-   if(h)out.push({latitude:h.latitude,longitude:h.longitude,label:h.label,rank:i+1,provider});}catch{/* an invalid row is not a candidate */}
+   if(h)out.push({latitude:h.latitude,longitude:h.longitude,label:h.label,rank:i+1,provider,...publishedPopulation(provider,rows[i])});}catch{/* an invalid row is not a candidate */}
  }
  return out;
 }
@@ -183,6 +185,9 @@ async function tryNominatim(query:string,deadlineAt:number,which:string,photon:G
 }
 /** A place name is sent as one space between words: runs of whitespace carry no meaning to a geocoder and would only split one place across two cache entries and two queue slots. The class is the Unicode one, so a non-breaking space becomes an ordinary space too. Nothing else in the text is rewritten. */
 const normalizePlaceQuery=(query:string):string=>query.replace(/\s+/g,' ').trim();
+/** A place name folded for comparison: case, accents and spacing, nothing else. "Kerman" and "Kermān" are two encodings
+ * of one name, and a comparison that calls them different places is wrong about the place rather than strict. */
+export const foldPlaceName=(s:string):string=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
 export async function resolveRoutePlace(rawQuery:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
  const query=normalizePlaceQuery(rawQuery);
  const captures:{url:string;body:string;fetched_at:string}[]=[];const fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]=[];
@@ -206,7 +211,7 @@ export async function resolveRoutePlace(rawQuery:string,deadlineAt:number=Date.n
       const one=(m:{r:any;rank:number})=>{const x=parseRankedLocation(JSON.stringify({results:[m.r]}),'Open-Meteo');return x?{x,rank:m.rank}:null;};
       const first=one(matches[0]);
       if(first){
-       const cands:RouteCandidate[]=[];for(const m of matches.slice(0,5)){const y=one(m);if(y)cands.push({latitude:y.x.latitude,longitude:y.x.longitude,label:y.x.label,rank:y.rank,provider});}
+       const cands:RouteCandidate[]=[];for(const m of matches.slice(0,5)){const y=one(m);if(y)cands.push({latitude:y.x.latitude,longitude:y.x.longitude,label:y.x.label,rank:y.rank,provider,...publishedPopulation(provider,m.r)});}
        const qhit:RankedLocation={...first.x,count:rows.length,qualified:{providerRank:first.rank,qualifier,head}};
        captures.push({url:hurl,body:hb.raw,fetched_at:hb.fetchedAt});outcomes[provider]='hit';logGeocodeOutcome(outcomes,which??'',true);return {hit:qhit,candidates:cands,captures};
       }
