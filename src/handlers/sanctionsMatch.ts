@@ -142,9 +142,16 @@ function pairScore(a: string, b: string): number {
   if (a === b) return 1;
   const ta = a.split(" ");
   const tb = b.split(" ");
+  // Distinct tokens on both sides: a token the query repeats ("Mohammed Mohammed") is
+  // one token, not two, so the intersection can never be larger than either side and
+  // Dice stays inside [0,1]. Counting the query's array against a Set of the candidate's
+  // tokens let a repeated token be counted once per repetition while both denominators
+  // counted the array, which scored a doubled name above 1 and matched it.
+  const setA = new Set(ta);
   const setB = new Set(tb);
-  const inter = ta.filter((t) => setB.has(t)).length;
-  const dice = (2 * inter) / (ta.length + tb.length);
+  let inter = 0;
+  for (const t of setA) if (setB.has(t)) inter++;
+  const dice = (2 * inter) / (setA.size + setB.size);
   const lev = 1 - levenshtein(a, b) / Math.max(a.length, b.length);
   return Math.round(Math.max(dice, lev) * 1e6) / 1e6;
 }

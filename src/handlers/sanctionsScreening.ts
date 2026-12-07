@@ -254,23 +254,30 @@ async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
 
 export const INTENT = "SANCTIONS_SCREENING_MATCH_GENERAL";
 
-const MAX_SCREENED_NAME_CHARS = 200;
+/**
+ * The intent's own request cap, read from its published contract: `name` is a
+ * string slot of max_bytes 256. The limit is UTF-8 bytes, not characters, so a
+ * name the intent can legitimately ask is never refused here, and a multibyte
+ * name is measured the way the chain measures it.
+ */
+const MAX_SCREENED_NAME_BYTES = 256;
 
 /**
- * A name longer than the length this intent screens is answered, not refused: a 400
+ * A name longer than the bytes this intent screens is answered, not refused: a 400
  * on a request shape a caller can plausibly send counts as no answer at all, so the
  * answer states the limit and says nothing was screened. The name itself is not
- * truncated and not echoed — a name cut at 200 characters is a different person —
+ * truncated and not echoed — a name cut at 256 bytes is a different person —
  * so the answer reports only the measured length, and matched stays null rather
  * than false, because nothing was compared.
  */
-function unscreenedNameAnswer(nameLength: number): Record<string, unknown> {
-  const reason = `the name is ${nameLength} characters and this intent screens names of at most ${MAX_SCREENED_NAME_CHARS} characters`;
+function unscreenedNameAnswer(nameLength: number, nameByteLength: number): Record<string, unknown> {
+  const reason = `the name is ${nameByteLength} UTF-8 bytes (${nameLength} characters) and this intent screens names of at most ${MAX_SCREENED_NAME_BYTES} UTF-8 bytes`;
   const evidence = JSON.stringify({
     reason_code: "NAME_TOO_LONG",
     reason,
     name_length: nameLength,
-    name_limit: MAX_SCREENED_NAME_CHARS,
+    name_length_bytes: nameByteLength,
+    name_limit_bytes: MAX_SCREENED_NAME_BYTES,
     checked_at: new Date().toISOString(),
     scope: "nothing was screened: no list entry was compared with this name, and the name was neither truncated nor sent to any source",
   });
@@ -284,11 +291,50 @@ function unscreenedNameAnswer(nameLength: number): Record<string, unknown> {
     // No lists field on this branch: an empty list would read as "the lists were
     // checked and none matched", which is the one misreading that matters on a
     // sanctions screen. matches and near_misses stay empty, as in the other cleared envelopes.
-    { name: null, name_length: nameLength, name_limit: MAX_SCREENED_NAME_CHARS, matched: null, matches: [], near_misses: [], match_score: null,
+    { name: null, name_length: nameLength, name_length_bytes: nameByteLength, name_limit_bytes: MAX_SCREENED_NAME_BYTES, matched: null, matches: [], near_misses: [], match_score: null,
       measured: false, reason_code: "NAME_TOO_LONG", reason, receipt_stored: false },
     servedReceipt as unknown as Receipt,
     {
-      answer: `Nothing was screened: ${reason}. The name was not shortened to fit — a name cut at ${MAX_SCREENED_NAME_CHARS} characters would be a different person — so matched is null (not false), no list entry was compared with it, and no receipt was written for this answer. A screen needs the name as published, at most ${MAX_SCREENED_NAME_CHARS} characters; send the legal name, or screen one party at a time. This is not a clearance: no list was checked for this name.`,
+      answer: `Nothing was screened: ${reason}. The name was not shortened to fit — a name cut at ${MAX_SCREENED_NAME_BYTES} bytes would be a different person — so matched is null (not false), no list entry was compared with it, and no receipt was written for this answer. A screen needs the name as published, at most ${MAX_SCREENED_NAME_BYTES} UTF-8 bytes, which is this intent's own request limit; send the legal name, or screen one party at a time. This is not a clearance: no list was checked for this name.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "request shape only; no sanctions list entry was compared with this name",
+    },
+  );
+}
+
+/**
+ * A name whose letters are in a script this screen cannot compare (Cyrillic, Han, Arabic and every other
+ * non-Latin script) normalizes to nothing, so nothing was compared with any list. It is answered, not
+ * refused, because a 400 on a request shape a caller can plausibly send counts as no answer at all:
+ * matched stays null rather than false, no lists field is emitted, no receipt is written, and the name is
+ * neither transliterated nor guessed at. A request carrying no letter at all ("----", "***") was never a
+ * name, and that one keeps the 400.
+ */
+function uncomparableNameAnswer(nameLength: number, nameByteLength: number): Record<string, unknown> {
+  const reason = `the name is ${nameLength} characters and carries letters outside Latin script, so normalization can keep only its Latin fragments, digits and punctuation and never those letters`;
+  const evidence = JSON.stringify({
+    reason_code: "NAME_NOT_COMPARABLE",
+    reason,
+    name_length: nameLength,
+    name_length_bytes: nameByteLength,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was screened: no list entry was compared with this name, and the name was not transliterated",
+  });
+  const receipt = makeReceipt(INTENT, "local:uncomparable-name", evidence, reason);
+  const servedReceipt = unstoredReceipt(receipt);
+  // No list was read for this request, so the field that means "how many sources
+  // agreed" is null, never the reason sentence.
+  servedReceipt.quorum_votes = null as unknown as string;
+  return envelope(
+    INTENT,
+    // No lists field on this branch either: an empty list would read as "the lists
+    // were checked and none matched".
+    { name: null, name_length: nameLength, name_length_bytes: nameByteLength, name_limit_bytes: MAX_SCREENED_NAME_BYTES, matched: null, matches: [], near_misses: [], match_score: null,
+      measured: false, reason_code: "NAME_NOT_COMPARABLE", reason, receipt_stored: false },
+    servedReceipt as unknown as Receipt,
+    {
+      answer: `Nothing was screened: ${reason}. This screen compares Latin letters, so it cannot compare a name written in another script; it was not transliterated and no match was guessed at. The digits in a name are not a comparison of its letters, which is why a name whose letters survive normalization as nothing comparable is answered rather than scored. matched is null (not false), no list entry was compared with it, and no receipt was written for this answer. Screen the name as the lists publish it, in Latin script where the list uses one. This is not a clearance: no list was checked for this name.`,
       verdict: "unverified",
       confidence: 0,
       source: "request shape only; no sanctions list entry was compared with this name",
@@ -299,8 +345,26 @@ function unscreenedNameAnswer(nameLength: number): Record<string, unknown> {
 export async function handleSanctionsScreen(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const name = query.name?.trim();
   if (!name) throw badRequest("MISSING_PARAM", "name is required");
-  if (name.length > 200) return unscreenedNameAnswer(name.length);
-  if (!normalizeName(name)) throw badRequest("INVALID_NAME", "name carries no letters or digits to screen");
+  // Measured in UTF-8 bytes, the unit the intent's contract caps: a name at or under
+  // 256 bytes is screened in full, never truncated, and only a longer one is answered
+  // as unscreened. A multibyte name is therefore judged by the same limit the chain
+  // applies, not by a character count that can hide a larger request.
+  const nameByteLength = Buffer.byteLength(name, "utf8");
+  if (nameByteLength > MAX_SCREENED_NAME_BYTES) return unscreenedNameAnswer(name.length, nameByteLength);
+  // The decision runs in this order. An empty normalization with no letter in the raw name was never a name and
+  // keeps the 400 it gets today. An empty normalization that still has a letter is a name in a script this
+  // screen cannot compare. A name that normalizes to something but carries any letter outside Latin script is
+  // the same limitation, because normalization would keep only its Latin fragments, digits and punctuation:
+  // scoring "acme" out of "ACME 中国" or "25" out of "شركة 25 يناير" would publish a no-match about the whole
+  // name having compared a fragment of it. Everything written in Latin script, accents and digits included, and
+  // a digits-only request, screen exactly as before.
+  if (!normalizeName(name)) {
+    if (!/\p{L}/u.test(name)) throw badRequest("INVALID_NAME", "name carries no letters or digits to screen");
+    return uncomparableNameAnswer(name.length, nameByteLength);
+  }
+  if (/\p{L}/u.test(name.replace(/\p{Script=Latin}/gu, ''))) {
+    return uncomparableNameAnswer(name.length, nameByteLength);
+  }
   const state = await loadLists().catch((err: unknown) => {
     if (err instanceof Error && "status" in err) throw err;
     throw upstreamUnavailable("SANCTIONS_LISTS_UNREACHABLE", `sanctions list fetch failed: ${err instanceof Error ? err.message : "unknown error"}`);

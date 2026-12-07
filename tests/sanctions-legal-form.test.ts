@@ -68,7 +68,11 @@ describe("sanctions legal-form token stripping", () => {
     expect(matchScore("MTS BANK", "OPEN JOINT STOCK COMPANY MTS BANK")).toBe(0.5);
     // The reviewer's two measured false positives keep their raw scores.
     expect(matchScore("AL RAWDA EXCHANGE AND MONEY TRANSFERS", "AL-FADEL EXCHANGE AND MONEY TRANSFER COMPANY")).toBe(0.727273);
-    expect(matchScore("A A TRADING FZCO", "A WEE TRADING CO LTD")).toBe(0.666667);
+    // The query repeats the token "a": it now counts once, so raw Dice on
+    // {a, trading, fzco} vs {a, wee, trading, co, ltd} is 0.5 and the
+    // Levenshtein 0.55 is the raw score. It was 0.666667 while the repeated
+    // token was counted twice; still a near match either way, never a match.
+    expect(matchScore("A A TRADING FZCO", "A WEE TRADING CO LTD")).toBe(0.55);
   });
   it("guard: 'bank of x' vs 'bank of y' does not newly match, with or without legal forms", () => {
     expect(matchScore("BANK OF AMERICA", "BANK OF CHINA")).toBe(0.666667);
