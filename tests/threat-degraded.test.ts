@@ -16,8 +16,10 @@ it('positive URL returns malicious and not safe, never contacts listed target',a
  const scan=await handleUrlScan({url:raw});expect(scan.safe).toBe(false);expect(scan.answer).toContain('INCOMPLETE SCREENING');
  const safe=await handleUrlSafe({url:raw});expect(safe.url_check).toEqual({verdict:'Malicious'});expect(safe.detections).toBeGreaterThan(0);expect(safe.detections_scope).toContain('incomplete');expect(calls()).toBe(7);
 });
-it('no-hit booleans refuse, URL_SAFE uses Unknown with zero observed detections',async()=>{
- stub();await expect(handleThreatIndicator({indicator:'8.8.8.8'})).rejects.toMatchObject({code:'THREAT_FEED_DEGRADED'});await expect(handleUrlScan({url:'https://example.com/'})).rejects.toMatchObject({code:'THREAT_FEED_DEGRADED'});
+it('no-hit partial screening serves a partial negative, URL_SCAN refuses, URL_SAFE uses Unknown',async()=>{
+ stub();
+ const threat=await handleThreatIndicator({indicator:'8.8.8.8'});expect(threat.malicious).toBeNull();expect(threat.partial_feeds).toBe(true);expect(threat.verdict).toBe('partial_feeds');expect(threat.answer).toContain('not a measured negative');
+ await expect(handleUrlScan({url:'https://example.com/'})).rejects.toMatchObject({code:'THREAT_FEED_DEGRADED'});
  const r=await handleUrlSafe({url:'https://example.com/'});expect(r.url_check).toEqual({verdict:'Unknown'});expect(r.detections).toBe(0);expect(r.answer).toContain('safety cannot be determined');expect(r.answer).not.toContain('Safe (blocklist sense)');expect(r.unavailable_feeds).toHaveLength(1);
 });
 it('truncated empty feed is unavailable, not a zero-entry clean source',async()=>{

@@ -164,7 +164,10 @@ export async function loadFeeds(): Promise<FeedState[]> {
   return view.states;
 }
 
-export function requireBoundedThreatView(view: FeedView, indicator: string, positive: boolean | null, unknownAllowed = false): void {
+/** A caller that can serve a partial negative (malicious null, verdict partial_feeds) passes
+ * partialNegativeAllowed; the guard then leaves the no-match case to the caller instead of
+ * refusing. URL_SCAN does not pass it and keeps its refusal. */
+export function requireBoundedThreatView(view: FeedView, indicator: string, positive: boolean | null, unknownAllowed = false, partialNegativeAllowed = false): void {
   if (!view.unavailable.length) return;
   const host = /^https?:\/\//i.test(indicator) ? canonicalScreeningHost(indicator) : indicator;
   const ip = isIP(host) === 4;
@@ -172,7 +175,7 @@ export function requireBoundedThreatView(view: FeedView, indicator: string, posi
   const applicable = view.states.filter(s => ip
     ? s.feed.kind === "ip" || s.feed.kind === "cidr" || (url && s.feed.kind === "url")
     : s.feed.kind === "domain" || s.feed.kind === "wildcard-domain" || (url && s.feed.kind === "url"));
-  if (view.unavailable.length > 1 || applicable.length < 2 || (!positive && !unknownAllowed)) {
+  if (view.unavailable.length > 1 || applicable.length < 2 || (!positive && !unknownAllowed && !partialNegativeAllowed)) {
     throw upstreamUnavailable("THREAT_FEED_DEGRADED", `Incomplete threat screening: ${view.unavailable.join("; ")}; no supported definitive verdict`);
   }
 }
@@ -344,7 +347,7 @@ export async function handleThreatIndicator(query: Record<string, string | undef
   // missing is not: absence across partial coverage is unknown, so malicious is null and the
   // answer class says partial_feeds rather than not_listed.
   const malicious: boolean | null = matches.length > 0 ? true : (view.unavailable.length ? null : false);
-  requireBoundedThreatView(view, indicator, malicious);
+  requireBoundedThreatView(view, indicator, malicious, false, true);
   const context = await threatContext(indicator);
   const listedBy = [...new Set([...matches.map(m => m.feed), ...((context.context_listed_by as string[]) ?? [])])];
   const asOf = new Date().toISOString();
@@ -374,8 +377,10 @@ export async function handleThreatIndicator(query: Record<string, string | undef
   const coreAnswer = malicious
     ? `${indicator} IS reported as malicious: listed by ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. ` +
       `Checked against ${checkedDesc}.`
-    : `${indicator} is NOT listed in the ${checkedDesc} as of ${asOf}. ` +
-      `That is NOT a clearance: blocklists are not safelists, and these feeds cover only what they have seen.`;
+    : malicious === false
+      ? `${indicator} is NOT listed in the ${checkedDesc} as of ${asOf}. ` +
+        `That is NOT a clearance: blocklists are not safelists, and these feeds cover only what they have seen.`
+      : `${indicator} was not found in the ${checkedDesc} that answered as of ${asOf}, but the screening is incomplete, so this is not a measured negative and not a clearance. `;
   const answer = coreAnswer + degradedThreatDisclosure(view) + ` Supplemental listed_by: ${listedBy.join(", ") || "none"}. ${context.tor_context ?? ""} ${context.context_scope}.`;
   return withAnswerClass(envelope(INTENT, {
     ...context, listed_by: listedBy, indicator_type: type,
@@ -386,6 +391,7 @@ export async function handleThreatIndicator(query: Record<string, string | undef
     feeds_checked: states.length,
     unavailable_feeds: view.unavailable,
     screening_complete: view.unavailable.length === 0,
+    partial_feeds: view.unavailable.length > 0,
     summary: malicious
       ? `Listed by ${matches.length} of ${states.length} blocklists checked.`
       : `Not listed in any of the ${states.length} blocklists checked; not a clearance.`,
