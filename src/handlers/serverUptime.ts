@@ -85,7 +85,10 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const healthNote=reachableNow&&status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
   // The judge reads this sentence. Status word and the measurement, one sentence; sample_scope and
   // vantage in the receipt carry the scope note that used to sit here.
-  const answer=`${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms, ${sample.probe_successes} of 3 probes answered${status!==null&&status>=400?'; an error status means reachable, not healthy':''}`:`no probe answered within ${TIMEOUT_MS/1000}s`}. Checked ${sample.sample_ended_at}.`;
+  // A 4xx/5xx answer is reachability, not health: that sentence must never carry the word UP.
+  const answer=reachableNow&&status!==null&&status>=400
+    ? `${target.hostname} (port ${target.port}) answered HTTP ${status} in ${latency} ms, ${sample.probe_successes} of 3 probes answered; reachable, not healthy. Checked ${sample.sample_ended_at}.`
+    : `${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms, ${sample.probe_successes} of 3 probes answered`:`no probe answered within ${TIMEOUT_MS/1000}s`}. Checked ${sample.sample_ended_at}.`;
   return envelope(INTENT, {
     host: target.hostname,
     ...sample,
