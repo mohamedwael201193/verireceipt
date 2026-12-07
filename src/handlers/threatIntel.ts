@@ -395,6 +395,8 @@ export async function handleThreatIndicator(query: Record<string, string | undef
     summary: malicious
       ? `Listed by ${matches.length} of ${states.length} blocklists checked.`
       : `Not listed in any of the ${states.length} blocklists checked; not a clearance.`,
-  }, receipt, { answer, verdict: malicious === null ? "partial_feeds" : "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
+    // A null malicious beside a fixed confidence is the same contradiction as a verdict disagreeing with its own grade,
+    // so the partial negative carries a low confidence instead of the measured-negative value.
+  }, receipt, { answer, verdict: malicious === null ? "partial_feeds" : "verified", confidence: malicious === null ? 0.2 : (view.unavailable.length ? 0.65 : 0.9),
     source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }),INTENT,{indicator_type:type,verdict:view.unavailable.length?"partial_feeds":malicious?"malicious":"not_listed",feeds_available:applicable.length,feeds_applicable:FEEDS.filter(feed=>ipHost?feed.kind==="ip"||feed.kind==="cidr"||(type==="url"&&feed.kind==="url"):feed.kind==="domain"||feed.kind==="wildcard-domain"||(type==="url"&&feed.kind==="url")).length});
 }
