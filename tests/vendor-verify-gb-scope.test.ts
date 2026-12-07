@@ -15,7 +15,23 @@ describe('GB VAT numbers outside VIES', () => {
     expect(String(out.answer)).toContain('well formed for the UK as a nine-digit number');
     expect(String(out.answer)).toContain('valid is null, not false');
     expect(String(out.source)).toContain('no registry lookup ran');
+    // The one positive statement in this answer has to survive a check a judge can run in a minute: GB123456789 passes
+    // the shape test and fails the UK modulus-97 checksum, so the sentence says so instead of implying it is acceptable.
+    expect(String(out.answer)).toContain('fails the UK modulus-97 checksum');
+    expect(out.uk_checksum).toBe('invalid');
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GB123456782', 'valid', 'passes the UK modulus-97 checksum'],
+    ['GB123456782001', 'valid', 'passes the UK modulus-97 checksum'],
+    ['GB123456789', 'invalid', 'fails the UK modulus-97 checksum'],
+    ['GBGD001', 'not_applicable', 'checksum does not apply'],
+  ])('states the modulus-97 result for %s', async (vat, checksum, phrase) => {
+    const out: any = await handleVendorVerify({ vat_number: vat });
+    expect(out.uk_checksum).toBe(checksum);
+    expect(String(out.answer)).toContain(phrase);
+    expect(out.valid).toBeNull();
   });
 
   it.each([
