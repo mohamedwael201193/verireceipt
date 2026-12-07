@@ -374,6 +374,8 @@ async function financialData(query: Record<string, string | undefined>): Promise
 
 export async function handleFinancialData(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{
  const given=[query.asset,query.ticker,query.symbol,query.company,query.query].find(v=>v?.trim())??'';
- try{const out=await financialData(query);const unsupported=out.reason_code==='unsupported_asset';return withAnswerClass(out,INTENT,{asset_resolution:unsupported?'unsupported_asset':'resolved',asset_shape:assetShape(given),...(unsupported?{asset_len_bucket:assetLenBucket(given)}:{})});}
+ // resolution_unavailable means the search never ran, so the asset was not resolved - it must
+ // not be logged as resolved, and it is not the same statement as unsupported.
+ try{const out=await financialData(query);const code=out.reason_code;const unresolved=code==='unsupported_asset'||code==='resolution_unavailable';return withAnswerClass(out,INTENT,{asset_resolution:unresolved?String(code):'resolved',asset_shape:assetShape(given),...(unresolved?{asset_len_bucket:assetLenBucket(given)}:{})});}
  catch(err){if(err&&typeof err==='object'&&(err as any).code==='AMBIGUOUS_ASSET')throw withAnswerClass(err,INTENT,{asset_resolution:'ambiguous_asset',asset_shape:assetShape(given)});throw err;}
 }
