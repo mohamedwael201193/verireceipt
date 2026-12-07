@@ -405,6 +405,19 @@ describe("round five: an exact list match moves the grade, not only the sentence
     expect(out.risk_basis).toBe("sdn_exact_match");
   });
 
+  it("an incomplete hash carries no address, so risk_basis says nothing was screened rather than that a screening ran", async () => {
+    // "0x1234" is the shape that fired the third arm before this test existed: matched is null, sdnFailure is false, and
+    // address_screening_only told a consumer a screening ran when there was no address to screen.
+    stub({ holds: [], quietWallet: true, sdn: sdnRaw });
+    for (const input of ["0x1234", "0xnothex"]) {
+      const out = (await handleTransactionRisk({ transaction: input })) as Record<string, any>;
+      expect(out.assessment_mode).toBe("incomplete_hash");
+      expect(out.sanctions_screened).toBe(false);
+      expect(out.sanctions_match).toBeNull();
+      expect(out.risk_basis).toBe("no_address_to_screen");
+    }
+  });
+
   it("the scenario path states sanctions_match as an explicit null, not an absent field", async () => {
     const out = (await handleTransactionRisk({ transaction: "0.5 ETH transfer with an unlimited token approval on a new contract" })) as Record<string, any>;
     expect(out.assessment_mode).toBe("scenario");
