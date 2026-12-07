@@ -154,7 +154,9 @@ describe("wallet_quorum_failed", () => {
     expect(await callBalance()).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
     vi.mocked(console.warn).mockReset().mockImplementation(() => {});
     walletStub(["ok", "ok", "ok"]);
-    expect(await handleBalance({ chain: "ethereum", address })).toBeTruthy();
+    // toBeTruthy() was vacuous: a limitation object satisfies it too. A measured answer is the only
+    // thing this tail is about, so it says so.
+    expect(await handleBalance({ chain: "ethereum", address })).toMatchObject({ measured: true });
     expect(warns("wallet_quorum_failed")).toHaveLength(0);
   });
 });

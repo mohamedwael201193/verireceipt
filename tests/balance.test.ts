@@ -243,6 +243,24 @@ describe("handleBalance native coin (stubbed quorum)", () => {
     expect(ev.scope).toContain("no certifiable balance");
   }, 15000);
 
+  it("a split in round 1 stays a disagreement when the re-poll answers only one leg", async () => {
+    // Round 1: two legs answer different balances and the third fails. The re-poll two blocks lower
+    // answers leg 0 only. Without round 1's own count the code would read this as too-few-legs and
+    // report QUORUM_UNREACHABLE, losing the only diagnostic the split has - so this case is what
+    // pins the capture, and it is the mutant the reviewer found surviving.
+    stubBalanceFetch({
+      [ETH[0]]: [nativeBehavior(1n), nativeBehavior(1n)],
+      [ETH[1]]: [nativeBehavior(2n), { results: {} }],
+      [ETH[2]]: [{ results: {} }, { results: {} }],
+    });
+    const out: any = await handleBalance({ address: VITALIK, chain: "ethereum" });
+    expect(out).toMatchObject({ measured: false, reason_code: "QUORUM_DISAGREEMENT", balance: null, verdict: "unverified", receipt_stored: true });
+    expect(out.quorum).toMatchObject({ legs_total: 3, legs_answered: 1, stage: "round2_repoll" });
+    const stored = await getReceiptEvidence((out.receipt as any).receipt_id);
+    const ev = JSON.parse(Buffer.from(stored.evidence!).toString());
+    expect(ev).toMatchObject({ reason_code: "QUORUM_DISAGREEMENT", stage: "round2_repoll", round1_legs_answered: 2, legs_answered: 1, measured: false });
+  }, 15000);
+
   it("a persistent split answers a stored limitation, not a 502", async () => {
     stubBalanceFetch({
       [ETH[0]]: nativeBehavior(ONE_ETH_WEI),
