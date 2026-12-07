@@ -371,15 +371,25 @@ const samePoint = (a: { lat: number; lon: number }, b: { lat: number; lon: numbe
 /** How this endpoint's position was settled. Only the first three are fixed points: a coordinate literal, a code read
  * from the bundled airport table, or a single exact-name candidate. "proximity" means a distance between candidates
  * decided it, which is a guess and can never be reported as verified. */
-export type EndpointSettlement = "coordinates" | "table_code" | "single_name" | "dominant" | "proximity";
+export type EndpointSettlement = "coordinates" | "table_code" | "single_name" | "dominant" | "proximity" | "uncovered_code";
 interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string;/** The location string this side was given, kept so the pair chooser can ask which candidate carries the name it asks for. */head:string;
- /** What fixed this endpoint, before the pair chooser runs. */settledBy?:EndpointSettlement;
+ /** What fixed this endpoint, before the pair chooser runs. The pair chooser overwrites this, so it is not a record of
+  * anything that must survive the chooser. */
+ settledBy?:EndpointSettlement;
+ /** A code-shaped token that was not in the table and was read as a place name. A property of the point, not a value of
+  * settledBy: the pair chooser rewrites settledBy (to "dominant" or "proximity"), and this must survive that rewrite. */
+ uncoveredCode?:boolean;
  /** Set only for a code-shaped token: the bundled row that answered, and the geocoder's own row for the same token when
   * one was read, recorded as a disagreement with its distance rather than blended or allowed to override. */
- codeEvidence?:{code:string;entry:AirportCodeEntry;table_source:string;geocoder:{status:"read";label:string;lat:number;lon:number;distance_km:number;disagrees:boolean}|{status:"not_read";reason:string}} }
+ /** Set when a code-shaped token was not in the table and was resolved as a place name instead: the answer says so
+  * and is never verified on that side. */
+ codeFallbackNote?:string;
+ codeEvidence?:{code:string;side:"origin"|"destination";entry:AirportCodeEntry;table_source:string;geocoder:{status:"read";label:string;lat:number;lon:number;distance_km:number;disagrees:boolean}|{status:"not_read";reason:string}} }
 
-/** Beyond this distance the geocoder's row and the bundled airport coordinate are not describing the same place, and the
- * answer says the sources disagree instead of claiming verified. Stated here, not inferred per answer. */
+/** Beyond this distance the geocoder's row and the bundled airport coordinate are not describing the same place. The row,
+ * its distance and this flag are disclosed in airport_codes; they do not downgrade the answer, because for a three-letter
+ * code the table is the authority and a geocoder row that disagrees is the one that is wrong. Stated here, not inferred
+ * per answer. */
 export const AIRPORT_TABLE_DISAGREEMENT_KM = 50;
 /** The geocoder read that produces the disagreement record is evidence, never the position, so it is bounded tightly and
  * its failure changes nothing about the route. */
@@ -429,17 +439,19 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
  // A token that is exactly three ASCII letters is a code question before it is a place name: it is answered from the
  // bundled table and never handed to the city geocoder, which is what turned BUR into Bursa. A code is never repaired
  // into a name, and a code-shaped token that is not in the table is unmeasured rather than geocoded.
- if(isAirportCodeShape(trimmed)){
-  const entry=airportByCode(trimmed);
-  if(!entry)throw unprocessable('CODE_NOT_IN_TABLE',`the ${which} "${trimmed}" is code-shaped and not in the bundled code table (${AIRPORT_TABLE_SOURCE.name}, ${AIRPORT_TABLE_SOURCE.entries} entries); it was not geocoded as a place name, so no position was taken`);
-  const codeEvidence:NonNullable<ResolvedPoint['codeEvidence']>={code:trimmed.toUpperCase(),entry,table_source:`${AIRPORT_TABLE_SOURCE.name} ${AIRPORT_TABLE_SOURCE.url} sha256 ${AIRPORT_TABLE_SOURCE.sha256}`,geocoder:{status:'not_read',reason:'the geocoder was not read for this code'}};
+ // A three-letter token that is not in the table is a real place more often than not (Ulm, Rye, Aix, Pau), so it is
+ // read as a place name rather than refused; the answer says it could be an uncovered code and that side is never verified.
+ const codeShapedMiss=isAirportCodeShape(trimmed)&&!airportByCode(trimmed);
+ if(isAirportCodeShape(trimmed)&&!codeShapedMiss){
+  const entry=airportByCode(trimmed)!;
+  const codeEvidence:NonNullable<ResolvedPoint['codeEvidence']>={side:which,code:trimmed.toUpperCase(),entry,table_source:`${AIRPORT_TABLE_SOURCE.name} ${AIRPORT_TABLE_SOURCE.url} sha256 ${AIRPORT_TABLE_SOURCE.sha256}`,geocoder:{status:'not_read',reason:'the geocoder was not read for this code'}};
   const label=`${entry.name} (${entry.lat}, ${entry.lon})`;
   const selection=`read "${trimmed}" as the IATA code ${codeEvidence.code} and took the airport's own coordinate from the bundled ${AIRPORT_TABLE_SOURCE.name} table (${AIRPORT_TABLE_SOURCE.entries} entries, sha256 ${AIRPORT_TABLE_SOURCE.sha256.slice(0,12)}); the city geocoder was not used to place it`;
   return {lat:entry.lat,lon:entry.lon,label,selection,geocoders:[],candidates:[],count:1,provider:'bundled airport code table',head:trimmed,settledBy:'table_code',codeEvidence};
  }
  const {hit,candidates,captures}=await resolveRoutePlace(trimmed,undefined,which);
  const label=hit.label+' ('+hit.latitude+', '+hit.longitude+')';
- return {head:trimmed,lat:hit.latitude,lon:hit.longitude,label,settledBy:'single_name',selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
+ return {head:trimmed,lat:hit.latitude,lon:hit.longitude,label,settledBy:codeShapedMiss?'uncovered_code':'single_name',...(codeShapedMiss?{uncoveredCode:true,codeFallbackNote:`"${trimmed}" is three letters and not in the bundled airport code table (${AIRPORT_TABLE_SOURCE.name}, ${AIRPORT_TABLE_SOURCE.entries} entries), so it was resolved as a place name; it could be an airport code the table does not cover, so this position is not settled`}:{}),selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
 }
 
 // At most four demo-server operations, no queue. A timed-out read retains
@@ -523,7 +535,7 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
     if (!ev) return;
     try {
       const read = await Promise.race([
-        resolveRoutePlace(ev.code, undefined, "origin"),
+        resolveRoutePlace(ev.code, undefined, ev.side),
         new Promise<never>((_, reject) => setTimeout(() => reject(Error("geocoder evidence deadline")), AIRPORT_EVIDENCE_READ_MS)),
       ]);
       const km = greatCircleKm({ latitude: ev.entry.lat, longitude: ev.entry.lon }, { latitude: read.hit.latitude, longitude: read.hit.longitude });
@@ -534,18 +546,27 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
   }));
   // Verdict as a function of how each side was settled. Verified needs both sides fixed without a proximity guess: a
   // coordinate literal, a code read from the bundled table, a candidate the provider's own population settled, or a
-  // single exact-name candidate. A side settled by distance between candidates is a guess, and so is a code whose
-  // geocoder row sits beyond the stated bound from the table coordinate.
-  const settlement = { origin: (o.settledBy ?? "single_name") as EndpointSettlement, destination: (dst.settledBy ?? "single_name") as EndpointSettlement };
+  // single exact-name candidate. A side settled by distance between candidates is a guess, and so is a code-shaped token
+  // that was not in the table and was read as a place name.
+  // "uncovered_code" is read from its own property on the point, never from settledBy: the pair chooser rewrites settledBy
+  // to "dominant" or "proximity" for any side with two or more candidates, and a code-shaped token read as a place name is
+  // still not a settled position after that rewrite.
+  const settledAs = (p: ResolvedPoint): EndpointSettlement => (p.uncoveredCode ? "uncovered_code" : p.settledBy ?? "single_name");
+  const settlement = { origin: settledAs(o), destination: settledAs(dst) };
   const codeRows = [o.codeEvidence, dst.codeEvidence].filter((c): c is NonNullable<ResolvedPoint["codeEvidence"]> => !!c);
+  // A code settled from the table is verified whatever the geocoder says about it: reviewer 2 geocoded fourteen common
+  // codes and five were thousands of km out (LHR 9,702 km, CDG 9,693, ORD 9,303, BUR 11,093), so a disagreement means the
+  // geocoder is wrong, not that we are unsure. The row and its distance stay disclosed in airport_codes.
   const codeDisagrees = codeRows.some((c) => c.geocoder.status === "read" && c.geocoder.disagrees);
   const proximitySides = (Object.entries(settlement) as [string, EndpointSettlement][]).filter(([, v]) => v === "proximity").map(([k]) => k);
-  const verdict: "verified" | "unverified" = proximitySides.length || codeDisagrees ? "unverified" : "verified";
+  const uncoveredSides = (Object.entries(settlement) as [string, EndpointSettlement][]).filter(([, v]) => v === "uncovered_code").map(([k]) => k);
+  const verdict: "verified" | "unverified" = proximitySides.length || uncoveredSides.length ? "unverified" : "verified";
   const verdictReason = proximitySides.length
     ? `the ${proximitySides.join(" and ")} was settled by distance between candidates rather than fixed, so the point routed may not be the place the question named`
-    : codeDisagrees
-      ? `the geocoder row for a code sits more than ${AIRPORT_TABLE_DISAGREEMENT_KM} km from that code's coordinate in the bundled table, so the sources disagree and neither is asserted as the place`
+    : uncoveredSides.length
+      ? `the ${uncoveredSides.join(" and ")} is three letters and not in the bundled airport code table, so it was read as a place name and could be an airport code the table does not cover`
       : null;
+  const codeFallbackProse = [o.codeFallbackNote ? `Origin: ${o.codeFallbackNote}.` : "", dst.codeFallbackNote ? `Destination: ${dst.codeFallbackNote}.` : ""].filter(Boolean).join(" ");
   const settlementNote = verdict === "verified"
     ? ` Verdict: verified, because both endpoints were fixed without a proximity guess (origin: ${settlement.origin}, destination: ${settlement.destination}).`
     : ` Verdict: unverified, because ${verdictReason}.`;
@@ -589,7 +610,7 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
         ? { status: "measured", coordinates: { origin: `${o.lat},${o.lon}`, destination: `${dst.lat},${dst.lon}` }, duration_s: altRoute.duration_s, distance_m: altRoute.distance_m, raw_body_sha256: sha256Hex(Buffer.from(altBody, "utf8")), raw_body: altBody }
         : { status: wantAlternative ? "not_measured" : "not_needed", reason: wantAlternative ? "the city geocoder's own point was requested as a second OSRM read and did not answer with a usable duration" : "the routed coordinates are the city geocoder's own point" },
     },
-    endpoint_settlement: { origin: settlement.origin, destination: settlement.destination, verdict, reason: verdictReason, policy: "verified requires both sides fixed without a proximity guess: a coordinate literal, a code from the bundled airport table, a candidate settled by the provider's own population, or a single exact-name candidate; a side settled by distance makes the answer unverified", airport_table_disagreement_km: AIRPORT_TABLE_DISAGREEMENT_KM },
+    endpoint_settlement: { origin: settlement.origin, destination: settlement.destination, verdict, reason: verdictReason, policy: "verified requires both sides fixed without a proximity guess: a coordinate literal, a code from the bundled airport table, a candidate settled by the provider's own population, or a single exact-name candidate; a side settled by distance, or a code-shaped token that was not in the table and was read as a place name, makes the answer unverified. A geocoder row that disagrees with a table code is disclosed with its distance and does not downgrade the answer: the table decides the identity and position of a code", airport_table_disagreement_km: AIRPORT_TABLE_DISAGREEMENT_KM },
     airport_codes: codeRows.length ? codeRows.map((c) => ({ code: c.code, entry: c.entry, table_source: c.table_source, geocoder: c.geocoder })) : "no endpoint was a code-shaped token",
     prose: prose.derivation ?? "no sentence was read; both endpoints were supplied separately",
     as_of: asOf, route,geocoder_policy:ROUTE_GEOCODER_ATTRIBUTION,geocoder_terms:{photon:'https://photon.komoot.io/',nominatim:'https://nominatim.org/release-docs/latest/api/Overview/',open_meteo:'https://open-meteo.com/en/terms',odbl:'https://opendatacommons.org/licenses/odbl/1-0/',checked_at:'2026-11-24',photon_project_use:'fair use, throttling and no availability guarantee',nominatim_policy:'at most one request per second, identifying User-Agent, no bulk geocoding',open_meteo_free_commercial_use:false},
@@ -631,11 +652,11 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
     `This is the OSRM routing model's static car-profile estimate — no live traffic or closures — from the public demo server. ` +
     `Origin: ${o.selection}. Destination: ${dst.selection}. ${ROUTE_GEOCODER_ATTRIBUTION} ` +
     `OSRM snapped the origin to ${route.origin_snapped[1]}, ${route.origin_snapped[0]} (${Math.round(route.origin_snap_m)} m away) ` +
-    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}${basis}${settlementNote}`;
+    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}${basis}${codeFallbackProse ? " " + codeFallbackProse : ""}${settlementNote}`;
   const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${placeName(o, primaryOrigin)} to ${placeName(dst, primaryDest)}.`;
   return envelope(INTENT, {
     answer_detail: answerDetail, routed_as: routed.trim(), attribution: ROUTE_GEOCODER_ATTRIBUTION,
-    endpoint_settlement: { origin: settlement.origin, destination: settlement.destination, verdict, reason: verdictReason },
+    endpoint_settlement: { origin: settlement.origin, destination: settlement.destination, verdict, reason: verdictReason, code_fallback: [o.codeFallbackNote, dst.codeFallbackNote].filter(Boolean), geocoder_disagrees_with_table: codeDisagrees },
     ...(codeRows.length ? { airport_codes: codeRows.map((c) => ({ code: c.code, airport: c.entry.name, city: c.entry.city, country: c.entry.country, lat: c.entry.lat, lon: c.entry.lon, table_source: c.table_source, geocoder: c.geocoder })) } : {}),
     duration: durationS, duration_seconds:durationS,duration_minutes:durationS/60,distance_km:route.distance_m/1000,
     distance_m: route.distance_m,
