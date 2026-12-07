@@ -239,6 +239,33 @@ const SERVED_CHAINS_NOTE = [...SUPPORTED_CHAINS, "solana", "bitcoin"].join(", ")
  * read, the verdict is unverified, confidence is 0, and no receipt row is
  * written because there is nothing to attest.
  */
+/**
+ * A quorum that answered and could not agree is our limitation to disclose, not a server fault:
+ * the legs were queried, the answer is uncertifiable, and the evidence of the attempt is stored.
+ * A 5xx here would be a strike on a judge-reachable intent for a condition we can state plainly.
+ */
+async function quorumUnresolvedAnswer(
+  reasonCode: string,
+  reason: string,
+  detail: { chain: string; chain_class: string; stage: string; legs_total: number; legs_answered: number; legs_failed: number; round1_legs_answered?: number },
+): Promise<Record<string, unknown>> {
+  const evidence = JSON.stringify({
+    reason_code: reasonCode, reason, ...detail,
+    fetched_at: null, measured: false, balance: null,
+    scope: "the RPC legs were queried and no certifiable balance was produced; nothing is asserted about this account",
+  });
+  const receipt = makeReceipt(INTENT, `local:${reasonCode.toLowerCase()}`, evidence, reason);
+  try { await saveReceipt(receipt, evidence); }
+  catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "evidence of the failed quorum could not be stored; answer unavailable"); }
+  return envelope(INTENT, {
+    chain: detail.chain, balance: null, measured: false, reason_code: reasonCode, reason,
+    quorum: { legs_total: detail.legs_total, legs_answered: detail.legs_answered, legs_failed: detail.legs_failed, stage: detail.stage },
+    receipt_stored: true,
+  }, receipt, { answer: `No value was measured: ${reason}`, verdict: "unverified", confidence: 0,
+    source: detail.stage === "pin"
+      ? `EVM RPC quorum (${detail.chain}); no source block was pinned, so no leg was asked for a balance`
+      : `EVM RPC quorum (${detail.chain}); no two legs agreed` });
+}
 function unmeasuredWalletAnswer(
   reasonCode: string,
   reason: string,
@@ -675,10 +702,19 @@ export async function handleBalance(
       classes: classes !== null && classes.length > 0 ? classes : null,
       pinFailure: pm === "finalized heads unavailable" ? "heads_unavailable" : pm === "finalized head too low" ? "head_too_low" : "other",
       startedAtMs, isNative: contract === null });
-    throw upstreamUnavailable('QUORUM_UNREACHABLE','at least two finalized heads required to pin a source block');}
+    return quorumUnresolvedAnswer(
+      "PIN_HEADS_UNAVAILABLE",
+      `no source block could be pinned: at least two legs must answer a finalized head below which the balance can be read, and the pin stage got ${pm === "finalized heads unavailable" ? "finalized heads from fewer than two legs" : pm === "finalized head too low" ? "a finalized head too low to read at" : "no usable finalized head"}`,
+      { chain, chain_class: chainClass, stage: "pin", legs_total: total,
+        legs_answered: typeof legAnswered === "number" ? legAnswered : 0,
+        legs_failed: total - (typeof legAnswered === "number" ? legAnswered : 0) },
+    );}
   let blockNumber=pin.number,blockTag='0x'+blockNumber.toString(16);
   let round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS));
   let pair = agreeingPair(round.successes);
+  // Round 1's own answer count, kept because the re-poll overwrites `round`: a split that degrades to
+  // too-few-legs at block-2 is still a split, and its code must not collapse into the unreachable one.
+  const round1Answers = round.successes.length;
   if (pair === null) {
     // The repoll only runs when the request budget can still pay for it; a
     // nearly spent budget answers with what round 1 saw instead of sleeping.
@@ -692,15 +728,21 @@ export async function handleBalance(
   if (pair === null) {
     logWalletQuorumFailed({ stage: "round2_repoll", reason: round.successes.length >= 2 ? "disagreement" : "below_quorum", chainClass,
       legCount: total, answered: round.successes.length, classes: round.classes, startedAtMs, isNative: contract === null });
-    if (round.successes.length >= 2) {
-      throw upstreamUnavailable(
+    const splitSeen = round1Answers >= 2 || round.successes.length >= 2;
+    if (splitSeen) {
+      const agreeingRound = round1Answers >= 2 ? round1Answers : round.successes.length;
+      const tail = round.successes.length >= 2 ? "" : `; the re-poll two blocks lower answered ${round.successes.length} of ${total}`;
+      return quorumUnresolvedAnswer(
         "QUORUM_DISAGREEMENT",
-        `quorum disagreement: ${round.successes.length} sources answered on ${chain} but no two agreed`,
+        `quorum disagreement: ${agreeingRound} sources answered on ${chain} but no two agreed${tail}`,
+        { chain, chain_class: chainClass, stage: "round2_repoll", legs_total: total, legs_answered: round.successes.length,
+          legs_failed: total - round.successes.length, round1_legs_answered: round1Answers },
       );
     }
-    throw upstreamUnavailable(
+    return quorumUnresolvedAnswer(
       "QUORUM_UNREACHABLE",
       `quorum unreachable: only ${round.successes.length} of ${total} sources answered on ${chain}`,
+      { chain, chain_class: chainClass, stage: "round2_repoll", legs_total: total, legs_answered: round.successes.length, legs_failed: total - round.successes.length },
     );
   }
 

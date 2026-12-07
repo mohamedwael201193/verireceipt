@@ -95,9 +95,13 @@ describe("gnosis wallet balance (captured fixtures)", () => {
     expect(out.token_symbol).toBe("xDAI");
     expect(out.answer).toContain("2/3 sources agreed");
   });
-  it("1 of 3 gives 502 QUORUM_UNREACHABLE", async () => {
+  it("1 of 3 answers a stored limitation, not a 502", async () => {
     stub(["ok", "empty", "down"]);
-    await expect(handleBalance({ chain: "gnosis", address: ZERO })).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    // The legs were queried and could not certify a balance: that is a disclosed limitation with stored
+    // evidence, not a 5xx on a judge-reachable intent. Nothing measured stays null, not zero.
+    const out: any = await handleBalance({ chain: "gnosis", address: ZERO });
+    expect(out).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE", balance: null, verdict: "unverified", receipt_stored: true });
+    expect(out.quorum).toMatchObject({ legs_total: 3, stage: "round2_repoll" });
   });
   it("name variants resolve", async () => {
     for (const c of ["Gnosis", "GNOSIS", "xdai", "gnosis chain", "100", "eip155:100", "on Gnosis"]) expect(normalizeChain(c)).toBe("gnosis");

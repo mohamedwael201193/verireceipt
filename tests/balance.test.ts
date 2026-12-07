@@ -1,4 +1,4 @@
-import{resetWalletBudgetForTests}from'../src/handlers/walletPinnedRpc';
+import{resetWalletBudgetForTests,resetWalletFailoverForTests}from'../src/handlers/walletPinnedRpc';
 // Tests for src/handlers/walletBalance.ts (WALLET_BALANCE_CHECK_GENERAL).
 //
 // Stubbed tests drive global fetch (RPC + ENS resolvers); the LIVE tests
@@ -77,6 +77,7 @@ interface RpcBehavior {
 function stubBalanceFetch(
   rpcTable: Record<string, RpcBehavior | RpcBehavior[]>,
   ensTable: Record<string, string | string[]> = {},
+  opts: { heads?: "ERR" } = {},
 ): void {
   const rpcQueues = new Map<string, RpcBehavior[]>();
   for (const [url, entry] of Object.entries(rpcTable)) {
@@ -101,8 +102,8 @@ function stubBalanceFetch(
     }
     const body = JSON.parse(String(init?.body ?? "{}")) as { method: string; params: unknown[] };
     // The pin stage asks every configured leg for a finalized head before any balance read. A leg
-    // the test did not stub still has to answer that question, or the sample dies at the pin and
-    // the test never reaches the balance it means to measure.
+    // the test did not stub still has to answer that question, or the sample dies at the pin.
+    if(body.method==='eth_getBlockByNumber'&&opts.heads==="ERR")throw new Error("head failure");
     if(body.method==='eth_getBlockByNumber')return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:{number:body.params[0]==='finalized'?'0x100':body.params[0],hash:'0x'+'a'.repeat(64)}}));
     const queue = rpcQueues.get(u);
     if (!queue) throw new Error(`unexpected fetch to ${u}`);
@@ -119,7 +120,7 @@ function stubBalanceFetch(
   vi.stubGlobal("fetch", fetchStub);
 }
 
-afterEach(() => {resetWalletBudgetForTests();
+afterEach(() => {resetWalletBudgetForTests();resetWalletFailoverForTests();
   vi.unstubAllGlobals();
 });
 
@@ -211,22 +212,52 @@ describe("handleBalance native coin (stubbed quorum)", () => {
     expect(res.token_symbol).toBe("POL");
   });
 
-  it("502 QUORUM_UNREACHABLE when every leg fails", async () => {
+  it("every leg failing answers a stored limitation, not a 502", async () => {
     stubBalanceFetch({
       [ETH[0]]: { results: {} },
       [ETH[1]]: { results: {} },
       [ETH[2]]: { results: {} },
     });
-    await expectApiError(handleBalance({ address: VITALIK, chain: "ethereum" }), 502, "QUORUM_UNREACHABLE");
+    const out: any = await handleBalance({ address: VITALIK, chain: "ethereum" });
+    expect(out).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE", balance: null, verdict: "unverified", receipt_stored: true });
+    expect(out.quorum).toMatchObject({ legs_total: 3, legs_answered: 0, legs_failed: 3 });
+    const stored = await getReceiptEvidence((out.receipt as any).receipt_id);
+    expect(JSON.parse(Buffer.from(stored.evidence!).toString())).toMatchObject({ reason_code: "QUORUM_UNREACHABLE", measured: false, fetched_at: null });
   });
 
-  it("502 QUORUM_DISAGREEMENT on a persistent split", async () => {
+  it("a pin with no usable finalized head answers a stored limitation, not a 502", async () => {
+    stubBalanceFetch(
+      { [ETH[0]]: nativeBehavior(ONE_ETH_WEI), [ETH[1]]: nativeBehavior(ONE_ETH_WEI), [ETH[2]]: nativeBehavior(ONE_ETH_WEI) },
+      {},
+      { heads: "ERR" },
+    );
+    const out: any = await handleBalance({ address: VITALIK, chain: "ethereum" });
+    // Nothing was pinned, so no leg was ever asked for a balance: the answer states the stage and the
+    // leg counts, keeps the split's reason code apart from the pin's, and stores the evidence.
+    expect(out).toMatchObject({ measured: false, reason_code: "PIN_HEADS_UNAVAILABLE", balance: null, verdict: "unverified", receipt_stored: true });
+    expect(out.quorum).toMatchObject({ stage: "pin", legs_total: 3, legs_answered: 0, legs_failed: 3 });
+    expect(String(out.answer)).toContain("no source block could be pinned");
+    const stored = await getReceiptEvidence((out.receipt as any).receipt_id);
+    const ev = JSON.parse(Buffer.from(stored.evidence!).toString());
+    expect(ev).toMatchObject({ reason_code: "PIN_HEADS_UNAVAILABLE", stage: "pin", measured: false, fetched_at: null, balance: null, legs_answered: 0, legs_failed: 3 });
+    expect(ev.scope).toContain("no certifiable balance");
+  }, 15000);
+
+  it("a persistent split answers a stored limitation, not a 502", async () => {
     stubBalanceFetch({
       [ETH[0]]: nativeBehavior(ONE_ETH_WEI),
       [ETH[1]]: nativeBehavior(2n * ONE_ETH_WEI),
       [ETH[2]]: { results: {} },
     });
-    await expectApiError(handleBalance({ address: VITALIK, chain: "ethereum" }), 502, "QUORUM_DISAGREEMENT");
+    const out: any = await handleBalance({ address: VITALIK, chain: "ethereum" });
+    // Two legs answered different balances and no two agreed: the code names the split even where the
+    // re-poll leaves too few answers to certify either, and the stage says which round produced it.
+    expect(out).toMatchObject({ measured: false, reason_code: "QUORUM_DISAGREEMENT", balance: null, verdict: "unverified", receipt_stored: true });
+    expect(out.quorum).toMatchObject({ legs_total: 3, legs_answered: 2, legs_failed: 1, stage: "round2_repoll" });
+    const stored = await getReceiptEvidence((out.receipt as any).receipt_id);
+    const ev = JSON.parse(Buffer.from(stored.evidence!).toString());
+    expect(ev).toMatchObject({ reason_code: "QUORUM_DISAGREEMENT", stage: "round2_repoll", round1_legs_answered: 2, measured: false, fetched_at: null });
+    expect(ev.scope).toContain("no certifiable balance");
   }, 15000);
 });
 
