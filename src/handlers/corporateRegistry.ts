@@ -10,6 +10,7 @@ import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { resolveCikFromTickers, type TickersMap } from "./filings";
+import { deriveCompanyFromText } from "./companyFromText";
 import { sha256Hex } from "../core/receipt";
 
 function pad10(n: number): string { return String(n).padStart(10, "0"); }
@@ -98,14 +99,20 @@ function unreadableRegistry(code: string, reason: string, extra: Record<string, 
 }
 
 export async function handleCorporateRegistry(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const company = query.company?.trim();
+  // A company parameter that carries a question rather than a name ("What is the registration
+  // number of Acme Ltd?") is read, not searched verbatim. The name, and the jurisdiction when the
+  // text names one, come from the caller's own words; a text that names no company keeps the
+  // existing answer exactly.
+  const companyInput = query.company?.trim();
+  const derivedCompany = companyInput ? deriveCompanyFromText(companyInput) : null;
+  const company = derivedCompany?.company ?? companyInput;
   if (!company) {
     return unreadableRegistry("MISSING_PARAM", "no company was supplied, so no registry record was read; send a legal name, a ticker or a CIK");
   }
   if (company.length > 120) {
     return unreadableRegistry("COMPANY_TOO_LONG", "the company name sent is longer than the 120 characters this intent reads, so no registry record was read");
   }
-  const jurisdiction = query.jurisdiction?.trim();
+  const jurisdiction = query.jurisdiction?.trim() || derivedCompany?.jurisdiction || undefined;
   if (!jurisdiction) {
     // name_read is the one place a caller's own string is carried back: it is a company name we were
     // asked to look up, not free-form text, and it says which name the answer is about. The prose
