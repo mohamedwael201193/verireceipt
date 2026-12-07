@@ -45,9 +45,33 @@ process. Restart resets both limiter and halt state. No alternate endpoint or
 proxy is used to bypass refusal.
 
 Receipts retain the exact raw GLEIF response body, requested/resolved
-jurisdiction, selected fields, policy/terms URL, and original acquisition time.
-The receipt hash covers this evidence envelope. It is not a hash of the
+jurisdiction, selected fields, policy/terms URL, and original acquisition time,
+plus `company_input` when the name was read out of the caller's question (see
+below). The receipt hash covers this evidence envelope. It is not a hash of the
 upstream response alone.
+
+## Reading a name out of the caller's question, and where that stops
+
+A `company` parameter that carries a question rather than a name - it contains a
+question word or ends in a question mark - has the entity name read out of it,
+and the jurisdiction too when the text names one: "What is the registration
+number of Acme Ltd?" searches `Acme Ltd` in GB. A parameter that does not carry a
+question is searched exactly as typed, so "Do It For You Ltd", "Who What Wear
+Ltd" and "About Time Ltd" are never reinterpreted. Text that is a question but
+names no company returns null and the existing answer stands.
+
+When the name was read out of the text, the GLEIF answer opens by saying so, and
+the stored evidence carries `company_input`, the caller's own question. The key is
+absent for a typed name rather than present as null, so a typed receipt is
+unchanged.
+
+This disclosure is written on the GLEIF path only. A derived name that resolves
+through SEC EDGAR - the common case for US companies, since a US question takes
+the EDGAR path first - reaches the CIK branch, which does not write the sentence
+and does not carry `company_input`. For those answers the name was read from the
+question and the answer does not say so. That gap is known, is not claimed
+otherwise here, and is to be closed by passing the same flag and field into the
+EDGAR hit branch.
 
 Actual captures in tests/fixtures/corporate-gleif/ are Tesco (GB), Siemens
 Aktiengesellschaft (DE), and a deliberately nonexistent control. captures.json
