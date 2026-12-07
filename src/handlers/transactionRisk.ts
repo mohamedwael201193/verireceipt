@@ -383,7 +383,9 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   receipt.fetched_at = now;
   try {await saveReceipt(receipt,evidence);}
   catch {throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
-  return withAnswerClass(envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false},receipt,
+  // Both sanctions fields are always stated, and an absent field reads differently to a parser than a null one. This
+  // path screens nothing, so the match is an explicit null and no grade is invented from it.
+  return withAnswerClass(envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false,sanctions_match:null},receipt,
     {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'}),INTENT,riskTextClass('scenario',description,level,signals.length));
 }
 
@@ -481,7 +483,12 @@ export async function paymentRisk(input: string, screen?: () => Promise<ChainScr
   const score = groundTruth ? 1 : rubricScore;
   const level = groundTruth ? 'CRITICAL' : rubricLevel;
   const now = new Date().toISOString();
-  const lines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
+  const heuristicLines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
+  // A reader of signals alone must not see only heuristics under a risk_score of 1: the ground-truth line is the
+  // signal that produced that score, so it is the first entry whenever it fires.
+  const lines = groundTruth
+    ? [`SANCTIONS_MATCH: exact OFAC SDN Digital Currency Address match for ${String(chainScreen!.evidence.address)} (ground truth, risk_score 1; supersedes the chargeback rubric)`, ...heuristicLines]
+    : heuristicLines;
   const parts = a.signals.map(s => {
     const label = s.signal === 'AMOUNT' ? 'amount' : s.signal === 'MERCHANT_CATEGORY' ? 'merchant category' : s.signal === 'VELOCITY' ? '' : s.signal === 'CHARGEBACK_HISTORY' ? 'chargeback history' : s.signal.toLowerCase().replace(/_/g, ' ');
     return `${label ? label + ' ' : ''}${s.value} ${formatPoints(s.hundredths)}`;
@@ -537,7 +544,9 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
  const evidence=JSON.stringify({mode:address?'address_screening':'incomplete_hash',input,address,sanctions_screened:!!sdn,sanctions_match:matched,sdn_address_count:sdn?.addresses.length??null,raw_bodies:{sdn:sdn?.body??null},notice,assessed_at:now});
  const receipt=makeReceipt(INTENT,address?SDN_URL:'local:transaction-risk-incomplete-hash',evidence,address?'Exact SDN address screening only; transaction risk unassessed':'No external lookup; incomplete transaction hash');receipt.fetched_at=now;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched,...(sdnFailure?{measured:false,reason_code:'SANCTIONS_UNAVAILABLE',reason:'the OFAC SDN address list could not be read, so this address was not screened'}:{})},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
+ // The grade stays null because this is a screening, not a transaction assessment. risk_basis says so in a field, so a
+ // reader of risk_level alone can see why there is no grade instead of reading a null as an unfinished answer.
+ return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,risk_basis:matched===true?'sdn_exact_match':sdnFailure?'not_screened':'address_screening_only',signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched,...(sdnFailure?{measured:false,reason_code:'SANCTIONS_UNAVAILABLE',reason:'the OFAC SDN address list could not be read, so this address was not screened'}:{})},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
 }
 
 const MAX_TRANSACTION_CHARS = 2000;

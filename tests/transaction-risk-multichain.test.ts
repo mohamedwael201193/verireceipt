@@ -364,6 +364,11 @@ describe("round five: an exact list match moves the grade, not only the sentence
     expect(ans).toContain("supersedes the chargeback score");
     expect(ans).toContain("NOT a calibrated chargeback probability");
     expect(out.verdict).toBe("risk_flagged");
+    // A reader of signals alone must not see heuristics under a score of 1: the ground-truth line leads them.
+    expect(String(out.signals[0]).startsWith("SANCTIONS_MATCH:")).toBe(true);
+    expect(String(out.signals[0])).toContain("ground truth");
+    expect(String(out.signals[0])).toContain(LISTED);
+    expect(out.signals.length).toBeGreaterThan(1); // the chargeback lines are still there, after it
     const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
     expect(ev.risk_score).toBe(1);
     expect(ev.risk_basis).toBe("sdn_exact_match");
@@ -388,6 +393,26 @@ describe("round five: an exact list match moves the grade, not only the sentence
     expect(ev.chain_screening.sdn_screened).toBe(false);
     expect(ev.chain_screening.screened).toBe(false);
     expect(ev.chain_screening.chain_probed).toBe(true);
+  });
+
+  it("the address path keeps its null grade and states risk_basis sdn_exact_match beside it", async () => {
+    stub({ holds: [], quietWallet: true, sdn: sdnRaw });
+    const out = (await handleTransactionRisk({ transaction: LISTED })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("address_screening");
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
+    expect(out.sanctions_match).toBe(true);
+    expect(out.risk_basis).toBe("sdn_exact_match");
+  });
+
+  it("the scenario path states sanctions_match as an explicit null, not an absent field", async () => {
+    const out = (await handleTransactionRisk({ transaction: "0.5 ETH transfer with an unlimited token approval on a new contract" })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("scenario");
+    expect(out.sanctions_screened).toBe(false);
+    expect(out.sanctions_match).toBeNull();
+    expect("sanctions_match" in out).toBe(true);
+    // No grade is invented on the scenario path from a field that never screened anything.
+    expect(out.risk_basis).toBeUndefined();
   });
 
   it("the graded EVM hash answer states both sanctions fields the other sites state", async () => {
