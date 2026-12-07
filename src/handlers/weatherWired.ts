@@ -30,8 +30,12 @@ import {openMeteoArchiveWithFallback} from './nasaPowerArchive';
 // finance sources, no owner terms-risk acceptance is needed or claimed.
 
 import type { SourceApproval } from '../core/observedSources';
-import { createWeatherObservationHandlers } from './weatherSources';
+import { createWeatherObservationHandlers, type WeatherRefusalClass } from './weatherSources';
+import { refusalParamClass } from '../core/refusalClass';
 import { noaaWeatherSources, type WeatherStationBinding } from './noaaWeatherSources';
+
+/** Built at call time in this module, so the refusal-class module never has to import this one back. */
+const weatherHistoryClass: WeatherRefusalClass = query => refusalParamClass('/v1/weather-history', 'INVALID_DATE', query) ?? undefined;
 
 export const NOAA_METAR_APPROVAL: SourceApproval = {
     termsUrl: 'https://www.weather.gov/disclaimer',
@@ -80,9 +84,9 @@ export interface WiredWeatherHandlers {
 export function createWiredWeatherHandlers(options:{archiveFallback?:boolean}={}): WiredWeatherHandlers {
     const noaa = noaaWeatherSources(WEATHER_STATION_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
     const archive = noaaWeatherSources(PAST_WEATHER_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
-    const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[archive.past]:[archive.past,openMeteoArchiveWithFallback] });
+    const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[archive.past]:[archive.past,openMeteoArchiveWithFallback] }, weatherHistoryClass);
     // Locations without a reviewed NOAA binding: a single source, Open-Meteo ERA5 at a geocoded point, never blended.
-    const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback] });
+    const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback] }, weatherHistoryClass);
     const bound = new Set(PAST_WEATHER_BINDINGS.map(b => b.location.toLowerCase()));
     return {
         current: handlers.current,

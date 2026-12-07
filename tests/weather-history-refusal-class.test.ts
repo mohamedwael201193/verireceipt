@@ -2,6 +2,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {recordRequestCompletion} from '../src/core/requestMetrics';
 import {refusalParamClass,weatherLocationClass,weatherLocationShape,weatherLocationLenBucket,REFUSAL_INTENTS} from '../src/core/refusalClass';
 import {dateAgeBucket} from '../src/core/dateAgeBucket';
+import { saveReceipt } from '../src/core/storage';
 import {answerDiagnostics} from '../src/core/answerClass';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {createWiredWeatherHandlers} from '../src/handlers/weatherWired';
@@ -78,12 +79,33 @@ it('the refusal line carries location_shape, location_len_bucket and archive_pat
  const r=refusal()[0];expect(r).not.toHaveProperty('location_shape');expect(r).not.toHaveProperty('location_len_bucket');expect(r.archive_path_tried).toBe(false);
 });
 // Injected failures: every outbound fetch rejects. No recorded body is involved because failed reads carry none.
-it('an unbound place whose archive read fails: 502 unchanged, archive_path_tried 1; NOAA-only handler: 0; a bad date: 400, no fields',async()=>{
+
+// The class is what lets our own logs tell a limitation apart from a served day, and the receipt must not
+// claim to be stored when nothing was stored. Both are claims, so both are pinned.
+it('the answered limitation carries its fixed-label class and an unstored receipt', async () => {
+  const out: any = await createWiredWeatherHandlers().past({ location: 'Atlantis', date: 'not-a-date' });
+  const cls = answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL', out).answerClass as Record<string, unknown>;
+  expect(cls).toMatchObject({ date_age_bucket: 'invalid', location_class: 'unbound_ascii', location_shape: 'single_word', location_len_bucket: 'le_8', archive_path_tried: false });
+  expect(out.receipt_stored).toBe(false);
+  expect(out.receipt.receipt_id).toBeUndefined();
+  expect(saveReceipt).not.toHaveBeenCalled();
+});
+it('a future date and a served day are distinguishable in the class, never by the raw value', async () => {
+  const future: any = await createWiredWeatherHandlers().past({ location: 'Atlantis', date: '2099-01-01' });
+  const cls = answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL', future).answerClass as Record<string, unknown>;
+  expect(cls.date_age_bucket).toBe('future');
+  expect(JSON.stringify(cls)).not.toContain('2099');
+});
+
+it('an unbound place whose archive read fails: 502 unchanged, archive_path_tried 1; NOAA-only handler: 0; a bad date answers the limitation, no fields',async()=>{
  vi.stubGlobal('fetch',async()=>{throw new Error('injected network failure');});
  const unbound:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:daysAgo(10)}).then(()=>null,(e:any)=>e);
  expect(unbound).toMatchObject({status:502,code:'APPROVED_SOURCES_UNAVAILABLE'});expect(unbound.logFields).toEqual({archive_path_tried:1});
  const noaaOnly:any=await createWiredWeatherHandlers({archiveFallback:false}).past({location:'London',date:daysAgo(10)}).then(()=>null,(e:any)=>e);
  expect(noaaOnly).toMatchObject({status:502,code:'APPROVED_SOURCES_UNAVAILABLE'});expect(noaaOnly.logFields).toEqual({archive_path_tried:0});
- const bad:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:'not-a-date'}).then(()=>null,(e:any)=>e);
- expect(bad).toMatchObject({status:400,code:'INVALID_DATE'});expect(bad.logFields).toBeUndefined();
+ // A date the archive cannot hold is answered, never refused: no 4xx leaves this handler, because a
+ // refusal zeroes the intent at the scorer. The refusal class still rides on the answer.
+ const bad:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:'not-a-date'});
+ expect(bad).toMatchObject({measured:false,reason_code:'DATE_UNREADABLE',verdict:'unverified',receipt_stored:false,temp_max_c:null,temp_min_c:null});
+ expect(bad.answer).toContain('No weather was measured');
 });

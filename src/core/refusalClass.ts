@@ -129,7 +129,10 @@ function tokenSupplyChainRaw(query:unknown):string|undefined{
  // so an unbounded whitespace-heavy input costs quadratic time.
  return /\s+on\s+(.+)$/i.exec(text.slice(0,200))?.[1];
 }
-const BOUND_WEATHER_LOCATIONS=new Set(PAST_WEATHER_BINDINGS.map(b=>b.location.trim().toLowerCase()));
+// Read lazily: the bindings live in a handler module, and a module-init read here would depend on which
+// side of the cycle loads first. The class itself is unchanged.
+let boundWeatherLocations:Set<string>|undefined;
+const boundLocations=()=>boundWeatherLocations??=new Set(PAST_WEATHER_BINDINGS.map(b=>b.location.trim().toLowerCase()));
 /** Fixed-label class of a token-supply token value on an UNSUPPORTED_TOKEN
  * refusal: a 0x contract address, a short symbol-like token, a name-like
  * token, or one containing whitespace. Never the value. Empty input logs
@@ -159,7 +162,7 @@ function tokenSupplyTokenRaw(query:unknown):string|undefined{
  * station binding exists), has_comma, unbound_ascii or unbound_nonascii. Never the value. */
 export function weatherLocationClass(raw:string|undefined):string{
  const v=(raw??'').trim();
- if(BOUND_WEATHER_LOCATIONS.has(v.toLowerCase()))return 'bound';
+ if(boundLocations().has(v.toLowerCase()))return 'bound';
  if(v.includes(','))return 'has_comma';
  return /^[\x00-\x7f]*$/.test(v)?'unbound_ascii':'unbound_nonascii';
 }
