@@ -41,6 +41,11 @@ it("one source answering a finalized head and a balance is served as single_sour
   // A single-leg pin is never described as certified by a quorum.
   expect(String(res.answer)).not.toContain("finalized heads");
   expect(String(res.answer)).not.toContain("sources agreed");
+  // Nothing agreed on this path: the shared context_scope sentence ("balance remains independently fixed-block
+  // agreed") is walletContext's wording for a case where the balance DID have a quorum, so it must not appear here.
+  expect(String(res.answer)).not.toContain("fixed-block agreed");
+  expect(String(res.answer)).toContain("no second source agreed");
+  expect(String(res.answer)).not.toContain("independently fixed-block agreed");
   expect(String(res.source)).toContain("single source");
   expect(String(res.source)).toContain(host);
   const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));

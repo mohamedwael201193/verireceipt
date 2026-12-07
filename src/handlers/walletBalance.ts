@@ -809,7 +809,7 @@ export async function handleBalance(
         balance_base_units: solo.balance.toString(), block_number: Number(blockNumber), funded: solo.balance > 0n,
         funding_status: solo.balance > 0n ? "funded" : "zero_balance", address, chain, balance: soloBalance, token_symbol: soloSymbol, as_of: asOfSolo,
       }, soloReceipt, {
-        answer: `${address} holds ${soloBalance} ${soloSymbol} on ${chain} (fixed block ${blockNumber}, ${pin.scope}; ${soloVotes}). ${solo.balance > 0n ? "Funded" : "Zero balance"}; ${soloContext.account_type}; outgoing transaction count ${soloContext.transaction_count ?? "unavailable"}. ${soloContext.context_scope}.`,
+        answer: `${address} holds ${soloBalance} ${soloSymbol} on ${chain} (fixed block ${blockNumber}, ${pin.scope}; ${soloVotes}). ${solo.balance > 0n ? "Funded" : "Zero balance"}; ${soloContext.account_type}; outgoing transaction count ${soloContext.transaction_count ?? "unavailable"}. balance is one source's reading at a fixed block; no second source agreed.`,
         verdict: "single_source", confidence: 0.6,
         source: `EVM RPC single source (${soloHost}), fixed block ${blockNumber}; ${unanswered} other source(s) answered nothing; no quorum claimed`,
       });
