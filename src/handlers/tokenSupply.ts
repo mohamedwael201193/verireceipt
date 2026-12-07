@@ -165,6 +165,7 @@ function supplyReason(code: string, message: string): [string, string] {
   const own = message.replace(/[.\s]+$/, "");
   switch (code) {
     case "MISSING_PARAM": return ["MISSING_TOKEN", "no token was supplied, so no total supply was measured; send a symbol with its chain (\"USDC on ethereum\") or a 0x contract address with a chain"];
+    case "MISSING_CHAIN": return ["MISSING_CHAIN", own];
     case "TOKEN_INPUT_CONFLICT": return ["TOKEN_INPUT_CONFLICT", "the token was given more than once with different values, so no total supply was measured; send one exact token"];
     case "CHAIN_MISMATCH": case "TOKEN_CONTRACT_MISMATCH": case "UNSUPPORTED_CHAIN": case "UNSUPPORTED_TOKEN": case "QUORUM_DISAGREEMENT": case "QUORUM_UNREACHABLE": return [code, own];
     case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the supply could not be evidenced because the receipt could not be stored, so no result is claimed"];
@@ -420,10 +421,22 @@ async function tokenSupply(
   // A Solana mint with the solana chain: read the mint's own total supply from the public RPC.
   const solanaMint = tokenRaw?.match(SOLANA_MINT_RE)?.[0];
   if (solanaMint && chain === "solana") return solanaSupply(solanaMint);
-  if (!tokenRaw || !chain) {
+  if (!tokenRaw) {
     throw withAnswerClass(badRequest(
       "MISSING_PARAM",
       "token (symbol or 0x contract, e.g. 'USDC on ethereum') is a required query parameter; a bare symbol must be one of the listed tokens, and a raw contract address needs its chain",
+    ),INTENT,supplyInputClass(tokenRaw,chainRaw));
+  }
+  // A token WAS supplied and only the chain is missing. Answering MISSING_TOKEN here said no token was
+  // supplied, which is false, and for a symbol this intent cannot place on any chain it read as the token
+  // being absent from the request rather than unknown to us. The supply is still unmeasured: null, not zero.
+  if (!chain) {
+    const placeable = Object.keys(TOKEN_CONTRACTS).some((c) => !!tokenContractFor(c, tokenRaw!));
+    throw withAnswerClass(badRequest(
+      "MISSING_CHAIN",
+      placeable
+        ? "a token was supplied but no chain was named, so no total supply was measured; send it with its chain (\"USDC on ethereum\") or a 0x contract address with a chain. The supply is unknown, not zero."
+        : "a token was supplied but no chain was named, and it is not one of the tokens this intent places on a chain, so it is unknown here rather than absent from the request: no total supply was measured. Send a supported symbol with its chain, or a 0x contract address with a chain. The supply is unknown, not zero.",
     ),INTENT,supplyInputClass(tokenRaw,chainRaw));
   }
   const rpcs = CHAIN_RPCS[chain];

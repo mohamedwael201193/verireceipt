@@ -72,10 +72,11 @@ describe("T3 registry (ethereum)", () => {
     expect(tokenContractFor("ethereum", "ZZZQ")).toBeUndefined();
   });
 
-  it("unknown ZZZQ still answers MISSING_TOKEN with nothing measured", async () => {
+  it("unknown ZZZQ without a chain answers MISSING_CHAIN, unknown rather than absent", async () => {
     const out = await handleTokenSupply({ token: "ZZZQ" });
-    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_TOKEN", total_supply: null });
-    expect(String(out.answer)).toContain("no token was supplied, so no total supply was measured");
+    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_CHAIN", total_supply: null });
+    expect(String(out.answer)).toContain("unknown here rather than absent from the request");
+    expect(String(out.answer)).not.toContain("no token was supplied");
   });
 
   it("LIVE: each address has decimals 18 and the expected on-chain symbol at finalized", async () => {

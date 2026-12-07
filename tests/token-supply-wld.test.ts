@@ -82,9 +82,10 @@ describe("WLD supply (recorded finalized eth_calls)", () => {
     expect(String(out.answer)).not.toContain("canonical home chain");
   });
 
-  it("an unrelated unknown symbol still answers MISSING_TOKEN with nothing measured", async () => {
+  it("an unrelated unknown symbol without a chain answers MISSING_CHAIN, unknown rather than absent", async () => {
     const out = await handleTokenSupply({ token: "ZZZQ" });
-    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_TOKEN", total_supply: null });
-    expect(String(out.answer)).toContain("no token was supplied, so no total supply was measured");
+    expect(out).toMatchObject({ measured: false, reason_code: "MISSING_CHAIN", total_supply: null });
+    expect(String(out.answer)).toContain("unknown here rather than absent from the request");
+    expect(String(out.answer)).not.toContain("no token was supplied");
   });
 });

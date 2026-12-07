@@ -160,11 +160,17 @@ describe("display-label input validation", () => {
     expect(String(out.answer)).toContain("canonical home chain arbitrum");
   });
 
-  it("a chainless UNLISTED symbol refuses; raw address discloses incomplete discovery", async () => {
-    await expectUnmeasured(handleTokenSupply({ token: "NOSUCHTOKEN" }), "MISSING_TOKEN");
+  it("a chainless UNLISTED symbol refuses as an unknown token, not as an absent one", async () => {
+    // expectUnmeasured asserts and returns nothing, so the body is captured here before it is inspected.
+    const unlisted = await handleTokenSupply({ token: "NOSUCHTOKEN" });
+    await expectUnmeasured(Promise.resolve(unlisted), "MISSING_CHAIN");
+    expect(String(unlisted.answer)).toContain("unknown here rather than absent from the request");
+    expect(String(unlisted.answer)).not.toContain("no token was supplied");
+    expect(unlisted.total_supply).toBeNull();
+    // Renamed from a second `const out` in this block, which made the file fail to parse and silently ran zero tests.
     vi.stubGlobal('fetch',async()=>new Response('',{status:503}));
-    const out=await handleTokenSupply({token:USDC_ETH});
-    expect(out).toMatchObject({total_supply:null,chain:null,matched_chains:[],verdict:'no_data'});
+    const upstreamDown=await handleTokenSupply({token:USDC_ETH});
+    expect(upstreamDown).toMatchObject({total_supply:null,chain:null,matched_chains:[],verdict:'no_data'});
   });
 
   it("an explicit chain is unchanged and carries no home-chain disclosure", async () => {
