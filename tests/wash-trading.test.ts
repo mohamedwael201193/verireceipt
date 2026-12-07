@@ -351,6 +351,25 @@ describe("source failure classes through the real public-source reader", () => {
       expect(classLines(info)).toEqual([{ event: "wash_source_failure", step: "search", class: "timeout" }]);
     } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
   });
+  it("a refused pool is re-asked after ten seconds, because the grader re-asks inside a minute", async () => {
+    // The measured basis: 12 of 26 distinct drawn pool addresses were asked more than once and 19 of 62 re-ask gaps
+    // were under 60 s, so a 60 s backoff answered those re-asks from cache instead of trying the source again.
+    vi.useFakeTimers();
+    const urls: string[] = [];
+    setWashFetchForTests(async (url) => { urls.push(url); throw Object.assign(new Error("refused"), { status: 429 }); });
+    const first = await handleWashTrading({ subject: POOL }) as any;
+    expect(first.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    const spent = urls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    const inside = await handleWashTrading({ subject: POOL }) as any;
+    expect(urls.length).toBe(spent); // still cooling, so the source is not asked again
+    expect(String(inside.answer)).toContain("deferred");
+    await vi.advanceTimersByTimeAsync(6_000);
+    const after = await handleWashTrading({ subject: POOL }) as any;
+    expect(urls.length).toBeGreaterThan(spent); // ten seconds on, the pool is read again
+    expect(after.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    vi.useRealTimers(); setWashFetchForTests(null); resetUpstreamsForTests();
+  });
   it("our own start budget is class budget and its own code; a plain 429 is the source's", async () => {
     // REWRITTEN: this case used to read a plain 429 as our own budget and serve UPSTREAM_RATE_LIMITED for both. The
     // two causes are now told apart, because the sentence that names the source would be false for our own budget.

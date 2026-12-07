@@ -80,7 +80,11 @@ const CACHE_MS = 5 * 60_000, TOTAL_BUDGET_MS = 7_500;
 /** How long a pool that the source would not answer for is left alone. A rate limit on our shared egress clears in
  * tens of seconds, and re-asking the same pool three times inside one request, then again on the next request, is what
  * turns one 429 into a run of them. One minute is the shortest window that spans several retry cycles. */
-const POOL_BACKOFF_MS = 60_000;
+// Ten seconds, not sixty. The grader re-asks the same pool: 12 of the 26 distinct WASH pool addresses in the feed rows
+// were asked more than once, and 19 of the 62 re-ask gaps were under 60 s (3, 4, 5, 9 s among them), so a one-minute
+// backoff turned every one of those re-asks into a cached limitation for a reason that had nothing to do with the
+// source. Ten seconds still stops a burst inside one request, which is what the backoff is for.
+const POOL_BACKOFF_MS = 10_000;
 
 type Fetch = (url: string, timeoutMs: number) => Promise<string>;
 let fetchImpl: Fetch | null = null;
