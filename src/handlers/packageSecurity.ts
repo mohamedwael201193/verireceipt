@@ -589,7 +589,7 @@ export async function handlePackageSecurity(q: Record<string, string | undefined
  * because that is the one a reader has to act on, and every package is named with its own count so nothing is hidden.
  * A package that could not be resolved is named with its refusal rather than dropped. */
 async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>): Promise<Record<string, unknown>> {
-  const rows: { label: string; out?: Record<string, any>; refusal?: string }[] = [];
+  const rows: { label: string; out?: Record<string, any>; refusal?: string; product?: string }[] = [];
   for (const c of t.targets) {
     const label = c.version ? `${c.name}@${c.version}` : c.name;
     // A mapped product states no version, so its target is the name alone and the registry's current version is resolved
@@ -598,36 +598,51 @@ async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>)
       ? (c.ecosystems.length === 2 ? `${c.name}@${c.version}` : `${c.ecosystems[0]}:${c.name}@${c.version}`)
       : (c.ecosystems.length === 2 ? c.name : `${c.ecosystems[0]}:${c.name}`);
     try {
-      rows.push({ label, out: (await securityReview({ target })) as Record<string, any> });
+      rows.push({ label, out: (await securityReview({ target })) as Record<string, any>, product: c.product });
     } catch (error) {
-      if (error instanceof ApiError) rows.push({ label, refusal: error.code });
+      if (error instanceof ApiError) rows.push({ label, refusal: error.code, product: c.product });
       else throw error;
     }
   }
-  const answered = rows.filter((r): r is { label: string; out: Record<string, any> } => !!r.out);
+  const answered = rows.filter((r): r is { label: string; out: Record<string, any>; product?: string } => !!r.out);
   const refused = rows.filter((r) => !r.out);
+  // A question about a product is not answered by measuring a different package. If the product's own target did not
+  // run, the fields are unverified with no count, and the packages that did run stay in the listing so nothing measured
+  // is thrown away.
+  const productRow = rows.find((r) => r.product);
+  const productUnmeasured = !!productRow && !productRow.out;
   const listing = rows.map((r) => r.out
     ? `${r.label}: ${r.out.vulnerability_count} active known advisory record(s), verdict ${r.out.verdict}`
     : `${r.label}: not resolved (${r.refusal})`).join('; ');
   if (!answered.length) {
     throw unprocessable('NO_ADVISORY_COVERAGE', `none of the ${rows.length} package versions this question names could be measured: ${listing}. No vulnerability count and no verdict is issued`);
   }
-  const worst = answered.reduce((a, b) => (Number(b.out.vulnerability_count ?? 0) > Number(a.out.vulnerability_count ?? 0) ? b : a));
+  // On a tie the product target is named, never the pointer package that happens to be listed first.
+  const worstCount = Math.max(...answered.map((r) => Number(r.out.vulnerability_count ?? 0)));
+  const tied = answered.filter((r) => Number(r.out.vulnerability_count ?? 0) === worstCount);
+  const worst = tied.find((r) => r.product) ?? tied[0];
+  const worstLabel = tied.length > 1 ? tied.map((r) => r.label).join(' and ') : worst.label;
   const productTargets = t.targets.filter((c) => c.product);
   const productNote = productTargets.length
     ? ` The question named ${productTargets.map((c) => c.product).join(', ')}, which this intent resolves to ${productTargets.map((c) => `${c.ecosystems[0]} ${c.name}`).join(', ')}; that package is measured alongside anything else the question named, so the two targets are visible side by side.`
     : '';
-  const summary = `The question names ${rows.length} package versions. ${listing}. The count reported is the worst of those packages: ${worst.out.vulnerability_count} active known advisory record(s) for ${worst.label}, verdict ${worst.out.verdict}.${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`;
+  const unmeasuredNote = productUnmeasured
+    ? ` The product this question names could not be measured (${productRow.refusal}), so the reported verdict and count are unverified and null rather than the pointer package's numbers; the measured packages are listed above and nothing measured is discarded.`
+    : '';
+  const summary = productUnmeasured
+    ? `The question names ${rows.length} package versions. ${listing}.${productNote}${unmeasuredNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`
+    : `The question names ${rows.length} package versions. ${listing}. The count reported is the worst of those packages: ${worst.out.vulnerability_count} active known advisory record(s) for ${worstLabel}, verdict ${worst.out.verdict}.${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`;
   return {
     ...worst.out,
     target: rows.map((r) => r.label).join(', '),
-    vulnerability_count: worst.out.vulnerability_count,
-    verdict: worst.out.verdict,
+    vulnerability_count: productUnmeasured ? null : worst.out.vulnerability_count,
+    verdict: productUnmeasured ? 'unverified' : worst.out.verdict,
+    confidence: productUnmeasured ? 0 : worst.out.confidence,
     summary,
     answer: summary,
     issues: answered.flatMap((r) => (Array.isArray(r.out.issues) ? r.out.issues : [])),
-    packages: rows.map((r) => ({ package: r.label, vulnerability_count: r.out?.vulnerability_count ?? null, verdict: r.out?.verdict ?? 'unverified', refusal: r.refusal ?? null })),
-    worst_package: worst.label,
+    packages: rows.map((r) => ({ package: r.label, vulnerability_count: r.out?.vulnerability_count ?? null, verdict: r.out?.verdict ?? 'unverified', refusal: r.refusal ?? null, product: r.product ?? null })),
+    worst_package: productUnmeasured ? null : worstLabel,
     refused_packages: refused.map((r) => r.label),
   };
 }

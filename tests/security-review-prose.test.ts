@@ -154,3 +154,41 @@ describe('the product map runs even when the question also names a package', () 
     expect(out.packages.find((p: any) => p.package === '@anthropic-ai/claude-code').refusal).toBeNull();
   });
 });
+
+describe('a product that could not be measured does not borrow the pointer package numbers', () => {
+  it('reports unverified and a null count while keeping the pointer row', async () => {
+    vi.stubGlobal('fetch', async (u: any, init: any) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return empty();
+      if (s.includes('registry.npmjs.org')) {
+        // The pointer package resolves; the official package's registry read fails.
+        if (s.includes('anthropic')) return new Response('upstream error', { status: 500 });
+        const version = s.endsWith('/latest') ? '1.0.0' : s.split('/').filter(Boolean).pop() ?? '1.0.0';
+        return new Response(JSON.stringify({ name: 'claude-code', version }), { status: 200 });
+      }
+      throw new Error('unexpected ' + s);
+    });
+    const out: any = await handlePackageSecurity({ target: 'Is claude-code 1.0.0 vulnerable?' });
+    expect(out).toMatchObject({ verdict: 'unverified', vulnerability_count: null, confidence: 0, worst_package: null });
+    const pointer = out.packages.find((p: any) => p.package === 'claude-code@1.0.0');
+    expect(pointer).toMatchObject({ vulnerability_count: 0, verdict: 'Secure', refusal: null });
+    expect(out.refused_packages).toContain('@anthropic-ai/claude-code');
+    expect(String(out.answer)).toContain('could not be measured');
+    expect(String(out.answer)).toContain('unverified and null rather than the pointer package');
+  });
+
+  it('names the product target on a tie rather than the pointer', async () => {
+    vi.stubGlobal('fetch', async (u: any, init: any) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return empty();
+      if (s.includes('registry.npmjs.org')) {
+        const version = s.endsWith('/latest') ? '2.1.337' : s.split('/').filter(Boolean).pop() ?? '1.0.0';
+        return new Response(JSON.stringify({ name: 'x', version }), { status: 200 });
+      }
+      throw new Error('unexpected ' + s);
+    });
+    const out: any = await handlePackageSecurity({ target: 'Is claude-code 1.0.0 vulnerable?' });
+    expect(out).toMatchObject({ verdict: 'Secure', vulnerability_count: 0 });
+    expect(String(out.worst_package)).toContain('@anthropic-ai/claude-code');
+  });
+});
