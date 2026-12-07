@@ -130,15 +130,21 @@ export async function readSource(
     });
     if (res.status === 429 || res.status === 403) return { ok: false, failure: "rate_limited" };
     if (!res.ok) return { ok: false, failure: "http_error" };
-    const body = JSON.parse(await res.text()) as Record<string, unknown>;
+    const rawText = await res.text();
+    const body = JSON.parse(rawText) as Record<string, unknown>;
     if (body.error !== undefined && body.error !== null) return { ok: false, failure: "other" };
     const result = body.result as Record<string, unknown> | undefined;
     const ctx = result?.context as Record<string, unknown> | undefined;
     const slot = typeof ctx?.slot === "number" ? ctx.slot : null;
     const value = result?.value;
     if (spl === null) {
-      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return { ok: false, failure: "other" };
-      return { ok: true, amount: BigInt(value), decimals: null, slot, notFound: false };
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return { ok: false, failure: "other" };
+      // JSON.parse rounds a lamport count above 2^53 (about 9.0M SOL), and the old safe-integer test then refused every
+      // account that large as a failed read. The exact integer is taken from the response text instead, and it must
+      // be the same number JSON.parse saw.
+      const m = /"value"\s*:\s*(\d{1,20})\s*[,}]/.exec(rawText);
+      if (m === null || Number(m[1]) !== value) return { ok: false, failure: "other" };
+      return { ok: true, amount: BigInt(m[1]), decimals: null, slot, notFound: false };
     }
     if (value === null) return { ok: true, amount: null, decimals: null, slot: null, notFound: true };
     const v = value as Record<string, unknown> | undefined;

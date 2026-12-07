@@ -54,9 +54,15 @@ describe("WALLET_BALANCE_CHECK_GENERAL: shapes this intent cannot measure are an
     expectUnmeasured(out, "MISSING_PARAM");
     expect(out.missing_field).toBe("address");
     expect(out.accepted_names).toEqual(["address"]);
-    const out2 = await handleBalance({ address: ZERO });
-    expect(out2.reason_code).toBe("MISSING_PARAM");
-    expect(out2.missing_field).toBe("chain");
+  });
+
+  it("a missing chain is still MISSING_PARAM for a shape that is genuinely ambiguous (ENS, non-EVM, short hex)", async () => {
+    for (const address of ["vitalik.eth", SOL_OWNER, BTC, "0x1234"]) {
+      const out = await handleBalance({ address });
+      expectUnmeasured(out, "MISSING_PARAM");
+      expect(out.missing_field).toBe("chain");
+      expect(out.chain_defaulted).toBeUndefined();
+    }
   });
 
   it("an address it cannot read is answered with the accepted forms, not refused", async () => {

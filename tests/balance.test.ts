@@ -171,6 +171,18 @@ describe("handleBalance validation (stubbed, no network use): unmeasured shapes 
 });
 
 describe("handleBalance native coin (stubbed quorum)", () => {
+  it("a bare 0x address with no chain reads ethereum, says so, and flags chain_defaulted", async () => {
+    stubBalanceFetch({ [ETH[0]]: nativeBehavior(ONE_ETH_WEI), [ETH[1]]: nativeBehavior(ONE_ETH_WEI), [ETH[2]]: nativeBehavior(ONE_ETH_WEI) });
+    const res = await handleBalance({ address: VITALIK });
+    expect(res).toMatchObject({ chain: "ethereum", balance: 1, chain_defaulted: true });
+    expect(String(res.answer)).toContain("No chain was named in the request, so ethereum was read as the default for a 0x address.");
+  });
+  it("an explicit chain is never marked defaulted", async () => {
+    stubBalanceFetch({ [ETH[0]]: nativeBehavior(ONE_ETH_WEI), [ETH[1]]: nativeBehavior(ONE_ETH_WEI), [ETH[2]]: nativeBehavior(ONE_ETH_WEI) });
+    const res = await handleBalance({ address: VITALIK, chain: "ethereum" });
+    expect(res.chain_defaulted).toBeUndefined();
+    expect(String(res.answer)).not.toContain("No chain was named");
+  });
   it("answers 1 ETH from an agreeing 2-of-3 with whole-unit conversion", async () => {
     stubBalanceFetch({
       [ETH[0]]: nativeBehavior(ONE_ETH_WEI),

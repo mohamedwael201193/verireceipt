@@ -36,6 +36,10 @@ export function isThrottleOrTimeout(error:unknown):boolean{
  if(!e)return false;
  if(e.timeout===true)return true;
  if(e.status===429||e.status===503||e.status===504)return true;
+ // A 5xx is an endpoint fault, not a vote, so a spare replaces it. Our own capacity guard is local to one URL or the shared budget and
+ // must not end the round in milliseconds either (the 150 ms four-failure bursts): the next candidate is another URL.
+ if(typeof e.status==='number'&&e.status>=500&&e.status<=599)return true;
+ if(e instanceof Error&&e.message==='wallet RPC capacity')return true;
  if(typeof e.message==='string'&&/deadline|timed out|timeout/i.test(e.message))return true;
  // A dead socket looks exactly like a hang from here, and it is just as far out
  // of our hands: fetch failed, ECONNRESET, ETIMEDOUT, ENOTFOUND, EPIPE. This is

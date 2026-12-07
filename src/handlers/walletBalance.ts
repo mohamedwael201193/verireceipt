@@ -617,6 +617,14 @@ export async function handleBalance(
 ): Promise<Record<string, unknown>> {
   let addressRaw = query.address?.trim();
   let chainRaw = query.chain?.trim();
+  // No chain named with a plain 0x address: read ethereum and say so in the answer and in chain_defaulted. A 0x address is an EVM
+  // address and a refusal there is a refusal where a measurement is possible, so the default is disclosed, never silent. ENS names,
+  // non-EVM shapes and anything else that is genuinely ambiguous still return MISSING_PARAM with the accepted chains.
+  if (!chainRaw && addressRaw && /^0x[0-9a-fA-F]{40}$/.test(addressRaw)) {
+    const r = await handleBalance({ ...query, chain: "ethereum" }, solanaDeps, bitcoinDeps);
+    if (typeof r.answer !== "string" || r.reason_code !== undefined && r.reason_code !== null) return r;
+    return { ...r, chain_defaulted: true, answer: `${r.answer} No chain was named in the request, so ethereum was read as the default for a 0x address.` };
+  }
   // The request builder may append " on <chain>" to the address (same
   // shape txLookup handles); a conflict with an explicit chain is a 400.
   const onChainMatch = addressRaw?.match(/^(\S+)\s+on\s+(.+)$/i);
@@ -771,7 +779,7 @@ export async function handleBalance(
   const asOf = new Date().toISOString();
   const votes = `${pair.count}/${total} sources agreed`;
 
-  const context = await walletContext(rpcs, address,blockTag);
+  const context = await walletContext(rpcs, address, blockTag, Math.max(500, Math.min(2000, REQUEST_DEADLINE_MS - (Date.now() - startedAtMs))));
   const { context_evidence,block_number:contextBlockNumber, ...accountContext } = context;
   const fields: Record<string, unknown> = {
     ...accountContext,
