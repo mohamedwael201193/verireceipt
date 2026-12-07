@@ -54,14 +54,16 @@ function walletStub(legs: Leg[], opts: { heads?: boolean[]; chain?: string; erc2
     return ok("0x2");
   });
 }
+// The handler answers a limitation instead of rejecting, so the settled value is the answer object:
+// the resolve path returns it unchanged and the reject path still surfaces the error.
 const callBalance = (extra: Record<string, string> = {}, chain = "ethereum"): Promise<unknown> =>
-  handleBalance({ chain, address, ...extra }).then(() => undefined, (e) => e);
+  handleBalance({ chain, address, ...extra }).then((v) => v, (e) => e);
 
 describe("wallet_quorum_failed", () => {
-  it("pin stage: one valid head, pin_failed, QUORUM_UNREACHABLE unchanged, the refusal's own leg counts", async () => {
+  it("pin stage: one valid head, pin_failed, PIN_HEADS_UNAVAILABLE disclosed with the pin's own leg counts", async () => {
     walletStub(["ok", "ok", "ok"], { heads: [true, false, false] });
     const err = await callBalance();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(err).toMatchObject({ measured: false, reason_code: "PIN_HEADS_UNAVAILABLE" });
     const l = only("wallet_quorum_failed");
     // The pin refusal now carries the counts it measured (2026-12-06): one head answered and every other
     // candidate failed in a way no fixed class covers, which is what "other" means here. The old pin could
@@ -76,7 +78,7 @@ describe("wallet_quorum_failed", () => {
       const q = JSON.parse(String(init?.body));
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { number: "0x3", hash } }));
     });
-    expect(await callBalance()).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(await callBalance()).toMatchObject({ measured: false, reason_code: "PIN_HEADS_UNAVAILABLE" });
     expect(only("wallet_quorum_failed")).toMatchObject({ stage: "pin", pin_failure: "head_too_low", answered_count: 3, leg_classes: null });
   });
   it("transport errors carrying a system code (cause) count as transport", async () => {
@@ -94,13 +96,13 @@ describe("wallet_quorum_failed", () => {
   });
   it("disagreement with exactly 2 answers and 1 failed leg is still a disagreement", async () => {
     walletStub(["diff", "diff", "http503"]);
-    expect(await callBalance()).toMatchObject({ status: 502, code: "QUORUM_DISAGREEMENT" });
+    expect(await callBalance()).toMatchObject({ measured: false, reason_code: "QUORUM_DISAGREEMENT" });
     expect(only("wallet_quorum_failed")).toMatchObject({ reason: "disagreement", answered_count: 2, leg_classes: { http_other: 1 } });
   });
   it("below_quorum: 1 answer, http and garbage failures counted, is_native true", async () => {
     walletStub(["ok", "http503", "garbage"]);
     const err = await callBalance();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(err).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
     const l = only("wallet_quorum_failed");
     expect(l).toMatchObject({ stage: "round2_repoll", reason: "below_quorum", chain_class: "ethereum", leg_count: 3, answered_count: 1,
       leg_classes: { http_other: 1, garbage: 1 }, elapsed_ms_bucket: "le_4000", is_native: true });
@@ -109,7 +111,7 @@ describe("wallet_quorum_failed", () => {
   it("disagreement: 3 different answers, QUORUM_DISAGREEMENT unchanged, empty leg_classes", async () => {
     walletStub(["diff", "diff", "diff"]);
     const err = await callBalance();
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_DISAGREEMENT" });
+    expect(err).toMatchObject({ measured: false, reason_code: "QUORUM_DISAGREEMENT" });
     const l = only("wallet_quorum_failed");
     expect(l).toMatchObject({ reason: "disagreement", answered_count: 3, leg_classes: {} });
     expectClosed(l);
@@ -121,7 +123,7 @@ describe("wallet_quorum_failed", () => {
     vi.mocked(console.warn).mockClear();
     walletStub(["ok", "ok", "ok"], { erc20Garbage: true });
     const err = await callBalance({ token: "0x" + "2".repeat(40) });
-    expect(err).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(err).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
     // Garbage is not a throttle or a timeout, so no spare is earned here: three legs tried, three garbage.
     expect(only("wallet_quorum_failed")).toMatchObject({ is_native: false, leg_classes: { garbage: 3 }, answered_count: 0 });
   });
@@ -142,14 +144,14 @@ describe("wallet_quorum_failed", () => {
     });
     const p = callBalance();
     await vi.advanceTimersByTimeAsync(30000);
-    expect(await p).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(await p).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
     // This stub answers 503 on every URL except the hanging leg, so the two spares it now reaches are 503 too.
     expect(only("wallet_quorum_failed")).toMatchObject({ leg_classes: { http_other: 4, timeout: 1 }, answered_count: 0, elapsed_ms_bucket: "le_10000" });
   });
-  it("a throwing logger leaves the 502 untouched; success logs nothing", async () => {
+  it("a throwing logger leaves the answer untouched; success logs nothing", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("x"); });
     walletStub(["ok", "http503", "garbage"]);
-    expect(await callBalance()).toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
+    expect(await callBalance()).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
     vi.mocked(console.warn).mockReset().mockImplementation(() => {});
     walletStub(["ok", "ok", "ok"]);
     expect(await handleBalance({ chain: "ethereum", address })).toBeTruthy();
