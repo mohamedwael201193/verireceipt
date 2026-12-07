@@ -51,6 +51,6 @@ it('a place no geocoder match exists for is answered as a location limitation; a
  expect(out.temp_max_c).toBeNull();expect(out.verdict).toBe('unverified');
  expect(fetch.mock.calls.map(c=>String(c[0]).split('?')[0])).toEqual(['https://geocoding-api.open-meteo.com/v1/search']);
  fetch.mockClear();
- await expect(h.past({location:'New York JFK'})).rejects.toMatchObject({status:400});
+ expect(await h.past({location:'New York JFK'})).toMatchObject({measured:false,reason_code:'DATE_UNREADABLE',verdict:'unverified'});
  expect(fetch).not.toHaveBeenCalled();expect(saveReceipt).not.toHaveBeenCalled();
 });
