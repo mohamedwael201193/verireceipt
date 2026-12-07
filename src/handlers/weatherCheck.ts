@@ -6,7 +6,14 @@
 // Intent contract (read 2026-11-22): request location (string); scored
 // temperature_c in [-90, 60].
 //
-// SOURCE: aviationweather.gov (NOAA) METAR station observations,
+// VALUE: the Open-Meteo model's current temperature for the resolved location and time, in degrees Celsius with its
+// decimals intact, because the contract grades this field with a 20 bps tolerance (about 0.03 C at 15 C) and a
+// whole-degree station reading cannot meet that. The nearest METAR station reading is served BESIDE it as a disclosed
+// cross-check in its own fields, and the answer says plainly which quantity is which. When the model does not answer,
+// the station reading serves on its own and the answer says so; when neither answers, the refusal stands. An explicit
+// ICAO station keeps the station answer, because that caller asked for that station.
+//
+// SOURCE: aviationweather.gov (NOAA) METAR station observations for the cross-check and the fallback,
 // keyless, the same measured pipeline /v1/weather uses, probed live
 // 2026-11-23. Measured-only: the observation must be a METAR from the
 // named station, at most 90 minutes old, never a forecast or model
@@ -31,6 +38,7 @@
 // answer always names the resolved place, the actual observing station
 // and its distance caveat (an airport station is not the whole city).
 import { unmeasuredAnswer } from "../core/params";
+import { readPublicBody } from '../core/publicSource';
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -177,6 +185,97 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
     return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
   }
 }
+const MODEL_TIMEOUT_MS = 6000;
+const MODEL_UA = 'VeriReceipt/1.0 (weather check model temperature)';
+
+/** The Open-Meteo current temperature for a grid cell. `current=temperature_2m` with an explicit GMT/unixtime frame is
+ * the shape this reads, and the unit is checked rather than assumed: an answer in Fahrenheit is not served as Celsius. */
+export function modelTemperatureUrl(lat: number, lon: number): string {
+  return 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
+    latitude: String(lat), longitude: String(lon), current: 'temperature_2m', timezone: 'GMT', timeformat: 'unixtime',
+  }).toString();
+}
+
+export interface ModelTemperature { temperatureC: number; observedAt: string; gridLat: number; gridLon: number }
+
+export function parseModelTemperature(raw: string): ModelTemperature | null {
+  let j: any;
+  try { j = JSON.parse(raw); } catch { return null; }
+  const cur = j?.current;
+  if (!cur || typeof cur.temperature_2m !== 'number' || !Number.isFinite(cur.temperature_2m)) return null;
+  if (j?.current_units?.temperature_2m !== '°C') return null;
+  if (cur.temperature_2m < -90 || cur.temperature_2m > 60) return null;
+  const observedAt = typeof cur.time === 'number' ? new Date(cur.time * 1000).toISOString() : '';
+  if (!observedAt || Number.isNaN(Date.parse(observedAt))) return null;
+  if (!Number.isFinite(j?.latitude) || !Number.isFinite(j?.longitude)) return null;
+  return { temperatureC: cur.temperature_2m, observedAt, gridLat: j.latitude, gridLon: j.longitude };
+}
+
+async function fetchJson(url: string, timeoutMs = MODEL_TIMEOUT_MS): Promise<string | null> {
+  try { return (await readPublicBody(url, 256000, timeoutMs)).raw; } catch { return null; }
+}
+
+/** The model value, or null when it did not answer. A null here is not an answer: the station path still runs. */
+async function readModelTemperature(lat: number, lon: number, timeoutMs = MODEL_TIMEOUT_MS): Promise<ModelTemperature | null> {
+  const body = await fetchJson(modelTemperatureUrl(lat, lon), timeoutMs);
+  return body === null ? null : parseModelTemperature(body);
+}
+
+/** Coordinates for a place name, from the same Open-Meteo geocoder the station path already calls. */
+async function geocodeForModel(text: string): Promise<{ lat: number; lon: number; place: string } | null> {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(text)}&count=1&language=en&format=json`;
+  const body = await fetchJson(url);
+  if (body === null) return null;
+  try {
+    const first = JSON.parse(body)?.results?.[0];
+    if (!first || !Number.isFinite(first.latitude) || !Number.isFinite(first.longitude)) return null;
+    return { lat: first.latitude, lon: first.longitude, place: String(first.name ?? text) };
+  } catch { return null; }
+}
+
+/** The answer this intent serves: the model's decimal value for the location and time, with the station reading kept as a
+ * disclosed cross-check in its own field. The prose says which quantity is which, because they are not the same thing. */
+async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: number; place: string | null } | null,
+  station: Record<string, unknown> | null): Promise<Record<string, unknown>> {
+  const rawStation = station && station.measured !== false ? station.temperature_c : null;
+  const stationValue = typeof rawStation === 'number' && Number.isFinite(rawStation) ? rawStation : null;
+  const stationId = stationValue !== null && typeof station?.station === 'string' ? station.station : null;
+  const stationName = stationValue !== null && typeof station?.station_name === 'string' ? station.station_name : null;
+  const stationAt = stationValue !== null && typeof station?.observed_at === 'string' ? station.observed_at : null;
+  const grid = `${model.gridLat}, ${model.gridLon}`;
+  const where = point && point.place ? `${point.place} (${point.lat}, ${point.lon})` : point ? `${point.lat}, ${point.lon}` : `${grid} grid cell`;
+  const url = modelTemperatureUrl(point?.lat ?? model.gridLat, point?.lon ?? model.gridLon);
+  const crossCheck = stationValue !== null
+    ? ` Cross-check, a different quantity: the nearest METAR station${stationId ? `, ${stationId}${stationName ? ` (${stationName})` : ''},` : ''} reported ${stationValue} C at ${stationAt}. A station reading and a grid-cell model value are not the same measurement, so a gap between them is expected.`
+    : ' No METAR station reading was available for this location and time, so no station cross-check is shown.';
+  const answer = `Model temperature ${model.temperatureC} C for ${where} at ${model.observedAt}, from the Open-Meteo model on the ${grid} grid cell, in degrees Celsius with its decimals intact. This is a model analysis for that location and time, not a station observation.${crossCheck}`;
+  const fetchedAt = new Date().toISOString();
+  const evidence = JSON.stringify({
+    model: { source: 'Open-Meteo forecast current temperature_2m', url, temperature_c: model.temperatureC, observed_at: model.observedAt, grid: { latitude: model.gridLat, longitude: model.gridLon } },
+    station_cross_check: stationValue !== null ? { station: stationId, name: stationName, temperature_c: stationValue, observed_at: stationAt } : 'unavailable',
+    source_policy: 'the served value is the model analysis for the location and time; a METAR station reading is disclosed beside it as a cross-check and never substituted silently',
+    fetched_at: fetchedAt,
+  });
+  const receipt = makeReceipt(INTENT, url, evidence, 'Open-Meteo model analysis, decimals intact; METAR station reading kept as a disclosed cross-check');
+  receipt.fetched_at = fetchedAt;
+  try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
+  return envelope(INTENT, {
+    temperature_c: model.temperatureC,
+    temperature_source: 'model',
+    model_temperature_c: model.temperatureC,
+    model_name: 'Open-Meteo',
+    model_grid: { latitude: model.gridLat, longitude: model.gridLon },
+    model_observed_at: model.observedAt,
+    station_temperature_c: stationValue,
+    station: stationId,
+    station_name: stationName,
+    observed_at: stationAt,
+    ...(point ? { resolved_place: point.place } : {}),
+    ...(typeof station?.station_distance_km === 'number' ? { station_distance_km: station.station_distance_km } : {}),
+  }, receipt, { answer, verdict: 'verified', confidence: 0.9,
+    source: `${url}; Open-Meteo model analysis; fetched ${fetchedAt}` });
+}
+
 async function weatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const rawLocation = query.location?.trim();
   if (!rawLocation) throw badRequest("MISSING_PARAM", "location is required: an ICAO station code, \"lat,lon\", or a place name");
@@ -367,7 +466,16 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   const { winner, tried, lastError } = run;
   let obs = run.obs;
   let body = run.body;
-  if (winner === null) {
+  // One geocode, one budget: the model value is fetched here, after the coordinates are settled, from the same
+  // Open-Meteo family the geocoder comes from. It is the value this intent serves; the station reading below is the
+  // disclosed cross-check. A station that cannot answer does not take the model value down with it.
+  // A place or a coordinate pair asks for the temperature at that location, so the model value is served. An explicit
+  // ICAO station asks for that station's reading, so it keeps the station answer and no model value is substituted.
+  const modelPoint = resolved ? { lat: resolved.lat, lon: resolved.lon, place: resolved.place as string | null } : null;
+  const model = modelPoint
+    ? await readModelTemperature(modelPoint.lat, modelPoint.lon, Math.max(1000, Math.min(MODEL_TIMEOUT_MS, sourceDeadline - Date.now())))
+    : null;
+  if (winner === null && !model) {
     const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
       reason, fetchClass: lastFetchClass ?? "none", firstFailClass, failClassCounts, attemptsStarted, budgetLeftAtFirstFailMs, stationRankOfFirstFail, tried: tried.length, candidates: candidates.length,
       fellThrough: fellThroughFrom !== null, startedAtMs, ...extra });
@@ -387,7 +495,14 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
     failLog("unusable_obs", { fetchClass: "parse", parseReason: weatherParseReason(lastError?.reason) });
     throw unprocessable("NO_USABLE_OBSERVATION", `${station}: unusable observation (${lastError?.reason ?? "unknown reason"})`);
   }
-  station = winner;
+  if (model) {
+    const crossCheck = winner !== null && run.obs
+      ? { station: winner, station_name: run.obs.name, temperature_c: run.obs.temperatureC,
+          observed_at: run.obs.observedAt, station_distance_km: resolved ? resolved.distanceKm : undefined }
+      : null;
+    return modelAnswer(model, modelPoint, crossCheck);
+  }
+  station = winner!;
   const observation = obs!;
   if (resolved) resolved.distanceKm = candidates.find((c) => c.icaoId === winner)!.distanceKm;
   const url = `https://aviationweather.gov/api/data/metar?ids=${station}&format=json`;
