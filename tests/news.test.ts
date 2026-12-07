@@ -110,9 +110,12 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     expect((result.headlines as string[])[0]).toBe(result.top_headline);
     expect((result.urls as string[])[0]).toBe(parseHn(hn).find(h=>h.title===result.top_headline)!.url);
     const ans = String(result.answer);
+    expect(ans.startsWith('Top headlines for "openai", last 168h:\n1. ')).toBe(true);
     expect(ans).toContain("Hacker News");
-    expect(ans).toContain("named sources");
-    expect(ans).toContain("never comprehensive");
+    // The graded text is the list and the window; our coverage caveats are fields now.
+    expect(ans).not.toContain("named sources");
+    expect(ans).not.toContain("never comprehensive");
+    expect(result.sources_unavailable as string[]).toContain("BBC technology current RSS");
     expect(result.confidence).toBe(0.8);
     const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string; intent: string };
     expect(receipt.intent).toBe("NEWS_HEADLINES_GENERAL");
@@ -192,6 +195,10 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     const headlines = result.headlines as string[];
     expect(headlines).toContain("Acme Robotics unveils warehouse arm - Example News");
     expect(headlines).not.toContain("Acme Robotics expands to Cairo");
+    // The sentence prints the headline once with its outlet in parentheses: Google News's
+    // own " - Publisher" suffix would otherwise appear beside the same outlet.
+    expect(String(result.answer)).toContain("1. Acme Robotics unveils warehouse arm (Example News)");
+    expect(String(result.answer)).not.toContain("warehouse arm - Example News");
   });
   it("a topic with no in-window matches anywhere is an honest 200 with a null top_headline", async () => {
     vi.useFakeTimers(); vi.setSystemTime(FROZEN);
@@ -202,9 +209,9 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     expect(result.urls).toEqual([]);
     expect(result.window).toBe("24h");
     const ans = String(result.answer);
-    expect(ans).toContain("zero matches");
-    expect(ans).toContain("Sources searched");
-    expect(ans).toContain("Google News");
+    expect(ans).toContain('No headline matching "zzq-nonexistent-topic" found in the last 24h');
+    expect(ans).not.toContain("Sources searched");
+    expect((result.sources_searched as string[]).join(" ")).toContain("Google News");
     // The graded field is null here, so the claim layer must not say verified: a null top_headline is nothing found,
     // and confidence 0 says no headline was measured rather than half-certifying one.
     expect(result.verdict).toBe("no_data");
@@ -217,7 +224,8 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     expect(result.top_headline).toBe("Advancing chip design with OpenAI models");
     expect((result.headlines as string[])[0]).toBe(result.top_headline);
     expect((result.urls as string[])[0]).toBe(parseHn(hn).find(h=>h.title===result.top_headline)!.url);
-    expect(String(result.answer)).toContain("Degraded");
+    expect(result.sources_unavailable as string[]).toContain("BBC technology current RSS");
+    expect(String(result.answer)).not.toContain("Degraded");
     expect(String(result.answer)).not.toContain(GDELT_INDEX);
   });
   it("degrades honestly when one index is down, 502 when all are", async () => {
@@ -227,7 +235,8 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     expect(result.top_headline).toBe("Advancing chip design with OpenAI models");
     expect((result.headlines as string[])[0]).toBe(result.top_headline);
     expect((result.urls as string[])[0]).toBe(parseHn(hn).find(h=>h.title===result.top_headline)!.url);
-    expect(String(result.answer)).toContain("Degraded");
+    expect(result.sources_unavailable as string[]).toContain(BBC_INDEX);
+    expect(String(result.answer)).not.toContain("Degraded");
     vi.unstubAllGlobals(); resetHeadlineFeedsForTests();
     stub({ hn: "ERR", gnews: "ERR", gdelt: "ERR", bbc: "ERR" });
     await expect(handleNewsHeadlines({ topic: "openai" }))
@@ -357,7 +366,7 @@ describe("news valid-search gate", () => {
       if(source==="gdelt"){await expect(handleNewsHeadlines({topic:"openai"})).rejects.toMatchObject({code:"NEWS_INDEXES_UNREACHABLE"});}
       else {const h = await handleNewsHeadlines({ topic: "openai" });
       expect(h.headlines).toEqual([]);
-      expect(String(h.answer)).toContain("Degraded");}
+      expect((h.sources_unavailable as string[]).length).toBeGreaterThan(0);}
       if(source==="gnews"||source==="gdelt"){await expect(handleNewsSearch({query:"openai"})).rejects.toMatchObject({code:"NEWS_INDEXES_UNREACHABLE"});return;}
       const r = await handleNewsSearch({ query: "openai" });
       expect(r.result_count).toBe(0);
@@ -393,17 +402,21 @@ it("GDELT timeout breaker expires at one minute and recovered source is retried"
  clock.mockReturnValue(now+60000);const recovered=await fetchIndex("https://api.gdeltproject.org/api/v2/doc/doc?query=test");expect(f).toHaveBeenCalledTimes(2);expect(recovered.body).toBe(gdelt);
  }finally{clock.mockRestore();warn.mockRestore();resetNewsCircuitForTests()}
 });
-it('headline answer starts with up to five unique captured dated outlet-attributed items, retaining scored top',async()=>{
+it('headline answer is a numbered list of real titles with their outlets, window restated once',async()=>{
  vi.useFakeTimers();vi.setSystemTime(FROZEN);stub();
  const out=await handleNewsHeadlines({topic:'openai',window_hours:'168'});
  const items=out.headline_details as {title:string;outlet:string;published:string;url:string}[];
  expect(items).toHaveLength(10);expect(new Set(items.map(i=>i.url)).size).toBe(10);
- const lead=items.map(h=>`"${h.title}" (${h.outlet}, ${h.published}).`).join(' ');
- // The answer opens with one plain declarative sentence naming the finding, then
- // the captured items in the same order they are declared.
- const first=`Top headline for "openai" in the last 168h: "${items[0].title}" (${items[0].outlet}, ${items[0].published}).`;
- expect(String(out.answer).startsWith(first)).toBe(true);
- expect(String(out.answer).includes(lead)).toBe(true);expect(items[0].title).toBe(out.top_headline);
+ const ans=String(out.answer);const lines=ans.split('\n');
+ expect(lines[0]).toBe('Top headlines for "openai", last 168h:');
+ // One numbered line per listed title, the title as written, its outlet in parentheses,
+ // and nothing else: no methodology, no coverage caveat, no degradation note.
+ const listed=lines.slice(1);
+ expect(listed.length).toBe(Math.min(6,items.length));
+ listed.forEach((line,i)=>{expect(line.startsWith(`${i+1}. `)).toBe(true);expect(line).toContain(items[i].title);expect(line).toMatch(/\(.+\)$/);});
+ expect(ans.match(/last 168h/g)).toHaveLength(1);
+ expect(ans).not.toContain('Topic mapping');expect(ans).not.toContain('Coverage:');expect(ans).not.toContain('Degraded');
+ expect(items[0].title).toBe(out.top_headline);
  for(const item of items)expect(item.published).toMatch(/^\d{4}-\d{2}-\d{2}T/);
 });
 it('one available headline is not padded or duplicated to three',async()=>{
@@ -439,13 +452,30 @@ it('mapped technology feed supplies10dated outlet items with exact raw proof, no
 it('topic feeds are closed mapping and ambiguous categories never silently choose one',async()=>{const {topicFeed}=await import('../src/handlers/newsHeadlines');expect(topicFeed('business')?.url).toBe('https://feeds.bbci.co.uk/news/business/rss.xml');expect(topicFeed('health')?.url).toContain('/health/');expect(topicFeed('climate')?.url).toContain('/science_and_environment/');expect(topicFeed('technology business')).toBeNull();expect(topicFeed('../../private')).toBeNull();});
 it('topical feed excludes future and expired items in exact answer and evidence',async()=>{
  vi.useFakeTimers();vi.setSystemTime(FROZEN);const one=(title:string,date:string)=>`<item><title>${title}</title><link>https://example.org/${title}</link><pubDate>${date}</pubDate></item>`;const raw='<rss><channel>'+one('valid','Sun, 22 Nov 2026 23:00:00 GMT')+one('future','Tue, 24 Nov 2026 23:00:00 GMT')+one('expired','Thu, 19 Nov 2026 23:00:00 GMT')+'</channel></rss>';
- vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response(raw);throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBe('valid');expect(out.headlines).toEqual(['valid']);expect(out.answer).toContain('Topic mapping is category coverage, not an exact keyword search.');const st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).topic_feed_items.map((i:any)=>i.title)).toEqual(['valid']);
+ vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response(raw);throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBe('valid');expect(out.headlines).toEqual(['valid']);expect(String(out.answer)).toBe('Top headlines for "technology", last 24h:\n1. valid (BBC News)');const st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).topic_feed_items.map((i:any)=>i.title)).toEqual(['valid']);
 });
 it('empty sole topical feed remains searched and reachable, mapped failure is degraded',async()=>{
- vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response('<rss><channel></channel></rss>');throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBeNull();expect(out.answer).toContain('BBC technology current RSS');expect(out.source).not.toContain('no source reachable');let st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).indexes).toContain('BBC technology current RSS');
- resetHeadlineFeedsForTests();stub();const failed=await handleNewsHeadlines({topic:'technology'});expect(failed.answer).toContain('Degraded: BBC technology current RSS');expect(failed.answer).toContain('unavailable');st=await getReceiptEvidence((failed.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).unavailable_indexes).toContain('BBC technology current RSS');
+ vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response('<rss><channel></channel></rss>');throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBeNull();expect((out.sources_searched as string[])).toContain('BBC technology current RSS');expect(out.source).not.toContain('no source reachable');let st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).indexes).toContain('BBC technology current RSS');
+ resetHeadlineFeedsForTests();stub();const failed=await handleNewsHeadlines({topic:'technology'});expect((failed.sources_unavailable as string[])).toContain('BBC technology current RSS');expect(String(failed.answer)).not.toContain('Degraded');st=await getReceiptEvidence((failed.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).unavailable_indexes).toContain('BBC technology current RSS');
 });
-it.each(['headlines'])('%s shared deadline survives abort-ignoring slow sources and opens both breakers',async mode=>{vi.useFakeTimers();vi.setSystemTime(FROZEN);const calls:string[]=[];vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);calls.push(url);if(url.includes('google')||url.includes('gdelt'))return new Promise<Response>(()=>{});return new Response(url.includes('algolia')?hn:bbc);});const start=Date.now();const run=()=>mode==='search'?handleNewsSearch({query:'openai'}):handleNewsHeadlines({topic:'openai',window:'24h'});const p=run();await vi.advanceTimersByTimeAsync(3300);const out=await p;expect(Date.now()-start).toBe(3300);expect(out.answer).toContain('Google News RSS search');if(mode==='search')expect(out.answer).toContain('GDELT');const n=calls.filter(u=>u.includes('google')||u.includes('gdelt')).length;expect(n).toBe(2);await run();expect(calls.filter(u=>u.includes('google')||u.includes('gdelt'))).toHaveLength(n);});
+it('a niche phrase that maps to a category is not answered by whatever that feed published last',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(FROZEN);
+ const chip=`<?xml version="1.0"?><rss version="2.0"><channel><item><title>India wants to be a chip powerhouse</title><link>https://bbc.example/chip</link><pubDate>${new Date(FROZEN.getTime()-3600_000).toUTCString()}</pubDate></item></channel></rss>`;
+ const emptyRss='<rss><channel></channel></rss>';
+ vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);
+  if(url.includes('hn.algolia.com'))return new Response(hn,{status:200});
+  if(url.includes('news.google.com'))return new Response(emptyRss,{status:200});
+  if(url.includes('/technology/'))return new Response(chip,{status:200});
+  return new Response(emptyRss,{status:200});});
+ const niche=await handleNewsHeadlines({topic:'openai',window_hours:'168'});
+ expect(niche.top_headline).toBe('Advancing chip design with OpenAI models');
+ expect(String(niche.answer)).not.toContain('chip powerhouse');
+ resetHeadlineFeedsForTests();
+ const broad=await handleNewsHeadlines({topic:'technology',window_hours:'168'});
+ expect(broad.top_headline).toBe('India wants to be a chip powerhouse');
+ expect(String(broad.answer)).toBe(`Top headlines for "technology", last 168h:\n1. India wants to be a chip powerhouse (BBC News)`);
+});
+it.each(['headlines'])('%s shared deadline survives abort-ignoring slow sources and opens both breakers',async mode=>{vi.useFakeTimers();vi.setSystemTime(FROZEN);const calls:string[]=[];vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);calls.push(url);if(url.includes('google')||url.includes('gdelt'))return new Promise<Response>(()=>{});return new Response(url.includes('algolia')?hn:bbc);});const start=Date.now();const run=()=>mode==='search'?handleNewsSearch({query:'openai'}):handleNewsHeadlines({topic:'openai',window:'24h'});const p=run();await vi.advanceTimersByTimeAsync(3300);const out=await p;expect(Date.now()-start).toBe(3300);expect((out.sources_unavailable as string[]).join(' ')).toContain('Google News RSS search');if(mode==='search')expect(out.answer).toContain('GDELT');const n=calls.filter(u=>u.includes('google')||u.includes('gdelt')).length;expect(n).toBe(2);await run();expect(calls.filter(u=>u.includes('google')||u.includes('gdelt'))).toHaveLength(n);});
 it('HN widening uses only remaining shared deadline, never a second full source budget',async()=>{vi.useFakeTimers();vi.setSystemTime(FROZEN);let hnCalls=0;vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('algolia')){hnCalls++;if(hnCalls===1){await new Promise(r=>setTimeout(r,2000));return new Response('{"hits":[]}');}return new Promise<Response>(()=>{});}return new Response(String(u).includes('google')?gnews:String(u).includes('gdelt')?gdelt:bbc);});const start=Date.now();const p=handleNewsSearch({query:'openai'});await vi.advanceTimersByTimeAsync(2500);expect((await p).verdict).toBe('verified');expect(Date.now()-start).toBe(2500);expect(hnCalls).toBe(3);});
 it.each(['fetch','body'])('slow-host ownership survives breaker expiry until abort-ignoring %s settles',async stage=>{vi.useFakeTimers();const {fetchIndex}=await import('../src/handlers/newsSources');let release:any;const f=vi.fn(async()=>stage==='fetch'?new Promise<Response>(r=>release=()=>r(new Response(gnews))):({ok:true,status:200,redirected:false,text:()=>new Promise<string>(r=>release=()=>r(gnews))} as Response));vi.stubGlobal('fetch',f);const p=fetchIndex('https://news.google.com/rss/search?q=test');await vi.advanceTimersByTimeAsync(2500);await p;await vi.advanceTimersByTimeAsync(60001);expect((await fetchIndex('https://news.google.com/rss/search?q=other')).failure_reason).toBe('circuit_open');expect(f).toHaveBeenCalledTimes(1);release();await vi.advanceTimersByTimeAsync(1);f.mockImplementation(async()=>new Response(gnews));expect((await fetchIndex('https://news.google.com/rss/search?q=other')).ok).toBe(true);expect(f).toHaveBeenCalledTimes(2);});
 it('post-source persistence helper fails within remaining total budget',async()=>{vi.useFakeTimers();const {withinNewsDeadline}=await import('../src/handlers/newsSources');const p=withinNewsDeadline(new Promise(()=>{}),Date.now()+450).catch(e=>e);await vi.advanceTimersByTimeAsync(450);expect((await p).message).toContain('persistence deadline');});

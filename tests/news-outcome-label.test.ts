@@ -37,7 +37,7 @@ it('relaxed HN any-keyword: relaxed / hn7_any_keyword',async()=>{
 it('relaxed BBC overlap and closest category: relaxed / bbc_closest',async()=>{
  replay('overlap');const feed=parseBbcRss(raw('science_and_environment.xml'));const word=feed[0].title.toLowerCase().split(/[^a-z0-9]+/).find(w=>w.length>5)!;
  const o1=await handleNewsHeadlines({topic:word+' zzqnovelterm'});expect(cls(o1)).toMatchObject({headlines_outcome:'relaxed',relaxed_kind:'bbc_closest'});
- replay('category');const o2=await handleNewsHeadlines({topic:'astronomy zzqnovelterm'});expect(o2.answer).toContain('closest mapped category feed');expect(cls(o2)).toMatchObject({headlines_outcome:'relaxed',relaxed_kind:'bbc_closest'});
+ replay('category');const o2=await handleNewsHeadlines({topic:'astronomy zzqnovelterm'});expect(String(o2.match_scope)).toContain('closest mapped category feed');expect(cls(o2)).toMatchObject({headlines_outcome:'relaxed',relaxed_kind:'bbc_closest'});
 });
 it('empty: empty / none / age none, sources counted',async()=>{
  replay('empty');const out=await handleNewsHeadlines({topic:'zzqnovelterm qqxnoresult'});
@@ -67,5 +67,5 @@ it('INJECTED failure (labelled): Google News answering 500 counts one degraded s
  replay('exact');const inner=globalThis.fetch as any;
  vi.stubGlobal('fetch',vi.fn(async(u:any,i:any)=>String(u).includes('news.google.com')?new Response('down',{status:500}):inner(u,i)));
  const title=parseHn(hn)[0].title;const out=await handleNewsHeadlines({topic:title,window_hours:'168'});
- expect(cls(out)).toMatchObject({headlines_outcome:'exact',degraded_count:1,source_ok_count:7});expect(String(out.answer)).toContain('Degraded');
+ expect(cls(out)).toMatchObject({headlines_outcome:'exact',degraded_count:1,source_ok_count:7});expect((out.sources_unavailable as string[]).length).toBe(1);
 });

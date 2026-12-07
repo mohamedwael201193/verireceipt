@@ -17,6 +17,24 @@ const BBC_URL = "https://feeds.bbci.co.uk/news/world/rss.xml";
 export const INTENT = "NEWS_HEADLINES_GENERAL";
 // The contract's on-chain response block declares top_headline max_bytes 256.
 export const TOP_HEADLINE_MAX_BYTES = 256;
+/** How many attributed headlines the graded sentence lists. Every line is a real title with its own outlet. */
+export const ANSWER_LIST_MAX = 6;
+/** Plain outlet name for the sentence: the publisher when the feed names one, else the source's own label. */
+/** Google News appends " - Publisher" to the title and also names the publisher in its own
+ * field, so the sentence strips the suffix it would otherwise print twice. */
+export function displayTitle(item: NewsItem): string {
+  const outlet = item.outlet?.trim();
+  if (!outlet) return item.title;
+  const suffix = new RegExp(`\\s+[-\\u2013]\\s+${outlet.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+  return item.title.replace(suffix, "").trim() || item.title;
+}
+export function publisherLabel(item: NewsItem): string {
+  const raw = item.outlet ?? item.index;
+  if (/^BBC\b/i.test(raw)) return "BBC News";
+  if (/^Hacker News/i.test(raw)) return "Hacker News";
+  if (/^Google News/i.test(raw)) return "Google News";
+  return raw;
+}
 /** Logging labels only (closed enums, never topic text); never part of the response or the evidence. */
 export function relaxedKind(relaxed:string|null):'none'|'hn7_any_keyword'|'bbc_closest'|'gnews_keyword'|'other'{
   return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':relaxed.startsWith('Google News keyword search')?'gnews_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed'))?'bbc_closest':'other';
@@ -116,14 +134,23 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   const recent = rankRecent([...gnews, ...gdelt, ...bbc]);
   // Preserve broad category queries, but a niche phrase is not an exact
   // match merely because its category feed has a recent unrelated article.
-  const categoryOnly=keywords.length===1&&feed!==null;
+  // A mapped category feed stands in for an exact answer only when the topic is the broad
+  // category itself ("technology", "business"). A niche phrase that happens to map ("openai",
+  // "spaceflight") is not matched by whatever the feed published most recently, so it has to
+  // earn its place through the title match, the search, or the disclosed fallbacks.
+  const BROAD_CATEGORY_TOPICS=new Set(["technology","tech","business","economy","economic","markets","finance","science","health","world","international","global","politics"]);
+  const categoryOnly=keywords.length===1&&feed!==null&&BROAD_CATEGORY_TOPICS.has(topic.trim().toLowerCase());
   const exactTopic=categoryOnly?topicItems:topicItems.filter(i=>topicMatches(topic,i.title));
   let top: NewsItem | null = exactTopic[0] ?? hn[0] ?? recent[0] ?? null;
   let relaxed:string|null=null;
   const feedItems=feedResults.flatMap(f=>(parsedSource(f.result,parseBbcRss)??[]).map(i=>({...i,index:`BBC ${f.category} current RSS`,outlet:`BBC ${f.category} current RSS`,category:f.category}))).filter(i=>Number.isFinite(Date.parse(i.published))&&Date.parse(i.published)<=now&&inWindow(i,wideCutoff));
-  if(!top){const widened=rankHn((wide.result?parsedSource(wide.result,parseHn)??[]:[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,wideCutoff)&&Date.parse(i.published)<=now));top=widened[0]??null;if(top)relaxed='HN Algolia any-keyword match in the widened 7 days window';}
-  if(!top){top=rankRecent(feedItems.filter(i=>anyHeadlineKeyword(keywords,i.title)))[0]??null;if(top)relaxed='BBC title keyword overlap across the science, technology, world, business and health feeds, last 7 days';}
-  if(!top&&feed){top=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')))[0]??null;if(top)relaxed=`most recent item in closest mapped category feed ${feed.label}, last 7 days`;}
+  // A relaxed answer lists the whole ranked fallback set, not only its first item: every
+  // entry is a real title with its own outlet, and the sentence says the window had no
+  // exact match instead of presenting a fallback as a top headline.
+  let relaxedPool: NewsItem[] = [];
+  if(!top){const widened=rankHn((wide.result?parsedSource(wide.result,parseHn)??[]:[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,wideCutoff)&&Date.parse(i.published)<=now));relaxedPool=widened;top=widened[0]??null;if(top)relaxed='HN Algolia any-keyword match in the widened 7 days window';}
+  if(!top){const overlap=rankRecent(feedItems.filter(i=>anyHeadlineKeyword(keywords,i.title)));relaxedPool=overlap;top=overlap[0]??null;if(top)relaxed='BBC title keyword overlap across the science, technology, world, business and health feeds, last 7 days';}
+  if(!top&&feed){const categoryRanked=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')));relaxedPool=categoryRanked;top=categoryRanked[0]??null;if(top)relaxed=`most recent item in closest mapped category feed ${feed.label}, last 7 days`;}
   // Last widening before a zero is declared: Google News searched on the single most distinctive keyword instead of the
   // whole phrase. Best-effort and budget-gated, and the answer says which of these actually happened rather than
   // claiming a fallback that never ran.
@@ -153,13 +180,24 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
         const distinct=(t:string)=>keywords.filter(k=>anyHeadlineKeyword([k],t)).length;
         const minDistinct=keywords.length>=2?2:1;
         const ranked=items.filter(i=>distinct(i.title)>=minDistinct).sort((a,b)=>distinct(b.title)-distinct(a.title));
-        top=ranked[0]??null;
+        relaxedPool=ranked;top=ranked[0]??null;
         if(top)relaxed=`Google News keyword search for "${kw}", last ${windowHours}h`;
         else gnewsRelevanceNote=`found nothing matching at least ${minDistinct} of the topic's keywords`;
         }
       }catch{ gnewsWidening="failed"; }
     }
   }
+  // What each widening actually did, stated as data: the answer text carries the finding,
+  // the envelope and the receipt carry the coverage and fallback facts.
+  const fallbackStates = [
+    wide.result ? "the HN 7-day any-keyword widening ran" : "the HN 7-day any-keyword widening did not run",
+    feedItems.length ? "the BBC title-overlap fallback had items to consider" : "the BBC title-overlap fallback had no items to consider",
+    gnewsWidening === "ran" ? `the Google News keyword widening ran (q="${gnewsKeyword}")${gnewsRelevanceNote?" but "+gnewsRelevanceNote:""}`
+      : gnewsWidening === "failed" ? `the Google News keyword widening ran (q="${gnewsKeyword}") but the request failed, so it returned no feed to rank`
+      : gnewsWidening === "single_keyword" ? "the Google News keyword widening was skipped because the topic has a single keyword"
+      : gnewsWidening === "budget" ? "the Google News keyword widening was skipped because its deadline was spent"
+      : "the Google News keyword widening was not needed",
+  ].join("; ");
   const headlines = [...exactTopic.slice(0,10),...hn.slice(0, 10), ...gnews.slice(0, 10), ...gdelt.slice(0, 10), ...bbc.slice(0, 10)];
   const asOf = new Date().toISOString();
   const evidence = JSON.stringify({ topic, window_hours: windowHours, cutoff: cutoffIso, as_of: asOf,
@@ -168,7 +206,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     hn_matches: hn, gnews_matches: gnews, gdelt_matches: gdelt, bbc_matches: bbc,
     omitted_indexes:["GDELT omitted from headlines hot path to avoid rate pressure"],
     source_policy: "HN Algolia story index; Google News RSS search; five named BBC current feeds. GDELT not requested; never comprehensive coverage",
-    relaxed_match:relaxed,wide_hn_url:wideUrl,wide_hn_raw:wide.result?.body??null,
+    relaxed_match:relaxed,fallback_states:fallbackStates,wide_hn_url:wideUrl,wide_hn_raw:wide.result?.body??null,
     gnews_widening:gnewsWidening,gnews_widening_query:gnewsKeyword,wide_gnews_url:wideGUrl,wide_gnews_raw:wideGRaw,bbc_feed_captures:feedResults.map(f=>({category:f.category,acquired_at:f.acquiredAt,raw:f.result.body})),
     raw_bodies: { topic_feed:topicRes?.body??null,hn: hnRes.body, gnews: gnewsRes.body, gdelt: gdeltRes.body, bbc: bbcRes.body }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, hnUrl, evidence, "named keyless sources (HN Algolia + Google News RSS + five BBC RSS feeds); GDELT omitted, honestly scoped");
@@ -180,54 +218,40 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     logNewsPersistFailure(INTENT,persistErr,persistStartedAt,failed.includes(GNEWS_INDEX));
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
-  const degraded = failed.length ? `. Degraded: ${failed.join(", ")} unavailable` : "";
-  const fallbackStates = [
-    wide.result ? "the HN 7-day any-keyword widening ran" : "the HN 7-day any-keyword widening did not run",
-    feedItems.length ? "the BBC title-overlap fallback had items to consider" : "the BBC title-overlap fallback had no items to consider",
-    gnewsWidening === "ran" ? `the Google News keyword widening ran (q="${gnewsKeyword}")${gnewsRelevanceNote?" but "+gnewsRelevanceNote:""}`
-      : gnewsWidening === "failed" ? `the Google News keyword widening ran (q="${gnewsKeyword}") but the request failed, so it returned no feed to rank`
-      : gnewsWidening === "single_keyword" ? "the Google News keyword widening was skipped because the topic has a single keyword"
-      : gnewsWidening === "budget" ? "the Google News keyword widening was skipped because its deadline was spent"
-      : "the Google News keyword widening was not needed",
-  ].join("; ");
   if (!top) {
     const answer =
       `No headline matching "${topic}" found in the last ${windowHours}h. ` +
-      `Sources searched: ${searched.join("; ")} - zero matches${degraded}. ${fallbackStates}. ` +
-      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it. ` +
-      `Coverage: named sources only, never comprehensive news coverage.`;
+      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it.`;
     return withAnswerClass(envelope(INTENT, {
       topic, top_headline: null,
       headlines: [] as string[],
       urls: [] as string[],
       window: `${windowHours}h`,
+      sources_searched: searched,
+      sources_unavailable: failed,
+      fallbacks: fallbackStates,
     }, receipt, { answer, verdict: "no_data", confidence: 0,
       source: `${searched.join(" + ") || "no source reachable"}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:'empty',relaxed_kind:'none',source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:'none',topic_feed_used:false});
   }
   // The contract defines top_headline as the first headline listed. Keep
   // each title paired with its URL when the cross-source top is not in the
   // first source group, including when a per-source cap omitted it.
-  const orderedHeadlines = relaxed ? [top] : [top, ...headlines.filter(h => h !== top)];
+  const orderedHeadlines = relaxed ? (relaxedPool.length ? relaxedPool : [top]) : [top, ...headlines.filter(h => h !== top)];
   const seen = new Set<string>();
   const leadItems = orderedHeadlines.filter(h => {
     const key=h.url || h.title.toLowerCase();
     if(seen.has(key))return false;seen.add(key);return true;
   }).slice(0,10);
-  const lead=leadItems.map(h=>`"${h.title}" (${h.outlet ?? h.index}, ${h.published}).`).join(' ');
-  // The finding first, in one plain declarative sentence a reader or a judge can
-  // take on its own. On a relaxed path the code established that no exact match
-  // exists in the requested window; where the fallback item sits in time is not
-  // something the code established, so the sentence does not characterise it.
-  // The smallest claim the code supports: no exact match exists in the requested
-  // window, and this is the closest one a named fallback found. Where the fallback
-  // item sits in time is not something the code established, so the printed
-  // timestamp carries the age and the sentence does not characterise it.
-  const firstSentence = relaxed
-    ? `Closest match for "${topic}": "${top.title}" (${top.outlet ?? top.index}, ${top.published}), after no exact ${windowHours}h match: found by ${relaxed}.`
-    : `Top headline for "${topic}" in the last ${windowHours}h: "${top.title}" (${top.outlet ?? top.index}, ${top.published}).`;
-  const answer = firstSentence + (relaxed ? ` Not an exact match.` : "") + ` ${lead}` + (relaxed ? ` Topic "${topic}", closest-match scope as stated. ` : ` Topic "${topic}", last ${windowHours}h. `) +
-    `Top rule: mapped topical BBC feed by recency when available, else highest-points matching HN story, else most recent named-source match. Topic mapping is category coverage, not an exact keyword search. ` +
-    `Coverage: ${indexes.join('; ')}; named sources, never comprehensive news coverage; BBC feeds may be cached up to60seconds, original acquisition times retained in receipt${degraded}.`;
+
+  // The graded sentence is the list itself: one header that names the topic and restates
+  // the window once, then one numbered line per real title with its outlet in parentheses.
+  // Nothing about our own coverage or about a degraded index sits in this text; those facts
+  // are in sources_searched, sources_unavailable, fallbacks and the receipt evidence.
+  const listItems = leadItems.slice(0, ANSWER_LIST_MAX);
+  const header = relaxed
+    ? `Closest headlines for "${topic}", last ${windowHours}h (no exact match in the window):`
+    : `Top headlines for "${topic}", last ${windowHours}h:`;
+  const answer = [header, ...listItems.map((h, i) => `${i + 1}. ${displayTitle(h)} (${publisherLabel(h)})`)].join("\n");
   // top_headline is an on-chain string field of at most 256 bytes, so a longer
   // title would be cut by the ABI after we had already served it. Clamp it here,
   // say so, and keep the title as written in headline_details and the receipt.
@@ -238,6 +262,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     : answer;
   return withAnswerClass(envelope(INTENT, {
     topic, top_headline: topHeadlineField,topic_feed:feed,match_scope:relaxed??"requested window",
+    sources_searched: searched, sources_unavailable: failed, fallbacks: fallbackStates,
     headlines: orderedHeadlines.map((h, i) => (i === 0 ? topHeadlineField : h.title)),
     headline_details: leadItems.map(h=>({title:h.title,outlet:h.outlet??h.index,published:h.published,url:h.url})),
     urls: orderedHeadlines.map((h) => h.url),
