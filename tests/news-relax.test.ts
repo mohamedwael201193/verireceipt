@@ -2,20 +2,20 @@ import {it,expect,vi,afterEach} from 'vitest';
 import {readFileSync} from 'node:fs';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
-import {handleNewsHeadlines,topicFeed} from '../src/handlers/newsHeadlines';
+import {handleNewsHeadlines,topicFeed,relaxedKind} from '../src/handlers/newsHeadlines';
 import {resetNewsCircuitForTests,parseHn,parseBbcRss} from '../src/handlers/newsSources';
 import {resetHeadlineFeedsForTests} from '../src/handlers/newsHeadlineFeeds';
 const raw=(file:string)=>readFileSync('tests/fixtures/news-relax/'+file,'utf8');
 const hn=raw('hn-mars-7d.json');
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();resetNewsCircuitForTests();resetHeadlineFeedsForTests();});
-function replay(mode:'wide'|'overlap'|'category'|'empty'|'exact'='wide'){
+function replay(mode:'wide'|'overlap'|'category'|'empty'|'exact'|'gnews_kw'='wide'){
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-25T15:35:30Z'));
  const f=vi.fn(async(u:any)=>{const url=new URL(String(u));
   if(url.hostname==='api.gdeltproject.org')throw Error('GDELT forbidden hot path');
   if(url.hostname==='hn.algolia.com')return new Response(mode==='exact'||(mode==='wide'&&url.searchParams.has('optionalWords'))?hn:'{"hits":[]}');
-  if(url.hostname==='news.google.com')return new Response('<rss><channel></channel></rss>');
+  if(url.hostname==='news.google.com'){const q=url.searchParams.get('q')??'';return new Response(mode==='gnews_kw'&&!q.includes(' ')?raw('science_and_environment.xml'):'<rss><channel></channel></rss>');}
   const category=url.pathname.split('/')[2];
-  if(mode==='empty'||mode==='wide'||mode==='exact')return new Response('<rss><channel></channel></rss>');
+  if(mode==='empty'||mode==='wide'||mode==='exact'||mode==='gnews_kw')return new Response('<rss><channel></channel></rss>');
   // Real BBC captures, not invented headline data. Category-only scenario uses
   // a topic whose other keywords do not overlap the captured titles.
   return new Response(raw(category+'.xml'));
@@ -53,7 +53,13 @@ it('mapped category last resort is disclosed rather than exact niche match',asyn
  expect(String(out.answer)).not.toContain('in the last 24h:');
  expect(out.confidence).toBeLessThan(0.8);
 });
-it('empty everywhere remains null with reason',async()=>{replay('empty');const out=await handleNewsHeadlines({topic:'Mars rover mission'});expect(out.top_headline).toBeNull();expect(out.headlines).toEqual([]);expect(out.answer).toContain('zero matches');});
+it('empty everywhere remains null with reason, and never says verified beside a null graded field',async()=>{replay('empty');const out=await handleNewsHeadlines({topic:'Mars rover mission'});expect(out.top_headline).toBeNull();expect(out.headlines).toEqual([]);expect(out.answer).toContain('zero matches');expect(out.verdict).toBe('no_data');expect(out.confidence).toBe(0);expect(String(out.answer)).toContain('top_headline is null because nothing matched, not because the field could not be measured');});
+it('a phrase search that finds nothing is widened to its own keyword, and an item sharing no keyword is not served',async()=>{const f=replay('gnews_kw');const out=await handleNewsHeadlines({topic:'Mars rover mission',window_hours:'168'});const asked=f.mock.calls.map(c=>String(c[0])).filter(u=>u.includes('news.google.com'));expect(asked.length).toBe(2);expect(asked[1]).toContain('q=mission');// the widened feed is the real science capture: 42 items, none of which names mars, rover or mission
+ expect(out.top_headline).toBeNull();expect(out.verdict).toBe('no_data');expect(String(out.answer)).toContain('zero matches');});
+it('a widened keyword query whose item does share the topic keyword is served, and the served title carries it',async()=>{const f=replay('gnews_kw');const out=await handleNewsHeadlines({topic:'asteroid mission',window_hours:'168'});const asked=f.mock.calls.map(c=>String(c[0])).filter(u=>u.includes('news.google.com'));expect(asked.length).toBe(2);expect(asked[1]).toContain('q=asteroid');expect(out.top_headline).not.toBeNull();expect(String(out.top_headline).toLowerCase()).toContain('asteroid');expect(out.confidence).toBeLessThan(0.8);expect(String(out.answer)).toContain('Closest match for "asteroid mission"');expect(String(out.answer)).toContain('found by Google News keyword search for "asteroid"');expect(out.match_scope).toContain('Google News keyword search');});
+it('the widened kind is its own closed-list label, not other',()=>{expect(relaxedKind('Google News keyword search for "asteroid", last 168h')).toBe('gnews_keyword');expect(relaxedKind('HN Algolia any-keyword match in the widened 7 days window')).toBe('hn7_any_keyword');expect(relaxedKind(null)).toBe('none');});
+it('the Google News widening is skipped when its deadline cannot pay for it',async()=>{const real=Date.now;const t0=real();let n=0;const spy=vi.spyOn(Date,'now').mockImplementation(()=>{n++;return n<=3?t0:t0+3000;});const f=vi.fn(async(_u:any)=>new Response('<rss><channel></channel></rss>'));vi.stubGlobal('fetch',f);let out:any;try{out=await handleNewsHeadlines({topic:'Mars rover mission'});}finally{spy.mockRestore();}const queries=f.mock.calls.map((c:any)=>String(c[0])).filter((u:string)=>u.includes('news.google.com')).map((u:string)=>new URL(u).searchParams.get('q')??'');expect(queries.length).toBeGreaterThan(0);expect(queries.filter(q=>q!==''&&!q.includes(' '))).toEqual([]);expect(out.top_headline).toBeNull();});
+
 it('exact headline path confidence unchanged and no false relaxed claim',async()=>{replay('exact');const title=parseHn(hn)[0].title;const out=await handleNewsHeadlines({topic:title,window_hours:'168'});expect(out.top_headline).toBe(title);expect(out.confidence).toBe(0.8);expect(String(out.answer).startsWith(`Top headline for "${title}" in the last 168h:`)).toBe(true);expect(out.answer).not.toContain('Closest match for');});
 it('a topic naming a region and a category maps to the specific category, and a bare region word does not',async()=>{
  const {topicFeed}=await import('../src/handlers/newsHeadlines');

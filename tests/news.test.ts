@@ -205,7 +205,10 @@ describe("NEWS_HEADLINES_GENERAL", () => {
     expect(ans).toContain("zero matches");
     expect(ans).toContain("Sources searched");
     expect(ans).toContain("Google News");
-    expect(result.confidence).toBe(0.5);
+    // The graded field is null here, so the claim layer must not say verified: a null top_headline is nothing found,
+    // and confidence 0 says no headline was measured rather than half-certifying one.
+    expect(result.verdict).toBe("no_data");
+    expect(result.confidence).toBe(0);
   });
   it("GDELT is omitted from headlines while other sources answer", async () => {
     vi.useFakeTimers(); vi.setSystemTime(FROZEN);

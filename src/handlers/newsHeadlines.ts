@@ -18,8 +18,8 @@ export const INTENT = "NEWS_HEADLINES_GENERAL";
 // The contract's on-chain response block declares top_headline max_bytes 256.
 export const TOP_HEADLINE_MAX_BYTES = 256;
 /** Logging labels only (closed enums, never topic text); never part of the response or the evidence. */
-export function relaxedKind(relaxed:string|null):'none'|'hn7_any_keyword'|'bbc_closest'|'other'{
-  return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed'))?'bbc_closest':'other';
+export function relaxedKind(relaxed:string|null):'none'|'hn7_any_keyword'|'bbc_closest'|'gnews_keyword'|'other'{
+  return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':relaxed.startsWith('Google News keyword search')?'gnews_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed'))?'bbc_closest':'other';
 }
 export function topAgeBucket(published:string|undefined,nowMs:number):'lt_1h'|'1_6h'|'6_24h'|'24_72h'|'gt_72h'|'none'{
   const t=published===undefined?NaN:Date.parse(published);if(!Number.isFinite(t))return 'none';
@@ -124,6 +124,21 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   if(!top){const widened=rankHn((wide.result?parsedSource(wide.result,parseHn)??[]:[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,wideCutoff)&&Date.parse(i.published)<=now));top=widened[0]??null;if(top)relaxed='HN Algolia any-keyword match in the widened 7 days window';}
   if(!top){top=rankRecent(feedItems.filter(i=>anyHeadlineKeyword(keywords,i.title)))[0]??null;if(top)relaxed='BBC title keyword overlap across the science, technology, world, business and health feeds, last 7 days';}
   if(!top&&feed){top=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')))[0]??null;if(top)relaxed=`most recent item in closest mapped category feed ${feed.label}, last 7 days`;}
+  // Last widening before a zero is declared: Google News searched on the single most distinctive keyword instead of the
+  // whole phrase. A narrow multi-word topic ("mars rover mission") can miss a phrase search that its own keyword hits,
+  // and a zero is only honest once the query has been widened. Best-effort and budget-gated: a widening that fails or
+  // does not fit never turns a measured zero into an error.
+  if(!top&&keywords.length>1&&Date.now()<gnewsDeadline-400){
+    const kw=[...keywords].sort((a,b)=>b.length-a.length)[0];
+    try{
+      const wideG=await fetchIndex(gnewsSearchUrl(kw),gnewsDeadline);
+      // The same relevance bar the three older relaxations use: a widened query is still a query for THIS topic, so an
+      // item that shares no keyword with it is not a closest match, it is a different story. Without this the widening
+      // served whatever the feed happened to carry (a Thanksgiving parade story for "Mars rover mission").
+      const items=rankRecent((parsedSource(wideG,parseGnewsRss)??[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,cutoffIso)&&Date.parse(i.published)<=now));
+      top=items[0]??null;if(top)relaxed=`Google News keyword search for "${kw}", last ${windowHours}h`;
+    }catch{}
+  }
 
   const headlines = [...exactTopic.slice(0,10),...hn.slice(0, 10), ...gnews.slice(0, 10), ...gdelt.slice(0, 10), ...bbc.slice(0, 10)];
   const asOf = new Date().toISOString();
@@ -148,14 +163,15 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   if (!top) {
     const answer =
       `No headline matching "${topic}" found in the last ${windowHours}h. ` +
-      `Sources searched: ${searched.join("; ")} - zero matches${degraded}. Widened HN7day any-keyword and BBC closest-match fallbacks also yielded no usable item. ` +
+      `Sources searched: ${searched.join("; ")} - zero matches${degraded}. Widened HN7day any-keyword, BBC closest-match and Google News keyword fallbacks also yielded no usable item. ` +
+      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it. ` +
       `Coverage: named sources only, never comprehensive news coverage.`;
     return withAnswerClass(envelope(INTENT, {
       topic, top_headline: null,
       headlines: [] as string[],
       urls: [] as string[],
       window: `${windowHours}h`,
-    }, receipt, { answer, verdict: "verified", confidence: 0.5,
+    }, receipt, { answer, verdict: "no_data", confidence: 0,
       source: `${searched.join(" + ") || "no source reachable"}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:'empty',relaxed_kind:'none',source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:'none',topic_feed_used:false});
   }
   // The contract defines top_headline as the first headline listed. Keep
