@@ -158,7 +158,7 @@ describe("handleWashTrading", () => {
     setWashFetchForTests(async () => { calls++; throw Object.assign(new Error("x"), { status: 429 }); });
     const first = await handleWashTrading({ subject: POOL }) as any;
     expect(first.reason_code).toBe("UPSTREAM_RATE_LIMITED");
-    expect(calls).toBeGreaterThan(1); // the in-request retry, which is the "three spaced 429s"
+    expect(calls).toBe(1); // a 429 is one attempt, no retry: the source already refused this egress
     const spent = calls;
     const second = await handleWashTrading({ subject: POOL }) as any;
     expect(calls).toBe(spent); // no source call at all while the pool's backoff runs
@@ -415,5 +415,26 @@ describe("a pool source that gives us no trades is a limitation of the answer, n
     expect(r.measured).toBe(false);
     expect(r.reason_code).toBe("INVALID_SOURCE_BODY");
     expect(String(r.answer)).toContain("could not parse");
+  });
+});
+
+describe("GeckoTerminal egress discipline", () => {
+  it("does not retry a 429: one attempt per step", async () => {
+    let calls = 0;
+    setWashFetchForTests(async () => { calls++; throw Object.assign(new Error("x"), { status: 429 }); });
+    const out = await handleWashTrading({ subject: POOL }) as any;
+    expect(out.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    expect(calls).toBe(1);
+    resetUpstreamsForTests();
+    setWashFetchForTests(null);
+  });
+  it("still gives a 5xx one retry, because that is not a refusal of this egress", async () => {
+    let calls = 0;
+    setWashFetchForTests(async () => { calls++; throw Object.assign(new Error("x"), { status: 503 }); });
+    const out = await handleWashTrading({ subject: POOL }) as any;
+    expect(out.reason_code).toBe("TRADE_SOURCE_UNREACHABLE"); // a 5xx is not a refusal of this egress
+    expect(calls).toBe(2); // one retry
+    resetUpstreamsForTests();
+    setWashFetchForTests(null);
   });
 });

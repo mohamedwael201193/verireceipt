@@ -18,9 +18,9 @@ import { unstoredReceipt } from '../core/receipt';
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { publicSourceFailure, readPublicBody, StartBudget } from "../core/publicSource";
+import { publicSourceFailure, publicSourceStatus, readPublicBody, StartBudget } from "../core/publicSource";
 import { recordGeckoCall, geckoCallsLast60sBucket } from "../core/geckoCallCounter";
-import { withGeckoRetry } from "../core/geckoRetry";
+import { isRetryableGeckoFailure } from "../core/geckoRetry";
 import { recordUpstreamError } from "../core/upstreams";
 
 export const INTENT = "WASH_TRADING_DETECTION_GENERAL";
@@ -106,8 +106,20 @@ async function get(url: string, timeoutMs: number, deadlineAt?: number): Promise
     return (await readPublicBody(url, 600_000, t)).raw;
   };
   if (deadlineAt === undefined) return once(timeoutMs);
-  // A 429 or 5xx from the shared egress gets a short jittered retry inside the request's own deadline.
-  return withGeckoRetry((_a, rem) => once(Math.max(1, Math.min(timeoutMs, rem))), { deadlineAt });
+  // A 429 means the source has already refused this egress: one attempt, no retry, because a second
+  // request inside the same window is another refusal and spends the shared start budget on it. A 5xx
+  // or a transport failure that never reached an HTTP answer still gets exactly one retry, inside the
+  // request's own deadline.
+  try {
+    return await once(timeoutMs);
+  } catch (e) {
+    const status = publicSourceStatus(e) ?? ((e as any)?.status as number | undefined);
+    if (status === 429 || !isRetryableGeckoFailure(e, false)) throw e;
+    const wait = 400 + Math.floor(Math.random() * 200);
+    if (Date.now() + wait + 800 > deadlineAt) throw e;
+    await new Promise<void>(resolve => setTimeout(resolve, wait));
+    return once(Math.max(1, Math.min(timeoutMs, deadlineAt - Date.now())));
+  }
 }
 
 function parseJson(raw: string): any { try { return JSON.parse(raw); } catch { throw upstreamUnavailable("INVALID_SOURCE_BODY", "trade source returned a body that is not JSON; no answer is guessed"); } }
