@@ -350,6 +350,61 @@ async function securityUnmeasured(code: string, reason: string): Promise<Record<
   if (receipt) receipt.quorum_votes = null;
   return answer;
 }
+/** Whether the registry itself publishes this exact version, read out of the registry's own answer.
+ * true and false are the registry's answers; null is a registry we could not reach, an answer we could not read, or an
+ * ecosystem whose registry this handler does not query.
+ *
+ * A status code is not that fact. PyPI answers 200 for a version string it does not publish and returns its nearest
+ * published version instead: pypi.org/pypi/six/1.16.0.0/json answers 200 with info.version 1.16.0. So every ecosystem
+ * whose answer carries the version is compared against the requested version exactly, and a body that cannot be read or
+ * parsed is a null, which keeps the refusal. RubyGems' versions/<v>.json is keyed by the exact version and answers 404
+ * for anything else, so a 2xx there is the fact itself. */
+async function publishedExactVersion(eco: Eco, name: string, version: string): Promise<boolean | null> {
+  const url = eco === 'npm'
+    ? `https://registry.npmjs.org/${name.startsWith('@') ? name.replace('/', '%2F') : name}/${version}`
+    : eco === 'RubyGems'
+      ? `https://rubygems.org/api/v2/rubygems/${encodeURIComponent(name)}/versions/${version}.json`
+      : eco === 'PyPI'
+        ? `https://pypi.org/pypi/${encodeURIComponent(name)}/${version}/json`
+        : null;
+  if (!url) return null;
+  const abort = new AbortController(); const timer = setTimeout(() => abort.abort(), 4000);
+  try {
+    const r = await fetch(url, { redirect: 'error', signal: abort.signal, headers: { accept: 'application/json', 'user-agent': 'VeriReceipt/2.0 package advisory observer' } });
+    if (r.status === 404) { try { await r.body?.cancel(); } catch { /* body already closed */ } return false; }
+    if (!r.ok) { try { await r.body?.cancel(); } catch { /* body already closed */ } return null; }
+    let body: string;
+    try { body = await r.text(); } catch { return null; }
+    if (body.length > 262144) return null;
+    // The versions endpoint is the exact version in its own path: a 2xx is the registry publishing it.
+    if (eco === 'RubyGems') return true;
+    let parsed: unknown;
+    try { parsed = JSON.parse(body); } catch { return null; }
+    const o = (parsed ?? {}) as Record<string, any>;
+    const published = eco === 'PyPI' ? o?.info?.version : o?.version;
+    if (typeof published !== 'string') return null;
+    return published === version;
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
+/** A completed OSV query that returned zero active advisories for a version the registry publishes. The verdict is the
+ * field's own enum value; the answer states what was measured, against which database, at which timestamp, and what it
+ * is not. This is a measurement of OSV's record for a real key, never a claim that the code is safe. */
+async function secureReview(eco: Eco, name: string, version: string, observation: { raw: string; fetchedAt: string }): Promise<Record<string, unknown>> {
+  const target = `${name}@${version}`;
+  const summary = `OSV reports no active known advisory record for ${eco} ${target} as of ${observation.fetchedAt}. One database's record for this exact version, not a guarantee of safety, and not a source-code audit, exploitability assessment or complete security review.`;
+  const evidence = JSON.stringify({ target, request: { package: { name, ecosystem: eco }, version }, source_url: URL,
+    fetched_at: observation.fetchedAt, advisories: [], vulnerability_count: 0, source_raw_body: observation.raw,
+    scope: `OSV query membership for exact ${eco} package/version, completed with zero active matching advisory records; the registry confirms this exact version is published, so the empty answer is about a real key; no transitive dependency scan`,
+    registry_confirms_version: true });
+  const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version, zero active advisories; registry-confirmed version; known-advisory coverage only`);
+  receipt.fetched_at = observation.fetchedAt;
+  await persist(receipt, evidence);
+  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: 0, issues: [], summary,
+    observed_at: observation.fetchedAt }, receipt, { answer: summary, verdict: 'Secure', confidence: 0.85,
+      source: `${URL}; exact ${eco} package/version; retrieved ${observation.fetchedAt}; zero active advisories in one database is not a safety guarantee` });
+}
+
 export async function handlePackageSecurity(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await securityReview(q); }
   catch (error) {
@@ -377,9 +432,13 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   }
   const t2 = pkg;
   let eco: Eco | undefined, observation, advisories: ReturnType<typeof parsePackageAdvisories> = [];
+  // One OSV answer per candidate ecosystem, kept rather than overwritten: a bare name is queried in more than one
+  // ecosystem, and the receipt has to carry the answer of the ecosystem it names.
+  const observations = new Map<Eco, { raw: string; fetchedAt: string }>();
   for (const candidate of t2.ecosystems) {
     try {
       observation = await observePackage(candidate, t2.name, t2.version);
+      observations.set(candidate, observation);
       advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate);
     } catch (error) {
       // npm and PyPI keep their 502 on a genuine OSV outage. An ecosystem that was uncovered
@@ -389,7 +448,18 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     }
     if (advisories.length) { eco = candidate; break; }
   }
-  if (!advisories.length || !eco || !observation) throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t2.ecosystems.length > 1 ? ` in ${t2.ecosystems.join(' or ')}` : ''}; absence is not proof of security and no Secure verdict is issued`);
+  if (!advisories.length || !eco || !observation) {
+    // A zero from OSV is only a measurement when the key is real: OSV answers an empty list for a package version it
+    // has never seen too. So the registry is asked whether it publishes this exact version, and only its yes turns the
+    // zero into a verdict. Its no, or a registry that cannot be reached, keeps the refusal: there is no key to answer
+    // about, and "no row" is not "no advisory".
+    for (const candidate of t2.ecosystems) {
+      const answered = observations.get(candidate);
+      if (!answered) continue;
+      if (await publishedExactVersion(candidate, t2.name, t2.version) === true) return secureReview(candidate, t2.name, t2.version, answered);
+    }
+    throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t2.ecosystems.length > 1 ? ` in ${t2.ecosystems.join(' or ')}` : ''} and the registry does not confirm ${t2.name}@${t2.version} is published there, so the empty answer is not about a known key; no vulnerability count and no Secure verdict is issued`);
+  }
   const target = `${t2.name}@${t2.version}`;
   const fallbackCount = advisories.filter(a => a.versionEvidence.includes('unavailable')).length;
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';
