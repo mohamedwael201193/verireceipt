@@ -70,6 +70,28 @@ export function normalizeDnsType(raw:string|undefined):string{
  return Object.hasOwn(TYPE_CODES,value)?value:TYPE_ALIASES[value]??value;
 }
 
+/** A record type written in the question text, or null.
+ *
+ * A drawn question often carries the type in its wording rather than in the typed
+ * parameter ("does example.com have an MX record", "MX record for example.com",
+ * "example.com TXT"). Reading it back means the answer is about the type that was
+ * asked for instead of the A default. Only multi-letter types are read
+ * case-insensitively; "A" is also an English article, so it counts only when it is
+ * written as "A record(s)" or as a lone upper-case A token. A bare domain name returns
+ * null, so "mx.example.com" stays an A lookup. */
+export function deriveDnsType(text:string):string|null{
+ if(isValidDnsName(text.trim()))return null;
+ const upper=text.toUpperCase();
+ for(const type of ['AAAA','CNAME','TXT','SOA','CAA','SRV','PTR','NS','MX']){
+  if(new RegExp(`(^|[^A-Z0-9])${type}S?([^A-Z0-9]|$)`).test(upper))return type;
+ }
+ // A written type, not the English article: an upper-case A before the word record, or a lone
+ // upper-case A token ("example.com A"). Case matters here, so it is read off the original text.
+ if(/(^|[^A-Za-z0-9])A [Rr][Ee][Cc][Oo][Rr][Dd]s?([^A-Za-z0-9]|$)/.test(text))return 'A';
+ if(/(^|[^A-Za-z0-9])A([^A-Za-z0-9]|$)/.test(text))return 'A';
+ return null;
+}
+
 /** Hostname validation: labels of 1-63 chars ([a-z0-9-], not leading/
  * trailing hyphen; a leading underscore is allowed for SRV-style
  * owner names), at least two labels, alphabetic final label, total
@@ -230,7 +252,11 @@ export async function handleDns(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
   const nameRaw = query.name?.trim();
-  const typeRaw = normalizeDnsType(query.record_type);
+  // An explicit record_type always wins. When it is absent and the text is prose rather
+  // than a bare domain, the type the question names is the type to answer; with no type
+  // in the text the A default is unchanged.
+  const typeGiven = query.record_type !== undefined;
+  const typeRaw = !typeGiven && nameRaw && !isValidDnsName(nameRaw) ? deriveDnsType(nameRaw) ?? normalizeDnsType(undefined) : normalizeDnsType(query.record_type);
   if (!nameRaw) {
     throw badRequest("MISSING_PARAM", "name is required; record_type defaults to A");
   }
