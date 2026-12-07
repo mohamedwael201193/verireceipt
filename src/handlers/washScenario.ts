@@ -26,7 +26,9 @@ export interface ScenarioReading {
 }
 
 const LOOP = /\b(?:closed\s+loop|circular|return(?:s|ed)?\s+(?:it\s+)?to\s+the\s+(?:first|same|original)\s+wallet|each\s+cycle|in\s+sequence)\b/i;
-const SELF_TRADE = /\b(?:back\s+and\s+forth|identical\s+prices?|same\s+prices?|self[-\s]?trades?|wash\s+trad\w*)\b/i;
+// "wash trading" itself is the topic word, not a described pattern: a denial or a bare question must not score
+// as a self-trade. The signals are the described behaviour only.
+const SELF_TRADE = /\b(?:back\s+and\s+forth|identical\s+prices?|same\s+prices?|self[-\s]?trades?)\b/i;
 const SINGLE = /\b(?:(?:single|one)\s+trade|no\s+other\s+(?:trades?|transfers?|wallets?)|never\s+(?:sent|sold|returned))\b/i;
 /** A quantity the scenario states: an amount, a repeat count, or a wallet count. */
 const QUANTITY = /\b\d[\d,.]*\s*(?:TOKEN|TOKENS|USDC|USDT|ETH|WETH|BTC|WBTC|DAI)\b|\b(?:once|twice|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|\d+)\s+times\b|\b\d+\s+(?:wallets?|cycles?|trades?|participants?)\b/i;

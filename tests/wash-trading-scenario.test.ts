@@ -97,3 +97,25 @@ describe("WASH_TRADING_DETECTION_GENERAL: a described scenario is judged, not re
     setWashFetchForTests(null);
   });
 });
+
+// The topic word is not a described pattern. "wash trading" appears in a denial and in a bare question, and the
+// old SELF_TRADE term matched it, so both scored as a confident self-trade at 100.
+const DENIAL = "There is no wash trading here; one retail wallet bought 1,000 USDC of TOKEN and holds it";
+const BARE_QUESTION = "Is this wallet's activity wash trading?";
+
+describe("WASH_TRADING_DETECTION_GENERAL: the topic word is not a pattern", () => {
+  it("reads a denial as no pattern, never as a described self-trade", async () => {
+    expect(scenarioPattern(DENIAL)).not.toBe("self_trade");
+    const out = await handleWashTrading({ subject: DENIAL }) as any;
+    expect(out.verdict).not.toBe("wash_trading");
+    expect(out.wash_volume_pct).toBeNull();
+    expect(JSON.stringify(out.signals ?? [])).not.toMatch(/self[-\s]?trade/i);
+  });
+
+  it("reads a bare question as no pattern", async () => {
+    expect(scenarioPattern(BARE_QUESTION)).toBe("none");
+    const out = await handleWashTrading({ subject: BARE_QUESTION }) as any;
+    expect(out.verdict).not.toBe("wash_trading");
+    expect(out.wash_volume_pct).toBeNull();
+  });
+});
