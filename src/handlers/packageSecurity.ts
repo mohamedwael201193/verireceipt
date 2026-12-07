@@ -229,7 +229,7 @@ export interface ProseCoordinate { ecosystems: Eco[]; name: string; version: str
  * the registries carry placeholder packages under exactly the generic names these questions use (npm openssh@1.1.0 is
  * not OpenSSH, and PyPI openemr is a third-party API connector, not the OpenEMR application). */
 const PRODUCT_PACKAGES: { match: RegExp; product: string; ecosystems: Eco[]; name: string; verified: string }[] = [
-  { match: /\bclaude code\b/i, product: 'Claude Code', ecosystems: ['npm'], name: '@anthropic-ai/claude-code', verified: 'registry.npmjs.org/@anthropic-ai/claude-code, description names Anthropic\'s own assistant CLI' },
+  { match: /\bclaude[- ]code\b/i, product: 'Claude Code', ecosystems: ['npm'], name: '@anthropic-ai/claude-code', verified: 'registry.npmjs.org/@anthropic-ai/claude-code, description names Anthropic\'s own assistant CLI' },
 ];
 /** Words that are never a package name even when a version follows them. */
 const NOT_A_PACKAGE = new Set(['cve', 'ghsa', 'pysec', 'osv', 'python', 'npm', 'node', 'ruby', 'pip', 'java', 'php', 'go', 'cargo', 'maven', 'nuget', 'composer', 'version', 'the', 'and', 'for', 'with', 'from', 'this', 'that', 'section', 'page', 'step']);
@@ -254,13 +254,20 @@ export function extractProseTargets(prose: string): ProseCoordinate[] {
     const key = `${name}@${version}`.toLowerCase();
     if (!found.has(key)) found.set(key, { ecosystems: hint(index), name, version });
   };
-  for (const m of prose.matchAll(/(?<![\w/])((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)@(\d+\.\d+\.\d+)(?!\w|\.\d)/gi)) add(m[1], m[2], m.index ?? 0);
+  for (const m of prose.matchAll(/(?<![\w/@-])((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)@(\d+\.\d+\.\d+)(?!\w|\.\d)/gi)) add(m[1], m[2], m.index ?? 0);
   for (const m of prose.matchAll(/(?<![\w/])([a-z0-9][a-z0-9._-]*)==(\d+(?:\.\d+)+)/gi)) add(m[1], m[2], m.index ?? 0);
-  for (const m of prose.matchAll(/(?<![\w/])([A-Za-z][A-Za-z0-9._-]*)\s+(?:version\s+|v)?(\d+\.\d+(?:\.\d+)?(?:[a-z]\d*)?)(?!\w|\.\d)/g)) add(m[1], m[2], m.index ?? 0);
-  if (!found.size) {
-    for (const entry of PRODUCT_PACKAGES) {
-      if (entry.match.test(prose)) { found.set(`${entry.name}@`, { ecosystems: entry.ecosystems, name: entry.name, version: '', product: entry.product }); break; }
-    }
+  // A scoped npm name is one token: without the optional @scope/ prefix the engine rejects "claude-code" after the slash
+  // and matches "code" after the hyphen, answering about a package the question never named. The lookbehind excludes a
+  // hyphen so no fragment of a hyphenated name is ever taken for a name.
+  for (const m of prose.matchAll(/(?<![\w/@-])((?:@[a-z0-9][a-z0-9._-]*\/)?[A-Za-z][A-Za-z0-9._-]*)\s+(?:version\s+|v)?(\d+\.\d+(?:\.\d+)?(?:[a-z]\d*)?)(?!\w|\.\d)/g)) add(m[1], m[2], m.index ?? 0);
+  // The map runs even when a coordinate was found. A question can name the product and a package that only points at it
+  // ("claude-code 1.0.0" next to the official @anthropic-ai/claude-code), and answering only the pointer while the bare
+  // name resolves to the official package is the same product getting two targets with nothing in the answer saying so.
+  const mapped = PRODUCT_PACKAGES.find((entry) => entry.match.test(prose));
+  if (mapped) {
+    const existing = [...found.values()].find((c) => c.name.toLowerCase() === mapped.name.toLowerCase());
+    if (existing) existing.product = mapped.product;
+    else found.set(`${mapped.name}@`, { ecosystems: mapped.ecosystems, name: mapped.name, version: '', product: mapped.product });
   }
   return [...found.values()];
 }
@@ -529,12 +536,16 @@ async function publishedExactVersion(eco: Eco, name: string, version: string): P
       if (!Array.isArray(rows)) return null;
       return rows.some((row: any) => row?.version === version || row?.version_normalized === version);
     }
+    // The Go module proxy always writes the version with a leading v; that prefix is syntax, not a different release.
+    const same = (published: string) => eco === 'Go'
+      ? published.replace(/^v/, '') === version.replace(/^v/, '')
+      : published === version;
     const published = eco === 'PyPI' ? o?.info?.version
       : eco === 'crates.io' ? o?.version?.num
         : eco === 'Go' ? o?.Version
           : o?.version;
     if (typeof published !== 'string') return null;
-    return published === version;
+    return same(published);
   } catch { return null; } finally { clearTimeout(timer); }
 }
 
@@ -580,8 +591,12 @@ export async function handlePackageSecurity(q: Record<string, string | undefined
 async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>): Promise<Record<string, unknown>> {
   const rows: { label: string; out?: Record<string, any>; refusal?: string }[] = [];
   for (const c of t.targets) {
-    const label = `${c.name}@${c.version}`;
-    const target = c.ecosystems.length === 2 ? `${c.name}@${c.version}` : `${c.ecosystems[0]}:${c.name}@${c.version}`;
+    const label = c.version ? `${c.name}@${c.version}` : c.name;
+    // A mapped product states no version, so its target is the name alone and the registry's current version is resolved
+    // and disclosed by the single-target path; a stated version is passed through untouched.
+    const target = c.version
+      ? (c.ecosystems.length === 2 ? `${c.name}@${c.version}` : `${c.ecosystems[0]}:${c.name}@${c.version}`)
+      : (c.ecosystems.length === 2 ? c.name : `${c.ecosystems[0]}:${c.name}`);
     try {
       rows.push({ label, out: (await securityReview({ target })) as Record<string, any> });
     } catch (error) {
@@ -598,7 +613,11 @@ async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>)
     throw unprocessable('NO_ADVISORY_COVERAGE', `none of the ${rows.length} package versions this question names could be measured: ${listing}. No vulnerability count and no verdict is issued`);
   }
   const worst = answered.reduce((a, b) => (Number(b.out.vulnerability_count ?? 0) > Number(a.out.vulnerability_count ?? 0) ? b : a));
-  const summary = `The question names ${rows.length} package versions. ${listing}. The count reported is the worst of those packages: ${worst.out.vulnerability_count} active known advisory record(s) for ${worst.label}, verdict ${worst.out.verdict}. This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`;
+  const productTargets = t.targets.filter((c) => c.product);
+  const productNote = productTargets.length
+    ? ` The question named ${productTargets.map((c) => c.product).join(', ')}, which this intent resolves to ${productTargets.map((c) => `${c.ecosystems[0]} ${c.name}`).join(', ')}; that package is measured alongside anything else the question named, so the two targets are visible side by side.`
+    : '';
+  const summary = `The question names ${rows.length} package versions. ${listing}. The count reported is the worst of those packages: ${worst.out.vulnerability_count} active known advisory record(s) for ${worst.label}, verdict ${worst.out.verdict}.${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`;
   return {
     ...worst.out,
     target: rows.map((r) => r.label).join(', '),

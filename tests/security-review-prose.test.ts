@@ -110,3 +110,47 @@ describe('advisory ids keep precedence over coordinates in the same sentence', (
     expect(parseSecurityTarget('is lodash 4.17.15 affected by CVE-2020-8203?')).toMatchObject({ kind: 'id', id: 'CVE-2020-8203' });
   });
 });
+
+describe('a scoped name is one token', () => {
+  it('reads @anthropic-ai/claude-code 1.0.33 as the scoped package, never as code@1.0.33', () => {
+    const got = extractProseTargets('Does @anthropic-ai/claude-code 1.0.33 have known advisories?');
+    // The coordinate keeps its own stated version, and the map annotates it because the question named the product.
+    expect(got).toEqual([{ ecosystems: ['npm', 'PyPI'], name: '@anthropic-ai/claude-code', version: '1.0.33', product: 'Claude Code' }]);
+    expect(got.map((c) => c.name)).not.toContain('code');
+  });
+
+  it('answers the scoped package, not the fragment after the hyphen', async () => {
+    const asked: any[] = [];
+    vi.stubGlobal('fetch', async (u: any, init: any) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) { asked.push(JSON.parse(String(init.body))); return empty(); }
+      const version = s.split('/').filter(Boolean).pop() ?? '1.0.33';
+      return new Response(JSON.stringify({ version }), { status: 200 });
+    });
+    const out: any = await handlePackageSecurity({ target: 'Does @anthropic-ai/claude-code 1.0.33 have known advisories?' });
+    expect(asked[0]).toEqual({ package: { name: '@anthropic-ai/claude-code', ecosystem: 'npm' }, version: '1.0.33' });
+    expect(String(out.answer)).toContain('@anthropic-ai/claude-code@1.0.33');
+    expect(String(out.answer)).not.toContain('npm code@');
+  });
+});
+
+describe('the product map runs even when the question also names a package', () => {
+  it('measures the mapped package beside the pointer package and says which is which', async () => {
+    vi.stubGlobal('fetch', async (u: any, init: any) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return empty();
+      if (s.includes('registry.npmjs.org')) {
+        const version = s.endsWith('/latest') ? '2.1.337' : s.split('/').filter(Boolean).pop() ?? '1.0.0';
+        return new Response(JSON.stringify({ name: 'x', version }), { status: 200 });
+      }
+      throw new Error('unexpected ' + s);
+    });
+    const out: any = await handlePackageSecurity({ target: 'Is claude-code 1.0.0 vulnerable?' });
+    const names = (out.packages ?? []).map((p: any) => p.package);
+    expect(names).toContain('claude-code@1.0.0');
+    expect(names).toContain('@anthropic-ai/claude-code');
+    expect(String(out.answer)).toContain('The question named Claude Code, which this intent resolves to npm @anthropic-ai/claude-code');
+    // The mapped package states no version, so it is resolved rather than sent as an empty version.
+    expect(out.packages.find((p: any) => p.package === '@anthropic-ai/claude-code').refusal).toBeNull();
+  });
+});

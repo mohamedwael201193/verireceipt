@@ -115,3 +115,27 @@ describe('a purl that states no version', () => {
     expect(f).not.toHaveBeenCalled();
   });
 });
+
+describe('a Go purl without the v prefix', () => {
+  it('confirms against the proxy v-prefixed answer instead of refusing', async () => {
+    vi.stubGlobal('fetch', async (u: any) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return osvEmpty();
+      if (s.includes('proxy.golang.org')) return new Response(JSON.stringify({ Version: 'v0.62.0' }), { status: 200 });
+      throw new Error('unexpected ' + s);
+    });
+    const out: any = await handlePackageSecurity({ target: 'pkg:golang/golang.org/x/net@0.62.0' });
+    expect(out).toMatchObject({ vulnerability_count: 0, verdict: 'Secure' });
+  });
+
+  it('still refuses a Go version the proxy does not publish', async () => {
+    vi.stubGlobal('fetch', async (u: any) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return osvEmpty();
+      if (s.includes('proxy.golang.org')) return new Response(JSON.stringify({ Version: 'v0.62.0' }), { status: 200 });
+      throw new Error('unexpected ' + s);
+    });
+    await expect(handlePackageSecurity({ target: 'pkg:golang/golang.org/x/net@0.63.1' }))
+      .rejects.toMatchObject({ status: 422, code: 'NO_ADVISORY_COVERAGE' });
+  });
+});
