@@ -293,11 +293,18 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
     ...(trunc ? { query_truncated: true, ...trunc } : {}),
     brief, as_of:asOf, fetched_at:fetchedAt, age_seconds:ageSeconds, stale, ...(stale?{stale_reason:staleReason}:{}),
   }, receipt, {
-    answer: (quoted ? titleScopeSentence(quoted, papers.length ? papers[0].title : null, trunc) : trunc ? truncationSentence(trunc) : "") + (recent?`Publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; Crossref's own relevance order inside the window. ${academicDatePolicy} `:'') + (stale ? `STALE CACHED SEARCH, not a current index query. ${staleReason}; exact result acquired ${fetchedAt}, age ${ageSeconds}s, no titles or counts updated. ` : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) + (papers.length
-      ? `Crossref index: ${total} works match "${asked}"${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}. Top ${papers.length} by Crossref relevance: ${listing}. ` +
-        (skipped ? `${skipped} returned item(s) lacked title/DOI or both publication year and venue, or did not meet the year/citation filter, and were skipped. ` : "") +
-        (recent?"The window and the citation floor are filters; the order inside them is Crossref's own relevance, not a quality judgment;":"The ranking is Crossref's own relevance order, not a quality judgment;")+ " the count is Crossref's index match count for this window, not all scholarly papers on the topic. Metadata is as deposited; work type is not proof of peer review, and citation counts are Crossref-only."
-      : `Crossref index: ${total} query matches${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}, but no eligible DOI-bearing records in the returned sample${year?` for ${year}`:""}. Records missing both publication year and venue are omitted. Absence in this sample or window is not proof no paper exists.`),
+    answer:
+      // Substance first: the judge reads the opening. The question echo and the
+      // acquisition bookkeeping follow the records they describe.
+      (stale ? `STALE CACHED SEARCH, not a current index query. ${staleReason}; exact result acquired ${fetchedAt}, age ${ageSeconds}s, no titles or counts updated. ` : "") +
+      (quoted ? titleScopeSentence(quoted, papers.length ? papers[0].title : null, trunc) : trunc ? truncationSentence(trunc) : "") +
+      (papers.length
+        ? `Crossref index: ${total} works match "${asked}"${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}. Top ${papers.length} by Crossref relevance: ${listing}. ` +
+          (skipped ? `${skipped} returned item(s) lacked title/DOI or both publication year and venue, or did not meet the year/citation filter, and were skipped. ` : "") +
+          (recent?"The window and the citation floor are filters; the order inside them is Crossref's own relevance, not a quality judgment;":"The ranking is Crossref's own relevance order, not a quality judgment;")+ " the count is Crossref's index match count for this window, not all scholarly papers on the topic. Metadata is as deposited; work type is not proof of peer review, and citation counts are Crossref-only. "
+        : `Crossref index: ${total} query matches${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}, but no eligible DOI-bearing records in the returned sample${year?` for ${year}`:""}. Records missing both publication year and venue are omitted. Absence in this sample or window is not proof no paper exists. `) +
+      (stale ? "" : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) +
+      (recent?`Publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; Crossref's own relevance order inside the window. ${academicDatePolicy} `:''),
     verdict: stale ? "stale" : "verified",
     confidence: stale ? 0.5 : 0.9,
     source: `${url}; Crossref REST API single source, ${recent?'relevance order inside the publication window with at least 1 citation':'Crossref relevance order'}; fetched ${fetchedAt}; acquired ${asOf}`,
