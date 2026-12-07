@@ -153,6 +153,23 @@ describe("handleWashTrading", () => {
     setWashFetchForTests(async () => { throw Object.assign(new Error("x"), { status: 429 }); });
     await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
     expect(getUpstreamsSnapshot().geckoterminal?.last_error).toBe("UPSTREAM_RATE_LIMITED");
+    // The refused pool is now in backoff, so this same test's second call must not reach the source either.
+    let calls = 0;
+    setWashFetchForTests(async () => { calls++; throw Object.assign(new Error("x"), { status: 429 }); });
+    const first = await handleWashTrading({ subject: POOL }) as any;
+    expect(first.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    expect(calls).toBeGreaterThan(1); // the in-request retry, which is the "three spaced 429s"
+    const spent = calls;
+    const second = await handleWashTrading({ subject: POOL }) as any;
+    expect(calls).toBe(spent); // no source call at all while the pool's backoff runs
+    expect(second.reason_code).toBe("UPSTREAM_RATE_LIMITED");
+    expect(second.measured).toBe(false);
+    expect(second.wash_volume_pct).toBeNull();
+    expect(String(second.answer)).toContain("deferred");
+    // A different pool is a different backoff: it is still asked.
+    const other = await handleWashTrading({ subject: USDT }) as any;
+    expect(calls).toBeGreaterThan(spent);
+    expect(other).toBeDefined();
     resetUpstreamsForTests();
     setWashFetchForTests(async () => { throw new Error("down"); });
     await limitation(handleWashTrading({ subject: POOL }), "TRADE_SOURCE_UNREACHABLE");
