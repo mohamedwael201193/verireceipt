@@ -134,7 +134,12 @@ export function parsedSource(result: FetchResult, parser: (raw: string) => NewsI
 function parseRssItems(raw: string, index: string): NewsItem[] {
   validateRss(raw);
   const out: NewsItem[] = [];
-  const items = raw.match(/<item>[\s\S]*?<\/item>/g) ?? [];
+  // An item element may carry attributes, so match the open tag loosely rather
+  // than only the bare <item> form. A body that names items but yields no
+  // complete item block is a failed parse, not an empty index: it must not be
+  // reported as a source that answered with zero results.
+  const items = raw.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/g) ?? [];
+  if (!items.length && /<item[\s>]/.test(raw)) throw new Error("items present but none complete");
   for (const it of items) {
     const t = /<title>([\s\S]*?)<\/title>/.exec(it);
     const l = /<link>([\s\S]*?)<\/link>/.exec(it);
