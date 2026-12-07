@@ -125,21 +125,32 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   if(!top){top=rankRecent(feedItems.filter(i=>anyHeadlineKeyword(keywords,i.title)))[0]??null;if(top)relaxed='BBC title keyword overlap across the science, technology, world, business and health feeds, last 7 days';}
   if(!top&&feed){top=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')))[0]??null;if(top)relaxed=`most recent item in closest mapped category feed ${feed.label}, last 7 days`;}
   // Last widening before a zero is declared: Google News searched on the single most distinctive keyword instead of the
-  // whole phrase. A narrow multi-word topic ("mars rover mission") can miss a phrase search that its own keyword hits,
-  // and a zero is only honest once the query has been widened. Best-effort and budget-gated: a widening that fails or
-  // does not fit never turns a measured zero into an error.
-  if(!top&&keywords.length>1&&Date.now()<gnewsDeadline-400){
-    const kw=[...keywords].sort((a,b)=>b.length-a.length)[0];
-    try{
-      const wideG=await fetchIndex(gnewsSearchUrl(kw),gnewsDeadline);
-      // The same relevance bar the three older relaxations use: a widened query is still a query for THIS topic, so an
-      // item that shares no keyword with it is not a closest match, it is a different story. Without this the widening
-      // served whatever the feed happened to carry (a Thanksgiving parade story for "Mars rover mission").
-      const items=rankRecent((parsedSource(wideG,parseGnewsRss)??[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,cutoffIso)&&Date.parse(i.published)<=now));
-      top=items[0]??null;if(top)relaxed=`Google News keyword search for "${kw}", last ${windowHours}h`;
-    }catch{}
+  // whole phrase. Best-effort and budget-gated, and the answer says which of these actually happened rather than
+  // claiming a fallback that never ran.
+  let gnewsWidening: "ran" | "single_keyword" | "budget" | "not_needed" = "not_needed";
+  let gnewsRelevanceNote: string | null = null;
+  let wideGUrl: string | null = null, wideGRaw: string | null = null, gnewsKeyword: string | null = null;
+  if(!top){
+    if(keywords.length<=1) gnewsWidening="single_keyword";
+    else if(Date.now()>=gnewsDeadline-400) gnewsWidening="budget";
+    else{
+      const kw=[...keywords].sort((a,b)=>b.length-a.length)[0];
+      gnewsKeyword=kw; wideGUrl=gnewsSearchUrl(kw); gnewsWidening="ran";
+      try{
+        const wideG=await fetchIndex(wideGUrl,gnewsDeadline); wideGRaw=wideG.body??null;
+        const items=(parsedSource(wideG,parseGnewsRss)??[]).filter(i=>inWindow(i,cutoffIso)&&Date.parse(i.published)<=now);
+        // Rank by how many DISTINCT topic keywords the title carries, and require two when the topic has two or more.
+        // A single-keyword bar let "Mission Impossible 7 filming halted in Paris" answer "Mars rover mission", which is
+        // the plausible-but-wrong headline this whole path exists to avoid.
+        const distinct=(t:string)=>keywords.filter(k=>anyHeadlineKeyword([k],t)).length;
+        const minDistinct=keywords.length>=2?2:1;
+        const ranked=items.filter(i=>distinct(i.title)>=minDistinct).sort((a,b)=>distinct(b.title)-distinct(a.title));
+        top=ranked[0]??null;
+        if(top)relaxed=`Google News keyword search for "${kw}", last ${windowHours}h`;
+        else gnewsRelevanceNote=`found nothing matching at least ${minDistinct} of the topic's keywords`;
+      }catch{}
+    }
   }
-
   const headlines = [...exactTopic.slice(0,10),...hn.slice(0, 10), ...gnews.slice(0, 10), ...gdelt.slice(0, 10), ...bbc.slice(0, 10)];
   const asOf = new Date().toISOString();
   const evidence = JSON.stringify({ topic, window_hours: windowHours, cutoff: cutoffIso, as_of: asOf,
@@ -148,7 +159,8 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     hn_matches: hn, gnews_matches: gnews, gdelt_matches: gdelt, bbc_matches: bbc,
     omitted_indexes:["GDELT omitted from headlines hot path to avoid rate pressure"],
     source_policy: "HN Algolia story index; Google News RSS search; five named BBC current feeds. GDELT not requested; never comprehensive coverage",
-    relaxed_match:relaxed,wide_hn_url:wideUrl,wide_hn_raw:wide.result?.body??null,bbc_feed_captures:feedResults.map(f=>({category:f.category,acquired_at:f.acquiredAt,raw:f.result.body})),
+    relaxed_match:relaxed,wide_hn_url:wideUrl,wide_hn_raw:wide.result?.body??null,
+    gnews_widening:gnewsWidening,gnews_widening_query:gnewsKeyword,wide_gnews_url:wideGUrl,wide_gnews_raw:wideGRaw,bbc_feed_captures:feedResults.map(f=>({category:f.category,acquired_at:f.acquiredAt,raw:f.result.body})),
     raw_bodies: { topic_feed:topicRes?.body??null,hn: hnRes.body, gnews: gnewsRes.body, gdelt: gdeltRes.body, bbc: bbcRes.body }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, hnUrl, evidence, "named keyless sources (HN Algolia + Google News RSS + five BBC RSS feeds); GDELT omitted, honestly scoped");
   receipt.fetched_at = fetchedAt;
@@ -160,10 +172,18 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
   const degraded = failed.length ? `. Degraded: ${failed.join(", ")} unavailable` : "";
+  const fallbackStates = [
+    wide.result ? "the HN 7-day any-keyword widening ran" : "the HN 7-day any-keyword widening did not run",
+    feedItems.length ? "the BBC title-overlap fallback had items to consider" : "the BBC title-overlap fallback had no items to consider",
+    gnewsWidening === "ran" ? `the Google News keyword widening ran (q="${gnewsKeyword}")${gnewsRelevanceNote?" but "+gnewsRelevanceNote:""}`
+      : gnewsWidening === "single_keyword" ? "the Google News keyword widening was skipped because the topic has a single keyword"
+      : gnewsWidening === "budget" ? "the Google News keyword widening was skipped because its deadline was spent"
+      : "the Google News keyword widening was not needed",
+  ].join("; ");
   if (!top) {
     const answer =
       `No headline matching "${topic}" found in the last ${windowHours}h. ` +
-      `Sources searched: ${searched.join("; ")} - zero matches${degraded}. Widened HN7day any-keyword, BBC closest-match and Google News keyword fallbacks also yielded no usable item. ` +
+      `Sources searched: ${searched.join("; ")} - zero matches${degraded}. ${fallbackStates}. ` +
       `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it. ` +
       `Coverage: named sources only, never comprehensive news coverage.`;
     return withAnswerClass(envelope(INTENT, {
@@ -213,5 +233,5 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     urls: orderedHeadlines.map((h) => h.url),
     window: `${windowHours}h`,
   }, receipt, { answer: servedAnswer, verdict: "verified", confidence: relaxed ? 0.5 : 0.8,
-    source: `${hnUrl} + ${gnewsUrl} + ${BBC_CATEGORIES.map(c=>`https://feeds.bbci.co.uk/news/${c}/rss.xml`).join(" + ")}${relaxed?" + "+wideUrl:""}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:relaxed?'relaxed':'exact',relaxed_kind:relaxedKind(relaxed),source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:topAgeBucket(top.published,now),topic_feed_used:exactTopic.length>0&&top===exactTopic[0]});
+    source: `${hnUrl} + ${gnewsUrl} + ${BBC_CATEGORIES.map(c=>`https://feeds.bbci.co.uk/news/${c}/rss.xml`).join(" + ")}${relaxed?" + "+(relaxed.startsWith("Google News keyword search")&&wideGUrl?wideGUrl:wideUrl):""}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:relaxed?'relaxed':'exact',relaxed_kind:relaxedKind(relaxed),source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:topAgeBucket(top.published,now),topic_feed_used:exactTopic.length>0&&top===exactTopic[0]});
 }
