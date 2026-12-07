@@ -64,3 +64,11 @@ it('a transport failure on the tight-deadline pool path is not retried: one fetc
  await expect(geckoPoolLiquiditySource([],GECKOTERMINAL_APPROVAL).read(query,new AbortController().signal)).rejects.toThrow();
  expect(n).toBe(1);
 });
+it('the carried base-token price is the record base token, never the quote token',async()=>{
+ // The fixture carries base_token_price_usd 1682.1 and quote 1.00014778942517. A mutant that swaps them
+ // still answers a plausible number, so this pin reads the source value itself.
+ vi.stubGlobal('fetch',async()=>new Response(raw));
+ const r:any=await geckoPoolLiquiditySource([],GECKOTERMINAL_APPROVAL).read(query,new AbortController().signal);
+ expect(r.value.baseTokenPriceUsd).toBe(1682.1);
+ expect(r.value.baseTokenPriceUsd).not.toBe(1.00014778942517);
+});

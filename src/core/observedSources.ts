@@ -34,6 +34,14 @@ export interface ObservationSource<Q, T> {
     archive?: true;
     read(query: Q, signal: AbortSignal): Promise<SourceObservation<T>>;
 }
+/** What actually ran, for a policy that names its own claim instead of asserting verification. */
+export interface ClaimContext {
+    sourceName: string;
+    sourceUrl: string;
+    observedAt: string;
+    fetchedAt: string;
+    failed: readonly string[];
+}
 export interface ObservationPolicy<Q, T> {
     intent: string;
     identity(query: Q): string;
@@ -59,6 +67,12 @@ export interface ObservationPolicy<Q, T> {
      * Intents that do not set this keep the refusal below.
      */
     emptyFields?(query: Q): Record<string, unknown>;
+    /**
+     * Names the claim this answer can support from what actually ran. Omitted,
+     * the historical labels stand; an intent whose sources are counted states
+     * the case (single source, fallback, agreement) rather than "verified".
+     */
+    claim?(value: T, ctx: ClaimContext): { verdict: string; confidence: number; fields?: Record<string, unknown>; answerClause?: string } | undefined;
 }
 function timestamp(x: string): number { const n = Date.parse(x); if (!Number.isFinite(n))
     throw new Error('invalid source timestamp'); return n; }
@@ -114,7 +128,9 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
             // Once persistence starts, errors propagate. Do not retry another source
             // after an uncertain/failed save, which could create a second receipt.
             await saveReceipt(receipt, evidence);
-            return tag(envelope(policy.intent, policy.fields(observation.value), receipt, { answer: policy.answer(observation.value) + ` Source observed ${observation.observedAt}. ${policy.scope}`, verdict: policy.noData?.(observation.value) ? 'no_data' : 'verified', confidence: policy.noData?.(observation.value) ? 0 : failed.length ? .85 : .95, source: `${source.name}: ${observation.sourceUrl}; observed ${observation.observedAt}; fetched ${observation.fetchedAt}; ${failed.length ? 'fallback' : 'primary'}; no averaging.` }),policy.noData?.(observation.value)?'no_record':'value');};
+            const claim=policy.claim?.(observation.value,{sourceName:observation.provider??source.name,sourceUrl:observation.sourceUrl,observedAt:observation.observedAt,fetchedAt:observation.fetchedAt,failed}),noData=policy.noData?.(observation.value);
+            const answer=policy.answer(observation.value)+(claim?.answerClause?` ${claim.answerClause}`:'')+` Source observed ${observation.observedAt}. ${policy.scope}`;
+            return tag(envelope(policy.intent, {...policy.fields(observation.value),...(noData?{}:claim?.fields??{})}, receipt, { answer, verdict: noData ? 'no_data' : claim?.verdict ?? 'verified', confidence: noData ? 0 : claim?.confidence ?? (failed.length ? .85 : .95), source: `${source.name}: ${observation.sourceUrl}; observed ${observation.observedAt}; fetched ${observation.fetchedAt}; ${failed.length ? 'fallback' : 'primary'}; no averaging.` }),noData?'no_record':'value');};
             if(policy.deferNoData&&policy.noData?.(observation.value)){noRecords.push({provider:source.name,raw_body:observation.rawBody,source_url:observation.sourceUrl});deferred=finish;failed.push(source.name+':no_record');continue;}
             return await finish();
         }

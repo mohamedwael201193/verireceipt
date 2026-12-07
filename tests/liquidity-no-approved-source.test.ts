@@ -47,10 +47,11 @@ it('a source that is not approved is never called and is not reported as tried',
     expect(r.sources_tried).toEqual(['unlicensed:unapproved']);
     expect(r.answer).toBe(sentence('; sources tried: unlicensed:unapproved'));
 });
-it('a current identity-matching observation still answers verified with the measured value', async () => {
+it('a current identity-matching observation answers the measured value under the single_source label', async () => {
     const h = createFinanceObservationHandlers({ price: [], liquidity: [pool('USDC/WETH 0.05%', 'ethereum', 123456)], yield: [] });
     const r: any = await h.liquidity({ pool: 'USDC/WETH 0.05%', chain: 'ethereum' });
-    expect(r.verdict).toBe('verified');
+    // One named observation answered. "verified" claimed a verification that never ran.
+    expect(r.verdict).toBe('single_source');
     expect(r.liquidity_usd).toBe(123456);
     expect(r.reason_code).toBeUndefined();
     expect(saveReceipt).toHaveBeenCalledTimes(1);

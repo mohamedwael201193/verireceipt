@@ -25,6 +25,11 @@ export function geckoPoolLiquiditySource(bindings:readonly PoolBinding[],approva
   const reserve=a.reserve_in_usd;
   if(typeof reserve!=='string'||!/^\d{1,13}(\.\d{1,12})?$/.test(reserve))throw Error('invalid reserve');
   const value=Number(reserve);if(!Number.isFinite(value)||value<1||value>1e12)throw Error('reserve outside canonical range');
-  return {identity:JSON.stringify([q.chain.toLowerCase(),q.pool.toLowerCase()]),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:b.raw,pool_binding:pool,selection_policy:"Pair aliases select this reviewed representative pool, not all pools for the pair; ETH in a pair means wrapped WETH",observed_at_semantics:'retrieval time; the API exposes no pool reserve observation timestamp',terms_basis:'Public keyless endpoint; no provider licence or commercial redistribution permission asserted; no block bypass'}),observedAt:b.fetchedAt,fetchedAt:b.fetchedAt,value:{pool:q.pool,chain:q.chain,liquidityUsd:value,poolAddress:pool.address,poolSelection:pool.pairAlias?"reviewed representative pool; pair alias is not unique across venues or fees; ETH means wrapped WETH":"exact pool binding"}};
+  return {identity:JSON.stringify([q.chain.toLowerCase(),q.pool.toLowerCase()]),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:b.raw,pool_binding:pool,selection_policy:"Pair aliases select this reviewed representative pool, not all pools for the pair; ETH in a pair means wrapped WETH",observed_at_semantics:'retrieval time; the API exposes no pool reserve observation timestamp',terms_basis:'Public keyless endpoint; no provider licence or commercial redistribution permission asserted; no block bypass'}),observedAt:b.fetchedAt,fetchedAt:b.fetchedAt,value:{pool:q.pool,chain:q.chain,liquidityUsd:value,poolAddress:pool.address,poolSelection:pool.pairAlias?"reviewed representative pool; pair alias is not unique across venues or fees; ETH means wrapped WETH":"exact pool binding",
+   // Only what this pool record carries; a missing attribute stays absent.
+   ...(typeof a.name==='string'&&a.name?{poolDisplayName:a.name}:{}),
+   ...(typeof a.base_token_price_usd==='string'&&Number.isFinite(Number(a.base_token_price_usd))?{baseTokenPriceUsd:Number(a.base_token_price_usd)}:{}),
+   ...(typeof a.volume_usd?.h24==='string'&&Number.isFinite(Number(a.volume_usd.h24))?{volume24hUsd:Number(a.volume_usd.h24)}:{}),
+   ...(typeof data.relationships?.dex?.data?.id==='string'&&data.relationships.dex.data.id?{dex:data.relationships.dex.data.id}:{})}};
  }};
 }

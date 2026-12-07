@@ -83,7 +83,12 @@ export function dexScreenerLiquiditySource(bindings: readonly PoolBinding[], app
             // The API exposes no per-pair observation timestamp: the
             // observation time is the retrieval time, disclosed as such in
             // the receipted evidence (same pattern as the NOAA archive).
-            return { identity: JSON.stringify([q.chain.toLowerCase(), q.pool.toLowerCase()]), sourceUrl: url, rawBody: JSON.stringify({ source_raw_body: b.raw, pool_binding:p, selection_policy:'Pair aliases select this reviewed representative pool, not all pools for the pair; ETH in a pair means wrapped WETH', observed_at_semantics: 'retrieval time; the API exposes no per-pair observation timestamp' }), observedAt: b.fetchedAt, fetchedAt: b.fetchedAt, value: { chain: q.chain, pool: q.pool, liquidityUsd: rows[0].liquidity.usd,poolAddress:p.address,poolSelection:p.pairAlias?"reviewed representative pool; pair alias is not unique across venues or fees; ETH means wrapped WETH":"exact pool binding" } };
+            return { identity: JSON.stringify([q.chain.toLowerCase(), q.pool.toLowerCase()]), sourceUrl: url, rawBody: JSON.stringify({ source_raw_body: b.raw, pool_binding:p, selection_policy:'Pair aliases select this reviewed representative pool, not all pools for the pair; ETH in a pair means wrapped WETH', observed_at_semantics: 'retrieval time; the API exposes no per-pair observation timestamp' }), observedAt: b.fetchedAt, fetchedAt: b.fetchedAt, value: { chain: q.chain, pool: q.pool, liquidityUsd: rows[0].liquidity.usd,poolAddress:p.address,poolSelection:p.pairAlias?"reviewed representative pool; pair alias is not unique across venues or fees; ETH means wrapped WETH":"exact pool binding",
+                // Carried only when the same pair record holds it; never inferred from another field.
+                ...(typeof rows[0].priceUsd === 'string' && Number.isFinite(Number(rows[0].priceUsd)) ? { baseTokenPriceUsd: Number(rows[0].priceUsd) } : {}),
+                ...(typeof rows[0].volume?.h24 === 'number' && Number.isFinite(rows[0].volume.h24) ? { volume24hUsd: rows[0].volume.h24 } : {}),
+                ...(typeof rows[0].dexId === 'string' && rows[0].dexId ? { dex: rows[0].dexId } : {}),
+                ...(typeof rows[0].baseToken?.symbol === 'string' && typeof rows[0].quoteToken?.symbol === 'string' ? { poolDisplayName: `${rows[0].baseToken.symbol} / ${rows[0].quoteToken.symbol}` } : {}) } };
             }catch(error){try{if(error!==null&&typeof error==='object')withAnswerClass(error,'LIQUIDITY_DEPTH_VERIFY_GENERAL',{dexscreener_failure:failure});}catch{}throw error;}
         }
     };
