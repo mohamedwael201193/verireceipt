@@ -15,13 +15,24 @@ const AQI_WORD = /\b(?:air quality(?:\s+index)?|aqi)\b/i;
 const COORDS = /^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/;
 const BARE_PLACE = /^[\p{L}][\p{L}\p{M}.'’\-, ]{1,60}$/u;
 const LEADING_QUESTION = /^(?:what(?:'s| is)?|how(?:'s| is| are)|which|where|tell me|show me|give me|check|get|the|current|today'?s?)\b[\s,]*/i;
-const QUESTION_WORD = /\b(?:what|which|how|why|when|where|who|whose|is|are|was|were|do|does|did|has|have|had|can|could|should|would|will|there|like|level|value|reading|index|worst|best|highest|lowest|good|bad|poor|unhealthy)\b/i;
+// "like", "good", "bad" and "poor" are trailing qualifiers a question can put after the place ("in Delhi like?",
+// "in Delhi good or bad?"), not question words: they are stripped by TRAILING_QUALIFIER instead of refusing the
+// whole answer. A real question word still refuses when it sits inside the candidate.
+const QUESTION_WORD = /\b(?:what|which|how|why|when|where|who|whose|is|are|was|were|do|does|did|has|have|had|can|could|should|would|will|there|level|value|reading|index|worst|best|highest|lowest|unhealthy)\b/i;
 const TRAILING_TIME = /\s+(?:right now|now|currently|today|tonight|at the moment|this\s+(?:morning|afternoon|evening))\s*$/i;
+const TRAILING_QUALIFIER = /\s+(?:like|good or bad|bad|poor|these days|so far)\s*$/i;
 const TRAILING_PUNCT = /[\s"'?!.,;:]+$/;
 
 /** A cleaned place name, or null when what is left is not a name (a question, a stopword, a fragment). */
 function cleanPlace(raw: string): string | null {
-  let text = raw.replace(TRAILING_TIME, "").replace(TRAILING_PUNCT, "").trim();
+  // Punctuation comes off first: a question ends in "?", and a time phrase or qualifier only matches at the end of
+  // the string, so "Sao Paulo, Brazil today?" would otherwise keep "today" inside the name.
+  let text = raw.replace(TRAILING_PUNCT, "").trim();
+  for (let i = 0; i < 3; i++) {
+    const before = text;
+    text = text.replace(TRAILING_TIME, "").replace(TRAILING_QUALIFIER, "").replace(TRAILING_PUNCT, "").trim();
+    if (text === before) break;
+  }
   for (let i = 0; i < 4 && LEADING_QUESTION.test(text); i++) text = text.replace(LEADING_QUESTION, "").trim();
   if (text.length < 2 || !/\p{L}/u.test(text)) return null;
   if (QUESTION_WORD.test(text)) return null;

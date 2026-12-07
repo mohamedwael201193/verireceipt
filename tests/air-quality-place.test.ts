@@ -41,6 +41,15 @@ describe("AIR_QUALITY_INDEX_GENERAL: a place read out of the question", () => {
     ["Delhi", "Delhi"],
     ["São Paulo", "São Paulo"],
     ["Tell me the air quality for São Paulo, Brazil today", "São Paulo, Brazil"],
+    // A question ends in "?", and the time phrase sits before it: the drawn shape for this intent.
+    ["Tell me the air quality for São Paulo, Brazil today?", "São Paulo, Brazil"],
+    ["What is the current air quality index in Delhi right now?", "Delhi"],
+    ["What is the air quality in Delhi today?", "Delhi"],
+    // A trailing qualifier is part of the question, not part of the name.
+    ["What is the air quality in Delhi like?", "Delhi"],
+    ["What is the air quality in Delhi good or bad?", "Delhi"],
+    ["How bad is the air quality in Delhi?", "Delhi"],
+    ["What is the air quality in Delhi these days?", "Delhi"],
   ])("reads %j as the place %j", (text, expected) => {
     expect(derivePlaceFromText(text)).toBe(expected);
   });
@@ -51,6 +60,8 @@ describe("AIR_QUALITY_INDEX_GENERAL: a place read out of the question", () => {
     ["What is the air quality like?", "an air-quality question naming no place"],
     ["30.0444,31.2357", "coordinates, which are not a place name"],
     ["Which city has the worst air quality index?", "a question whose answer is not a place in the text"],
+    ["What is the air quality in the worst city?", "a superlative with no name in it, so no place is invented"],
+    ["Air quality in Delhi or is it worse in Cairo?", "a question word inside the candidate"],
   ])("reads no place from %j (%s)", text => {
     expect(derivePlaceFromText(text)).toBeNull();
   });
@@ -64,7 +75,9 @@ describe("AIR_QUALITY_INDEX_GENERAL: a place read out of the question", () => {
     expect(place.longitude).toBeCloseTo(77.23149, 4);
     expect(String(place.selection)).toMatch(/rank 1/);
     expect(place.geocoder_url).toContain("geocoding-api.open-meteo.com");
-    expect(place.geocoder_body_sha256).toHaveLength(64);
+    // The hash must be over the body the geocoder returned, not over the name: assert the fixture's own sha256, so a
+    // mutant that hashes the query string dies here instead of passing on a length check.
+    expect(place.geocoder_body_sha256).toBe("4c285d0b4b3b30195f0b90623a6c16b5b35af807fb292beaa4dba5cf13332ccd");
   });
 
   it("a name the geocoder cannot bind is a named refusal, not a guessed coordinate", async () => {
