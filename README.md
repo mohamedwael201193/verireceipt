@@ -408,6 +408,7 @@ Environment, all optional for local runs:
 | What | Where |
 | --- | --- |
 | Independent verification guide | [`JUDGE.md`](JUDGE.md) |
+| Developer walkthrough: what each intent answers, and how one request becomes a receipt | [`docs/telegraph-developer-walkthrough.md`](docs/telegraph-developer-walkthrough.md) |
 | Design notes, one per hard decision | [`docs/`](docs) |
 | Every outbound host the miner can reach | [`docs/answer-path-hosts.md`](docs/answer-path-hosts.md) |
 | Committed proof bytes and manifest | [`docs/proofs/`](docs/proofs) |
