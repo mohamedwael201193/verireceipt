@@ -20,7 +20,8 @@ describe("scenario rubric: unlimited approval", () => {
     expect(r.risk_level).toBe("HIGH");
     expect(r.risk_score).toBe(0.7);
     expect(signalsOf(r)).toEqual(["UNLIMITED_APPROVAL", "APPROVAL_TO_NEW_CONTRACT"]);
-    expect(String(r.summary)).toContain("Scenario risk HIGH (rubric score 0.70)");
+    // POLICY CHANGE, 2026-12-07: verdict and number in one clause, no brackets, one hedge after the reason.
+    expect(String(r.summary)).toContain("Scenario risk HIGH, rubric score 0.70");
     expect(String(r.summary)).toContain("UNLIMITED_APPROVAL +0.50");
   });
 
@@ -208,10 +209,20 @@ describe("scenario rubric: unlimited approval", () => {
   it("states the verdict and the six signals instead of 'no recognized rubric signal'", async () => {
     const r = await scenarioRisk("A wallet moved 12 ETH to another wallet");
     const summary = String(r.summary);
-    expect(summary).toContain("Scenario risk LOW (rubric score 0.00)");
-    expect(summary).toContain("unlimited approval");
-    expect(summary).toContain("unassessed, not safe");
+    // POLICY CHANGE, 2026-12-07: the sentence leads with the verdict and the number in one clause and states that the
+    // grade is the absence of asserted risk, instead of an "unassessed" clause beside a LOW field.
+    expect(summary).toContain("Scenario risk LOW, rubric score 0.00");
+    expect(summary).toContain("No published rubric signal was asserted");
+    expect(summary).toContain("not a verified safe transaction");
     expect(summary).not.toContain("no recognized rubric signal");
+    // POLICY CHANGE, 2026-12-07: the six signals the rubric looked for moved out of the sentence and into the fields.
+    // The sentence says only that nothing was asserted; the served rubric still names every signal it searched for.
+    // The rubric text is what the receipt stores for this answer, so every signal the sentence no longer enumerates is
+    // still readable where it belongs.
+    const rubric = SCENARIO_RUBRIC;
+    for (const sig of ["reverted", "contract creation", "zero value with no logs", "value >= 100 ETH", "unlimited", "no prior interaction"]) {
+      expect(rubric.toLowerCase()).toContain(sig.toLowerCase());
+    }
   });
 
   it("keeps the hash-path rubric byte-identical and confines the approval rules to the scenario rubric", () => {

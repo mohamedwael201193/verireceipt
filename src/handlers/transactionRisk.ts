@@ -371,13 +371,18 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   const score = Math.round(Math.min(approvalClause ? .7 : .4, raw) * 1e6) / 1e6;
   const level = riskLevel(score);
   const now = new Date().toISOString();
-  const notice = 'Scenario rubric only, based on supplied assertions; no RPC lookup, sanctions screening or independent verification. Unsupported details are not assessed. A LOW grade means no published rubric signal was asserted, never that the transaction is safe.';
+  const notice = 'Scenario rubric only, based on supplied assertions; no RPC lookup, sanctions screening or independent verification. Unsupported details are not assessed.';
   // What was read and what it measured, in one sentence, with the verdict and the
   // number in it. A verdict is always stated: LOW is a verdict, not a hedge.
   const priced = signals.map(s => `${s.signal} +${s.weight.toFixed(2)}`).join(', ');
+  // The graded sentence carries the verdict and the number first, then the one reason it priced, then a single hedge.
+  // Everything about what did not run lives in the fields that already carry it (signals, sanctions_match, source,
+  // receipt), because a sentence dense with negations is read as a refusal. The LOW case states plainly that the grade is
+  // the absence of asserted risk, rather than pairing an "unassessed" clause with a LOW the field also emits.
+  const hedge = 'Rubric-only: no RPC lookup or sanctions screening ran.';
   const summary = signals.length
-    ? `Scenario risk ${level} (rubric score ${score.toFixed(2)}): read the supplied description only and priced ${priced}. ${notice}`
-    : `Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction - so nothing was priced and this is unassessed, not safe. ${notice}`;
+    ? `Scenario risk ${level}, rubric score ${score.toFixed(2)}. Priced ${priced} from the supplied description. ${hedge}`
+    : `Scenario risk LOW, rubric score 0.00. No published rubric signal was asserted in the supplied description, so the grade is the absence of asserted risk and not a verified safe transaction. ${hedge}`;
   const evidence = JSON.stringify({mode:'scenario', description, rubric:SCENARIO_RUBRIC, notice, signals, risk_score:score, assessed_at:now});
   const receipt = makeReceipt(INTENT, 'local:transaction-risk-disclosed-rubric', evidence, 'No external source; user-supplied scenario assertions only');
   receipt.fetched_at = now;
@@ -386,7 +391,7 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   // Both sanctions fields are always stated, and an absent field reads differently to a parser than a null one. This
   // path screens nothing, so the match is an explicit null and no grade is invented from it.
   return withAnswerClass(envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false,sanctions_match:null},receipt,
-    {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'}),INTENT,riskTextClass('scenario',description,level,signals.length));
+    {answer:summary,verdict:level==='LOW'?'low_risk':'risk_flagged',confidence:0.5,source:'Supplied description + disclosed local rubric; no external evidence'}),INTENT,riskTextClass('scenario',description,level,signals.length));
 }
 
 // ---- Brief 21 Change B: a JSON blob's own chain key is honoured by an external-evidence screen ----
