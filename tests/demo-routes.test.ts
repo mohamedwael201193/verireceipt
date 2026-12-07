@@ -201,6 +201,28 @@ describe('repeat input', () => {
   });
 });
 
+describe('a failed purchase costs the day nothing', () => {
+  it('leaves the ceiling and the visitor count untouched, and the next purchase still runs', async () => {
+    let fail = true;
+    const { app, store } = await setup(async (name) =>
+      fail ? failed('The escrow call did not complete: engine HTTP 502', 'not_signed') : bought(name),
+    );
+    const first = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    expect(first.status).toBe('failed');
+    expect(first.charge.status).toBe('not_signed');
+    const afterFailure = (await app.inject({ url: '/v1/demo/dns' })).json() as Record<string, any>;
+    expect(afterFailure.requests).toBe(0);
+    expect(afterFailure.spent_uusdc).toBe('0');
+    expect(afterFailure.remaining_uusdc).toBe(DEMO.dailyUusdc);
+    expect(store.today().requests).toBe(0);
+    fail = false;
+    const second = (await post(app, { name: 'example.org', record_type: 'A' })).json() as Record<string, any>;
+    expect(second.status).toBe('bought');
+    expect(store.today().requests).toBe(1);
+    expect(store.today().spent_uusdc).toBe(DEMO.callUusdc);
+  });
+});
+
 describe('the status route survives a storage fault', () => {
   it('answers 200 with the counters absent, never a 5xx', async () => {
     const app = Fastify();

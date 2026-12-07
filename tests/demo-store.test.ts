@@ -70,6 +70,56 @@ describe('visitor demo durable caps', () => {
     store.close();
   });
 
+  it('a purchase that failed before it signed spends nothing and keeps the allowance', () => {
+    const store = open();
+    const failed = store.reserve('visitor-a', input);
+    store.settle(failed, 'failed', null, null, 'The escrow call did not complete: engine HTTP 502');
+    expect(store.today()).toEqual({ requests: 0, spent_uusdc: '0', remaining_uusdc: DEMO.dailyUusdc });
+    // The same visitor still has their three calls, because they bought none.
+    for (let n = 0; n < DEMO.perIpDaily; n += 1) store.reserve('visitor-a', input);
+    expect(() => store.reserve('visitor-a', input)).toThrow(DemoRefusal);
+    store.close();
+  });
+
+  it('a settled purchase spends exactly its amount and counts toward both caps', () => {
+    const store = open();
+    for (let n = 0; n < DEMO.perIpDaily; n += 1) {
+      const id = store.reserve('visitor-a', input);
+      store.settle(id, 'bought', { status: 'bought' }, DEMO.callUusdc, null);
+    }
+    const spent = String(DEMO.perIpDaily * Number(DEMO.callUusdc));
+    expect(store.today()).toEqual({
+      requests: DEMO.perIpDaily,
+      spent_uusdc: spent,
+      remaining_uusdc: String(Number(DEMO.dailyUusdc) - Number(spent)),
+    });
+    expect(() => store.reserve('visitor-a', input)).toThrow(DemoRefusal);
+    store.close();
+  });
+
+  it('a day of failures never closes the demo', () => {
+    const store = open();
+    const calls = Number(DEMO.dailyUusdc) / Number(DEMO.callUusdc);
+    for (let n = 0; n < calls; n += 1) {
+      const id = store.reserve(`visitor-${n}`, input);
+      store.settle(id, 'failed', null, null, 'upstream refused');
+    }
+    expect(store.today()).toEqual({ requests: 0, spent_uusdc: '0', remaining_uusdc: DEMO.dailyUusdc });
+    expect(store.reserve('visitor-after-the-outage', input)).toMatch(/^[0-9a-f-]{36}$/);
+    store.close();
+  });
+
+  it('an abandoned reservation stops holding the ceiling once it cannot be in flight', () => {
+    let now = Date.parse('2026-12-07T12:00:00Z');
+    const store = open(() => now);
+    const calls = Number(DEMO.dailyUusdc) / Number(DEMO.callUusdc);
+    for (let n = 0; n < calls; n += 1) store.reserve(`visitor-${n}`, input);
+    expect(() => store.reserve('visitor-new', input)).toThrow(DemoRefusal);
+    now += 11 * 60_000;
+    expect(store.reserve('visitor-new', input)).toMatch(/^[0-9a-f-]{36}$/);
+    store.close();
+  });
+
   it('refuses ids that are not the ids it issues', () => {
     const store = open();
     for (const id of ['', 'abc', '00000000-0000-0000-0000-000000000000', '../../etc/passwd']) expect(store.read(id)).toBeNull();

@@ -47,6 +47,14 @@ CREATE INDEX IF NOT EXISTS demo_requests_input ON demo_requests(name, record_typ
 const DAY = 86_400_000;
 const dayStart = (ms: number): number => Math.floor(ms / DAY) * DAY;
 
+/**
+ * How long a reserved row still counts against the day. A purchase holds a slot
+ * for at most the queue wait plus one escrow call, so a row that is still
+ * 'reserved' after this long was abandoned by a process that died: it bought
+ * nothing we can name, and it must not hold the ceiling shut until midnight.
+ */
+const IN_FLIGHT_MS = 10 * 60_000;
+
 export class DemoStore {
   private readonly db: Database.Database;
 
@@ -59,16 +67,43 @@ export class DemoStore {
     this.db.prepare('DELETE FROM demo_requests WHERE created_at < ?').run(this.clock() - DEMO.retentionHours * 3_600_000);
   }
 
+  /**
+   * What this UTC day has committed, and in how many calls: a reserved row that
+   * is still in flight commits the flat price, and a settled row commits what it
+   * was actually charged - nothing, for a call that failed before it signed.
+   * Counting every row regardless of state let a run of failures close the demo
+   * for the day without buying anything.
+   */
+  private committed(start: number, now: number, forClient?: string): { calls: number; uusdc: number } {
+    const sql = `
+      SELECT
+        COALESCE(SUM(CASE
+          WHEN state = 'reserved' AND created_at >= @inFlight THEN @price
+          WHEN state <> 'reserved' THEN CAST(COALESCE(amount_uusdc, '0') AS INTEGER)
+          ELSE 0 END), 0) AS uusdc,
+        COALESCE(SUM(CASE
+          WHEN state = 'reserved' AND created_at >= @inFlight THEN 1
+          WHEN state <> 'reserved' AND CAST(COALESCE(amount_uusdc, '0') AS INTEGER) > 0 THEN 1
+          ELSE 0 END), 0) AS calls
+      FROM demo_requests
+      WHERE created_at >= @start${forClient === undefined ? '' : ' AND client_key = @client'}`;
+    const row = this.db
+      .prepare(sql)
+      .get({ inFlight: now - IN_FLIGHT_MS, price: Number(DEMO.callUusdc), start, ...(forClient === undefined ? {} : { client: forClient }) }) as {
+      uusdc: number;
+      calls: number;
+    };
+    return { calls: Number(row.calls), uusdc: Number(row.uusdc) };
+  }
+
   /** Take one slot for this client, or refuse with the cap that was hit. */
   reserve(clientKey: string, input: DemoInput): string {
     const now = this.clock();
     const start = dayStart(now);
     const id = randomUUID();
     this.db.transaction(() => {
-      const day = this.db.prepare('SELECT count(*) AS c FROM demo_requests WHERE created_at >= ?').get(start) as { c: number };
-      if (day.c * Number(DEMO.callUusdc) >= Number(DEMO.dailyUusdc)) throw new DemoRefusal('DAILY_CAP');
-      const mine = this.db.prepare('SELECT count(*) AS c FROM demo_requests WHERE client_key = ? AND created_at >= ?').get(clientKey, start) as { c: number };
-      if (mine.c >= DEMO.perIpDaily) throw new DemoRefusal('IP_LIMIT');
+      if (this.committed(start, now).uusdc >= Number(DEMO.dailyUusdc)) throw new DemoRefusal('DAILY_CAP');
+      if (this.committed(start, now, clientKey).calls >= DEMO.perIpDaily) throw new DemoRefusal('IP_LIMIT');
       this.db.prepare('INSERT INTO demo_requests(id,client_key,name,record_type,created_at,state) VALUES(?,?,?,?,?,?)')
         .run(id, clientKey, input.name, input.record_type, now, 'reserved');
     }).immediate();
@@ -105,11 +140,10 @@ export class DemoStore {
 
   /** Today's usage, so the page can state the real remaining headroom. */
   today(): { requests: number; spent_uusdc: string; remaining_uusdc: string } {
-    const start = dayStart(this.clock());
-    const row = this.db.prepare('SELECT count(*) AS c FROM demo_requests WHERE created_at >= ?').get(start) as { c: number };
-    const spent = row.c * Number(DEMO.callUusdc);
-    const remaining = Math.max(0, Number(DEMO.dailyUusdc) - spent);
-    return { requests: row.c, spent_uusdc: String(spent), remaining_uusdc: String(remaining) };
+    const now = this.clock();
+    const { calls, uusdc } = this.committed(dayStart(now), now);
+    const remaining = Math.max(0, Number(DEMO.dailyUusdc) - uusdc);
+    return { requests: calls, spent_uusdc: String(uusdc), remaining_uusdc: String(remaining) };
   }
 
   close(): void {
