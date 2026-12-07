@@ -35,9 +35,14 @@ async function reuseHealth(row:CachedHealth,requested:string):Promise<Record<str
  * punctuation trimmed), and nothing is completed, guessed or invented from a bare hostname. */
 export function urlFromText(raw: string | undefined): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const found = raw.match(/https?:\/\/[^\s"'<>()]+/i);
+  // Parentheses and an apostrophe can be part of a path (".../wiki/Foo_(bar)"), so they are allowed inside the match
+  // and the URL is not cut at them. A trailing ")" is trimmed only while it is unbalanced, which is what a sentence's
+  // closing bracket looks like and what a real path never is.
+  const found = raw.match(/https?:\/\/[^\s"<>]+/i);
   if (!found) return undefined;
-  const url = found[0].replace(/[.,;:!?\]]+$/, "");
+  const trimTail = (v: string): string => v.replace(/[.,;:!?\]]+$/, "");
+  let url = trimTail(found[0]);
+  while (url.endsWith(")") && (url.match(/\(/g) ?? []).length < (url.match(/\)/g) ?? []).length) url = trimTail(url.slice(0, -1));
   return url.length > 8 ? url : undefined;
 }
 

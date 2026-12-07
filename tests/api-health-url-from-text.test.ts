@@ -37,6 +37,11 @@ describe("API_HEALTH_CHECK_GENERAL: the URL written inside the question", () => 
     ["Is this API healthy? https://api.strikefinance.org/v2/l3/snapshot?symbol=ETH-USD", "https://api.strikefinance.org/v2/l3/snapshot?symbol=ETH-USD"],
     ["Check http://example.com/health.", "http://example.com/health"],
     ["https://example.com/a?b=1&c=2 is it up", "https://example.com/a?b=1&c=2"],
+    // A parenthesised path is part of the URL and must not be cut at the "(".
+    ["Is this page up? https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+    // A ")" that closes the sentence, and not the URL, is still trimmed.
+    ["Check https://example.com/health) before the call", "https://example.com/health"],
+    ["See https://en.wikipedia.org/wiki/Foo_(bar)).", "https://en.wikipedia.org/wiki/Foo_(bar)"],
   ])("reads %j as %j", (text, expected) => {
     expect(urlFromText(text)).toBe(expected);
   });
@@ -56,6 +61,14 @@ describe("API_HEALTH_CHECK_GENERAL: the URL written inside the question", () => 
     expect(out.url).toBe("https://example.com/api");
     expect(out.healthy).toBe(true);
     expect(out.http_status).toBe(200);
+  });
+
+  it("measures a parenthesised URL whole, not a shortened prefix of it", async () => {
+    fakeDns({ "en.wikipedia.org": ["93.184.216.34"] });
+    stubFetch(200);
+    const out = await handleApiHealth({ query: "Is this page up? https://en.wikipedia.org/wiki/Foo_(bar)" });
+    expect(out.url).toBe("https://en.wikipedia.org/wiki/Foo_(bar)");
+    expect(out.healthy).toBe(true);
   });
 
   it("an explicit url still wins and is used exactly as given", async () => {
