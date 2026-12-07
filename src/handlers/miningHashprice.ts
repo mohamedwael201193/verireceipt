@@ -29,11 +29,12 @@ const HASHRATE_URL = "https://mempool.space/api/v1/mining/hashrate/1w";
 const FEES_URL = "https://mempool.space/api/v1/mining/blocks/fees/1w";
 const TIP_URL = "https://mempool.space/api/blocks/tip/height";
 const SPOT_URL = "https://api.coinbase.com/v2/prices/BTC-USD/spot";
+const BLOCKCHAIR_STATS_URL = "https://api.blockchair.com/bitcoin/stats";
 const BLOCKS_PER_DAY = 144;
 export const HISTORICAL_PRICE_MAX_AGE_SECONDS = 3 * 86400;
 
 export interface HashpriceInputs {
-  tip: number; meanHashrateHs: number; meanFeesSats: number; subsidySats: number; spotUsd: number;
+  tip: number; meanHashrateHs: number; meanFeesSats: number; subsidySats: number; spotUsd: number | null;
 }
 
 export function parseHashrate(raw: string): number {
@@ -64,10 +65,12 @@ export function subsidyAt(tip: number): number {
   return era >= 64 ? 0 : 50 * 1e8 / Math.pow(2, era);
 }
 
-export function computeHashprice(i: HashpriceInputs): { sats: number; usd: number } {
+/** The sats figure is a function of the three measured series only. The USD figure additionally needs a spot price, and
+ * when that price could not be read the USD figure is null: the number that is exact is still served. */
+export function computeHashprice(i: HashpriceInputs): { sats: number; usd: number | null } {
   const revenue = i.subsidySats + i.meanFeesSats;
   const sats = (revenue * BLOCKS_PER_DAY * 1e15) / i.meanHashrateHs;
-  return { sats, usd: (sats / 1e8) * i.spotUsd };
+  return { sats, usd: i.spotUsd === null ? null : (sats / 1e8) * i.spotUsd };
 }
 
 async function fetchText(url: string): Promise<string> {
@@ -77,10 +80,23 @@ async function fetchText(url: string): Promise<string> {
     const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": UA, Accept: "application/json" } });
     if (!res.ok) throw new ApiError(503, "UPSTREAM_UNREACHABLE", `mempool/source input unavailable (HTTP ${res.status})`);
     return await res.text();
+  } catch (e) {
+    // A transport failure carries no status and no body: it is the connection, not the source. Name it as one, instead
+    // of letting it fall through unclassified, where a dropped connection and a source that answered with nothing read
+    // exactly the same in the answer.
+    if (e instanceof ApiError) throw e;
+    if (e instanceof Error && (e.name === "AbortError" || /abort/i.test(e.message))) {
+      throw upstreamUnavailable("INPUT_TIMEOUT", `no answer from the source within ${SOURCE_TIMEOUT_MS} ms`);
+    }
+    throw upstreamUnavailable("INPUT_UNREACHABLE", "the source could not be reached at all: the connection failed before any HTTP answer");
   } finally {
     clearTimeout(timer);
   }
 }
+/** Codes that mean "the source could not be read at all": no HTTP answer, no connection, or a refusal from the host.
+ * A source that answered with an unusable body is not one of these; that stays a refusal of its own kind. */
+const TRANSPORT_CODES = new Set(["INPUT_TIMEOUT", "INPUT_UNREACHABLE", "UPSTREAM_UNREACHABLE"]);
+const isTransportFailure = (e: unknown): e is ApiError => e instanceof ApiError && TRANSPORT_CODES.has(e.code);
 
 export const INTENT = "MINING_HASHPRICE_VERIFY_GENERAL";
 
@@ -92,6 +108,8 @@ function hashpriceReason(code: string, message: string): [string, string] {
     case "ABOVE_TIP": case "HISTORICAL_NOT_SERVED": return [code, own];
     case "BAD_BLOCK": case "BAD_PRICE": return ["HISTORICAL_UNAVAILABLE", "the historical block or its USD price could not be read for that height, so no hashprice was measured"];
     case "UPSTREAM_UNREACHABLE": case "NO_USABLE_TIP": case "NO_USABLE_HASHRATE": case "NO_USABLE_FEES": case "NO_USABLE_SPOT": return ["HASHPRICE_SOURCES_UNAVAILABLE", "one or more measured inputs could not be read within the time budget, so no hashprice was measured"];
+    case "INPUT_TIMEOUT": return ["HASHPRICE_SOURCE_TIMEOUT", "a measured input did not answer within the time budget, so no hashprice was measured"];
+    case "INPUT_UNREACHABLE": return ["HASHPRICE_SOURCE_UNREACHABLE", "a measured input could not be reached at all, so no hashprice was measured"];
     case "OUT_OF_CONTRACT_RANGE": return ["OUT_OF_CONTRACT_RANGE", "the computed hashprice falls outside the contract range of 1 to 1,000,000,000 sats per PH per day, so nothing is claimed"];
     case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the hashprice could not be evidenced because the receipt could not be stored, so no result is claimed"];
     default: return ["HASHPRICE_UNAVAILABLE", "the hashprice read could not be completed, so no hashprice was measured"];
@@ -148,7 +166,81 @@ export async function handleMiningHashprice(query: Record<string, string | undef
     return unmeasuredAnswer(INTENT, code, reason, HASHPRICE_EMPTY);
   }
 }
+/** The answer when the primary series cannot be read at all. Difficulty and the emission schedule are exact inputs and
+ * the implied hashrate is the same estimator the historical branch already uses, so this is not an estimate dressed as
+ * a measurement. The fee term is excluded, which makes the number a lower bound on the subsidy-plus-fees figure the
+ * contract describes - and the answer says that, in the answer, every time. */
+async function hashpriceFromDifficulty(fetchedAt: string, requestedHeight: number | null): Promise<Record<string, unknown>> {
+  const raw = await fetchText(BLOCKCHAIR_STATS_URL);
+  const d = JSON.parse(raw)?.data;
+  const difficulty = Number(d?.difficulty), price = Number(d?.market_price_usd), height = Number(d?.best_block_height);
+  if (!Number.isFinite(difficulty) || difficulty <= 0) throw upstreamUnavailable("BAD_DIFFICULTY", "the fallback source published no usable difficulty");
+  if (!Number.isFinite(price) || price <= 0) throw upstreamUnavailable("BAD_PRICE", "the fallback source published no usable USD price");
+  if (!Number.isSafeInteger(height) || height <= 0) throw upstreamUnavailable("BAD_BLOCK", "the fallback source published no usable block height");
+  // Only the current tip: a request for another height cannot be answered from this source, and answering it with the
+  // tip number would be a different question answered confidently.
+  // Only the exact tip. A requested height above the tip we hold is a future block and is refused as one; a height below
+  // it is a historical question this source cannot answer. The tip number answers neither, and a one-block tolerance
+  // answered both with it.
+  if (requestedHeight !== null && requestedHeight > height) {
+    throw unprocessable("ABOVE_TIP", `height ${requestedHeight} is above the tip the fallback source reads (${height}); no future block hashprice is asserted`);
+  }
+  if (requestedHeight !== null && requestedHeight !== height) {
+    throw unprocessable("HISTORICAL_NOT_SERVED", `only the current tip is served, and the fallback source reads tip ${height}; height ${requestedHeight} is not answered from it`);
+  }
+  const hashrate = difficulty * 2 ** 32 / 600;
+  const subsidy = subsidyAt(height);
+  const sats = (subsidy * BLOCKS_PER_DAY * 1e15) / hashrate;
+  if (!Number.isFinite(sats) || sats < 1 || sats > 1e9) throw unprocessable("OUT_OF_CONTRACT_RANGE", "the difficulty-implied hashprice falls outside the contract range; not served");
+  const satsRounded = Math.round(sats * 100) / 100;
+  const usdRounded = Math.round((sats / 1e8) * price * 100) / 100;
+  const eh = hashrate / 1e18;
+  const evidence = JSON.stringify({
+    basis: "subsidy only; the block-fee term is excluded", excluded_term: "mean block fees over the measured week",
+    reason: "the primary measured series could not be read from this host: transport failure, no HTTP answer",
+    block_height: height, difficulty, hashrate_Hs: hashrate, subsidy_sats: subsidy, spot_usd: price,
+    formula: "hashrate_Hs=difficulty*2^32/600; sats_per_PH_day=subsidy_sats*144*1e15/hashrate_Hs; lower bound because block fees are excluded",
+    source: BLOCKCHAIR_STATS_URL, raw_body: raw, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, BLOCKCHAIR_STATS_URL, evidence, "difficulty and spot price from the fallback source; subsidy-only lower bound, fee term excluded and named");
+  receipt.fetched_at = fetchedAt;
+  try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
+  const answer =
+    `Current Bitcoin hashprice at tip ${height}: ${satsRounded} sats/PH/day (~$${usdRounded}/PH/day), a lower bound. ` +
+    `Computed from difficulty ${difficulty} and BTC spot $${price} at ${BLOCKCHAIR_STATS_URL}, with the implied network hashrate ${eh.toFixed(1)} EH/s and the emission-schedule subsidy ` +
+    `${subsidy / 1e8} BTC (era ${Math.floor(height / 210000)}) at tip ${height}. ` +
+    `The block-fee term is excluded, so this is a lower bound on the subsidy-plus-fees figure and not that figure; the measured 1-week fee series could not be read from this host at ${fetchedAt}. ` +
+    `The USD figure uses this source's own BTC price ($${price}), not the Coinbase spot the measured path uses: the two paths price in USD from different venues, and the source line names which. ` +
+    `Difficulty and subsidy are exact inputs, the implied hashrate is the same estimator this intent uses for a historical block, and this is never a forecast; only the current tip is served.`;
+  return envelope(INTENT, {
+    hashprice_sats_per_ph_day: satsRounded,
+    block_height: height,
+    hashrate_eh_s: Math.round(eh * 100) / 100,
+    hashprice_usd_per_ph_day: usdRounded,
+  }, receipt, { answer, verdict: "verified", confidence: 0.85,
+    source: `${BLOCKCHAIR_STATS_URL} difficulty and spot price; subsidy-only lower bound with the fee term excluded and named; fetched ${fetchedAt}` });
+}
+
+/** One request, one answer. The primary path is the measured series; when that source cannot be read at all, the answer
+ * is the quantity that is still exactly computable, disclosed as the narrower thing it is. */
 async function miningHashprice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  const asked = parseBlockHeight(query.block_height);
+  const requestedHeight = asked !== null && Number.isInteger(asked) ? asked : null;
+  try {
+    return await primaryHashprice(query);
+  } catch (e) {
+    if (!isTransportFailure(e)) throw e;
+    const fetchedAt = new Date().toISOString();
+    try {
+      return await hashpriceFromDifficulty(fetchedAt, requestedHeight);
+    } catch (f) {
+      // A specific refusal from the fallback (an unusable body, another height, out of range) is the better answer than
+      // the transport failure it replaced; anything else keeps the original cause.
+      const specific = f instanceof ApiError && ["HISTORICAL_NOT_SERVED", "ABOVE_TIP", "OUT_OF_CONTRACT_RANGE", "RECEIPT_PERSIST_FAILED"].includes(f.code);
+      throw specific ? f : e;
+    }
+  }
+}
+async function primaryHashprice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   let requestedHeight: number | null = null;
   {
     const h = parseBlockHeight(query.block_height);
@@ -172,10 +264,24 @@ async function miningHashprice(query: Record<string, string | undefined>): Promi
   }
   const urls = [HASHRATE_URL, FEES_URL, TIP_URL, SPOT_URL];
   const settled = await Promise.allSettled(urls.map(fetchText));
-  if (settled.some((s) => s.status === "rejected")) {
-    throw upstreamUnavailable("UPSTREAM_UNREACHABLE", "one or more measured inputs (mempool.space, Coinbase spot) could not be fetched; hashprice is never computed from partial inputs");
+  // The sats figure is a function of the three mempool reads and nothing else. The spot price is the only read that has
+  // no bearing on it, so its failure must not hand the answer to the fallback: the exact subsidy-plus-fees figure is
+  // served with USD named unavailable and the sentence names the host that actually failed. Only a failure of a series
+  // the figure depends on can make the answer narrower than it is.
+  const failedSeries = settled.slice(0, 3).find((s) => s.status === "rejected") as PromiseRejectedResult | undefined;
+  if (failedSeries) {
+    // Keep the cause the first failed read already named. A blanket code here is what made a dropped connection read
+    // exactly like a source that answered with nothing.
+    const cause = failedSeries.reason;
+    if (cause instanceof ApiError && TRANSPORT_CODES.has(cause.code)) throw cause;
+    throw upstreamUnavailable("UPSTREAM_UNREACHABLE", "one or more measured inputs (mempool.space series) could not be fetched; hashprice is never computed from partial inputs");
   }
-  const [hrRaw, feesRaw, tipRaw, spotRaw] = settled.map((s) => (s as PromiseFulfilledResult<string>).value);
+  const [hrRaw, feesRaw, tipRaw] = settled.map((s) => (s as PromiseFulfilledResult<string>).value);
+  const spotSettled = settled[3];
+  const spotFailure: string | null = spotSettled.status === "rejected"
+    ? (spotSettled.reason instanceof ApiError ? spotSettled.reason.message : "transport failure, no HTTP answer")
+    : null;
+  const spotRaw: string | null = spotSettled.status === "fulfilled" ? spotSettled.value : null;
   const tip = Number(tipRaw.trim());
   if (!Number.isInteger(tip) || tip <= 0) throw unprocessable("NO_USABLE_TIP", "the tip-height answer was not an integer");
   if (requestedHeight !== null && requestedHeight !== tip) {
@@ -184,7 +290,7 @@ async function miningHashprice(query: Record<string, string | undefined>): Promi
   }
   const inputs: HashpriceInputs = {
     tip, meanHashrateHs: parseHashrate(hrRaw), meanFeesSats: parseFees(feesRaw),
-    subsidySats: subsidyAt(tip), spotUsd: parseSpot(spotRaw),
+    subsidySats: subsidyAt(tip), spotUsd: spotRaw === null ? null : parseSpot(spotRaw),
   };
   const { sats, usd } = computeHashprice(inputs);
   const satsRounded = Math.round(sats * 100) / 100;
@@ -192,11 +298,11 @@ async function miningHashprice(query: Record<string, string | undefined>): Promi
     throw unprocessable("OUT_OF_CONTRACT_RANGE", `computed hashprice ${satsRounded} sats/PH/day is outside the contract range; not served`);
   }
   const asOf = new Date().toISOString();
-  const evidence = JSON.stringify({ requested_block_height: requestedHeight, tip, as_of: asOf, inputs,
+  const evidence = JSON.stringify({ requested_block_height: requestedHeight, tip, as_of: asOf, inputs, spot_unavailable: spotFailure,
     formula: "sats/PH/day = (subsidy_sats + mean_1w_block_fees_sats) * 144 * 1e15 / mean_1w_hashrate_H_per_s; subsidy = 50e8/2^floor(tip/210000)",
     source_policy: "mempool.space measured 1-week series + tip; Coinbase spot for USD; spot hashprice from measured inputs, never a forecast",
     raw_bodies: { hashrate: hrRaw, fees: feesRaw, tip: tipRaw, spot: spotRaw }, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, HASHRATE_URL, evidence, "mempool.space measured series + Coinbase spot; disclosed computation from current measured inputs");
+  const receipt = makeReceipt(INTENT, spotRaw === null ? `${HASHRATE_URL} (mempool.space series; Coinbase spot did not answer)` : HASHRATE_URL, evidence, spotRaw === null ? "mempool.space measured series; USD unavailable because the Coinbase spot could not be read, and no other venue's price is substituted" : "mempool.space measured series + Coinbase spot; disclosed computation from current measured inputs");
   receipt.fetched_at = fetchedAt;
   try {
     await saveReceipt(receipt, evidence);
@@ -204,11 +310,15 @@ async function miningHashprice(query: Record<string, string | undefined>): Promi
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
   const eh = inputs.meanHashrateHs / 1e18;
-  const usdRounded = Math.round(usd * 100) / 100;
+  const usdRounded = usd === null ? null : Math.round(usd * 100) / 100;
+  const usdSentence = usdRounded === null
+    ? `The USD figure is unavailable: the Coinbase BTC-USD spot could not be read from this host (${spotFailure}), and no other venue's price is substituted for it. `
+    : "";
   const answer =
-    `Current Bitcoin hashprice at tip ${tip}: ${satsRounded} sats/PH/day (~$${usdRounded}/PH/day). ` +
+    `Current Bitcoin hashprice at tip ${tip}: ${satsRounded} sats/PH/day${usdRounded === null ? "" : ` (~$${usdRounded}/PH/day)`}. ` +
+    usdSentence +
     `Computed from measured inputs: mean 1-week network hashrate ${eh.toFixed(1)} EH/s, subsidy ${inputs.subsidySats / 1e8} BTC (era ${Math.floor(tip / 210000)}) ` +
-    `plus mean measured block fees ${Math.round(inputs.meanFeesSats).toLocaleString("en-US")} sats over the same week, BTC spot $${inputs.spotUsd}. ` +
+    `plus mean measured block fees ${Math.round(inputs.meanFeesSats).toLocaleString("en-US")} sats over the same week${inputs.spotUsd === null ? "" : `, BTC spot $${inputs.spotUsd}`}. ` +
     `This is a spot hashprice from current measured values (mempool.space series, Coinbase spot), never a forecast; only the current tip is served.`;
   return envelope(INTENT, {
     hashprice_sats_per_ph_day: satsRounded,

@@ -27,7 +27,7 @@ import { saveReceipt } from "../core/storage";
 import { HEX_QTY_RE } from "../core/evmRpc";
 import { normalizeChain, txElapsedBucket } from "./txLookup";
 import { classifyLegFailure, LEG_FAILURE_CLASSES, type LegFailureClass } from "./optimalRoute";
-import { parseBitcoinAddress, readBitcoinBalance, type BitcoinDeps } from "./bitcoinBalance";
+import { parseBitcoinAddress, readBitcoinBalance, type BitcoinDeps, BITCOIN_LEGS } from "./bitcoinBalance";
 import { parseSolanaAddress, readSolanaBalance, SOLANA_TOKENS, type SolanaDeps } from "./solanaRpc";
 import {
   ADDRESS_RE,
@@ -157,7 +157,24 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
   }
   const read = await readBitcoinBalance(address, deps);
   const balance = toWholeUnits(read.sats, 8);
-  const votes = "2/2 sources agreed";
+  // How many legs agreed, out of how many were asked, and which ones: two Esplora indexes agreeing is one
+  // implementation confirming itself, while an Esplora leg plus blockchain.info agreeing crosses implementations. Those
+  // are different evidence and the answer says which one ran. A leg that answered with a different number is named with
+  // its number and the distance, so a reader of the receipt is never left with three numbers and no account of them.
+  const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return "a source"; } };
+  const isEsplora = (u: string) => /blockstream|mempool/.test(host(u));
+  const agreed = read.readings.filter((r) => r.confirmed_sats === read.sats.toString());
+  const dissenting = read.readings.filter((r) => r.confirmed_sats !== read.sats.toString());
+  const crossed = agreed.length >= 2 && new Set(agreed.map((r) => isEsplora(r.url))).size > 1;
+  const votes = `${agreed.length}/${BITCOIN_LEGS.length} sources agreed (${agreed.map((r) => host(r.url)).join(" + ")}${agreed.length >= 3 ? "; all three agreed and the set crosses implementations" : agreed.length === 2 ? (crossed ? "; the agreeing pair crossed implementations" : "; one implementation confirming itself") : ""})`;
+  const dissentClause = dissenting.length === 0 ? "" : (() => {
+    const d = dissenting[0];
+    const delta = BigInt(d.confirmed_sats) > read.sats ? BigInt(d.confirmed_sats) - read.sats : read.sats - BigInt(d.confirmed_sats);
+    // A delta of about 50 BTC on an old address is the duplicate coinbase that BIP30 addresses carry; anything else is
+    // reported as unexplained rather than given a cause we do not have.
+    const fiftyBtc = delta >= 4990000000n && delta <= 5010000000n;
+    return `; ${host(d.url)} dissented with ${d.confirmed_sats} sats, ${delta.toString()} sats from the certified figure, ${fiftyBtc ? "consistent with a ~50 BTC coinbase counted twice on an address from the duplicate-coinbase era" : "and the cause of the difference is not established here"}`;
+  })();
   const evidence = stableStringify({
     address,
     as_of: read.fetchedAt,
@@ -165,7 +182,7 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     chain: "bitcoin",
     confirmations: "confirmed chain_stats only, mempool ignored",
     decimals: 8,
-    method: "GET /address chain_stats.funded_txo_sum minus chain_stats.spent_txo_sum",
+    method: "confirmed balance in satoshis from three sources: two Esplora /address chain_stats (funded minus spent) and blockchain.info /q/addressbalance?confirmations=1, compared on satoshis and agreeing two of three",
     repoll: read.repoll,
     sources: read.readings,
     token_symbol: "BTC",
@@ -190,10 +207,10 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     },
     receiptDoc,
     {
-      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
+      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}${dissentClause}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
       verdict: "verified",
       confidence: 1.0,
-      source: "Bitcoin Esplora API, 2 independent keyless sources, confirmed balance",
+      source: "blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/q/addressbalance?confirmations=1), confirmed balance, two of three agreeing to the satoshi",
     },
   );
 }

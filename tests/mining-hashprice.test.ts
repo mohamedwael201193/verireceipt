@@ -28,6 +28,7 @@ describe("MINING_HASHPRICE_VERIFY_GENERAL", () => {
     expect(subsidyAt(977127)).toBe(312500000);
     expect(subsidyAt(209999)).toBe(50e8);
     const { sats, usd } = computeHashprice({ tip: 977127, meanHashrateHs: meanH, meanFeesSats: parseFees(fees), subsidySats: 312500000, spotUsd: 60949.245 });
+    if (usd === null) throw new Error("the spot was published, so USD must be computable here");
     expect(Math.round(sats * 100) / 100).toBeCloseTo(43321.48, 0);
     expect(Math.round(usd * 100) / 100).toBeCloseTo(26.4, 0);
   });
@@ -58,11 +59,22 @@ describe("MINING_HASHPRICE_VERIFY_GENERAL", () => {
     expect(JSON.parse(stored.evidence.toString("utf8")).formula).toContain("subsidy");
   });
   it("any missing measured input answers with nothing measured, never partial math", async () => {
+    // POLICY CHANGE 2026-12-07: a read that fails at the transport level is no longer reported as an unavailable
+    // source. It now attempts the disclosed subsidy-only fallback, and when that cannot be read either the answer
+    // names the transport cause. The expectations below changed from HASHPRICE_SOURCES_UNAVAILABLE to
+    // HASHPRICE_SOURCE_UNREACHABLE for that reason; nothing measured, no partial math, is unchanged.
+    // POLICY CHANGE 2026-12-07 (reviewer 2): the sats figure does not need the spot, so a spot failure no longer
+    // discards it. The exact subsidy-plus-fees number is served with USD null and the failed host named; a missing
+    // series still answers with nothing measured, because the figure does depend on those.
     stub({ fail: "coinbase" });
-    expect(await handleMiningHashprice({})).toMatchObject({ reason_code: "HASHPRICE_SOURCES_UNAVAILABLE", measured: false, hashprice_sats_per_ph_day: null });
+    const spotOut: any = await handleMiningHashprice({});
+    expect(spotOut.reason_code).toBeUndefined();
+    expect(spotOut.hashprice_usd_per_ph_day).toBeNull();
+    expect(spotOut.hashprice_sats_per_ph_day).toBeGreaterThan(0);
+    expect(String(spotOut.answer)).toContain("The USD figure is unavailable: the Coinbase BTC-USD spot could not be read");
     vi.unstubAllGlobals();
     stub({ fail: "hashrate" });
-    expect((await handleMiningHashprice({})).reason_code).toBe("HASHPRICE_SOURCES_UNAVAILABLE");
+    expect(await handleMiningHashprice({})).toMatchObject({ reason_code: "HASHPRICE_SOURCE_UNREACHABLE", measured: false, hashprice_sats_per_ph_day: null });
   });
   it("an unusable spot answer is answered, not served", async () => {
     const tinySpot = JSON.stringify({ data: { amount: "0", base: "BTC", currency: "USD" } });

@@ -7,7 +7,11 @@ import { createHash } from "node:crypto";
 import { upstreamUnavailable } from "../core/errors";
 import { base58Decode } from "./solanaRpc";
 
-export const BITCOIN_SOURCES: readonly string[] = ["https://blockstream.info/api", "https://mempool.space/api"];
+/** Three legs, two of which must agree to the satoshi. The third is not an Esplora index: it publishes the same
+ * quantity - a confirmed balance in satoshis - through a different shape, so it gets its own parser and the comparison
+ * happens on satoshis, never on a response. Two healthy legs out of three is what a quorum is for; when only one answers
+ * there is no quorum and the answer says so. */
+export const BITCOIN_SOURCES: readonly string[] = ["https://blockstream.info/api", "https://mempool.space/api", "https://blockchain.info"];
 const HTTP_TIMEOUT_MS = 4500;
 export const BITCOIN_RETRY_DELAY_MS = 400;
 export const BITCOIN_CACHE_MS = 15000;
@@ -81,25 +85,53 @@ export function parseBitcoinAddress(raw: string): string | undefined {
 // ---- Source reads -------------------------------------------------------------------------------------------------
 
 export type BitcoinFailureClass = "rate_limited" | "http_error" | "mismatch" | "other";
-type SourceReading = { ok: true; sats: bigint; txCount: number } | { ok: false; failure: "rate_limited" | "http_error" | "other" };
+type Reading = { ok: true; sats: bigint; txCount: number | null } | { ok: false; failure: "rate_limited" | "http_error" | "other" };
+type SourceReading = Reading & { leg: Leg };
 
-async function readSource(base: string, address: string, fetchImpl: typeof fetch): Promise<SourceReading> {
+/** One source of the confirmed balance. A leg knows how to ask for it and how to read its answer into satoshis; nothing
+ * else in the quorum knows what a leg's response looks like. */
+interface Leg { base: string; url: (address: string) => string; parse: (body: string, address: string) => { sats: bigint; txCount: number | null } | undefined }
+
+const esploraLeg = (base: string): Leg => ({
+  base,
+  url: (address) => `${base}/address/${address}`,
+  parse: (body, address) => {
+    const b = JSON.parse(body) as Record<string, unknown>;
+    const stats = b.chain_stats as Record<string, unknown> | undefined;
+    const funded = stats?.funded_txo_sum, spent = stats?.spent_txo_sum, txs = stats?.tx_count;
+    if (b.address !== address) return undefined;
+    for (const v of [funded, spent, txs]) if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) return undefined;
+    const sats = BigInt(funded as number) - BigInt(spent as number);
+    return sats < 0n ? undefined : { sats, txCount: txs as number };
+  },
+});
+/** The same quantity, another shape: a bare integer of confirmed satoshis. It publishes no transaction count, and an
+ * absent count is null here, never a zero that would read like a measurement. */
+const blockchainInfoLeg: Leg = {
+  base: "https://blockchain.info",
+  url: (address) => `https://blockchain.info/q/addressbalance/${address}?confirmations=1`,
+  parse: (body) => {
+    const t = body.trim();
+    if (!/^\d{1,20}$/.test(t)) return undefined;
+    return { sats: BigInt(t), txCount: null };
+  },
+};
+export const BITCOIN_LEGS: readonly Leg[] = [esploraLeg("https://blockstream.info/api"), esploraLeg("https://mempool.space/api"), blockchainInfoLeg];
+
+async function readSource(leg: Leg, address: string, fetchImpl: typeof fetch): Promise<SourceReading> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
   try {
-    const res = await fetchImpl(`${base}/address/${address}`, { headers: { accept: "application/json" }, signal: controller.signal });
-    if (res.status === 429 || res.status === 403) return { ok: false, failure: "rate_limited" };
-    if (!res.ok) return { ok: false, failure: "http_error" };
-    const body = JSON.parse(await res.text()) as Record<string, unknown>;
-    const stats = body.chain_stats as Record<string, unknown> | undefined;
-    const funded = stats?.funded_txo_sum, spent = stats?.spent_txo_sum, txs = stats?.tx_count;
-    if (body.address !== address) return { ok: false, failure: "other" };
-    for (const v of [funded, spent, txs]) if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) return { ok: false, failure: "other" };
-    const sats = BigInt(funded as number) - BigInt(spent as number);
-    if (sats < 0n) return { ok: false, failure: "other" };
-    return { ok: true, sats, txCount: txs as number };
+    const res = await fetchImpl(leg.url(address), { headers: { accept: "application/json" }, signal: controller.signal });
+    // A leg that refuses us is unhealthy, not absent: 429 and 403 are their own class, and the answer distinguishes them
+    // from a leg that could not be reached at all.
+    if (res.status === 429 || res.status === 403) return { ok: false, failure: "rate_limited", leg };
+    if (!res.ok) return { ok: false, failure: "http_error", leg };
+    const parsed = leg.parse(await res.text(), address);
+    if (!parsed) return { ok: false, failure: "other", leg };
+    return { ok: true, sats: parsed.sats, txCount: parsed.txCount, leg };
   } catch {
-    return { ok: false, failure: "other" };
+    return { ok: false, failure: "other", leg };
   } finally {
     clearTimeout(timer);
   }
@@ -111,7 +143,7 @@ export interface BitcoinRead {
   sats: bigint;
   repoll: boolean;
   fetchedAt: string;
-  readings: { url: string; confirmed_sats: string; tx_count: number }[];
+  readings: { url: string; confirmed_sats: string; tx_count: number | null }[];
 }
 
 /** Closed-list label line. Never an address, amount or URL. */
@@ -121,44 +153,59 @@ function logOutcome(agree: boolean, repoll: boolean, failure: BitcoinFailureClas
   } catch {}
 }
 
-async function pollBoth(address: string, d: Required<BitcoinDeps>) {
-  return Promise.all(BITCOIN_SOURCES.map((base) => readSource(base, address, d.fetchImpl)));
+async function pollAll(address: string, d: Required<BitcoinDeps>): Promise<SourceReading[]> {
+  return Promise.all(BITCOIN_LEGS.map((leg) => readSource(leg, address, d.fetchImpl)));
+}
+
+/** The satoshi value at least two legs agree on. Two is a quorum; one leg on its own never is, whatever it says. */
+function agreeingGroup(rs: SourceReading[]): { sats: bigint; members: (SourceReading & { ok: true })[] } | undefined {
+  const ok = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
+  const bySats = new Map<string, (SourceReading & { ok: true })[]>();
+  for (const r of ok) { const k = r.sats.toString(); const g = bySats.get(k); if (g) g.push(r); else bySats.set(k, [r]); }
+  for (const g of bySats.values()) if (g.length >= 2) return { sats: g[0].sats, members: g };
+  return undefined;
 }
 
 async function readUncached(address: string, d: Required<BitcoinDeps>): Promise<BitcoinRead> {
-  const unreachable = (failure: BitcoinFailureClass, repoll: boolean): never => {
-    logOutcome(false, repoll, failure);
-    throw upstreamUnavailable("QUORUM_UNREACHABLE", "quorum unreachable: the two Bitcoin sources did not both give a confirmed balance");
+  const failures = (rs: SourceReading[]) => {
+    const failed = rs.filter((r): r is SourceReading & { ok: false } => !r.ok);
+    const rateLimited = failed.filter((x) => x.failure === "rate_limited").length;
+    return { answered: rs.length - failed.length, rateLimited, unreachable: failed.length - rateLimited };
   };
-  const firstFailure = (rs: SourceReading[]) => {
-    const failed = rs.filter((r): r is { ok: false; failure: "rate_limited" | "http_error" | "other" } => !r.ok);
-    if (failed.length === 0) return undefined;
-    return (["rate_limited", "http_error", "other"] as const).find((f) => failed.some((x) => x.failure === f))!;
+  const unreachable = (rs: SourceReading[], repoll: boolean): never => {
+    const c = failures(rs);
+    logOutcome(false, repoll, c.rateLimited > 0 ? "rate_limited" : "other");
+    throw upstreamUnavailable("QUORUM_UNREACHABLE",
+      `quorum unreachable: ${c.answered} of ${rs.length} Bitcoin sources gave a confirmed balance and two must agree (${c.rateLimited} rate-limited, ${c.unreachable} unreachable or unusable)`);
   };
   let repoll = false;
-  let rs = await pollBoth(address, d);
-  let f = firstFailure(rs);
-  if (f !== undefined) return unreachable(f, false);
-  const equal = (x: SourceReading[]) => x[0].ok && x[1].ok && x[0].sats === x[1].sats;
-  if (!equal(rs)) {
+  let rs = await pollAll(address, d);
+  let group = agreeingGroup(rs);
+  if (!group) {
+    if (rs.filter((r) => r.ok).length < 2) return unreachable(rs, false);
     repoll = true;
     await d.sleepFn(BITCOIN_RETRY_DELAY_MS);
-    rs = await pollBoth(address, d);
-    f = firstFailure(rs);
-    if (f !== undefined) return unreachable(f, true);
-    if (!equal(rs)) {
+    rs = await pollAll(address, d);
+    group = agreeingGroup(rs);
+    if (!group) {
+      const ok = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
+      if (ok.length < 2) return unreachable(rs, true);
+      // A disagreement is a finding, so the answer carries it: each source's number and the spread between them, never
+      // one of the values presented as the balance.
+      const detail = ok.map((r) => `${new URL(r.leg.base).hostname} ${r.sats.toString()}`).join(", ");
+      const vals = ok.map((r) => r.sats).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       logOutcome(false, true, "mismatch");
-      throw upstreamUnavailable("QUORUM_DISAGREEMENT", "the two Bitcoin sources gave different confirmed balances twice; no balance certified");
+      throw upstreamUnavailable("QUORUM_DISAGREEMENT", `the Bitcoin sources gave different confirmed balances twice, ${(vals[vals.length - 1] - vals[0]).toString()} sats apart (${detail}); no balance certified`);
     }
   }
-  const ok = rs as { ok: true; sats: bigint; txCount: number }[];
   logOutcome(true, repoll, undefined);
+  const answered = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
   return {
     address,
-    sats: ok[0].sats,
+    sats: group.sats,
     repoll,
     fetchedAt: new Date(d.nowFn()).toISOString(),
-    readings: ok.map((r, i) => ({ url: `${BITCOIN_SOURCES[i]}/address/${address}`, confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
+    readings: answered.map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
   };
 }
 
