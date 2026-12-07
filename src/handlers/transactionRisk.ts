@@ -451,8 +451,11 @@ export async function paymentRisk(input: string, screen?: () => Promise<ChainScr
 /** Incomplete hash/address screening never pretends to assess a transaction. */
 async function incompleteTransaction(input:string):Promise<Record<string,unknown>>{
  const normalized=input.toLowerCase().replace(/^0x/,'');
- const address=/^[a-f0-9]{40}$/.test(normalized)?'0x'+normalized:null;
- let sdn:{addresses:string[];body:string}|null=null;
+ // Every family the corpus can carry, not only 0x: a listed Tron or Bitcoin address submitted as the subject used to
+ // fall through to a scenario grade, which is a LOW verdict on an address we never screened.
+ const shapeFamily = familyFromShape(input) ?? familyFromShape(/^[a-f0-9]{40}$/i.test(normalized) ? '0x'+normalized : '');
+ const address = shapeFamily === 'evm' ? (/^[a-f0-9]{40}$/.test(normalized) ? '0x'+normalized : null) : shapeFamily ? input.trim() : null;
+ let sdn:SdnCorpus|null=null;
  let sdnFailure=false;
  if(address){
   try{sdn=await fetchSdnAddresses();if(!sdn.addresses.length)throw Error('empty address corpus');}
@@ -460,7 +463,18 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
   // two in a row take the intent out, so the answer says the list could not be read and leaves the match null.
   catch{sdn=null;sdnFailure=true;}
  }
- const matched=address&&sdn?sdn.addresses.includes(address):null;
+ const matched=address&&sdn?sdn.addresses.includes(address)||sdn.addresses.includes(address.toLowerCase()):null;
+ // A family the corpus cannot hold was not screened: refuse the shape with a named reason instead of reporting a clean
+ // negative against a list that structurally cannot contain the address.
+ if(address&&shapeFamily&&sdn&&!sdn.families.includes(shapeFamily)){
+  const now=new Date().toISOString();
+  const families=sdn.families.length?sdn.families.join(', '):'no recognisable address family';
+  const answer=`Address-shaped input of the ${shapeFamily} family was not screened: the OFAC SDN corpus read here covers only ${families}, so it cannot contain this address and a match of false would be a false negative. No risk level and no sanctions verdict are issued for it.`;
+  const ev=JSON.stringify({mode:'address_screening',input_family:shapeFamily,address,sanctions_screened:false,sanctions_match:null,sdn_address_count:sdn.addresses.length,sdn_families:sdn.families,checked_at:now});
+  const rc=makeReceipt(INTENT,SDN_URL,ev,'the SDN corpus could not hold this address family, so the address was not screened');rc.fetched_at=now;
+  let st='stored';try{await saveReceipt(rc,ev);}catch{st='persist_failed';}
+  return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:[],summary:answer,assessment_mode:'address_screening',found:null,measured:false,reason_code:'UNSUPPORTED_ADDRESS_SHAPE',sanctions_screened:false,sanctions_match:null,input_family:shapeFamily,receipt_status:st},rc,{answer,verdict:'unverified',confidence:0,source:`${SDN_URL}; corpus families ${families}`}),INTENT,{mode:'address_screening',risk_level_out:null,signal_count:signalBucket(0)});
+ }
  const notice='Hash lookup cannot run because the value is not a full 64-hex transaction hash. No transaction lookup or transaction risk level was inferred.';
  const summary=address?sdnFailure?`Address-shaped input ${address}: the OFAC SDN address list could not be read, so this address was not screened. sanctions_match is null, not false: this is a limitation of the measurement, not a clean screening. ${notice}`:`Address-shaped input ${address}: ${matched?'exact match found':'no exact match found'} in ${sdn!.addresses.length} OFAC SDN Digital Currency Address entries. Address screening only, not a transaction assessment or a claim of safety. ${notice}`:notice;
  const now=new Date().toISOString();
@@ -532,7 +546,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   }
   if (!txHash) {
     // Hash-shaped input is disclosed as unassessed, never a narrative rubric.
-    if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input)) return incompleteTransaction(input);
+    if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input) || familyFromShape(input)) return incompleteTransaction(input);
     const blob = parseChainBlob(input);
     const payment = await paymentRisk(input, blob ? () => screenChainBlob(blob) : undefined);
     if (payment !== null) return payment;
@@ -926,7 +940,32 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
+/** The same rule the non-EVM legs follow, applied to the shared screen: when the corpus cannot hold an address of this
+ * chain's family, the screen cannot answer and the answer must say so instead of reporting a clean negative. */
+async function unscreenedFamilyAnswer(chain: string, txHash: string, sdn: SdnCorpus, fetchedAt: string): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const families = sdn.families.length ? sdn.families.join(", ") : "no recognisable address family";
+  const answer = `No risk level was issued for this ${chain} transaction: the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families}, so it cannot contain an EVM address and neither party could be screened. ` +
+    `sanctions_screened is false and sanctions_match is null, not false: this is an unscreened transaction, not a cleared one, and a grade without the sanctions leg would read as one.`;
+  const evidence = JSON.stringify({ transaction: txHash, chain, found: true, measured: false, reason_code: "SANCTIONS_FAMILY_UNSCREENED",
+    sdn_address_count: sdn.addresses.length, sdn_families: sdn.families, raw_bodies: { sdn: sdn.body }, checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, SDN_URL, evidence, "the SDN corpus could not hold this chain's address family, so no grade was issued");
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer, assessment_mode: "hash_lookup", found: true,
+    subject: txHash, subject_type: "transaction", chain, measured: false, reason_code: "SANCTIONS_FAMILY_UNSCREENED",
+    sanctions_screened: false, sanctions_match: null, sdn_families: sdn.families, receipt_status: receiptStatus,
+  }, receipt, { answer, verdict: "unverified", confidence: 0,
+    source: `${SDN_URL}; the corpus covers ${families} and cannot screen an EVM address; fetched ${fetchedAt}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: "none" });
+}
+
 async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
+  // Before any RPC read: a screen the corpus cannot perform is not a screen, so the answer abstains here rather than
+  // spending the budget to grade a transaction whose sanctions leg was structurally empty.
+  if (!sdn.families.includes("evm")) return unscreenedFamilyAnswer(chain, txHash, sdn, fetchedAt);
   const rpcs = CHAIN_RPCS[chain];
   const unit = NATIVE_UNIT[chain] ?? "native units";
   let tx: Awaited<ReturnType<typeof transactionQuorum>>;

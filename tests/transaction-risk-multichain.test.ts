@@ -329,7 +329,10 @@ describe("Change C: a bare base58 signature is unchanged", () => {
   it("still takes the local scenario path with no network call", async () => {
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
-    const out = (await handleTransactionRisk({ transaction: "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM" })) as Record<string, any>;
+    // Rewritten 2026-12-07: this used a 44-character base58 string, which is an address shape and is now screened as
+    // one (a family the corpus cannot hold is refused by name). Prose is what stays local, so prose is what this test
+    // asserts.
+    const out = (await handleTransactionRisk({ transaction: "the transfer of 2 ETH from a cold wallet to an exchange" })) as Record<string, any>;
     expect(out.assessment_mode).toBe("scenario");
     expect(out.risk_score).toBe(0);
     expect(f).not.toHaveBeenCalled();

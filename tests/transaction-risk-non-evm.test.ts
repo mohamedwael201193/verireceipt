@@ -40,7 +40,7 @@ const solBody = (failed: boolean) => JSON.stringify({ jsonrpc: "2.0", id: 1, res
 
 type Plan = {
   btc?: "absent" | "confirmed" | "unconfirmed_large" | "one_mirror_error" | "both_mirrors_unreadable";
-  sol?: "absent" | "ok" | "failed" | "error" | "empty_object" | "wrong_signature";
+  sol?: "absent" | "ok" | "failed" | "error" | "empty_object" | "wrong_signature" | "empty_accounts";
   sdn?: string;
 };
 function stub(plan: Plan): string[] {
@@ -62,6 +62,9 @@ function stub(plan: Plan): string[] {
     }
     if (u.includes("api.mainnet-beta.solana.com")) {
       calls.push(u);
+      if (plan.sol === "empty_accounts") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
+        slot: 1, blockTime: 1700000000, meta: { err: null, fee: 5000 },
+        transaction: { signatures: [SOL_SIG], message: { accountKeys: [] } } } }), { status: 200 });
       if (plan.sol === "empty_object") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), { status: 200 });
       if (plan.sol === "wrong_signature") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
         slot: 1, blockTime: 1700000000, meta: { err: { InstructionError: [0, "Custom"] }, fee: 5000 },
@@ -272,6 +275,16 @@ describe("a located leg must echo the identifier it was asked for", () => {
     expect(out.found).toBeNull();
     expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
     expect(out.risk_level).toBeNull();
+    expect(out.chain).toBeUndefined();
+  });
+
+  it("a 200 with meta but no accounts is a refusal: the guard is what distinguishes it, not the meta TypeError", async () => {
+    stub({ sol: "empty_accounts" });
+    const out = (await handleTransactionRisk({ transaction: SOL_SIG })) as Record<string, any>;
+    expect(out.found).toBeNull();
+    expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
     expect(out.chain).toBeUndefined();
   });
 
