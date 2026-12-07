@@ -610,6 +610,14 @@ function agreeingPair(legs: BalanceLeg[]): { leg: BalanceLeg; count: number } | 
   return best;
 }
 
+/** A token's own symbol() is attacker-controlled text: it lands in the graded answer and the evidence, so control
+ * characters, quotes and backticks are removed and an empty result is named UNKNOWN rather than printed as a gap. */
+function cleanSymbol(raw: string | null | undefined): string {
+  if (typeof raw !== "string") return "UNKNOWN";
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f"'`\\<>]/g, "").trim().slice(0, 32);
+  return cleaned === "" ? "UNKNOWN" : cleaned;
+}
+
 export async function handleBalance(
   query: Record<string, string | undefined>,
   solanaDeps: SolanaDeps = {},
@@ -785,7 +793,7 @@ export async function handleBalance(
       // agreement claimed: the same floor the bitcoin path already answers with.
       const solo = round.successes[0];
       const soloDecimals = contract === null ? 18 : solo.decimals!;
-      const soloSymbol = contract === null ? NATIVE_SYMBOL[chain] : (solo.symbol ?? "UNKNOWN");
+      const soloSymbol = contract === null ? NATIVE_SYMBOL[chain] : cleanSymbol(solo.symbol);
       const soloBalance = toWholeUnits(solo.balance, soloDecimals);
       const soloHost = (() => { try { return new URL(solo.rpcUrl).hostname.replace(/^www\./, ""); } catch { return "a source"; } })();
       const asOfSolo = new Date().toISOString();
@@ -825,7 +833,7 @@ export async function handleBalance(
   const winner = pair!.leg;
   const decimals = contract === null ? 18 : winner.decimals!;
   const symbol =
-    contract === null ? NATIVE_SYMBOL[chain] : (winner.symbol ?? "UNKNOWN");
+    contract === null ? NATIVE_SYMBOL[chain] : cleanSymbol(winner.symbol);
   const balance = toWholeUnits(winner.balance, decimals);
   const asOf = new Date().toISOString();
   const votes = `${pair.count}/${total} sources agreed`;

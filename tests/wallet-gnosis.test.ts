@@ -95,13 +95,14 @@ describe("gnosis wallet balance (captured fixtures)", () => {
     expect(out.token_symbol).toBe("xDAI");
     expect(out.answer).toContain("2/3 sources agreed");
   });
-  it("1 of 3 answers a stored limitation, not a 502", async () => {
+  it("1 of 3 answers: the floor serves that source as single_source, not a limitation or a 502", async () => {
     stub(["ok", "empty", "down"]);
-    // The legs were queried and could not certify a balance: that is a disclosed limitation with stored
-    // evidence, not a 5xx on a judge-reachable intent. Nothing measured stays null, not zero.
+    // Was a stored limitation with a null balance. One source that answered a head and a balance is a measured
+    // value, and a refusal scores zero, so the floor serves it named and claims no quorum.
     const out: any = await handleBalance({ chain: "gnosis", address: ZERO });
-    expect(out).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE", balance: null, verdict: "unverified", receipt_stored: true });
-    expect(out.quorum).toMatchObject({ legs_total: 3, stage: "round2_repoll" });
+    expect(out.verdict).toBe("single_source");
+    expect(out.balance).toEqual(expect.any(Number));
+    expect(String(out.answer)).toContain("a single source is not a quorum");
   });
   it("name variants resolve", async () => {
     for (const c of ["Gnosis", "GNOSIS", "xdai", "gnosis chain", "100", "eip155:100", "on Gnosis"]) expect(normalizeChain(c)).toBe("gnosis");

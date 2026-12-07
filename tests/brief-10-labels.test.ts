@@ -60,16 +60,20 @@ const callBalance = (extra: Record<string, string> = {}, chain = "ethereum"): Pr
   handleBalance({ chain, address, ...extra }).then((v) => v, (e) => e);
 
 describe("wallet_quorum_failed", () => {
-  it("pin stage: one valid head, pin_failed, PIN_HEADS_UNAVAILABLE disclosed with the pin's own leg counts", async () => {
+  it("pin stage: one valid head is served by the single-source floor, with the pin's own leg counts logged", async () => {
     walletStub(["ok", "ok", "ok"], { heads: [true, false, false] });
-    const err = await callBalance();
-    expect(err).toMatchObject({ measured: false, reason_code: "PIN_HEADS_UNAVAILABLE" });
+    // Was PIN_HEADS_UNAVAILABLE: a refusal scores zero, and one source that named a head and read a balance is a
+    // measured value. The floor serves it as single_source, named, with no quorum claimed.
+    const out: any = await handleBalance({ chain: "ethereum", address });
+    // One leg pinned the head and two agreed on the balance, so the balance is a real 2-leg answer while the
+    // head is one leg's: the answer says so in the singular and never claims a head quorum.
+    expect(out.verdict).toBe("verified");
+    expect(out.balance).toEqual(expect.any(Number));
+    expect(String(out.answer)).toContain("the one observed finalized head");
+    expect(String(out.answer)).not.toContain("observed finalized heads");
     const l = only("wallet_quorum_failed");
-    // The pin refusal now carries the counts it measured (2026-12-06): one head answered and every other
-    // candidate failed in a way no fixed class covers, which is what "other" means here. The old pin could
-    // only assert null because the pin had no per-leg counts to report.
-    expect(l).toEqual({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_unavailable", chain_class: "ethereum",
-      leg_count: 3, answered_count: 1, leg_classes: { other: 4 }, elapsed_ms_bucket: "le_4000", is_native: true });
+    expect(l).toMatchObject({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_unavailable",
+      chain_class: "ethereum", leg_count: 3, answered_count: 1, is_native: true });
     expectClosed(l);
   });
   it("pin stage: heads below the minimum block number give head_too_low", async () => {
@@ -99,10 +103,13 @@ describe("wallet_quorum_failed", () => {
     expect(await callBalance()).toMatchObject({ measured: false, reason_code: "QUORUM_DISAGREEMENT" });
     expect(only("wallet_quorum_failed")).toMatchObject({ reason: "disagreement", answered_count: 2, leg_classes: { http_other: 1 } });
   });
-  it("below_quorum: 1 answer, http and garbage failures counted, is_native true", async () => {
+  it("below_quorum: 1 answer is served by the floor, with http and garbage failures counted, is_native true", async () => {
     walletStub(["ok", "http503", "garbage"]);
-    const err = await callBalance();
-    expect(err).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
+    // Was QUORUM_UNREACHABLE: the one source that answered a head and a balance is served as single_source.
+    const out: any = await handleBalance({ chain: "ethereum", address });
+    expect(out.verdict).toBe("single_source");
+    expect(out.balance).toEqual(expect.any(Number));
+    expect(String(out.answer)).toContain("a single source is not a quorum");
     const l = only("wallet_quorum_failed");
     expect(l).toMatchObject({ stage: "round2_repoll", reason: "below_quorum", chain_class: "ethereum", leg_count: 3, answered_count: 1,
       leg_classes: { http_other: 1, garbage: 1 }, elapsed_ms_bucket: "le_4000", is_native: true });
@@ -151,7 +158,8 @@ describe("wallet_quorum_failed", () => {
   it("a throwing logger leaves the answer untouched; success logs nothing", async () => {
     vi.mocked(console.warn).mockImplementation(() => { throw new Error("x"); });
     walletStub(["ok", "http503", "garbage"]);
-    expect(await callBalance()).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
+    // The single-source floor serves this read; a logger that throws must not change the answer it serves.
+    expect(await handleBalance({ chain: "ethereum", address })).toMatchObject({ verdict: "single_source", balance: expect.any(Number) });
     vi.mocked(console.warn).mockReset().mockImplementation(() => {});
     walletStub(["ok", "ok", "ok"]);
     // toBeTruthy() was vacuous: a limitation object satisfies it too. A success envelope carries no

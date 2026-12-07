@@ -136,3 +136,52 @@ it("a single-leg pin whose two balance legs agree never claims a head quorum", a
   expect(String(res.answer)).not.toContain("selected below observed finalized heads");
   expect(String(res.answer)).not.toContain("no second source agreed");
 });
+
+it("a two-head pin with one balance answer never renders the pin's scope note into the answer", async () => {
+  const [a, b, c] = CHAIN_RPCS.ethereum;
+  vi.stubGlobal("fetch", (u: unknown, init: { body: string }) => {
+    const req = JSON.parse(init.body) as { method: string; params: any[] };
+    const url = String(u);
+    if (req.method === "eth_getBlockByNumber") {
+      if (url === a || url === b) return Promise.resolve(ok({ number: "0x1000", hash: "0x" + "a".repeat(64) }));
+      return Promise.resolve(limited());
+    }
+    if (req.method === "eth_getBalance") return url === a ? Promise.resolve(ok("0xde0b6b3a7640000")) : Promise.resolve(limited());
+    return Promise.resolve(ok("0x0"));
+  });
+  const res = await handleBalance({ address: ADDR, chain: "ethereum" }) as any;
+  expect(res.verdict).toBe("single_source");
+  // The scope note is an internal string with the plural head wording and an internal retry clause; if it were
+  // rendered here the answer would carry both, which is what reviewer 2 measured.
+  expect(String(res.answer)).not.toContain("finalized heads");
+  expect(String(res.answer)).not.toContain("retry once");
+  expect(String(res.answer)).not.toContain("lowest of at least");
+  expect(String(res.answer)).toContain("a single source is not a quorum");
+  const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+  expect(ev.block_selection.scope).toContain("lowest of at least 2 observed finalized heads");
+});
+
+it("a token's own symbol() cannot put newlines or quotes into the answer or the evidence", async () => {
+  const answered = CHAIN_RPCS.ethereum[0];
+  const hostile = 'EV\nIL"`<script>';
+  vi.stubGlobal("fetch", (u: unknown, init: { body: string }) => {
+    const req = JSON.parse(init.body) as { method: string; params: any[] };
+    if (String(u) !== answered) return Promise.resolve(limited());
+    let result: unknown = "0x0";
+    if (req.method === "eth_getBlockByNumber") result = { number: "0x1000", hash: "0x" + "a".repeat(64) };
+    else if (req.method === "eth_call") {
+      const selector = String(req.params[0].data).slice(0, 10);
+      const hex = Buffer.from(hostile).toString("hex").padEnd(64, "0");
+      result = selector === "0x70a08231" ? "0xf4240" : selector === "0x313ce567" ? "0x6" : "0x" + "20".padStart(64, "0") + (hostile.length).toString(16).padStart(64, "0") + hex;
+    }
+    return Promise.resolve(ok(result));
+  });
+  const res = await handleBalance({ address: ADDR, chain: "ethereum", token: "USDC" }) as any;
+  const answer = String(res.answer);
+  expect(answer).not.toContain("\n");
+  expect(answer).not.toContain('"');
+  expect(answer).not.toContain("<script>");
+  expect(answer).toContain("EVIL");
+  const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+  expect(JSON.stringify(ev.token_symbol)).not.toContain("\\n");
+});
