@@ -21,7 +21,11 @@ it('stock stale200 preserves original timestamp/exchange/price, exact bytes and 
 });
 it('cold429 answers a limitation carrying http_429 and suppresses requests throughout RetryAfter',async()=>{status=429;const a=await stock();expect(a.measured).toBe(false);expect(a.price_usd).toBeNull();expect(a.reason_code).toBe('YAHOO_UNREACHABLE');expect(a.answer).toContain('the price is unknown, not zero');await vi.advanceTimersByTimeAsync(60001);const b=await stock();expect(b.measured).toBe(false);expect(b.price_usd).toBeNull();expect(yahoo.length).toBe(1);});
 it.each(['financial-first','stock-first'])('shared cooldown across handlers %s',async direction=>{
- status=429;if(direction==='financial-first'){await expect(finance()).rejects.toMatchObject({status:502});const s=await stock();expect(s.measured).toBe(false);expect(s.price_usd).toBeNull();}else{const s=await stock();expect(s.measured).toBe(false);expect(s.price_usd).toBeNull();await expect(finance()).rejects.toMatchObject({status:502});}expect(yahoo.length).toBe(1);
+ // The cooldown blocks the chart leg, and a blocked price source is the disclosed limitation, not a 502:
+ // the ticker resolved, the quote did not arrive, and no request left the process. The single-request pin
+ // still holds - neither handler may retry around the shared cooldown.
+ status=429;const lim=async(answeredBadly:boolean)=>{const f:any=await finance();expect(f.measured).toBe(false);expect(f.reason_code).toBe('quote_unavailable');expect(f.verdict).toBe('unverified');expect(f.market_cap_usd).toBeNull();if(answeredBadly){expect(f.answer).toContain('answered HTTP 429');expect(f.answer).toContain('did not give a usable price');}else{expect(f.answer).toContain('no chart request was made');expect(f.answer).toContain('was not contacted');}};
+ if(direction==='financial-first'){await lim(true);const s=await stock();expect(s.measured).toBe(false);expect(s.price_usd).toBeNull();}else{const s=await stock();expect(s.measured).toBe(false);expect(s.price_usd).toBeNull();await lim(false);}expect(yahoo.length).toBe(1);
 });
 it('same canonical chart URL/cache deduplicates both handlers and fresh reuse',async()=>{const [a,b]=await Promise.all([stock(),finance()]);expect(yahoo).toEqual(['https://query1.finance.yahoo.com/v8/finance/chart/AAPL?interval=1d&range=1d']);expect(a.price_usd).toBe(342.56);expect(b.stale).toBe(false);await stock();await finance();expect(yahoo.length).toBe(1);});
 it.each(['missing','symbol','currency'])('invalid200 %s never replaces or stale-passes the stock cache',async mode=>{
