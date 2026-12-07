@@ -24,7 +24,7 @@ compare.
 | Epoch 136 (newest closed at the time of writing; epoch 137 was still filling at 08:55 UTC on 2026-12-07) | 47 intents scored, all 47 ranked, of the 133 intents the node graded: 1st on 4, 2nd or 3rd on 9 more, 20 of the 47 at or above 0.5 |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
 | Bond | 5,300,000 Test USDC base units ($5.30): `minerBond(6220)` = `quoteMinerBond(59)`, read by `eth_call` on Sepolia at block 12,284,652, and again at head block 12,287,781 on 2026-12-07, both returning 5,300,000 |
-| Demo film | [Walkthrough of the miner and the Desk](https://www.youtube.com/watch?v=5O77YASBndE) — the cut at that URL is being replaced, so this page does not pin its length |
+| Demo film | Two films. [VeriReceipt - zero-LLM miner, receipt-first (Telegraph Season II, Miners track)](https://www.youtube.com/watch?v=ktaVWpWj5Y0) (2:51) is the Miners-track film: what the miner is, then a stored receipt opened in place, with its intent, upstream URL, raw digest, 2-of-3 quorum votes and fetch time. [VeriReceipt - zero-LLM verification miner on Telegraph (Season II demo)](https://www.youtube.com/watch?v=5O77YASBndE) (2:44) is an earlier film on the same channel: one paid request from quote to receipt, miner 6220, epoch 120, 22 s end to end. |
 | Uptime check | `GET https://verireceipt.onrender.com/health` returns 200 with per-upstream status |
 
 Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220` for the registration,
