@@ -316,21 +316,32 @@ async function financialData(query: Record<string, string | undefined>): Promise
       // quote did not arrive. Same honesty as the search path: no value, measured false, a reason that
       // says the source was not reached, and a receipt that records whether a request was made at all.
       const failure = quoteLeg.e instanceof Error ? quoteLeg.e.message : 'unknown price source failure';
-      // Coded and malformed responses are the source answering badly, and they keep their 502. Only an
-      // unreachable source - a cooldown, a timeout, a transport failure - becomes the limitation.
+      // A body we cannot read is the source answering badly in a way we cannot use, and it keeps its 502.
       if ((quoteLeg.e as { malformed?: boolean })?.malformed) throw upstreamUnavailable("SOURCE_UNREACHABLE", `an equity source could not be reached: ${failure}`);
-      const cooldown = /cooldown/i.test(failure) || (quoteLeg.e as { status?: number })?.status === 429;
-      const reason = cooldown ? 'price source rate limit cooldown; no chart request was made' : failure;
+      const status = (quoteLeg.e as { status?: number })?.status;
+      const upstreamStatus = typeof status === 'number' ? status : null;
+      // request_made comes from the transport's own signal, never from the wording of a message: the
+      // cooldown guard and the local-capacity refusal both mark themselves as having sent nothing.
+      const noRequest = (quoteLeg.e as { noRequest?: boolean })?.noRequest === true || (quoteLeg.e as { localCapacity?: boolean })?.localCapacity === true;
+      const requestMade = !noRequest;
+      // An upstream that answered badly (a coded error) and a source we never reached are different
+      // claims, and the answer and the receipt each say which one happened.
+      const reason = noRequest
+        ? (status === 429 ? 'price source rate limit cooldown; no chart request was made' : 'price source capacity unavailable; no chart request was made')
+        : upstreamStatus !== null
+          ? `price source answered HTTP ${upstreamStatus}; no price was read`
+          : `price source was not reached (${failure})`;
       const chartUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
-      const evidence = JSON.stringify({requested_asset: asset, reason_code: 'quote_unavailable', ticker, search_acquired: true,
-        search_acquired_at: searchObservation?.fetchedAt, quote_failure: reason, request_made: !cooldown, source_url: chartUrl,
-        scope: 'nothing was measured: the price source was not reached, so no market cap and no volume is claimed'});
+      const evidence = JSON.stringify({requested_asset: asset, reason_code: 'quote_unavailable', ticker,
+        search_acquired: searchObservation !== undefined, search_acquired_at: searchObservation?.fetchedAt,
+        quote_failure: reason, request_made: requestMade, upstream_status: upstreamStatus, source_url: chartUrl,
+        scope: 'nothing was measured: no price was read from the price source, so no market cap and no volume is claimed'});
       const receipt = makeReceipt(INTENT, chartUrl, evidence, 'price source not reached; no market data invented');
       try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
       return envelope(INTENT,
         {asset, market_cap_usd: null, volume_24h_usd: null, measured: false, reason_code: 'quote_unavailable', as_of: fetchedAt},
         receipt,
-        {answer: `Market cap and rolling 24h USD volume are unknown, not zero: ${ticker} resolved from the SEC index, but the price source could not be reached (${reason}). This is not a statement that the asset is unsupported, and no figure is estimated.`,
+        {answer: `Market cap and rolling 24h USD volume are unknown, not zero: ${ticker} resolved from the SEC index, but ${requestMade ? 'the price source did not give a usable price' : 'the price source was not contacted'} (${reason}). This is not a statement that the asset is unsupported, and no figure is estimated.`,
           verdict: 'unverified', confidence: 0,
           source: `SEC EDGAR company index (${TICKERS_URL}); the price source was not reached`});
     }

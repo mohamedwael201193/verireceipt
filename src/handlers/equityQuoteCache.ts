@@ -6,7 +6,9 @@ const cache=new Map<string,EquityObservation>();
 const inFlight=new Map<string,Promise<EquityObservation>>();
 let blockedUntil=0;
 export function resetEquityCacheForTests():void{resetYahooTransportForTests();cache.clear();inFlight.clear();blockedUntil=0;}
-export function assertYahooAllowed():void{if(Date.now()<blockedUntil)throw Object.assign(new Error('Yahoo HTTP429 cooldown; no request made'),{status:429});}
+// noRequest marks the errors thrown before any request leaves: a receipt that records whether we tried
+// must not claim a request the transport refused to make.
+export function assertYahooAllowed():void{if(Date.now()<blockedUntil)throw Object.assign(new Error('Yahoo HTTP429 cooldown; no request made'),{status:429,noRequest:true});}
 export function noteYahooRateLimit(retryAfter:string|null):void{
  const delay=retryAfter&&/^\d+$/.test(retryAfter.trim())?Number(retryAfter)*1000:retryAfter?Date.parse(retryAfter)-Date.now():0;
  blockedUntil=Math.max(blockedUntil,Date.now()+Math.max(60_000,Number.isFinite(delay)?delay:0));
