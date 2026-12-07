@@ -85,7 +85,7 @@ function affectedRelease(affected: Obj, version: string, eco: Eco = 'npm'): bool
   }
   return unsupported ? null : false;
 }
-export function parsePackageAdvisories(raw: string, name: string, version?: string, eco: Eco = 'npm'): { id: string; severity: string; aliases: string[]; versionEvidence: string }[] {
+export function parsePackageAdvisories(raw: string, name: string, version?: string, eco: Eco = 'npm', counters?: { unclassified: number }): { id: string; severity: string; aliases: string[]; versionEvidence: string }[] {
   const d = JSON.parse(raw) as Obj;
   if (!d || typeof d !== 'object' || Array.isArray(d) || d.next_page_token)
     throw new Error('incomplete OSV response');
@@ -96,8 +96,13 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
   if (!Array.isArray(d.vulns)) throw new Error('malformed advisories');
   const records = new Map<string, { id: string; severity: string; aliases: string[]; versionEvidence: string }>();
   for (const v of d.vulns) {
-    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !OSV_ID_RE.test(v.id) ||
-        !Array.isArray(v.affected) || !v.affected.some((a: Obj) => a?.package?.ecosystem === eco && typeof a.package.name === 'string' && normName(eco, a.package.name) === normName(eco, name)))
+    // OSV's id space is open, so a record in a family we do not classify is skipped and counted, never used to discard
+    // a response that also carried usable records. Identity is checked separately below, so skipping leaks nothing.
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !OSV_ID_RE.test(v.id)) {
+      if (counters) counters.unclassified += 1;
+      continue;
+    }
+    if (!Array.isArray(v.affected) || !v.affected.some((a: Obj) => a?.package?.ecosystem === eco && typeof a.package.name === 'string' && normName(eco, a.package.name) === normName(eco, name)))
       throw new Error('advisory package identity mismatch');
     if (v.withdrawn) continue;
     let versionEvidence = 'OSV query match';
@@ -112,7 +117,7 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
     if (!Number.isFinite(published) || !Number.isFinite(modified) || published > Date.now() + 300_000 || modified > Date.now() + 300_000)
       throw new Error('invalid advisory publication time');
     const severity = typeof v.database_specific?.severity === 'string' ? v.database_specific.severity.toUpperCase() : 'UNSPECIFIED';
-    const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && /^(CVE-\d{4}-\d+|GHSA-[a-z0-9-]+)$/.test(x)) : [];
+    const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && OSV_ID_RE.test(x)) : [];
     records.set(v.id, { id: v.id, severity, aliases, versionEvidence });
   }
   return [...records.values()].sort((a,b) => (SEVERITY[b.severity] ?? 0) - (SEVERITY[a.severity] ?? 0) || a.id.localeCompare(b.id));

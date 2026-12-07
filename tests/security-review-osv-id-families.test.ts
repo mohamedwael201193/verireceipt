@@ -22,8 +22,36 @@ describe('ecosystem advisory id families', () => {
     },
   );
 
-  it('still refuses an id that is not an advisory id', () => {
-    expect(() => parsePackageAdvisories(record('NOTANID-2026-1'), 'tokio', '1.54.0', 'crates.io')).toThrowError(/identity mismatch/);
+  // POLICY CHANGE, 2026-12-07 (reviewer 2): OSV's id space is open, so an id outside the classified families is skipped
+  // and counted rather than thrown. Throwing discarded a whole response that also carried usable records, and the throw
+  // said "identity mismatch" when the identity was fine and the id family was the problem.
+  it('skips and counts an id outside the classified families instead of refusing the response', () => {
+    const counters = { unclassified: 0 };
+    expect(parsePackageAdvisories(record('NOTANID-2026-1'), 'tokio', '1.54.0', 'crates.io', counters)).toEqual([]);
+    expect(counters.unclassified).toBe(1);
+  });
+
+  it('keeps the usable record when the response also carries an unclassified family', () => {
+    const body = JSON.stringify({
+      vulns: [
+        { id: 'RUSTSEC-2026-0384', summary: 'x', aliases: [], published: '2026-01-01T00:00:00Z', modified: '2026-01-02T00:00:00Z',
+          affected: [{ package: { ecosystem: 'crates.io', name: 'tokio' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.54.1' }] }] }] },
+        { id: 'RHSA-2024:1234', summary: 'y', aliases: [], published: '2026-01-01T00:00:00Z', modified: '2026-01-02T00:00:00Z',
+          affected: [{ package: { ecosystem: 'crates.io', name: 'tokio' }, ranges: [] }] },
+      ],
+    });
+    const counters = { unclassified: 0 };
+    const out = parsePackageAdvisories(body, 'tokio', '1.54.0', 'crates.io', counters);
+    expect(out.map((r) => r.id)).toEqual(['RUSTSEC-2026-0384']);
+    expect(counters.unclassified).toBe(1);
+  });
+
+  it('keeps a record whose identity does not match the package a refusal, and names identity', () => {
+    const body = JSON.stringify({
+      vulns: [{ id: 'GHSA-aaaa-bbbb-cccc', summary: 'x', aliases: [], published: '2026-01-01T00:00:00Z', modified: '2026-01-02T00:00:00Z',
+        affected: [{ package: { ecosystem: 'crates.io', name: 'serde' }, ranges: [] }] }],
+    });
+    expect(() => parsePackageAdvisories(body, 'tokio', '1.54.0', 'crates.io')).toThrowError(/identity mismatch/);
   });
 
   it('a RUSTSEC record is readable by id, and a foreign id is still refused', () => {
@@ -45,6 +73,21 @@ describe('every gate derives from one list', () => {
     });
     // The alias filter and the id gate are the same pattern, so an id accepted as a record id is kept as an alias.
     expect(parseVulnRecord(body, 'GHSA-aaaa-bbbb-cccc').aliases).toEqual(['GSD-2026-0001', 'MAL-2026-0002', 'RUSTSEC-2026-0384']);
+  });
+
+  it('keeps every classified alias on a package-lookup record, the second alias surface', () => {
+    const body = JSON.stringify({
+      vulns: [{
+        id: 'GHSA-aaaa-bbbb-cccc', summary: 'x', published: '2026-01-01T00:00:00Z', modified: '2026-01-02T00:00:00Z',
+        aliases: ['CVE-2026-12345', 'RUSTSEC-2026-0384', 'GO-2026-1234', 'GSD-2026-0001', 'MAL-2026-0002', 'NOTANID-2026-1'],
+        affected: [{ package: { ecosystem: 'crates.io', name: 'tokio' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.54.1' }] }] }],
+      }],
+    });
+    // Before this the filter here carried its own two-family list, so a GHSA record serving a CVE plus RUSTSEC, GO, GSD
+    // and MAL aliases silently served only the CVE.
+    expect(parsePackageAdvisories(body, 'tokio', '1.54.0', 'crates.io')[0].aliases).toEqual(
+      ['CVE-2026-12345', 'RUSTSEC-2026-0384', 'GO-2026-1234', 'GSD-2026-0001', 'MAL-2026-0002'],
+    );
   });
 
   it('the id gate and the alias filter accept exactly the same set', () => {
