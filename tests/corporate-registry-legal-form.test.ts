@@ -77,7 +77,7 @@ describe("legal-form resolution", () => {
     expect(out.lookup_status).toBeNull();
     const answer = String(out.answer);
     expect(answer).toContain("entity.registeredAs");
-    expect(answer).toContain("no registered number");
+    expect(answer).toContain("no usable registered number");
     expect(answer).not.toMatch(/does not exist|no such company/i);
   });
 

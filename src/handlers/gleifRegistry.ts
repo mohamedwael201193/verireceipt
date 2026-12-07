@@ -2,12 +2,24 @@ import {ApiError,badRequest,unprocessable,upstreamUnavailable} from '../core/err
 import {unmeasuredAnswer} from '../core/params';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
-import {readPublicBody} from '../core/publicSource';
+import {readPublicBody,publicSourceStatus} from '../core/publicSource';
 const TERMS='https://www.gleif.org/en/meta/lei-data-terms-of-use';
 const cache=new Map<string,{raw:string;fetchedAt:string}>();
 const flights=new Map<string,Promise<{raw:string;fetchedAt:string}>>();
-let nextStart=0;let blocked=false;
-export function resetGleifForTests():void{cache.clear();flights.clear();nextStart=0;blocked=false;}
+let nextStart=0;
+// A transient failure used to latch the source off for the life of the process: one 429 and every
+// later lookup answered 502 until a restart. It now holds the read for a fixed, bounded cooldown:
+// 60 seconds for a 429, 10 seconds for a transport error, a timeout, a 5xx or an unreadable body.
+// Only a successful read clears it, and the request that failed is not held - it gets the honest
+// error. The Retry-After header is deliberately not read, so a long one cannot hold the source: a
+// server that asks for longer is simply retried at 60 seconds, which re-arms the same bounded
+// cooldown. Nothing here depends on the retry patch, so this compiles with or without it.
+let cooldownUntil=0;
+const COOLDOWN_429_MS=60000,COOLDOWN_OTHER_MS=10000;
+function cooldownFor(error:unknown):number {
+ return publicSourceStatus(error)===429?COOLDOWN_429_MS:COOLDOWN_OTHER_MS;
+}
+export function resetGleifForTests():void{cache.clear();flights.clear();nextStart=0;cooldownUntil=0;}
 export function gleifJurisdiction(input:string):string {
  const value=input.trim();if(/^[a-z]{2}(?:-[a-z0-9]{1,3})?$/i.test(value))return value.toUpperCase()==='UK'?'GB':value.toUpperCase();
  const aliases:Record<string,string>={'uk':'GB','united kingdom':'GB','great britain':'GB','england':'GB','usa':'US','united states of america':'US',
@@ -119,14 +131,14 @@ export function parseGleif(raw:string,company:string,jurisdiction:string):{entit
 async function readGleif(url:string):Promise<{raw:string;fetchedAt:string}> {
  const prior=cache.get(url);if(prior&&Date.now()-Date.parse(prior.fetchedAt)>=0&&Date.now()-Date.parse(prior.fetchedAt)<3600000)return prior;
  const pending=flights.get(url);if(pending)return pending;
- if(blocked)throw new Error('GLEIF access halted');
+ if(Date.now()<cooldownUntil)throw new Error('GLEIF source in cooldown after a failed read');
  const wait=Math.max(0,nextStart-Date.now());if(wait>1500)throw new Error('GLEIF pacing busy');
  nextStart=Date.now()+wait+1100;
- const work=(async()=>{if(wait)await new Promise(r=>setTimeout(r,wait));if(blocked)throw new Error('GLEIF access halted');
+ const work=(async()=>{if(wait)await new Promise(r=>setTimeout(r,wait));if(Date.now()<cooldownUntil)throw new Error('GLEIF source in cooldown after a failed read');
   // readPublicBody refuses all non-200 responses without retries or proxying.
   try{let timer:ReturnType<typeof setTimeout>;
    const result=await Promise.race([readPublicBody(url,1000000,3000),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('GLEIF deadline')),3100);})]).finally(()=>clearTimeout(timer!));
-   cache.set(url,result);if(cache.size>100)cache.delete(cache.keys().next().value!);return result;}catch(e){blocked=true;throw e;}
+   cache.set(url,result);if(cache.size>100)cache.delete(cache.keys().next().value!);cooldownUntil=0;return result;}catch(e){cooldownUntil=Date.now()+cooldownFor(e);throw e;}
  })();flights.set(url,work);try{return await work;}finally{flights.delete(url);}
 }
 const INTENT='CORPORATE_REGISTRY_LOOKUP_GENERAL';
@@ -228,7 +240,7 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
  // the exact-name filter used to throw it away. A row is now also accepted when the tokens
  // left after its legal form are exactly the query's and the forms agree.
  const queryFold=fold(company);
- const found=new Map<string,{entity:any;lei:string;name:string}>();
+ const found=new Map<string,{entity:any;lei:string;name:string;exact:boolean}>();
  let body:{raw:string;fetchedAt:string}|undefined;let url:URL|undefined;
  let tooBroad=false;
  try{
@@ -245,9 +257,13 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
    if(!body){body=page;url=searchUrl;}
    for(const r of JSON.parse(page.raw).data as any[]){
     const name=r?.attributes?.entity?.legalName?.name;
-    if(typeof name!=='string'||(!wanted.has(norm(name))&&!legalFormMatch(queryFold,name))||!sameRegistryCountry(r.attributes.entity.jurisdiction,jurisdiction))continue;
+    // A row is accepted by exact name or by the legal-form rule, and which one decided it travels with the
+    // row: the address-country check below applies only to a row reached through the looser legal-form rule,
+    // because a real company can be filed in one country with a legal address in another.
+    const exact=typeof name==='string'&&wanted.has(norm(name));
+    if(typeof name!=='string'||(!exact&&!legalFormMatch(queryFold,name))||!sameRegistryCountry(r.attributes.entity.jurisdiction,jurisdiction))continue;
     if(typeof r.attributes.lei!=='string')continue;
-    if(!found.has(r.attributes.lei))found.set(r.attributes.lei,{entity:r.attributes.entity,lei:r.attributes.lei,name});
+    if(!found.has(r.attributes.lei))found.set(r.attributes.lei,{entity:r.attributes.entity,lei:r.attributes.lei,name,exact});
     body=page;url=searchUrl;
    }
    if(found.size>0)break;
@@ -279,7 +295,7 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
    return gleifUnmeasured(company,jurisdiction,`more than one registry entity in ${jurisdiction} has a name read from "${company}", so no single entity was chosen`);
   }
   const only=[...confirmed.values()][0];
-  if(only){found.set(only.lei,{entity:only.entity,lei:only.lei,name:only.name});body=only.body;url=only.url;}
+  if(only){found.set(only.lei,{entity:only.entity,lei:only.lei,name:only.name,exact:true});body=only.body;url=only.url;}
   else{
    return gleifUnmeasured(company,jurisdiction,`the registry holds more rows matching the names read from "${company}" in ${jurisdiction} than one search can settle, so no single entity was chosen`);
   }
@@ -288,17 +304,23 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
  let match:{entity:any;lei:string}|null=null;
  if(hit){
   const h=hit.entity;
-  const elsewhere=addressCountryMismatch(h,jurisdiction);
+  const elsewhere=hit.exact?null:addressCountryMismatch(h,jurisdiction);
   if(elsewhere){
    return gleifUnmeasured(company,jurisdiction,`the only registry entity filed under ${jurisdiction} with a name read from "${company}" publishes its legal address in ${elsewhere}, not ${jurisdiction}, so no single entity was settled; that is a jurisdiction mismatch, not a finding that the company is absent from the register`,'JURISDICTION_MISMATCH');
   }
   // A row the register answered with a field missing is a limitation of what was read, not a
   // source outage. Naming the missing field keeps the answer honest and keeps a graded intent
   // from turning a real entity into a 5xx.
-  if(typeof h.registeredAs!=='string'||!h.registeredAs.trim()){
-   return gleifUnmeasured(company,jurisdiction,`the registry row for "${hit.name}" in ${jurisdiction} was found but carries no registered number (entity.registeredAs is null), so the registration could not be read; this is a field missing from the registry row, not a finding that the company is unregistered`,'INCOMPLETE_RECORD');
+  // The register answers a missing registered number as a JSON null on most rows and as the string "NULL"
+  // on others (filter[entity.registeredAs]=NULL returns such a row), so both are the same limitation and
+  // neither may be served as a registration number.
+  if(typeof h.registeredAs!=='string'||!h.registeredAs.trim()||h.registeredAs.trim().toUpperCase()==='NULL'){
+   return gleifUnmeasured(company,jurisdiction,`the registry row for "${hit.name}" in ${jurisdiction} was found but carries no usable registered number (entity.registeredAs is absent or the string "NULL"), so the registration could not be read; this is what the registry row says, not a finding that the company is unregistered`,'INCOMPLETE_RECORD');
   }
-  if(!/^[A-Z0-9]{20}$/.test(hit.lei)||!['ACTIVE','INACTIVE'].includes(h.status)||!h.legalAddress||!Array.isArray(h.legalAddress.addressLines)||!h.legalAddress.addressLines.every((v:unknown)=>typeof v==='string')||typeof h.legalAddress.city!=='string'||typeof h.legalAddress.country!=='string')throw upstreamUnavailable('GLEIF_UNAVAILABLE','GLEIF lookup unavailable or incomplete; no entity facts guessed');
+  if(typeof h.status!=='string'||!['ACTIVE','INACTIVE'].includes(h.status)){
+   return gleifUnmeasured(company,jurisdiction,`the registry row for "${hit.name}" in ${jurisdiction} was found but carries no usable entity status (entity.status is not ACTIVE or INACTIVE), so active could not be read; this is what the registry row says, not a finding about the company`,'INCOMPLETE_RECORD');
+  }
+  if(!/^[A-Z0-9]{20}$/.test(hit.lei)||!h.legalAddress||!Array.isArray(h.legalAddress.addressLines)||!h.legalAddress.addressLines.every((v:unknown)=>typeof v==='string')||typeof h.legalAddress.city!=='string'||typeof h.legalAddress.country!=='string')throw upstreamUnavailable('GLEIF_UNAVAILABLE','GLEIF lookup unavailable or incomplete; no entity facts guessed');
   match={entity:h,lei:hit.lei};
  }
  const e=match?.entity;
