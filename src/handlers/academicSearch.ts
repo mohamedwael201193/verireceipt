@@ -250,7 +250,8 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   const {body:raw,fetchedAt,staleReason}=observation;
   const ageSeconds=Math.floor((Date.now()-Date.parse(fetchedAt))/1000),stale=Boolean(staleReason);
   const parsedWorks=parseCrossrefWorks(raw,recent?20:ROWS,Boolean(recent));
-  const total=parsedWorks.total,eligible=parsedWorks.papers.filter(p=>(p.publication_year!==null||p.venue!==null)&&(year===undefined||p.publication_year===year)&&(!recent||(p.publication_year!==null&&p.publication_year>=recent.minYear&&p.publication_year<=recent.maxYear&&p.crossref_citation_count!==null&&p.crossref_citation_count>=1)));
+  // A record nobody can identify is not a top match: keep it only if it has a publication year, or both a venue and named authors.
+  const total=parsedWorks.total,eligible=parsedWorks.papers.filter(p=>(p.publication_year!==null||(p.venue!==null&&p.authors.length>0))&&(year===undefined||p.publication_year===year)&&(!recent||(p.publication_year!==null&&p.publication_year>=recent.minYear&&p.publication_year<=recent.maxYear&&p.crossref_citation_count!==null&&p.crossref_citation_count>=1)));
   const papers=eligible.slice(0,ROWS),skipped=parsedWorks.skipped+parsedWorks.papers.length-eligible.length;
   const asOf = fetchedAt;
   const titles = papers.map((p) => p.title);
@@ -271,7 +272,7 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   const brief = Array.from((stale ? "STALE cached search; " : "")+briefRaw).slice(0, 80).join("");
   const evidence = JSON.stringify({ query: q, ...(quoted ? { search_scope: 'quoted_title', quoted_title: quoted } : {}), ...(trunc ? { query_truncated: true, ...trunc } : {}), as_of: asOf, total_matches: total,...(recent?{recent_window:recent,citation_floor:1,sort:'relevance order inside the window',date_policy:academicDatePolicy}:{}),
     papers, skipped_items: skipped, stale, stale_reason:staleReason, age_seconds:ageSeconds,
-    source_policy: "Crossref REST API, keyless public pool (no mailto: maintainer decision 2026-11-23; project User-Agent instead); single source; sorting mode disclosed",
+    source_policy: "Crossref REST API, keyless public pool (no mailto: maintainer decision 2026-11-23; project User-Agent instead); single source; sorting mode disclosed; a record is presented only with a publication year, or both a venue and named authors",
     raw_body: raw, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, url, evidence, recent?'Crossref recent bibliographic search; publication date order with citation floor':"Crossref bibliographic search; relevance order and match count are Crossref's own");
   receipt.fetched_at = fetchedAt;
@@ -300,9 +301,9 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
       (quoted ? titleScopeSentence(quoted, papers.length ? papers[0].title : null, trunc) : trunc ? truncationSentence(trunc) : "") +
       (papers.length
         ? `Crossref index: ${total} works match "${asked}"${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}. Top ${papers.length} by Crossref relevance: ${listing}. ` +
-          (skipped ? `${skipped} returned item(s) lacked title/DOI or both publication year and venue, or did not meet the year/citation filter, and were skipped. ` : "") +
+          (skipped ? `${skipped} returned item(s) lacked title/DOI, had no publication year and no named author, or did not meet the year/citation filter, and were skipped. ` : "") +
           (recent?"The window and the citation floor are filters; the order inside them is Crossref's own relevance, not a quality judgment;":"The ranking is Crossref's own relevance order, not a quality judgment;")+ " the count is Crossref's index match count for this window, not all scholarly papers on the topic. Metadata is as deposited; work type is not proof of peer review, and citation counts are Crossref-only. "
-        : `Crossref index: ${total} query matches${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}, but no eligible DOI-bearing records in the returned sample${year?` for ${year}`:""}. Records missing both publication year and venue are omitted. Absence in this sample or window is not proof no paper exists. `) +
+        : `Crossref index: ${total} query matches${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}, but no eligible DOI-bearing records in the returned sample${year?` for ${year}`:""}. Records with no publication year and no named author are omitted. Absence in this sample or window is not proof no paper exists. `) +
       (stale ? "" : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) +
       (recent?`Publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; Crossref's own relevance order inside the window. ${academicDatePolicy} `:''),
     verdict: stale ? "stale" : "verified",
