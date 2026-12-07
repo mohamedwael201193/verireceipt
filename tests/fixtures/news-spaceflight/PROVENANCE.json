@@ -1,0 +1,8 @@
+{
+  "captured_at": "2026-12-07T12:45:00Z",
+  "note": "Live captures behind the spaceflight before/after answer comparison. Replayed in tests/news.test.ts at a frozen clock near the capture time. The five BBC category feeds were fetched for the same run but are not stored here: the replay stubs them with an empty RSS body, because the spaceflight answer comes from the Google News leg.",
+  "sources": {
+    "hn.json": "https://hn.algolia.com/api/v1/search?query=spaceflight&tags=story&hitsPerPage=50&numericFilters=created_at_i%3E<now-24h> (Algolia returned zero hits)",
+    "gnews.xml": "https://news.google.com/rss/search?q=spaceflight&hl=en-US&gl=US&ceid=US:en"
+  }
+}

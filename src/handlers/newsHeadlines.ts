@@ -43,11 +43,19 @@ export function topAgeBucket(published:string|undefined,nowMs:number):'lt_1h'|'1
   const t=published===undefined?NaN:Date.parse(published);if(!Number.isFinite(t))return 'none';
   const h=(nowMs-t)/3_600_000;return h<1?'lt_1h':h<6?'1_6h':h<24?'6_24h':h<72?'24_72h':'gt_72h';
 }
+// Only categories BBC_CATEGORIES already fetches can be mapped: a mapping to an unfetched
+// category would have no feed result behind it. This is the one mapping table: topicFeed
+// reads it and the broad-topic set below is derived from it, so the two cannot drift.
+const CATEGORY_KEYS:[string,string[]][]=[['technology',['technology','tech','ai','openai','software','computing','cybersecurity']],['business',['business','economy','economic','finance','markets','banking','crypto']],['science_and_environment',['science','climate','environment','space','astronomy','nasa','mars','energy']],['health',['health','medicine','medical']],['world',['world','international','global','politics','election','elections','conflict','war','middleeast','europe','asia','africa','americas','uk','britain','usa','unitedstates','region']]];
+/** Mapping keys that name one subject rather than a field of coverage. */
+const NAMED_SUBJECT_KEYS=new Set(["openai","nasa","mars"]);
+/** Broad topic words: every mapping key except the named subjects. A topic that is exactly
+ * one of these may be answered by its mapped category feed, because that feed is what the
+ * word means; anything else has to earn its place through a title match. */
+export const BROAD_CATEGORY_TOPICS:ReadonlySet<string>=new Set(CATEGORY_KEYS.flatMap(([,keys])=>keys).filter(k=>!NAMED_SUBJECT_KEYS.has(k)));
 export function topicFeed(topic:string):{url:string;label:string}|null{
  const words=topic.toLowerCase().split(/[^a-z0-9]+/);
- // Only categories BBC_CATEGORIES already fetches can be mapped: a mapping to an
- // unfetched category would have no feed result behind it.
- const categories:[string,string[]][]=[['technology',['technology','tech','ai','openai','software','computing','cybersecurity']],['business',['business','economy','economic','finance','markets','banking','crypto']],['science_and_environment',['science','climate','environment','space','astronomy','nasa','mars','energy']],['health',['health','medicine','medical']],['world',['world','international','global','politics','election','elections','conflict','war','middleeast','europe','asia','africa','americas','uk','britain','usa','unitedstates','region']]];
+ const categories=CATEGORY_KEYS;
  const matches=categories.filter(([,keys])=>words.some(w=>keys.includes(w)));
  // A topic can name two categories at once ("us technology", "climate us"). World is
  // the general bucket, so a specific category wins over it; two specific categories
@@ -138,7 +146,6 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // category itself ("technology", "business"). A niche phrase that happens to map ("openai",
   // "spaceflight") is not matched by whatever the feed published most recently, so it has to
   // earn its place through the title match, the search, or the disclosed fallbacks.
-  const BROAD_CATEGORY_TOPICS=new Set(["technology","tech","business","economy","economic","markets","finance","science","health","world","international","global","politics"]);
   const categoryOnly=keywords.length===1&&feed!==null&&BROAD_CATEGORY_TOPICS.has(topic.trim().toLowerCase());
   const exactTopic=categoryOnly?topicItems:topicItems.filter(i=>topicMatches(topic,i.title));
   let top: NewsItem | null = exactTopic[0] ?? hn[0] ?? recent[0] ?? null;
@@ -230,6 +237,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
       sources_searched: searched,
       sources_unavailable: failed,
       fallbacks: fallbackStates,
+      coverage_note: "named sources only, never comprehensive news coverage",
     }, receipt, { answer, verdict: "no_data", confidence: 0,
       source: `${searched.join(" + ") || "no source reachable"}; named sources only; fetched ${fetchedAt}` }),INTENT,{headlines_outcome:'empty',relaxed_kind:'none',source_ok_count:Math.min(9,searched.length),degraded_count:Math.min(9,failed.length),top_age_bucket:'none',topic_feed_used:false});
   }
@@ -261,8 +269,14 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     ? `${answer} The top_headline field is shortened to the contract's ${TOP_HEADLINE_MAX_BYTES}-byte limit; the title as written is in headline_details, and the raw evidence behind the receipt's audit_url keeps the source body it came from.`
     : answer;
   return withAnswerClass(envelope(INTENT, {
-    topic, top_headline: topHeadlineField,topic_feed:feed,match_scope:relaxed??"requested window",
+    topic, top_headline: topHeadlineField,topic_feed:feed,
+    // A broad word answered by its category feed is not an exact keyword match, and the
+    // field has to say so: the sentence stays short, the scope is not disguised.
+    match_scope: relaxed ?? (categoryOnly && top === exactTopic[0]
+      ? `mapped category feed ${feed!.label} (category coverage, not an exact keyword match)`
+      : "requested window"),
     sources_searched: searched, sources_unavailable: failed, fallbacks: fallbackStates,
+    coverage_note: "named sources only, never comprehensive news coverage",
     headlines: orderedHeadlines.map((h, i) => (i === 0 ? topHeadlineField : h.title)),
     headline_details: leadItems.map(h=>({title:h.title,outlet:h.outlet??h.index,published:h.published,url:h.url})),
     urls: orderedHeadlines.map((h) => h.url),
