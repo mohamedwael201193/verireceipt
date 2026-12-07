@@ -30,7 +30,25 @@ async function reuseHealth(row:CachedHealth,requested:string):Promise<Record<str
  const same=requested===row.value.url;
  return {...row.value,requested_url:requested,reused_measurement:true,reuse_age_seconds:Math.floor((Date.now()-row.at)/1000),reuse_scope:same?'same exact URL; not a new check':'prior URL on same host/port; requested path was NOT checked',answer:`Reused measurement from ${Math.floor((Date.now()-row.at)/1000)} seconds ago, same receipt, not a new check. ${same?'Same exact URL.':'Different requested path was NOT checked; measured URL is '+String(row.value.url)+'.'} `+String(row.value.answer)};
 }
+/** The one http(s) URL written in a piece of text, or undefined when it holds none. The text is
+ * searched, not rewritten: the first URL is returned exactly as written (trailing sentence
+ * punctuation trimmed), and nothing is completed, guessed or invented from a bare hostname. */
+export function urlFromText(raw: string | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const found = raw.match(/https?:\/\/[^\s"'<>()]+/i);
+  if (!found) return undefined;
+  const url = found[0].replace(/[.,;:!?\]]+$/, "");
+  return url.length > 8 ? url : undefined;
+}
+
 export async function handleApiHealth(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+  // This intent declares a url parameter, but the node sends the question itself ("Is this API
+  // healthy? https://…"), so a URL written in the text is read as that parameter. An explicit url
+  // always wins and is used exactly as before.
+  if (!query.url || query.url.trim() === "") {
+    const embedded = urlFromText(query.query ?? query.question ?? query.q);
+    if (embedded !== undefined) query = { ...query, url: embedded };
+  }
   const checkedAt = new Date().toISOString();
   let target:GuardedTarget;let dnsFailure:DnsProbeFailure|undefined;
   try {target=await guardPublicHttpUrl(query.url,"url",true,true);}
