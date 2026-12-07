@@ -16,6 +16,7 @@ import { saveReceipt } from "../core/storage";
 import { withAnswerClass, byteLenBucket, resultBucket } from "../core/answerClass";
 
 import {cachedAcademicBody} from './academicSourceCache';
+import { answerClinicalTrial, assertWellFormedTrialId, nctIdFromText } from './clinicalTrial';
 export const INTENT = "ACADEMIC_SEARCH_GENERAL";
 const ROWS = 5;
 /** Words that switch the search to the recent-publication window. Also read by the refusal log label. */
@@ -201,6 +202,12 @@ export function parseCrossrefWorks(raw: string, limit: number = ROWS,includeDate
 export async function handleAcademicSearch(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   let q = query.query?.trim();
   if (!q) throw badRequest("MISSING_PARAM", "query is required");
+  // A question carrying an NCT id is a trial question ("Will NCT06441331 trial results show
+  // efficacy?"), which no literature index records. It is answered from the registry; every other
+  // question keeps the literature path below, unchanged.
+  assertWellFormedTrialId(q);
+  const trialId = nctIdFromText(q);
+  if (trialId) return await answerClinicalTrial(trialId, q);
   const originalBytes = Buffer.byteLength(q, "utf8");
   if (originalBytes > MAX_QUERY_BYTES) {
     throw badRequest("QUERY_TOO_LONG", `query must be at most ${MAX_QUERY_BYTES} bytes (got ${originalBytes} bytes)`);
