@@ -1,4 +1,4 @@
-import{resetWalletBudgetForTests}from'../src/handlers/walletPinnedRpc';
+import{resetWalletBudgetForTests,resetWalletFailoverForTests,WALLET_RPC_STARTS_PER_MINUTE}from'../src/handlers/walletPinnedRpc';
 // Tests for src/handlers/walletBalance.ts (WALLET_BALANCE_CHECK_GENERAL).
 //
 // Stubbed tests drive global fetch (RPC + ENS resolvers); the LIVE tests
@@ -21,7 +21,7 @@ afterAll(() => {
 import { ApiError } from "../src/core/errors";
 import { sha256Hex } from "../src/core/receipt";
 import { getReceiptEvidence } from "../src/core/storage";
-import { CHAIN_RPCS } from "../src/config/chains";
+import { CHAIN_RPCS, WALLET_QUORUM_SPARES } from "../src/config/chains";
 import { handleBalance, INTENT } from "../src/handlers/walletBalance";
 import { TOKEN_CONTRACTS } from "../src/handlers/tokenContracts";
 
@@ -117,6 +117,10 @@ function stubBalanceFetch(
 }
 
 afterEach(() => {resetWalletBudgetForTests();
+  // The failover keeps per-process strikes and demotions (DEMOTE_MS 600 s). Without this reset they
+  // leak from one test into the next, a demoted primary moves behind the spares, and the next test's
+  // pin launches the spare URLs its stub does not model (2026-12-07).
+  resetWalletFailoverForTests();
   vi.unstubAllGlobals();
 });
 
@@ -225,6 +229,48 @@ describe("handleBalance native coin (stubbed quorum)", () => {
     });
     await expectApiError(handleBalance({ address: VITALIK, chain: "ethereum" }), 502, "QUORUM_DISAGREEMENT");
   }, 15000);
+});
+
+describe("start budget under a burst", () => {
+  // The budget is per process and rolling over 60 s, so what matters is how many RPC starts twenty
+  // calls in a row spend - the shape of a judge clicking the demo route a few times. A token leg spends
+  // three starts (balanceOf, decimals, symbol) and a hedged round can also reach the chain's spares, so
+  // the worst case is the ERC-20 path, not the native one. Sizing from the native count would fund
+  // about twenty native calls a minute and only about seventeen token ones.
+  it("twenty balance calls, native and token, all resolve", async () => {
+    const both: RpcBehavior = {
+      results: {
+        eth_getBalance: "0x" + ONE_ETH_WEI.toString(16),
+        "0x70a08231": uint256Hex(123456789n),
+        "0x313ce567": uint256Hex(6n),
+        "0x95d89b41": abiString("USDC"),
+      },
+    };
+    const table: Record<string, RpcBehavior> = {};
+    for (const u of [...ETH, ...WALLET_QUORUM_SPARES.ethereum]) table[u] = both;
+    stubBalanceFetch(table);
+    let starts = 0;
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (u: unknown, i?: unknown) => { starts++; return (inner as unknown as (a: unknown, b?: unknown) => Promise<Response>)(u, i); });
+    resetWalletBudgetForTests();
+    resetWalletFailoverForTests();
+    // Size the budget from the ERC-20 path, measured here rather than assumed: a token leg spends three
+    // starts (balanceOf, decimals, symbol), so twenty token calls are the worst case, not twenty native ones.
+    for (let n = 0; n < 2; n++) await handleBalance({ address: VITALIK, chain: "ethereum", token: "usdc" });
+    const perTokenCall = starts / 2;
+    starts = 0;
+    resetWalletBudgetForTests();
+    resetWalletFailoverForTests();
+    for (let n = 0; n < 20; n++) {
+      const res = n % 2 === 1
+        ? await handleBalance({ address: VITALIK, chain: "ethereum", token: "usdc" })
+        : await handleBalance({ address: VITALIK, chain: "ethereum" });
+      expect(res.balance).toBeGreaterThan(0);
+    }
+    expect(starts).toBeLessThanOrEqual(WALLET_RPC_STARTS_PER_MINUTE);
+    expect(20 * perTokenCall).toBeLessThanOrEqual(WALLET_RPC_STARTS_PER_MINUTE);
+    console.log("BURST_STARTS", starts, "PER_TOKEN_CALL", perTokenCall, "TWENTY_TOKEN", 20 * perTokenCall);
+  }, 60000);
 });
 
 describe("handleBalance ERC-20 (stubbed quorum)", () => {

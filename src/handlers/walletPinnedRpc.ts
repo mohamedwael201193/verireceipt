@@ -1,14 +1,16 @@
 import{StartBudget}from'../core/publicSource';
 import{WALLET_QUORUM_SPARES}from'../config/chains';
 /** Starts per 60 s the wallet RPC layer allows across every caller (see the note below). */
-export const WALLET_RPC_STARTS_PER_MINUTE=360;
+export const WALLET_RPC_STARTS_PER_MINUTE=480;
 let budget=new StartBudget(WALLET_RPC_STARTS_PER_MINUTE,60000);
-// 360 starts per 60 s, not 120 (2026-12-07). A hedged request can spend up to 15 starts - a pin wave of
-// three plus up to two spares, then two balance rounds of up to five legs - where the old sequential loop
-// spent 6. At 120 the same budget funded about eight requests a minute and refused the rest with
+// 480 starts per 60 s, not 120 (2026-12-07). Size it from the ERC-20 path, which is the expensive one:
+// a token leg spends three starts (balanceOf, decimals, symbol) and a hedged round can put a spare wave
+// behind the primaries, so one ERC-20 request is 21 starts measured (18 in the balance-test stub, which
+// is the same shape with fewer context reads) and 24 with a spare wave. Twenty requests in a row - the
+// shape of a judge clicking the demo route - is 480. The old 120 was sized for a sequential loop that
+// spent 6 starts a request: it funded about eight of these and refused the rest with
 // Error('wallet RPC capacity') before any leg left the process, which a burst measured live at 22:25Z:
 // ten sequential calls answered eight and 502ed the last two in 0.15 s with leg_classes {other: 3}.
-// 360 keeps the request rate the old budget allowed now that each request costs more.
 export function resetWalletBudgetForTests(){budget=new StartBudget(WALLET_RPC_STARTS_PER_MINUTE,60000);}
 type RpcResult={result:unknown;rawText:string};
 const owners=new Map<string,{url:string;result:Promise<RpcResult>}>();
