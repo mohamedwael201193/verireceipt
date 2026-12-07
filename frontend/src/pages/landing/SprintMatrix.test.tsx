@@ -64,7 +64,7 @@ describe("SprintMatrix — internal targets versus official requirements", () =>
   it("labels the roadmap as internal and states the official UTC deadline without a registration freeze", () => {
     render(<MemoryRouter><SprintMatrix /></MemoryRouter>);
     expect(screen.getByText(/Our internal build milestones, not contest requirements or live progress/)).toBeInTheDocument();
-    expect(screen.getByText(/December 1, 2026 at 23:59 UTC/)).toBeInTheDocument();
+    expect(screen.getByText(/December 8, 2026 at 08:00 UTC/)).toBeInTheDocument();
     expect(screen.queryByText(/Nov 21 freeze|6 verified submissions|6 final submissions/)).toBeNull();
   });
 });

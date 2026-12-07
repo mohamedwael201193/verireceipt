@@ -217,7 +217,7 @@ export const SPRINT_STEPS: SprintStep[] = [
   { label: "03 Harden & Traps", cols: [2], g1: "// days 03–04 · Nov 22–23 — 22-case suite · 12 runnable + 10 unsupported-chain skips", g2: "// gate: 12/12 runnable pass · 10 explicit skips · 0% 503 · public Update #1 posted" },
   { label: "04 Mission Desk", cols: [3], g1: "// days 05–06 · Nov 24–25 — purposeful paid mission runs", g2: "// gate: different inputs, useful outputs and matched receipts in the Desk ledger" },
   { label: "05 Growth & Evaluation", cols: [4, 5], g1: "// internal target · Nov 26–28 — inspect evaluator state + external dev reruns", g2: "// gate: ranked epoch standings + tutorial + Updates #2 & #3" },
-  { label: "06 Submit Pack", cols: [6, 7], g1: "// internal target · Nov 29–Dec 1 — execution demo + track evidence", g2: "// official deadline: Dec 1, 2026 · 23:59 UTC · submit through the H2 website" },
+  { label: "06 Submit Pack", cols: [6, 7], g1: "// internal target · Nov 29–Dec 1 — execution demo + track evidence", g2: "// official deadline: Dec 8, 2026 · 08:00 UTC · per the organizers' final submission announcement" },
 ];
 
 export const SPRINT_COLUMN_LABELS = [
