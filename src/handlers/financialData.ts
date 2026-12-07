@@ -183,42 +183,58 @@ async function financialData(query: Record<string, string | undefined>): Promise
   const crypto=financialCoin(asset);if(crypto)return aggregatedCrypto(asset,crypto);
 
   if (upper === "BTC" || upper === "BITCOIN") {
-    let spotBody: string, tipBody: string;
-    try {
-      [spotBody, tipBody] = await Promise.all([
-        fetchText("https://api.coinbase.com/v2/prices/BTC-USD/spot"),
-        fetchText("https://mempool.space/api/blocks/tip/height"),
-      ]);
-    } catch (err) {
-      throw upstreamUnavailable("SOURCE_UNREACHABLE", `a BTC source could not be reached: ${err instanceof Error ? err.message : "unknown"}`);
+    // Two reads, two questions, and only one of them has a substitute. The tip height is one number two independent
+    // sources publish, so the tip read alone falls back; the spot read has no second source and its failure is the
+    // unchanged 502. The reads never share a failure path: a spot failure that reached the tip fallback would let a
+    // second tip source answer a question nobody asked it, and would report a tip as unreachable when it answered.
+    const settled = (p: Promise<string>) => p.then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }));
+    const [spotR, tipR] = await Promise.all([
+      settled(fetchText("https://api.coinbase.com/v2/prices/BTC-USD/spot")),
+      settled(fetchText("https://mempool.space/api/blocks/tip/height")),
+    ]);
+    if (!spotR.ok) throw upstreamUnavailable("SOURCE_UNREACHABLE", `a BTC source could not be reached: ${spotR.e instanceof Error ? spotR.e.message : "unknown"}`);
+    const spotBody: string = spotR.v;
+    let tipBody: string;
+    let tipSource = "mempool.space";
+    if (tipR.ok) {
+      tipBody = tipR.v;
+    } else {
+      try {
+        tipBody = await fetchText("https://blockchain.info/q/getblockcount");
+        tipSource = "blockchain.info";
+      } catch (err) {
+        throw upstreamUnavailable("SOURCE_UNREACHABLE", `a BTC source could not be reached: ${err instanceof Error ? err.message : "unknown"}`);
+      }
     }
     const price = Number((JSON.parse(spotBody) as { data?: { amount?: string } }).data?.amount);
     const height = Number(tipBody.trim());
     if (!Number.isFinite(price) || price <= 0) throw unprocessable("NO_USABLE_PRICE", "Coinbase carried no usable BTC spot");
-    if (!Number.isInteger(height) || height < 0) throw unprocessable("NO_USABLE_TIP", "mempool.space carried no usable tip height");
+    if (!Number.isInteger(height) || height < 0) throw unprocessable("NO_USABLE_TIP", `${tipSource} carried no usable tip height`);
     const supply = btcSupplyAtHeight(height);
     const cap = Math.round(price * supply);
     if (cap > 1e15) throw unprocessable("OUT_OF_CONTRACT_RANGE", "the computed cap exceeds the contract range; refusing to serve it");
     const asOf = new Date().toISOString();
     const evidence = JSON.stringify({ asset: "BTC", as_of: asOf,
-      derivation: "market_cap_usd = Coinbase BTC-USD spot x issued supply at the mempool.space tip height under the published emission schedule (50 BTC, halving every 210,000 blocks); volume_24h_usd is null: no keyless measured 24h USD volume source in this slice",
-      spot: price, tip_height: height, supply_btc: supply, market_cap_usd: cap,
-      raw_bodies: { coinbase: spotBody, mempool_tip: tipBody }, fetched_at: fetchedAt });
-    const receipt = makeReceipt(INTENT, "api.coinbase.com + mempool.space", evidence, "Coinbase spot x emission-schedule supply at mempool tip; derivation disclosed");
+      derivation: `market_cap_usd = Coinbase BTC-USD spot x issued supply at the ${tipSource} tip height under the published emission schedule (50 BTC, halving every 210,000 blocks); volume_24h_usd is null: no keyless measured 24h USD volume source in this slice`,
+      spot: price, tip_height: height, tip_source: tipSource, supply_btc: supply, market_cap_usd: cap,
+      raw_bodies: { coinbase: spotBody, tip: tipBody }, fetched_at: fetchedAt });
+    // The receipt is the artifact a judge checks, so its upstream names the hosts that actually answered.
+    const receipt = makeReceipt(INTENT, `api.coinbase.com + ${tipSource}`, evidence, `Coinbase spot x emission-schedule supply at ${tipSource} tip; derivation disclosed`);
     receipt.fetched_at = fetchedAt;
     try {
       await saveReceipt(receipt, evidence);
     } catch {
       throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
     }
-    const answer = `BTC market cap: $${cap.toLocaleString("en-US")} as of ${asOf}, derived as the Coinbase spot ($${price}) x ${supply.toLocaleString("en-US")} BTC issued at tip height ${height} (emission schedule in the receipt). ` +
+    const tipNote = tipSource === "mempool.space" ? "" : `, read from ${tipSource} because the first tip source could not be reached`;
+    const answer = `BTC market cap: $${cap.toLocaleString("en-US")} as of ${asOf}, derived as the Coinbase spot ($${price}) x ${supply.toLocaleString("en-US")} BTC issued at tip height ${height}${tipNote} (emission schedule in the receipt). ` +
       `24h USD volume is not served: this slice has no keyless measured source for it. The cap is derived from two named sources, not copied from a market-data vendor.`;
     return envelope(INTENT, {
       asset: "BTC", asset_type: "crypto", symbol: "BTC", name: "Bitcoin", market_cap_usd: cap, volume_24h_usd: null,
       metrics: [`supply_btc=${supply} at tip ${height}`, `spot_usd=${price}`, "derivation=spot x emission-schedule supply"].join("; "),
       as_of: asOf,
     }, receipt, { answer, verdict: "verified", confidence: 0.9,
-      source: `api.coinbase.com BTC-USD spot + mempool.space tip height; fetched ${fetchedAt}` });
+      source: `api.coinbase.com BTC-USD spot + ${tipSource} tip height; fetched ${fetchedAt}` });
   }
 
   const ua = process.env.SEC_USER_AGENT;
