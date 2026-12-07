@@ -18,18 +18,31 @@ export function parsePackageTarget(target: string | undefined): { name: string; 
 }
 type Obj = Record<string, any>;
 const SEVERITY: Record<string, number> = { CRITICAL: 4, HIGH: 3, MODERATE: 2, MEDIUM: 2, LOW: 1 };
-type Eco = 'npm' | 'PyPI';
+type Eco = 'npm' | 'PyPI' | 'RubyGems' | 'crates.io' | 'Go' | 'NuGet' | 'Maven' | 'Packagist';
+/** Ecosystems whose OSV ranges are SEMVER (the npm comparison applies); the rest are ECOSYSTEM ranges. */
+const SEMVER_ECO: Record<Eco, boolean> = { npm: true, PyPI: false, RubyGems: false, 'crates.io': true, Go: true, NuGet: false, Maven: false, Packagist: false };
 const normName = (eco: Eco, n: string) => eco === 'PyPI' ? n.toLowerCase().replace(/[-_.]+/g, '-') : n;
+const OSV_ECOSYSTEM: Record<Eco, string> = { npm: 'npm', PyPI: 'PyPI', RubyGems: 'RubyGems', 'crates.io': 'crates.io', Go: 'Go', NuGet: 'NuGet', Maven: 'Maven', Packagist: 'Packagist' };
+/** Gem versions are dotted-numeric in practice; anything with letters stays an OSV-only match. */
+const numericVersion = (v: string) => /^\d+(\.\d+)*$/.test(v);
+const OSV_PREFIX: Record<string, Eco> = { rubygems: 'RubyGems', gem: 'RubyGems', 'crates.io': 'crates.io', crates: 'crates.io', cargo: 'crates.io', go: 'Go', golang: 'Go', nuget: 'NuGet', maven: 'Maven', packagist: 'Packagist', composer: 'Packagist' };
 function affectedRelease(affected: Obj, version: string, eco: Eco = 'npm'): boolean | null {
   if (Array.isArray(affected.versions) && affected.versions.includes(version)) return true;
   // PyPI: only plain dotted-numeric releases are compared locally; anything else stays an OSV-only match.
-  if (eco === 'PyPI' && !/^\d+(\.\d+)*$/.test(version)) return null;
-  const value = version.split('.').map(BigInt);
-  const compare = (bound: unknown): number => {
-    if (bound === '0') return 1;
-    if (typeof bound !== 'string') throw new Error('invalid version bound');
-    if (eco === 'PyPI') {
-      if (!/^\d+(\.\d+)*$/.test(bound)) throw new Error('unsupported version bound');
+  const semverEco = SEMVER_ECO[eco];
+  // Go writes module versions with a leading v; that is semver, not a qualifier.
+  const stripV = (v: string) => (eco === 'Go' ? v.replace(/^v(?=\d)/, '') : v);
+  const core = stripV(version);
+  // A version the interpreter cannot parse (a prerelease, a qualifier, a non-numeric form) is an
+  // OSV-only match: it returns null here and is disclosed, and it can never throw.
+  if (!numericVersion(core)) return null;
+  const value = core.split('.').map(BigInt);
+  const compare = (rawBound: unknown): number => {
+    if (rawBound === '0') return 1;
+    if (typeof rawBound !== 'string') throw new Error('invalid version bound');
+    const bound = stripV(rawBound);
+    if (!semverEco) {
+      if (!numericVersion(bound)) throw new Error('unsupported version bound');
       const b = bound.split('.').map(BigInt);
       for (let i = 0; i < Math.max(b.length, value.length); i++) { const x = value[i] ?? 0n, y = b[i] ?? 0n; if (x !== y) return x > y ? 1 : -1; }
       return 0;
@@ -41,7 +54,8 @@ function affectedRelease(affected: Obj, version: string, eco: Eco = 'npm'): bool
   };
   let unsupported = false;
   for (const range of affected.ranges ?? []) {
-    if (!(range.type === 'SEMVER' || (eco === 'PyPI' && range.type === 'ECOSYSTEM')) || !Array.isArray(range.events)) { unsupported = true; continue; }
+    // OSV publishes GEM ranges for RubyGems and ECOSYSTEM ranges for PyPI; both carry the same events.
+    if (!((range.type === 'SEMVER' && semverEco) || (range.type === 'ECOSYSTEM' && !semverEco)) || !Array.isArray(range.events)) { unsupported = true; continue; }
     try {
       let introduced: unknown = undefined;
       for (const event of range.events) {
@@ -92,7 +106,7 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
 export type TargetShape = 'npm' | 'pypi' | 'cve' | 'ghsa' | 'url' | 'other';
 export type SecurityTarget =
   | { kind: 'package'; ecosystems: Eco[]; name: string; version: string; shape: 'npm' | 'pypi' | 'other' }
-  | { kind: 'id'; id: string; shape: 'cve' | 'ghsa' }
+  | { kind: 'id'; id: string; shape: 'cve' | 'ghsa'; free_text?: true }
   | { kind: 'unsupported'; shape: 'url' | 'other' };
 const PYPI_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const PYPI_VERSION = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))*(?:(?:a|b|rc)(0|[1-9]\d*))?(?:\.post(0|[1-9]\d*))?(?:\.dev(0|[1-9]\d*))?$/;
@@ -137,7 +151,9 @@ export function parseSecurityUrl(target: string): { ecosystems: Eco[]; name: str
 async function latestPublishedVersion(eco: Eco, name: string): Promise<string | null> {
   const url = eco === 'npm'
     ? `https://registry.npmjs.org/${name.startsWith('@') ? name.replace('/', '%2F') : name}/latest`
-    : `https://pypi.org/pypi/${encodeURIComponent(name)}/json`;
+    : eco === 'RubyGems'
+      ? `https://rubygems.org/api/v1/versions/${encodeURIComponent(name)}/latest.json`
+      : `https://pypi.org/pypi/${encodeURIComponent(name)}/json`;
   let raw: string;
   try {
     raw = await idCache.get(`latest:${eco}:${name}`, async () => {
@@ -151,7 +167,7 @@ async function latestPublishedVersion(eco: Eco, name: string): Promise<string | 
   } catch { return null; }
   try {
     const j = JSON.parse(raw);
-    const v = eco === 'npm' ? j?.version : j?.info?.version;
+    const v = eco === 'npm' ? j?.version : eco === 'RubyGems' ? j?.version : j?.info?.version;
     return typeof v === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) ? v : null;
   } catch { return null; }
 }
@@ -174,8 +190,32 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
     if (!m || !PYPI_NAME.test(m[1]) || !PYPI_VERSION.test(m[2])) throw bad();
     return { kind: 'package', ecosystems: ['PyPI'], name: m[1], version: m[2], shape: 'pypi' };
   }
+  // "Ecosystem:package@version" for every ecosystem OSV covers. The name may itself contain a
+  // colon (Maven's group:artifact), so the package part is greedy up to the last @.
+  const prefixed = /^([A-Za-z][A-Za-z0-9.+_-]{1,15}):(.+)@(\S+)$/.exec(target);
+  if (prefixed) {
+    const eco = OSV_PREFIX[prefixed[1].toLowerCase()];
+    if (eco) {
+      const name = prefixed[2], version = prefixed[3];
+      if (!/^[A-Za-z0-9][A-Za-z0-9._+:/@-]{0,199}$/.test(name) || !/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$/.test(version)) throw bad();
+      return { kind: 'package', ecosystems: [eco], name, version, shape: 'other' };
+    }
+  }
   const eco = /^([a-z][a-z0-9+._-]{0,30}):[^@\s]+@\S+$/i.exec(target);
   if (eco) return { kind: 'unsupported', shape: 'other' };
+  // Free text that names exactly one advisory id is an id lookup, not a malformed target: the
+  // question "is GHSA-xxxx applicable to this package" is answered by the advisory record itself.
+  if (/\s/.test(target)) {
+    const ids = [...target.matchAll(/\b(GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}|CVE-\d{4}-\d{4,19})\b/gi)].map(m => m[1].toUpperCase());
+    // Same canonical form the id parser uses: GHSA- prefix upper, the rest lower; CVE upper.
+    const canon = (id: string) => id.toUpperCase().startsWith('GHSA-') ? 'GHSA-' + id.slice(5).toLowerCase() : id.toUpperCase();
+    const unique = [...new Set(ids.map(canon))];
+    if (unique.length > 1) throw badRequest('INVALID_TARGET', 'the target names more than one advisory id; send exactly one CVE- or GHSA- id');
+    if (unique.length === 1) {
+      const id = unique[0];
+      return { kind: 'id', id, shape: id.startsWith('GHSA-') ? 'ghsa' : 'cve', free_text: true };
+    }
+  }
   const m = /^([^@]+)@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(target);
   if (!m) throw bad();
   const version = `${m[2]}.${m[3]}.${m[4]}`;
@@ -203,7 +243,7 @@ async function fetchOsv(url: string, init: RequestInit, allow404 = false): Promi
   } finally { clearTimeout(timer); }
 }
 async function query(name: string, version: string, eco: Eco = 'npm') {
-  const o = await fetchOsv(QUERY_URL, { method: 'POST', body: JSON.stringify({ package: { name, ecosystem: eco }, version }) });
+  const o = await fetchOsv(QUERY_URL, { method: 'POST', body: JSON.stringify({ package: { name, ecosystem: OSV_ECOSYSTEM[eco] }, version }) });
   parsePackageAdvisories(o.raw, name, version, eco);
   return { url: QUERY_URL, raw: o.raw, fetchedAt: o.fetchedAt };
 }
@@ -230,14 +270,18 @@ async function persist(receipt: ReturnType<typeof makeReceipt>, evidence: string
 }
 const NOT_AUDIT = 'This is a known-advisory lookup, not a source-code audit, exploitability assessment or complete security review.';
 function refuseUnsupported(t: Extract<SecurityTarget, { kind: 'unsupported' }>): never {
-  throw unprocessable('ECOSYSTEM_NOT_COVERED', `${t.shape === 'url' ? 'URL targets are' : 'this ecosystem is'} not covered; covered: npm and PyPI name@exact-version, and CVE-/GHSA- ids via OSV. No lookup ran, so no vulnerability count or verdict is issued`);
+  throw unprocessable('ECOSYSTEM_NOT_COVERED', `${t.shape === 'url' ? 'URL targets are' : 'this ecosystem is'} not covered; covered: npm, PyPI and RubyGems name@exact-version, and CVE-/GHSA- ids via OSV. No lookup ran, so no vulnerability count or verdict is issued`);
 }
 async function handleIdLookup(t: Extract<SecurityTarget, { kind: 'id' }>): Promise<Record<string, unknown>> {
   let obs;
   try { obs = await idCache.get(t.id, async () => { const o = await fetchOsv(VULN_URL + encodeURIComponent(t.id), { method: 'GET' }, true);
     if (o.status !== 404) parseVulnRecord(o.raw, t.id); else { const j = JSON.parse(o.raw); if (j?.code !== 5) throw new Error('unexpected OSV 404'); }
     return { url: VULN_URL + t.id, raw: o.raw, fetchedAt: o.fetchedAt }; }); }
-  catch { throw upstreamUnavailable('OSV_UNAVAILABLE', 'complete OSV vulnerability record unavailable'); }
+  catch (error) {
+    // A sentence that named an advisory is a limitation, not an error, when OSV cannot answer.
+    if (t.free_text) return sourceUnavailable('ADVISORY_SOURCE_UNAVAILABLE', 'the advisory id is a valid lookup target but OSV did not answer; no vulnerability count is issued, and absence of a result is not evidence of security');
+    throw error instanceof ApiError ? error : upstreamUnavailable('OSV_UNAVAILABLE', 'complete OSV vulnerability record unavailable');
+  }
   const source = VULN_URL + t.id;
   const found = typeof JSON.parse(obs.raw)?.id === 'string';
   const rec = found ? parseVulnRecord(obs.raw, t.id) : null;
@@ -277,6 +321,25 @@ export function targetOtherClass(target: unknown): Record<string, unknown> {
 }
 /** A target we do not cover: every value is null, no lookup ran, no receipt is written,
  * the receipt's vote slot stays empty, and the caller's string is not echoed. */
+/**
+ * A covered target whose source was queried and did not answer. This is evidence of an attempt,
+ * so unlike a request that could not be read it stores a receipt: attempted source named, nothing
+ * measured, absence of a result explicitly not evidence of security.
+ */
+async function sourceUnavailable(code: string, reason: string): Promise<Record<string, unknown>> {
+  const evidence = JSON.stringify({
+    reason_code: code, reason, attempted_source: 'OSV query endpoint (https://api.osv.dev/v1/query)',
+    fetched_at: null, measured: false, vulnerability_count: null,
+    scope: 'the target parsed and OSV was queried; the source did not answer, so nothing was measured, and absence of a result is not evidence of security',
+  });
+  const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', 'https://api.osv.dev/v1/query', evidence, 'OSV query attempted; source did not answer; nothing measured');
+  try { await saveReceipt(receipt, evidence); }
+  catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'evidence of the attempted source could not be stored; answer unavailable'); }
+  return envelope('SECURITY_REVIEW_GENERAL', {
+    target: null, target_shape: null, vulnerability_count: null, issues: [], summary: null, observed_at: null,
+    measured: false, reason_code: code, reason, receipt_stored: true,
+  }, receipt, { answer: `No value was measured: ${reason}`, verdict: 'unverified', confidence: 0, source: 'OSV query attempted; no response received' });
+}
 async function securityUnmeasured(code: string, reason: string): Promise<Record<string, unknown>> {
   // Nothing the caller typed is echoed back: the limitation names the accepted formats and
   // the ecosystem class only, so a target never leaves the service inside an answer.
@@ -315,11 +378,18 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   const t2 = pkg;
   let eco: Eco | undefined, observation, advisories: ReturnType<typeof parsePackageAdvisories> = [];
   for (const candidate of t2.ecosystems) {
-    observation = await observePackage(candidate, t2.name, t2.version);
-    advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate);
+    try {
+      observation = await observePackage(candidate, t2.name, t2.version);
+      advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate);
+    } catch (error) {
+      // npm and PyPI keep their 502 on a genuine OSV outage. An ecosystem that was uncovered
+      // before this change can only move from a limitation to an answer, never to an error.
+      if (candidate === 'npm' || candidate === 'PyPI') throw error;
+      return sourceUnavailable('ADVISORY_SOURCE_UNAVAILABLE', `${candidate} is a covered ecosystem but OSV did not answer; no vulnerability count is issued, and absence of a result is not evidence of security`);
+    }
     if (advisories.length) { eco = candidate; break; }
   }
-  if (!advisories.length || !eco || !observation) throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t2.ecosystems.length > 1 ? ' in npm or PyPI' : ''}; absence is not proof of security and no Secure verdict is issued`);
+  if (!advisories.length || !eco || !observation) throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t2.ecosystems.length > 1 ? ` in ${t2.ecosystems.join(' or ')}` : ''}; absence is not proof of security and no Secure verdict is issued`);
   const target = `${t2.name}@${t2.version}`;
   const fallbackCount = advisories.filter(a => a.versionEvidence.includes('unavailable')).length;
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';

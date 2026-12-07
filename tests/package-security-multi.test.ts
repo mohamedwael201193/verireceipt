@@ -12,7 +12,7 @@ describe('target classification',()=>{
  it.each([
   ['npm:semver@7.5.1','package','npm'],['pip:requests@2.19.0','package','pypi'],['PyPI:Requests@2.19.0rc1','package','pypi'],['pypi:requests@2.19.0.post1','package','pypi'],
   ['semver@7.5.1','package','other'],['CVE-2022-25883','id','cve'],['cve-2022-25883','id','cve'],['GHSA-c2qf-rxjj-qqgw','id','ghsa'],['ghsa-C2QF-rxjj-qqgw','id','ghsa'],
-  ['https://github.com/a/b','unsupported','url'],['cargo:serde@1.0.0','unsupported','other'],['maven:org.x:y@1.0','unsupported','other'],
+  ['https://github.com/a/b','unsupported','url'],['conan:zlib@1.2.13','unsupported','other'],['hex:phoenix@1.7.0','unsupported','other'],
  ])('%s',(t,kind,shape)=>{const r:any=parseSecurityTarget(t);expect(r.kind).toBe(kind);expect(r.shape).toBe(shape);});
  it('normalises ids and orders bare ecosystems npm first',()=>{
   expect(parseSecurityTarget('cve-2022-25883')).toMatchObject({id:'CVE-2022-25883'});expect(parseSecurityTarget('GHSA-C2QF-RXJJ-QQGW')).toMatchObject({id:'GHSA-c2qf-rxjj-qqgw'});
@@ -82,7 +82,7 @@ describe('CVE and GHSA ids',()=>{
  });
 });
 describe('unknown ecosystems',()=>{
- it.each(['cargo:serde@1.0.0','https://github.com/a/b','maven:org.x:y@1.0','zzsecretlabel:pkg@1.0.0'])('%s answers the ecosystem limitation with no lookup',async t=>{
+ it.each(['conan:zlib@1.2.13','https://github.com/a/b','hex:phoenix@1.7.0','zzsecretlabel:pkg@1.0.0'])('%s answers the ecosystem limitation with no lookup',async t=>{
   const f=vi.fn();vi.stubGlobal('fetch',f);
   const out:any=await handlePackageSecurity({target:t});
   expect(f).not.toHaveBeenCalled();
@@ -91,14 +91,14 @@ describe('unknown ecosystems',()=>{
   expect(out.receipt.quorum_votes).toBeNull();
   expect(out).not.toHaveProperty('target_read');
   const body = JSON.stringify(out).toLowerCase();
-  for (const bit of ['serde', 'github', 'secret', 'zzsecretlabel', 'cargo', 'maven']) expect(body).not.toContain(bit);
+  for (const bit of ['zlib', 'github', 'secret', 'zzsecretlabel', 'conan', 'hex']) expect(body).not.toContain(bit);
  });
 });
 describe('server logging',()=>{
  it('logs target_shape only, never the value',async()=>{
   const log=vi.spyOn(console,'info').mockImplementation(()=>{}),app=buildServer();vi.stubGlobal('fetch',async()=>new Response(cve));
   try{const seen:string[]=[];
-   for(const [t,shape,status] of [['CVE-2022-25883','cve',200],['cargo:secretpkg@1.0.0','other',200],['https://secret.example/path','url',200],['npm:secretpkg@x','other',200]] as const){
+   for(const [t,shape,status] of [['CVE-2022-25883','cve',200],['conan:secretpkg@1.0.0','other',200],['https://secret.example/path','url',200],['npm:secretpkg@x','other',200]] as const){
     log.mockClear();const res=await app.inject({method:'GET',url:'/v1/security-review?target='+encodeURIComponent(t)});expect(res.statusCode).toBe(status);
     const rows=log.mock.calls.map(c=>{try{return JSON.parse(String(c[0]));}catch{return null;}}).filter(r=>r?.event==='request_start'||r?.event==='request_complete');
     expect(rows).toHaveLength(2);for(const r of rows)expect(r.target_shape).toBe(shape);const text=JSON.stringify(rows);expect(text).not.toContain('secret');seen.push(shape);}
