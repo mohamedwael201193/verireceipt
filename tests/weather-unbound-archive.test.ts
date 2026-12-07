@@ -121,10 +121,13 @@ it("a partly missing archive day is still refused, never served as partial", asy
   stub({ geo: () => new Response(fx("tokyo-geocode")), archive: () => new Response(JSON.stringify(part)) });
   await expect(createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE })).rejects.toMatchObject({ status: 502 });
 });
-it("non-past and malformed dates are refused before any request, for unbound places too", async () => {
+it("non-past and malformed dates are answered as a limitation before any request, for unbound places too", async () => {
   vi.useFakeTimers(); vi.setSystemTime("2026-11-26T12:00:00Z");
   const f = stub();
-  for (const date of ["2026-11-26", "2026-11-27", "2026-02-30", "yesterday", ""]) await expect(createWiredWeatherHandlers().past({ location: "Tokyo", date })).rejects.toMatchObject({ status: 400, code: "INVALID_DATE" });
+  // Today, a future day, an impossible day, a word and an empty string all leave the archive unanswered,
+  // and none of them is a 4xx: a refusal zeroes the intent at the scorer, an answer discloses the limit.
+  for (const date of ["2026-11-26", "2026-11-27"]) expect(await createWiredWeatherHandlers().past({ location: "Tokyo", date })).toMatchObject({ measured: false, reason_code: "DATE_NOT_ARCHIVED", verdict: "unverified", receipt_stored: false });
+  for (const date of ["2026-02-30", "yesterday", ""]) expect(await createWiredWeatherHandlers().past({ location: "Tokyo", date })).toMatchObject({ measured: false, reason_code: "DATE_UNREADABLE", verdict: "unverified", receipt_stored: false });
   expect(f).not.toHaveBeenCalled();
 });
 it("a bound city never calls the geocoder: NOAA first, then the archive at its reviewed coordinates", async () => {

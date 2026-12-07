@@ -78,12 +78,15 @@ it('the refusal line carries location_shape, location_len_bucket and archive_pat
  const r=refusal()[0];expect(r).not.toHaveProperty('location_shape');expect(r).not.toHaveProperty('location_len_bucket');expect(r.archive_path_tried).toBe(false);
 });
 // Injected failures: every outbound fetch rejects. No recorded body is involved because failed reads carry none.
-it('an unbound place whose archive read fails: 502 unchanged, archive_path_tried 1; NOAA-only handler: 0; a bad date: 400, no fields',async()=>{
+it('an unbound place whose archive read fails: 502 unchanged, archive_path_tried 1; NOAA-only handler: 0; a bad date answers the limitation, no fields',async()=>{
  vi.stubGlobal('fetch',async()=>{throw new Error('injected network failure');});
  const unbound:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:daysAgo(10)}).then(()=>null,(e:any)=>e);
  expect(unbound).toMatchObject({status:502,code:'APPROVED_SOURCES_UNAVAILABLE'});expect(unbound.logFields).toEqual({archive_path_tried:1});
  const noaaOnly:any=await createWiredWeatherHandlers({archiveFallback:false}).past({location:'London',date:daysAgo(10)}).then(()=>null,(e:any)=>e);
  expect(noaaOnly).toMatchObject({status:502,code:'APPROVED_SOURCES_UNAVAILABLE'});expect(noaaOnly.logFields).toEqual({archive_path_tried:0});
- const bad:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:'not-a-date'}).then(()=>null,(e:any)=>e);
- expect(bad).toMatchObject({status:400,code:'INVALID_DATE'});expect(bad.logFields).toBeUndefined();
+ // A date the archive cannot hold is answered, never refused: no 4xx leaves this handler, because a
+ // refusal zeroes the intent at the scorer. The refusal class still rides on the answer.
+ const bad:any=await createWiredWeatherHandlers().past({location:'Atlantis',date:'not-a-date'});
+ expect(bad).toMatchObject({measured:false,reason_code:'DATE_UNREADABLE',verdict:'unverified',receipt_stored:false,temp_max_c:null,temp_min_c:null});
+ expect(bad.answer).toContain('No weather was measured');
 });

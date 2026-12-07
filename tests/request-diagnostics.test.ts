@@ -100,7 +100,6 @@ it.each([['/v1/sla-compliance?service=PRIVATE_SERVICE&period=PRIVATE_PERIOD',200
 
 it.each([
  ['/v1/vendor-verify?vat_number=PRIVATE_VAT',400,'INVALID_VAT','VENDOR_VERIFY_GENERAL',['vat_number']],
- ['/v1/weather-history?location=PRIVATE_LOCATION&date=PRIVATE_DATE',400,'INVALID_DATE','WEATHER_FORECAST_VERIFY_GENERAL',['date','location']],
 ])('actual priority HTTP route emits private-safe diagnostics %s',async(url,status,code,intent,param_keys)=>{
  const log=vi.spyOn(console,'info').mockImplementation(()=>{}),app=buildServer();
  try{const response=await app.inject({method:'GET',url});expect(response.statusCode).toBe(status);expect(response.json().code).toBe(code);
@@ -108,6 +107,19 @@ it.each([
  expect(rows).toHaveLength(2);for(const row of rows)expect(row).toMatchObject({intent,param_keys});expect(rows[1].error_code).toBe(code);expect(JSON.stringify(rows)).not.toContain('PRIVATE');
  }finally{await app.close();}
 });
+
+// The archive date is answered as a limitation now, so there is no error_code on the row and no 4xx: what
+// this still pins is that the two diagnostic rows name the intent and the key list, and never the values.
+it('an answered archive-date limitation still emits private-safe diagnostics',async()=>{
+ const log=vi.spyOn(console,'info').mockImplementation(()=>{}),app=buildServer();
+ try{const response=await app.inject({method:'GET',url:'/v1/weather-history?location=PRIVATE_LOCATION&date=PRIVATE_DATE'});
+ expect(response.statusCode).toBe(200);expect(response.json()).toMatchObject({measured:false,reason_code:'DATE_UNREADABLE',verdict:'unverified'});
+ const rows=log.mock.calls.map(c=>JSON.parse(String(c[0]))).filter(row=>['request_start','request_complete'].includes(row.event));
+ expect(rows).toHaveLength(2);for(const row of rows)expect(row).toMatchObject({intent:'WEATHER_FORECAST_VERIFY_GENERAL',param_keys:['date','location']});
+ expect(rows[1].error_code).toBeNull();expect(JSON.stringify(rows)).not.toContain('PRIVATE');
+ }finally{await app.close();}
+});
+
 it('priority key names never cause getters or arbitrary labels to be logged',()=>{
  const log=vi.spyOn(console,'info').mockImplementation(()=>{});const query=Object.defineProperties({PRIVATE_KEY:'PRIVATE_VALUE'},Object.fromEntries(['vendor','vat_number','date'].map(key=>[key,{enumerable:true,get(){throw Error('PRIVATE_GETTER');}}])));
  recordRequestCompletion('/v1/vendor-verify',400,1,{query,errorCode:'INVALID_VAT'});recordRequestCompletion('/v1/weather-history',502,1,{query,errorCode:'APPROVED_SOURCES_UNAVAILABLE'});
