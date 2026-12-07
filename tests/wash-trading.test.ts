@@ -362,7 +362,7 @@ describe("source failure classes through the real public-source reader", () => {
     const info2 = vi.spyOn(console, "info").mockImplementation(() => {});
     setWashFetchForTests(async () => { throw Object.assign(new Error("refused"), { status: 429 }); });
     await limitation(handleWashTrading({ subject: POOL }), "UPSTREAM_RATE_LIMITED");
-    expect(classLines(info2).map((l) => l.class)).toEqual(["http_429"]);
+    expect(classLines(info2).map((l: any) => l.class)).toEqual(["http_429"]);
     info2.mockRestore(); setWashFetchForTests(null); resetUpstreamsForTests();
   });
   it("an out-of-set reader label (body_read) is logged as class other, never the raw label", async () => {
