@@ -105,7 +105,8 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
 }
 export type TargetShape = 'npm' | 'pypi' | 'cve' | 'ghsa' | 'url' | 'domain' | 'other';
 export type SecurityTarget =
-  | { kind: 'package'; ecosystems: Eco[]; name: string; version: string; shape: 'npm' | 'pypi' | 'other' }
+  | { kind: 'package'; ecosystems: Eco[]; name: string; version: string; shape: 'npm' | 'pypi' | 'other'; product?: string }
+  | { kind: 'multi'; targets: ProseCoordinate[] }
   | { kind: 'id'; id: string; shape: 'cve' | 'ghsa'; free_text?: true }
   | { kind: 'unsupported'; shape: 'url' | 'domain' | 'other'; purlType?: string };
 const PYPI_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -220,6 +221,49 @@ async function latestPublishedVersion(eco: Eco, name: string): Promise<LatestLoo
   } catch { return { ok: false, reason: 'unreachable' }; }
 }
 
+/** A package coordinate lifted out of a sentence, with the ecosystems the sentence's own wording points at. */
+export interface ProseCoordinate { ecosystems: Eco[]; name: string; version: string; product?: string }
+/** Products whose package identity has been verified against the registry, so a question that names the product can be
+ * measured. Deliberately small: an entry exists only where the registry name matches exactly and the entry's own
+ * description or publisher is consistent with the product. Anything else refuses by name rather than guessing, because
+ * the registries carry placeholder packages under exactly the generic names these questions use (npm openssh@1.1.0 is
+ * not OpenSSH, and PyPI openemr is a third-party API connector, not the OpenEMR application). */
+const PRODUCT_PACKAGES: { match: RegExp; product: string; ecosystems: Eco[]; name: string; verified: string }[] = [
+  { match: /\bclaude code\b/i, product: 'Claude Code', ecosystems: ['npm'], name: '@anthropic-ai/claude-code', verified: 'registry.npmjs.org/@anthropic-ai/claude-code, description names Anthropic\'s own assistant CLI' },
+];
+/** Words that are never a package name even when a version follows them. */
+const NOT_A_PACKAGE = new Set(['cve', 'ghsa', 'pysec', 'osv', 'python', 'npm', 'node', 'ruby', 'pip', 'java', 'php', 'go', 'cargo', 'maven', 'nuget', 'composer', 'version', 'the', 'and', 'for', 'with', 'from', 'this', 'that', 'section', 'page', 'step']);
+/** The package coordinates a sentence names. Explicit versions only: a version nobody stated is never invented here, and
+ * a product name reaches a registry only through the verified map. An empty result means the sentence names nothing this
+ * intent can measure, which the caller answers as a named refusal. */
+export function extractProseTargets(prose: string): ProseCoordinate[] {
+  const hint = (index: number): Eco[] => {
+    const window = prose.slice(Math.max(0, index - 140), index + 140);
+    if (/\bnpm\b|\bnode(?:\.js)?\b|package\.json/i.test(window)) return ['npm'];
+    if (/\bpypi\b|\bpip\b|\bpython\b|requirements\.txt/i.test(window)) return ['PyPI'];
+    if (/\brubygems?\b|\bgem\b|\bruby\b/i.test(window)) return ['RubyGems'];
+    return ['npm', 'PyPI'];
+  };
+  const found = new Map<string, ProseCoordinate>();
+  const add = (rawName: string, rawVersion: string, index: number) => {
+    const name = rawName.replace(/^[\s"'([{]+|[\s"')\]},.:;]+$/g, '');
+    const version = rawVersion.replace(/[.,;:)\]]+$/, '');
+    if (!name || name.length > 100 || NOT_A_PACKAGE.has(name.toLowerCase())) return;
+    if (!/^[A-Za-z0-9@][A-Za-z0-9._@/-]{0,99}$/.test(name)) return;
+    if (!/^[0-9][0-9A-Za-z.+_-]{0,63}$/.test(version)) return;
+    const key = `${name}@${version}`.toLowerCase();
+    if (!found.has(key)) found.set(key, { ecosystems: hint(index), name, version });
+  };
+  for (const m of prose.matchAll(/(?<![\w/])((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)@(\d+\.\d+\.\d+)(?!\w|\.\d)/gi)) add(m[1], m[2], m.index ?? 0);
+  for (const m of prose.matchAll(/(?<![\w/])([a-z0-9][a-z0-9._-]*)==(\d+(?:\.\d+)+)/gi)) add(m[1], m[2], m.index ?? 0);
+  for (const m of prose.matchAll(/(?<![\w/])([A-Za-z][A-Za-z0-9._-]*)\s+(?:version\s+|v)?(\d+\.\d+(?:\.\d+)?(?:[a-z]\d*)?)(?!\w|\.\d)/g)) add(m[1], m[2], m.index ?? 0);
+  if (!found.size) {
+    for (const entry of PRODUCT_PACKAGES) {
+      if (entry.match.test(prose)) { found.set(`${entry.name}@`, { ecosystems: entry.ecosystems, name: entry.name, version: '', product: entry.product }); break; }
+    }
+  }
+  return [...found.values()];
+}
 export function parseSecurityTarget(target: string | undefined): SecurityTarget {
   const bad = () => badRequest('INVALID_TARGET', 'target must be npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z, or a CVE-/GHSA- id');
   if (!target || target.length > 256 || target !== target.trim()) throw bad();
@@ -282,6 +326,11 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
       const id = unique[0];
       return { kind: 'id', id, shape: id.startsWith('GHSA-') ? 'ghsa' : 'cve', free_text: true };
     }
+    // A sentence that names package coordinates, or a product the verified map carries, is measurable. More than one
+    // coordinate is answered package by package rather than by picking one and hiding the rest.
+    const prose = extractProseTargets(target);
+    if (prose.length === 1) return { kind: 'package', ...prose[0], shape: 'other' };
+    if (prose.length > 1) return { kind: 'multi', targets: prose };
   }
   // A bare domain names a website. This intent reviews package advisories and advisory ids, not websites, so the shape
   // is recognised and answered with that limitation rather than with a wrong-shape message about package@version.
@@ -383,7 +432,7 @@ async function observePackage(eco: Eco, name: string, version: string) {
 }
 export function targetShapeOf(target: unknown): TargetShape {
   try { if (typeof target !== 'string') return 'other'; const t = parseSecurityTarget(target);
-    return t.kind === 'package' ? (t.shape === 'other' ? 'other' : t.shape) : t.kind === 'id' ? t.shape : t.shape; } catch { return 'other'; }
+    return t.kind === 'package' ? (t.shape === 'other' ? 'other' : t.shape) : t.kind === 'multi' ? 'other' : t.shape; } catch { return 'other'; }
 }
 const TARGET_LEN_EDGES: [number, string][] = [[0, '0'], [15, '1-15'], [31, '16-31'], [32, '32'], [39, '33-39'], [40, '40'], [63, '41-63'], [64, '64'], [127, '65-127'], [128, '128'], [256, '129-256']];
 /** Closed-vocabulary labels for a target whose shape is "other", for the INVALID_TARGET refusal log only. Never the value or any part of it. */
@@ -493,14 +542,17 @@ async function publishedExactVersion(eco: Eco, name: string, version: string): P
  * field's own enum value; the answer states what was measured, against which database, at which timestamp, and what it
  * is not. This is a measurement of OSV's record for a real key, never a claim that the code is safe. */
 interface VersionResolution { resolved_from: string; ecosystem: Eco; version: string; resolved_at: string; registry_url: string }
-async function secureReview(eco: Eco, name: string, version: string, observation: { raw: string; fetchedAt: string }, resolved?: VersionResolution): Promise<Record<string, unknown>> {
+async function secureReview(eco: Eco, name: string, version: string, observation: { raw: string; fetchedAt: string }, resolved?: VersionResolution, product?: string): Promise<Record<string, unknown>> {
   const target = `${name}@${version}`;
   // A version-less target resolves to a version nobody chose, so the answer names the version and the moment it was
   // current: a measurement of a moving target must not read like a claim about a fixed one.
   const resolvedSentence = resolved
     ? ` The target named no version: this answer resolved the registry's current version ${version} at ${resolved.resolved_at}, and zero active advisories in OSV is that exact version's record, not whatever the registry publishes later.`
     : '';
-  const summary = `OSV reports no active known advisory record for ${eco} ${target} as of ${observation.fetchedAt}.${resolvedSentence} One database's record for this exact version, not a guarantee of safety, and not a source-code audit, exploitability assessment or complete security review.`;
+  // A question that named a product rather than a package says which package the product was taken to mean, so a wrong
+  // mapping is visible in the answer instead of silent.
+  const productSentence = product ? ` The question named ${product}, which this intent resolves to ${eco} ${name}; that mapping is stated so it can be checked.` : '';
+  const summary = `OSV reports no active known advisory record for ${eco} ${target} as of ${observation.fetchedAt}.${resolvedSentence}${productSentence} One database's record for this exact version, not a guarantee of safety, and not a source-code audit, exploitability assessment or complete security review.`;
   const evidence = JSON.stringify({ target, request: { package: { name, ecosystem: eco }, version }, source_url: URL,
     fetched_at: observation.fetchedAt, advisories: [], vulnerability_count: 0, source_raw_body: observation.raw,
     scope: `OSV query membership for exact ${eco} package/version, completed with zero active matching advisory records; the registry confirms this exact version is published, so the empty answer is about a real key; no transitive dependency scan${resolved ? `; the version was resolved from the registry's current version at ${resolved.resolved_at}, so the answer is about that version and not about later ones` : ''}`,
@@ -522,6 +574,44 @@ export async function handlePackageSecurity(q: Record<string, string | undefined
     throw error;
   }
 }
+/** A sentence that names several packages is answered package by package. The reported count is the worst of them,
+ * because that is the one a reader has to act on, and every package is named with its own count so nothing is hidden.
+ * A package that could not be resolved is named with its refusal rather than dropped. */
+async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>): Promise<Record<string, unknown>> {
+  const rows: { label: string; out?: Record<string, any>; refusal?: string }[] = [];
+  for (const c of t.targets) {
+    const label = `${c.name}@${c.version}`;
+    const target = c.ecosystems.length === 2 ? `${c.name}@${c.version}` : `${c.ecosystems[0]}:${c.name}@${c.version}`;
+    try {
+      rows.push({ label, out: (await securityReview({ target })) as Record<string, any> });
+    } catch (error) {
+      if (error instanceof ApiError) rows.push({ label, refusal: error.code });
+      else throw error;
+    }
+  }
+  const answered = rows.filter((r): r is { label: string; out: Record<string, any> } => !!r.out);
+  const refused = rows.filter((r) => !r.out);
+  const listing = rows.map((r) => r.out
+    ? `${r.label}: ${r.out.vulnerability_count} active known advisory record(s), verdict ${r.out.verdict}`
+    : `${r.label}: not resolved (${r.refusal})`).join('; ');
+  if (!answered.length) {
+    throw unprocessable('NO_ADVISORY_COVERAGE', `none of the ${rows.length} package versions this question names could be measured: ${listing}. No vulnerability count and no verdict is issued`);
+  }
+  const worst = answered.reduce((a, b) => (Number(b.out.vulnerability_count ?? 0) > Number(a.out.vulnerability_count ?? 0) ? b : a));
+  const summary = `The question names ${rows.length} package versions. ${listing}. The count reported is the worst of those packages: ${worst.out.vulnerability_count} active known advisory record(s) for ${worst.label}, verdict ${worst.out.verdict}. This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`;
+  return {
+    ...worst.out,
+    target: rows.map((r) => r.label).join(', '),
+    vulnerability_count: worst.out.vulnerability_count,
+    verdict: worst.out.verdict,
+    summary,
+    answer: summary,
+    issues: answered.flatMap((r) => (Array.isArray(r.out.issues) ? r.out.issues : [])),
+    packages: rows.map((r) => ({ package: r.label, vulnerability_count: r.out?.vulnerability_count ?? null, verdict: r.out?.verdict ?? 'unverified', refusal: r.refusal ?? null })),
+    worst_package: worst.label,
+    refused_packages: refused.map((r) => r.label),
+  };
+}
 async function securityReview(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const t = parseSecurityTarget(q.target);
   if (t.kind === 'unsupported') {
@@ -532,6 +622,7 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     return refuseUnsupported(t);
   }
   if (t.kind === 'id') return handleIdLookup(t);
+  if (t.kind === 'multi') return handleMultiTargets(t);
   let pkg = t;
   let versionResolution: VersionResolution | undefined;
   if (!pkg.version) {
@@ -602,7 +693,7 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
       const answered = observations.get(candidate);
       if (!answered) continue;
       const published = await publishedExactVersion(candidate, t2.name, t2.version);
-      if (published === true) return secureReview(candidate, t2.name, t2.version, answered, versionResolution);
+      if (published === true) return secureReview(candidate, t2.name, t2.version, answered, versionResolution, t2.product);
       if (published === false) notPublished = candidate;
     }
     if (notPublished) {
@@ -616,7 +707,8 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   const fallbackCount = advisories.filter(a => a.versionEvidence.includes('unavailable')).length;
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';
   const resolvedNote = versionResolution ? ` The target named no version: this answer resolved the registry's current version ${t2.version} at ${versionResolution.resolved_at}.` : '';
-  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
+  const productNote = t2.product ? ` The question named ${t2.product}, which this intent resolves to ${eco} ${t2.name}; that mapping is stated so it can be checked.` : '';
+  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote}${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
   const evidence = JSON.stringify({ target, request: { package: { name: t2.name, ecosystem: eco }, version: t2.version }, source_url: URL,
     ecosystems_tried: t2.ecosystems.slice(0, t2.ecosystems.indexOf(eco) + 1), fetched_at: observation.fetchedAt, advisories, source_raw_body: observation.raw,
     scope: `OSV query membership for exact ${eco} package/version; count is unique active OSV record IDs, not alias count or distinct root-cause count; no transitive dependency scan`,
