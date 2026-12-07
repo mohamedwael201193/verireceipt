@@ -25,11 +25,11 @@ it('a coordinate location is read at that point instead of refusing', async () =
     const f = archiveAt(36.72, -120.06);
     const out: any = await createWiredWeatherHandlers().past({ location: '36.7236,-120.0599', date: '2026-12-04' });
     expect(out.verdict).toBe('verified');
-    expect(out.source_method).toBe('era5_reanalysis');
+    expect(out.source_method).toBe('open_meteo_archive_default');
     expect(out.temp_max_c).toBe(29.4);
     expect(out.grid_latitude).toBeCloseTo(36.72, 2);
     expect(out.grid_longitude).toBeCloseTo(-120.06, 2);
-    expect(String(out.answer)).toContain('36.7236,-120.0599, 2026-12-04: Open-Meteo ERA5 reanalysis grid estimate, not a measured station record');
+    expect(String(out.answer)).toContain('36.7236,-120.0599, 2026-12-04: Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days), grid estimate, not a measured station record');
     expect(f).toHaveBeenCalledTimes(1);
     expect(String(f.mock.calls[0][0])).not.toContain('geocoding-api');
     expect(String(f.mock.calls[0][0])).toContain('latitude=36.7236');
@@ -68,7 +68,7 @@ it('a coordinate with no archive record says which reading was taken', async () 
     const out: any = await createWiredWeatherHandlers().past({ location: '36.7236,-120.0599', date: '2026-12-04' });
     expect(out.verdict).toBe('no_data');
     expect(out.temp_max_c).toBeNull();
-    expect(String(out.answer)).toContain('the Open-Meteo ERA5 archive returned no record for the grid cell at the coordinates you sent');
+    expect(String(out.answer)).toContain('the Open-Meteo archive returned no record for the grid point at the coordinates you sent');
     expect(String(out.answer)).not.toContain('geocoded');
 });
 it('a reviewed city binding still reads without a geocoder', async () => {

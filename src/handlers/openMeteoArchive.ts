@@ -112,40 +112,46 @@ export async function resolveArchiveLocation(q:PastWeatherQuery,signal:AbortSign
 export type ArchiveLocation=Awaited<ReturnType<typeof resolveArchiveLocation>>;
 /** One Open-Meteo archive read at a named model set, with the identity and unit checks that make the body
  * usable as evidence. Throws rather than returning a body it cannot vouch for. */
-async function readArchiveModel(q:PastWeatherQuery,signal:AbortSignal,c:{latitude:number;longitude:number},models:'era5'|'best_match'){
-  const url='https://archive-api.open-meteo.com/v1/archive?'+new URLSearchParams({latitude:String(c.latitude),longitude:String(c.longitude),start_date:q.date,end_date:q.date,daily:'temperature_2m_max,temperature_2m_min,precipitation_sum',timezone:'GMT',temperature_unit:'celsius',precipitation_unit:'mm',models});
+async function readArchiveModel(q:PastWeatherQuery,signal:AbortSignal,c:{latitude:number;longitude:number},models:'default'|'era5'|'best_match'){
+  // 'default' omits the models parameter: the archive then serves its own best match (ERA5/ERA5-Land on its ~0.1 degree grid)
+  // for the place's local calendar day. That is the series the leading weather-verify miners read; pinning models=era5 at
+  // timezone=GMT moved the high by up to 2.7 C (0.25 degree grid and a UTC day instead of the local day).
+  const local=models==='default';
+  const params:Record<string,string>={latitude:String(c.latitude),longitude:String(c.longitude),start_date:q.date,end_date:q.date,daily:'temperature_2m_max,temperature_2m_min,precipitation_sum',timezone:local?'auto':'GMT',temperature_unit:'celsius',precipitation_unit:'mm'};
+  if(!local)params.models=models;
+  const url='https://archive-api.open-meteo.com/v1/archive?'+new URLSearchParams(params);
   const raw=await weatherSourceBody(url,signal),d=JSON.parse(raw),daily=d.daily;
-  if(d.error||d.timezone!=='GMT'||d.utc_offset_seconds!==0||typeof d.latitude!=='number'||typeof d.longitude!=='number'||!Number.isFinite(d.latitude)||!Number.isFinite(d.longitude)||Math.abs(d.latitude-c.latitude)>.3||Math.abs(d.longitude-c.longitude)>.3||d.daily_units?.time!=='iso8601'||d.daily_units?.temperature_2m_max!=='°C'||d.daily_units?.temperature_2m_min!=='°C'||d.daily_units?.precipitation_sum!=='mm'||!Array.isArray(daily?.time)||daily.time.length!==1||daily.time[0]!==q.date)throw Error('archive identity or units mismatch');
+  if(d.error||(local?(typeof d.timezone!=='string'||!d.timezone||!Number.isFinite(d.utc_offset_seconds)):(d.timezone!=='GMT'||d.utc_offset_seconds!==0))||typeof d.latitude!=='number'||typeof d.longitude!=='number'||!Number.isFinite(d.latitude)||!Number.isFinite(d.longitude)||Math.abs(d.latitude-c.latitude)>.3||Math.abs(d.longitude-c.longitude)>.3||d.daily_units?.time!=='iso8601'||d.daily_units?.temperature_2m_max!=='°C'||d.daily_units?.temperature_2m_min!=='°C'||d.daily_units?.precipitation_sum!=='mm'||!Array.isArray(daily?.time)||daily.time.length!==1||daily.time[0]!==q.date)throw Error('archive identity or units mismatch');
   const values=['temperature_2m_max','temperature_2m_min','precipitation_sum'].map(k=>{if(!Array.isArray(daily[k])||daily[k].length!==1)throw Error('archive day shape');return daily[k][0];});
-  return {url,raw,d,values};
+  return {url,raw,d,values,period:(local?'place-local calendar day':'UTC calendar day') as 'place-local calendar day'|'UTC calendar day'};
 }
 
-/** The Open-Meteo daily archive read for an already resolved location. ERA5 first, because it is the reanalysis
- * this intent names. ERA5 lags the present by days, so a recent day can come back all-null; in that case the
- * best_match model set is read once and served ONLY if it has a value, with the substitution disclosed in the
- * value, in the evidence and in the answer. best_match is never labelled ERA5: the two differ, and a label that
- * says ERA5 over a best_match number is a false statement about the source. */
+/** The Open-Meteo daily archive read for an already resolved location. The primary read omits `models`, so the archive
+ * serves its own best-match series (reanalysis for older days, model analysis for recent ones) for the place's local
+ * calendar day. If that day is all-null, the same best_match model set is read once over the UTC calendar day and served
+ * ONLY if it has a value; the differing day window is disclosed in the value, the evidence and the answer. Nothing here
+ * is labelled ERA5 or a station record. */
 export async function readArchiveAt(q:PastWeatherQuery,signal:AbortSignal,loc:ArchiveLocation){
   const {name,c,geo,binding}=loc;
-  const primary=await readArchiveModel(q,signal,c,'era5');
-  let read=primary,model:'era5'|'best_match'='era5';
+  const primary=await readArchiveModel(q,signal,c,'default');
+  let read=primary,model:'default'|'best_match'=('default' as 'default'|'best_match');
   if(primary.values.every(v=>v===null)){
     try{const alt=await readArchiveModel(q,signal,c,'best_match');if(!alt.values.every(v=>v===null)){read=alt;model='best_match';}}
-    catch{/* a fallback that cannot be read leaves the ERA5 no-record result standing; nothing is invented to fill it */}
+    catch{/* a fallback that cannot be read leaves the no-record result standing; nothing is invented to fill it */}
   }
   const {url,raw,d,values}=read;
   const fetchedAt=new Date().toISOString();let value:DailyArchiveResult;
-  if(values.every(v=>v===null))value={noRecord:true,station:'ERA5GRID000',date:q.date,...(loc.point?{coordinatePoint:true as const}:{})};
+  if(values.every(v=>v===null))value={noRecord:true,station:'ARCHIVEDEF0',date:q.date,...(loc.point?{coordinatePoint:true as const}:{})};
   else{
     if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('archive incomplete values');
-    value=model==='era5'
-      ?{station:'ERA5GRID000',name:name+' ERA5 grid cell (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'ERA5',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'UTC calendar day',method:'era5_reanalysis'}
-      :{station:'BESTMATCH00',name:name+' Open-Meteo best_match model analysis (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'best_match',substituted_for:'the ERA5 reanalysis archive returned no record for this day',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'UTC calendar day',method:'open_meteo_best_match'};
+    value=model==='default'
+      ?{station:'ARCHIVEDEF0',name:name+' Open-Meteo archive best-match series grid point (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'archive best-match series: reanalysis for older days, model analysis for recent days',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'place-local calendar day',method:'open_meteo_archive_default'}
+      :{station:'BESTMATCH00',name:name+' Open-Meteo best_match model analysis (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'best_match',substituted_for:'the default archive read returned no record for this day',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'UTC calendar day',method:'open_meteo_best_match'};
   }
-  return{identity:weatherIdentity(q),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:raw,...(model==='best_match'?{era5_attempt_raw_body:primary.raw}:{}),requested_coordinates:c,...(geo?{geocoder_url:geo.url,geocoder_raw_body:geo.raw,geocoder_pick:geo.pick,...(geo.requested!==undefined?{requested_location:geo.requested,matched_country:geo.matchedCountry??null}:{})}:{}),location_binding:binding,method:model==='era5'?'ERA5 reanalysis, not a measured station record':'Open-Meteo best_match model analysis, substituted because the ERA5 archive returned no record for this day; not ERA5 and not a measured station record',source_docs:'https://open-meteo.com/en/docs/historical-weather-api'}),observedAt:fetchedAt,fetchedAt,value};
+  return{identity:weatherIdentity(q),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:raw,...(model==='best_match'?{default_attempt_raw_body:primary.raw}:{}),requested_coordinates:c,...(geo?{geocoder_url:geo.url,geocoder_raw_body:geo.raw,geocoder_pick:geo.pick,...(geo.requested!==undefined?{requested_location:geo.requested,matched_country:geo.matchedCountry??null}:{})}:{}),location_binding:binding,method:model==='default'?'Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days), place-local calendar day, not a measured station record':'Open-Meteo best_match model set read explicitly at the UTC day, substituted because the default archive read returned no record for this day; not a measured station record',source_docs:'https://open-meteo.com/en/docs/historical-weather-api'}),observedAt:fetchedAt,fetchedAt,value};
 }
 export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveResult>={
- name:'Open-Meteo ERA5 daily reanalysis archive',
+ name:'Open-Meteo archive daily best-match series',
  approval:{termsUrl:'https://open-meteo.com/en/terms',checkedAt:'2026-11-26',commercialUse:false,redistribution:false,ownerRiskAcceptance:{sourceReference:'owner-approved-source-policy',scope:'testnet-hackathon',acceptedAt:'2026-11-26'}},
  async read(q,signal){return readArchiveAt(q,signal,await resolveArchiveLocation(q,signal));}
 };

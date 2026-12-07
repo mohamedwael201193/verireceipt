@@ -58,8 +58,8 @@ describe('through the weather handler',()=>{
   net(()=>new Response(OM,{status:200}));
   const r=await past() as Record<string,any>;
   expect(calls).toEqual(['om']);
-  expect(r).toMatchObject({source_method:'era5_reanalysis',temp_max_c:22.3,temp_min_c:13.9,precipitation_mm:0});
-  expect(r.model).toBeUndefined();expect(fallbackLog()).toHaveLength(0);
+  expect(r).toMatchObject({source_method:'open_meteo_archive_default',temp_max_c:22.3,temp_min_c:13.9,precipitation_mm:0});
+  expect(r.model).toBe('archive_best_match_series');expect(fallbackLog()).toHaveLength(0);
  });
  it.each([[429],[503],[500]])('Open-Meteo HTTP %i falls back to exactly one NASA request, disclosed as MERRA-2 and not ERA5',async(status)=>{
   net(()=>new Response(null,{status}));
@@ -121,7 +121,7 @@ describe('24 h cache of successful archive results',()=>{
 describe('wiring',()=>{
  it('the past source names and list length are unchanged',()=>{
   const h=createWiredWeatherHandlers();
-  expect(h.pastSourceNames).toHaveLength(2);expect(h.pastSourceNames[1]).toBe('Open-Meteo ERA5 daily reanalysis archive');
+  expect(h.pastSourceNames).toHaveLength(2);expect(h.pastSourceNames[1]).toBe('Open-Meteo archive daily best-match series');
   expect(createWiredWeatherHandlers({archiveFallback:false}).pastSourceNames).toHaveLength(1);
  });
 });

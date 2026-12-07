@@ -81,16 +81,20 @@ export interface WiredWeatherHandlers {
 }
 
 /** Current NOAA METAR; past NOAA daily archive with disclosed ERA5 fallback. */
-export function createWiredWeatherHandlers(options:{archiveFallback?:boolean}={}): WiredWeatherHandlers {
+export function createWiredWeatherHandlers(options:{archiveFallback?:boolean,boundNoaaFirst?:boolean}={}): WiredWeatherHandlers {
     const noaa = noaaWeatherSources(WEATHER_STATION_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
     const archive = noaaWeatherSources(PAST_WEATHER_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
     const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[archive.past]:[archive.past,openMeteoArchiveWithFallback] }, weatherHistoryClass);
     // Locations without a reviewed NOAA binding: a single source, Open-Meteo ERA5 at a geocoded point, never blended.
-    const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback] }, weatherHistoryClass);
     const bound = new Set(PAST_WEATHER_BINDINGS.map(b => b.location.toLowerCase()));
+    const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback] }, weatherHistoryClass);
     return {
         current: handlers.current,
-        past: (q) => options.archiveFallback===false || bound.has((q.location?.trim() ?? '').toLowerCase()) ? handlers.past(q) : unbound.past(q),
+        // WEATHER_FORECAST_VERIFY reads the Open-Meteo archive at the geocoded point for every place, including the
+        // reviewed NOAA-bound names: the leading miners serve that series, and a station value for the same
+        // day differs from it. The answer, source line and receipt name the Open-Meteo archive, never a NOAA station.
+        // boundNoaaFirst restores the earlier NOAA-station-first order for the reviewed names (tests and rollback only).
+        past: (q) => options.archiveFallback===false || (options.boundNoaaFirst===true && bound.has((q.location?.trim() ?? '').toLowerCase())) ? handlers.past(q) : unbound.past(q),
         currentSourceNames: [noaa.current.name],
         pastSourceNames: options.archiveFallback===false?[archive.past.name]:[archive.past.name,openMeteoArchive.name],
     };

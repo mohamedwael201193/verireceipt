@@ -29,7 +29,7 @@ it('a real archive capture supplies every mapped official field without inventin
  vi.useFakeTimers();vi.setSystemTime(new Date(capture.fetched_at));
  const row=capture.rows.find((r:any)=>r.location==='New York JFK');
  vi.stubGlobal('fetch',async(url:unknown)=>{expect(String(url)).toBe(row.url);return new Response(row.raw);});
- const out=await createWiredWeatherHandlers().past({location:'New York JFK',date:'2026-11-01'});
+ const out=await createWiredWeatherHandlers({boundNoaaFirst:true}).past({location:'New York JFK',date:'2026-11-01'});
  for(const [field,mapping] of Object.entries(OUTPUT_MAPPING[intent])){
   const value=readPath(out,mapping.path);expect(valueMatchesFormat(value,FIELD_FORMAT[intent][field],field),field).toBe(true);
  }
@@ -45,7 +45,7 @@ it.each(['2026-02-29','2026-11-31','2026-11-01T00:00:00Z','2026-1-1','',null,1])
  expect(valueMatchesFormat(date,FIELD_FORMAT[intent].date)).toBe(false);
 });
 it('a place no geocoder match exists for is answered as a location limitation; a missing date stays a refusal',async()=>{
- const fetch=vi.fn(async()=>new Response('{"results":[]}'));vi.stubGlobal('fetch',fetch);const h=createWiredWeatherHandlers();
+ const fetch=vi.fn(async()=>new Response('{"results":[]}'));vi.stubGlobal('fetch',fetch);const h=createWiredWeatherHandlers({boundNoaaFirst:true});
  const out:any=await h.past({location:'Unbound place',date:'2026-11-01'});
  expect(out).toMatchObject({location:'Unbound place',data_status:'location_unresolved',reason_code:'LOCATION_UNRESOLVED',measured:false,receipt_stored:false});
  expect(out.temp_max_c).toBeNull();expect(out.verdict).toBe('unverified');

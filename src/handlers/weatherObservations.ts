@@ -41,8 +41,8 @@ export interface DailyObservation {
     precipitationMm: number;
     tracePrecipitation: boolean;
     attributes: Record<string, string>;
-    reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'MERRA-2 local solar time day, not the UTC calendar day';
-    method?:'era5_reanalysis'|'nasa_power_merra2'|'open_meteo_best_match';
+    reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day';
+    method?:'era5_reanalysis'|'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match';
 }
 export interface DailyNoRecord {
     noRecord: true;
