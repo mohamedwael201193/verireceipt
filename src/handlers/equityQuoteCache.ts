@@ -19,9 +19,20 @@ export function assertYahooAllowed(key:string):void{
 }
 export function noteYahooRateLimit(key:string,retryAfter:string|null):void{
  const delay=retryAfter&&/^\d+$/.test(retryAfter.trim())?Number(retryAfter)*1000:retryAfter?Date.parse(retryAfter)-Date.now():0;
- // Keys carry caller-supplied asset names, so the map is bounded and expired keys go first.
- if(cooldowns.size>=MAX_COOLDOWNS){const now=Date.now();for(const [k,until] of cooldowns)if(until<=now)cooldowns.delete(k);if(cooldowns.size>=MAX_COOLDOWNS)cooldowns.delete(cooldowns.keys().next().value!);}
+ // Keys carry caller-supplied asset names, so the map is bounded. Expired keys go first; if
+ // the map is still full, the key with the LEAST protection left goes. Failing open is
+ // deliberate: a dropped cooldown may let that key be retried and take its own 429, which is
+ // better than refusing a key that still has ten minutes of cooldown to run.
+ if(cooldowns.size>=MAX_COOLDOWNS){const now=Date.now();for(const [k,until] of cooldowns)if(until<=now)cooldowns.delete(k);
+  if(cooldowns.size>=MAX_COOLDOWNS){let victim='',soonest=Infinity;for(const [k,until] of cooldowns)if(until<soonest){soonest=until;victim=k;}cooldowns.delete(victim);}}
  cooldowns.set(key,Math.max(cooldowns.get(key)??0,Date.now()+Math.max(60_000,Number.isFinite(delay)?delay:0)));
+}
+// Internal observation key for reported ordinary shares. Structural, not a convention: every
+// caller-supplied key is built by cachedEquityQuote/cachedYahooSearch as quote:<TICKER> or
+// search:<trimmed-lowercased-name>, so no caller text can reach the internal: namespace and
+// collide with this entry or with its cooldown.
+export async function cachedReportedShares(ticker:string,load:(key:string)=>Promise<string>,validate:(body:string)=>void):Promise<EquityObservation>{
+ return cachedYahooBody(`internal:reported-shares:${ticker.toUpperCase()}`,load,validate);
 }
 export async function cachedEquityQuote(ticker:string,load:(key:string)=>Promise<string>,validate:(body:string)=>void,policy?:{freshMs:number;maxAgeMs:number}):Promise<EquityObservation>{
  return cachedYahooBody(`quote:${ticker.toUpperCase().replace(".","-")}`,load,validate,policy);
