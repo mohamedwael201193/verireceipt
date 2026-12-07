@@ -97,10 +97,16 @@ type SourceReading = Reading & { leg: Leg };
 
 /** One source of the confirmed balance. A leg knows how to ask for it and how to read its answer into satoshis; nothing
  * else in the quorum knows what a leg's response looks like. */
-interface Leg { base: string; url: (address: string) => string; parse: (body: string, address: string) => { sats: bigint; txCount: number | null } | undefined }
+interface Leg { base: string; url: (address: string) => string; parse: (body: string, address: string) => { sats: bigint; txCount: number | null } | undefined;
+  /** Which question the leg answers. A balance is the UTXO set, not every output ever paid to the hash160:
+   * blockchain.info's /q/addressbalance sums all received outputs, so on an address carrying a coinbase output
+   * the UTXO set excludes (the genesis 50 BTC among them) it answers a larger number. Only a leg that answers
+   * the UTXO question may be served as the balance. */
+  question: "utxo" | "all_received" }
 
 const esploraLeg = (base: string): Leg => ({
   base,
+  question: "utxo",
   url: (address) => `${base}/address/${address}`,
   parse: (body, address) => {
     const b = JSON.parse(body) as Record<string, unknown>;
@@ -116,11 +122,25 @@ const esploraLeg = (base: string): Leg => ({
  * absent count is null here, never a zero that would read like a measurement. */
 const blockchainInfoLeg: Leg = {
   base: "https://blockchain.info",
-  url: (address) => `https://blockchain.info/q/addressbalance/${address}?confirmations=1`,
+  // The same question the two Esplora legs answer: /unspent lists the unspent outputs and the balance is their
+  // sum. /q/addressbalance sums every output ever paid to the hash160, which is a different quantity and not
+  // comparable with the other two legs, so it is not used.
+  url: (address) => `https://blockchain.info/unspent?active=${encodeURIComponent(address)}&confirmations=1`,
+  question: "utxo",
   parse: (body) => {
-    const t = body.trim();
-    if (!/^\d{1,20}$/.test(t)) return undefined;
-    return { sats: BigInt(t), txCount: null };
+    let parsed: unknown;
+    try { parsed = JSON.parse(body); } catch { return undefined; }
+    const outs = (parsed as { unspent_outputs?: unknown })?.unspent_outputs;
+    if (!Array.isArray(outs)) return undefined;
+    let sats = 0n;
+    for (const out of outs) {
+      const value = (out as { value?: unknown })?.value;
+      // A value that is not a safe non-negative integer makes the whole leg unreadable: summing a subset would
+      // serve a number the UTXO set does not support.
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return undefined;
+      sats += BigInt(value);
+    }
+    return { sats, txCount: null };
   },
 };
 export const BITCOIN_LEGS: readonly Leg[] = [esploraLeg("https://blockstream.info/api"), esploraLeg("https://mempool.space/api"), blockchainInfoLeg];
@@ -231,8 +251,16 @@ async function readUncached(address: string, d: Required<BitcoinDeps>): Promise<
       logOutcome(false, true, "mismatch");
       throw upstreamUnavailable("QUORUM_DISAGREEMENT", `the Bitcoin sources gave different confirmed balances twice, ${(vals[vals.length - 1] - vals[0]).toString()} sats apart (${detail}); no balance certified`);
     }
-    // One leg answered and the retry did not produce a second. The figure that exists is served, labelled for what it
-    // is: one source, named, no agreement claimed, and the legs that stayed silent recorded beside it.
+    // One leg answered and the retry did not produce a second. A leg that answers a different question than the
+    // balance is not served at all: its number is not the UTXO set, and a confident number that the other legs would
+    // contradict is worse than a named refusal.
+    if (okLegs[0].leg.question !== "utxo") {
+      logOutcome(false, repoll, "other");
+      throw upstreamUnavailable("BALANCE_QUESTION_MISMATCH",
+        `the only Bitcoin source that answered reports every output ever received, not the unspent set, so its figure is not this address's balance and is not served; no balance is claimed`);
+    }
+    // The figure that exists is served, labelled for what it is: one source, named, no agreement claimed, and the
+    // legs that stayed silent recorded beside it.
     logOutcome(false, repoll, unanswered[0]?.failure, true);
     return {
       address,

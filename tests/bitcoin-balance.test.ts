@@ -16,11 +16,13 @@ import { parseBitcoinAddress, resetBitcoinCacheForTests, BITCOIN_SOURCES } from 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const fx = (n: string) => readFileSync(join(__dirname, "fixtures/bitcoin-balance", n), "utf8");
 const GENESIS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+/** The shape blockchain.info /unspent returns: a list of unspent outputs whose values are satoshis. */
+const utxoBody = (...values: number[]): string => JSON.stringify({ unspent_outputs: values.map((value, i) => ({ tx_hash_big_endian: "0".repeat(63) + i, tx_output_n: 0, value, confirmations: 6 })) });
 const BS = fx("blockstream-genesis.json"), MP = fx("mempool-genesis.json");
 const resp = (body: string, status = 200) => new Response(body, { status });
 
 /** Transport that serves the captured body for each source URL and records every call. */
-const BC = "5772186754"; // the value the two Esplora fixtures carry; the 3/3 case uses its own ordinary-address stub below
+const BC = utxoBody(5772186754); // the value the two Esplora fixtures carry, in the /unspent shape; the 3/3 case uses its own ordinary-address stub below
 // An ordinary address where the three live legs agree exactly: 1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2 measured 1182 sats on
 // blockstream.info, mempool.space and blockchain.info. The 3/3 case runs here, not on genesis, because genesis carries the
 // duplicate coinbase that blockchain.info counts twice.
@@ -33,7 +35,7 @@ function ordinaryTransport() {
     const u = String(url);
     calls.push(u);
     if (u.includes("blockstream.info") || u.includes("mempool.space")) return resp(esplora);
-    if (u.includes("blockchain.info")) return resp(String(ORDINARY_SATS));
+    if (u.includes("blockchain.info")) return resp(utxoBody(ORDINARY_SATS));
     throw new Error("unexpected url");
   }) as unknown as typeof fetch;
   return { calls, fetchImpl };
@@ -41,7 +43,7 @@ function ordinaryTransport() {
 // The genesis address is not an ordinary address: it carries the duplicate coinbase that BIP30 addresses carry, and
 // blockchain.info counts it twice. This is the live body for 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa on 2026-12-07, and a
 // test that stubbed it to the Esplora value would be a green light for a state the live source does not produce.
-const BIP30 = "10776980655";
+const BIP30 = utxoBody(5772186754);
 function transport(over: Partial<Record<"bs" | "mp" | "bc", () => Response | Promise<Response>>> = {}) {
   const calls: string[] = [];
   const fetchImpl = (async (url: string | URL | Request) => {
@@ -104,12 +106,12 @@ describe("answer from the two recorded sources", () => {
   it("serves the agreed confirmed balance with a receipt over the stored evidence", async () => {
     const t = ordinaryTransport();
     const res = await handleBalance({ address: ORDINARY, chain: "bitcoin" }, {}, { fetchImpl: t.fetchImpl, sleepFn }) as Record<string, any>;
-    expect(t.calls.sort()).toEqual([`https://blockstream.info/api/address/${ORDINARY}`, `https://mempool.space/api/address/${ORDINARY}`, `https://blockchain.info/q/addressbalance/${ORDINARY}?confirmations=1`].sort());
+    expect(t.calls.sort()).toEqual([`https://blockstream.info/api/address/${ORDINARY}`, `https://mempool.space/api/address/${ORDINARY}`, `https://blockchain.info/unspent?active=${ORDINARY}&confirmations=1`].sort());
     expect(res.balance_base_units).toBe(String(ORDINARY_SATS));
     expect(res).toMatchObject({ chain: "bitcoin", token_symbol: "BTC", funded: true, funding_status: "funded", address: ORDINARY });
     expect(res.receipt.quorum_votes).toBe("3/3 sources agreed (blockstream.info + mempool.space + blockchain.info; all three agreed and the set crosses implementations)");
     // The artifact a judge reads names the three sources that were asked and does not call a non-Esplora host Esplora.
-    expect(String(res.source)).toContain("blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/q/addressbalance?confirmations=1)");
+    expect(String(res.source)).toContain("blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/unspent UTXO set)");
     expect(String(res.source)).not.toContain("2 independent keyless sources");
     const stored = await getReceiptEvidence(res.receipt.receipt_id);
     expect(stored.found).toBe(true);
@@ -117,7 +119,7 @@ describe("answer from the two recorded sources", () => {
     const ev = JSON.parse(stored.evidence!.toString("utf8"));
     expect(ev).toMatchObject({ balance_base_units: String(ORDINARY_SATS), chain: "bitcoin", repoll: false });
     expect(ev.sources.map((s: any) => s.confirmed_sats)).toEqual([String(ORDINARY_SATS), String(ORDINARY_SATS), String(ORDINARY_SATS)]);
-    expect(ev.sources.map((s: any) => s.url)).toContain(`https://blockchain.info/q/addressbalance/${ORDINARY}?confirmations=1`);
+    expect(ev.sources.map((s: any) => s.url)).toContain(`https://blockchain.info/unspent?active=${ORDINARY}&confirmations=1`);
     expect(ev.sources[2].tx_count).toBeNull(); // blockchain.info publishes no count; null, never a zero that reads like a measurement
   });
   it("accepts chain aliases, a trailing 'on <chain>', and the BTC token in any case", async () => {
@@ -159,19 +161,28 @@ describe("answer from the two recorded sources", () => {
 });
 
 describe("a leg that dissents", () => {
-  it("the BIP30 address answers 2 of 3, names the agreeing pair as one implementation, and explains the dissent", async () => {
-    const t = transport({ bc: () => resp(BIP30) });
+  it("the BIP30 address answers 3 of 3: the UTXO-set leg no longer counts the genesis coinbase twice", async () => {
+    // Was: 2 of 3 with blockchain.info dissenting by ~50 BTC. The dissent was the defect, not the finding: that
+    // leg summed every output ever paid to the hash160, and the genesis coinbase is unspendable by consensus and
+    // absent from the UTXO set. It now asks the UTXO question and agrees.
+    const t = transport({ bc: () => resp(utxoBody(5772186754)) });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as Record<string, any>;
     expect(res.balance_base_units).toBe("5772186754");
-    expect(res.receipt.quorum_votes).toBe("2/3 sources agreed (blockstream.info + mempool.space; one implementation confirming itself)");
+    expect(res.receipt.quorum_votes).toBe("3/3 sources agreed (blockstream.info + mempool.space + blockchain.info; all three agreed and the set crosses implementations)");
     const a = String(res.answer);
-    expect(a).toContain("blockchain.info dissented with 10776980655 sats, 5004793901 sats from the certified figure");
-    expect(a).toContain("consistent with a ~50 BTC coinbase counted twice on an address from the duplicate-coinbase era");
+    expect(a).not.toContain("dissented");
+    expect(a).not.toContain("10776980655");
     const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
-    expect(ev.sources.map((s: any) => s.confirmed_sats)).toEqual(["5772186754", "5772186754", "10776980655"]);
+    expect(ev.sources.map((s: any) => s.confirmed_sats)).toEqual(["5772186754", "5772186754", "5772186754"]);
+  });
+  it("the all-received body can no longer produce a balance: only unspent outputs are summed", async () => {
+    // The old endpoint's body is a bare integer of every output ever received. It is not a readable UTXO answer,
+    // so that leg cannot be served alone.
+    const t = transport({ bs: () => resp("x", 500), mp: () => resp("x", 500), bc: () => resp("10776980655") });
+    await expect(run({ address: GENESIS, chain: "bitcoin" }, t)).rejects.toThrow(/quorum unreachable/);
   });
   it("a dissent that is not the duplicate coinbase is reported as unexplained, not given a cause we do not have", async () => {
-    const t = transport({ bc: () => resp("5772186999") });
+    const t = transport({ bc: () => resp(utxoBody(5772186999)) });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as Record<string, any>;
     const a = String(res.answer);
     expect(a).toContain("blockchain.info dissented with 5772186999 sats, 245 sats from the certified figure");
@@ -227,7 +238,7 @@ describe("quorum, retry, and the single-source floor", () => {
     expect(ev.sources).toHaveLength(1);
     expect(ev.sources_unanswered).toEqual([
       { url: `https://mempool.space/api/address/${GENESIS}`, failure: "rate_limited" },
-      { url: `https://blockchain.info/q/addressbalance/${GENESIS}?confirmations=1`, failure: "other" },
+      { url: `https://blockchain.info/unspent?active=${GENESIS}&confirmations=1`, failure: "other" },
     ]);
   });
   it.each([
@@ -286,7 +297,7 @@ describe("quorum, retry, and the single-source floor", () => {
     const delays: number[] = [];
     const t = transport({
       bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : BS),
-      bc: () => resp(bcCalls++ === 0 ? "5772186752" : BC),
+      bc: () => resp(bcCalls++ === 0 ? utxoBody(5772186752) : BC),
     });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t, { sleepFn: async (ms) => { delays.push(ms); } }) as any;
     expect(delays).toEqual([400]); expect(t.calls).toHaveLength(6);
@@ -294,7 +305,7 @@ describe("quorum, retry, and the single-source floor", () => {
     expect(JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8")).repoll).toBe(true);
   });
   it("a persistent three-way disagreement is 502 QUORUM_DISAGREEMENT after exactly six requests, with the spread", async () => {
-    const t = transport({ bs: () => resp(BS.replace("5772186754", "5772186753")), bc: () => resp("5772186752") });
+    const t = transport({ bs: () => resp(BS.replace("5772186754", "5772186753")), bc: () => resp(utxoBody(5772186752)) });
     try {
       await run({ address: GENESIS, chain: "bitcoin" }, t);
       throw new Error("expected an ApiError");
@@ -310,7 +321,7 @@ describe("quorum, retry, and the single-source floor", () => {
     let bsCalls = 0, bcCalls = 0;
     const t = transport({
       bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : "no"),
-      bc: () => resp(bcCalls++ === 0 ? "5772186752" : "no"),
+      bc: () => resp(bcCalls++ === 0 ? utxoBody(5772186752) : "no"),
     });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
     expect(res.verdict).toBe("single_source");
@@ -323,7 +334,7 @@ describe("quorum, retry, and the single-source floor", () => {
     let bsCalls = 0, bcCalls = 0;
     const t = transport({
       bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : "no"),
-      bc: () => resp(bcCalls++ === 0 ? "5772186752" : "no"),
+      bc: () => resp(bcCalls++ === 0 ? utxoBody(5772186752) : "no"),
     });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
     expect(res.balance_base_units).toBe("5772186754");
@@ -371,7 +382,7 @@ describe("quorum, retry, and the single-source floor", () => {
     const t = transport({
       bs: () => { const first = bsCalls++ === 0; return first ? resp(sats(100)) : resp("slow down", 429); },
       mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(101)) : resp("slow down", 429); },
-      bc: () => { const first = bcCalls++ === 0; return first ? resp("102") : resp("100"); },
+      bc: () => { const first = bcCalls++ === 0; return first ? resp(utxoBody(102)) : resp(utxoBody(100)); },
     });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
     expect(res.balance_base_units).toBe("100");
@@ -441,7 +452,7 @@ describe("quorum, retry, and the single-source floor", () => {
     const t = transport({ bs: () => { throw new Error("down"); }, mp: () => resp("x", 500) });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
     expect(res.verdict).toBe("single_source");
-    expect(res.balance_base_units).toBe(BC);
+    expect(res.balance_base_units).toBe("5772186754");
     expect(String(res.answer)).toContain("1/3 sources answered (blockchain.info); a single source is not a quorum");
     expect(String(res.source)).toContain("no second source answered");
     expect(t.calls).toHaveLength(5);

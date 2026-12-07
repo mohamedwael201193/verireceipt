@@ -226,8 +226,8 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     confirmations: "confirmed chain_stats only, mempool ignored",
     decimals: 8,
     method: read.single_source
-      ? "confirmed balance in satoshis from one source after a retry of the legs that failed: two Esplora /address chain_stats (funded minus spent) and blockchain.info /q/addressbalance?confirmations=1 are asked, and this read got an answer from one of them, so no two sources agreed"
-      : "confirmed balance in satoshis from three sources: two Esplora /address chain_stats (funded minus spent) and blockchain.info /q/addressbalance?confirmations=1, compared on satoshis and agreeing two of three",
+      ? "confirmed balance in satoshis from one source after a retry of the legs that failed: two Esplora /address chain_stats (funded minus spent) and blockchain.info /unspent (the UTXO set summed, confirmations=1) are asked, and this read got an answer from one of them, so no two sources agreed"
+      : "confirmed balance in satoshis from three sources: two Esplora /address chain_stats (funded minus spent) and blockchain.info /unspent (the UTXO set summed, confirmations=1), compared on satoshis and agreeing two of three",
     repoll: read.repoll,
     retry_skipped_for_budget: read.retry_skipped_for_budget,
     prior_readings: read.prior_readings,
@@ -262,7 +262,7 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
       confidence: read.single_source ? 0.6 : 1.0,
       source: read.single_source
         ? `${agreed.map((r) => host(r.url)).join(" + ")} (confirmed balance, one source); no second source answered, so this figure is not cross-checked`
-        : "blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/q/addressbalance?confirmations=1), confirmed balance, two of three agreeing to the satoshi",
+        : "blockstream.info and mempool.space (Esplora /address chain_stats) and blockchain.info (/unspent UTXO set), confirmed balance, two of three agreeing to the satoshi",
     },
   );
 }
