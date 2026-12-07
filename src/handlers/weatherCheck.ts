@@ -186,6 +186,8 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
   }
 }
 const MODEL_TIMEOUT_MS = 6000;
+/** The least remaining source budget a model read may be started on. Below this the station path answers instead. */
+const MODEL_BUDGET_FLOOR_MS = 1200;
 const MODEL_UA = 'VeriReceipt/1.0 (weather check model temperature)';
 
 /** The Open-Meteo current temperature for a grid cell. `current=temperature_2m` with an explicit GMT/unixtime frame is
@@ -424,45 +426,20 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
     return { winner, obs, body, tried, lastError };
   }
 
-  let run = await attempt(candidates.length > 0 ? candidates.map((c) => c.icaoId) : [station]);
-  if (run.winner !== null && icaoFallthrough && !exactUpper) {
-    // Dual-match check (Titlecase/lowercase tokens only): the token
-    // matched a reporting ICAO station. If a geocoder place also
-    // matches (Lima, Peru vs station LIMA in Turin), serving either
-    // side silently risks the wrong place — refuse and name both, with
-    // the unambiguous forms the caller can use instead. Exception: a
-    // geocoder hit within about 5 km of the station is the same place,
-    // so the station serves.
-    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(locationText)}&count=10&language=en&format=json`;
-    const geoBody = await fetchText(geoUrl);
-    let placeLabel: string | null = null;
-    let placeHit: { latitude: number; longitude: number } | null = null;
-    let placeAmbiguous = false;
-    try {
-      const hit = resolveGeocode(geoBody, locationText);
-      placeHit = hit;
-      placeLabel = `${hit.name}${hit.admin1 ? `, ${hit.admin1}` : ""}${hit.country ? `, ${hit.country}` : ""} (${hit.latitude}, ${hit.longitude})`;
-    } catch (e) {
-      const code = (e as { code?: string }).code;
-      if (code === "PLACE_NOT_FOUND") {
-        placeLabel = null; // No place by that name: the station reading is unambiguous.
-      } else if (code === "AMBIGUOUS_LOCATION") {
-        placeAmbiguous = true;
-      } else {
-        throw e;
-      }
-    }
-    if (placeLabel !== null && placeHit && haversineKm(run.obs!.latitude, run.obs!.longitude, placeHit.latitude, placeHit.longitude) <= 5) {
-      placeLabel = null; // The geocoder hit is the station's own place.
-    }
-    if (placeLabel !== null) {
-      throw unprocessable("AMBIGUOUS_LOCATION",
-        `"${locationText}" matches both a reporting ICAO station (${run.obs!.station} — ${run.obs!.name}, ${run.obs!.latitude}, ${run.obs!.longitude}) and the place ${placeLabel}; no temperature is guessed. For the station pass "icao:${station}"; for the place pass "place, country"`);
-    }
-    if (placeAmbiguous) {
-      throw unprocessable("AMBIGUOUS_LOCATION",
-        `"${locationText}" matches both a reporting ICAO station (${run.obs!.station} — ${run.obs!.name}) and several places by that name; no temperature is guessed. For the station pass "icao:${station}"; for a place pass "place, country"`);
-    }
+  // Ruling (2026-12-07): station-first is exact-uppercase only. A Titlecase or lowercase four-letter token is a place
+  // name — Oslo, Rome, Kyiv, Bern, Doha and Lyon are ordinary drawn keys — so it never tries the station path first and
+  // can never serve a whole-degree station reading when a model value is available. "icao:XXXX" still forces the station,
+  // and an exact-uppercase token still falls through to the place path when no such station reports.
+  const placeFirst = icaoFallthrough && !exactUpper;
+  let run: Awaited<ReturnType<typeof attempt>>;
+  if (placeFirst) {
+    fellThroughFrom = station;
+    const r = await resolveByPlaceOrCoords();
+    candidates = r.candidates;
+    resolved = r.resolved;
+    run = await attempt(candidates.map((c) => c.icaoId));
+  } else {
+    run = await attempt(candidates.length > 0 ? candidates.map((c) => c.icaoId) : [station]);
   }
   if (run.winner === null && icaoFallthrough && run.lastError && run.lastError.code === "STATION_NOT_FOUND") {
     // No station by that code reports: read the token as a place name.
@@ -482,8 +459,11 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   // A place or a coordinate pair asks for the temperature at that location, so the model value is served. An explicit
   // ICAO station asks for that station's reading, so it keeps the station answer and no model value is substituted.
   const modelPoint = resolved ? { lat: resolved.lat, lon: resolved.lon, place: resolved.place as string | null } : null;
-  const model = modelPoint
-    ? await readModelTemperature(modelPoint.lat, modelPoint.lon, Math.max(1000, Math.min(MODEL_TIMEOUT_MS, sourceDeadline - Date.now())))
+  // A model read the remaining budget cannot finish is not started: under the floor it would run past the source budget
+  // and land the answer late, so the station path serves with its own sentence instead.
+  const modelBudgetMs = sourceDeadline - Date.now();
+  const model = modelPoint && modelBudgetMs >= MODEL_BUDGET_FLOOR_MS
+    ? await readModelTemperature(modelPoint.lat, modelPoint.lon, Math.min(MODEL_TIMEOUT_MS, modelBudgetMs))
     : null;
   if (winner === null && !model) {
     const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
@@ -505,6 +485,10 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
     failLog("unusable_obs", { fetchClass: "parse", parseReason: weatherParseReason(lastError?.reason) });
     throw unprocessable("NO_USABLE_OBSERVATION", `${station}: unusable observation (${lastError?.reason ?? "unknown reason"})`);
   }
+  // The cross-check must carry the reporting station's own distance, not the nearest candidate's: the directory lists the
+  // nearest station first and it may not report at all, so the distance is looked up for the winner before the model
+  // branch returns.
+  if (resolved && winner) resolved.distanceKm = candidates.find((c) => c.icaoId === winner)!.distanceKm;
   if (model) {
     const crossCheck = winner !== null && run.obs
       ? { station: winner, station_name: run.obs.name, temperature_c: run.obs.temperatureC,
@@ -514,7 +498,6 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   }
   station = winner!;
   const observation = obs!;
-  if (resolved) resolved.distanceKm = candidates.find((c) => c.icaoId === winner)!.distanceKm;
   const url = `https://aviationweather.gov/api/data/metar?ids=${station}&format=json`;
   const fetchedAt = new Date().toISOString();
   const asOf = new Date().toISOString();

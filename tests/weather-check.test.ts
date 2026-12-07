@@ -5,12 +5,18 @@ const scratch = mkdtempSync("/tmp/weather-check-tests-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
-import { handleWeatherCheck } from "../src/handlers/weatherCheck";
+import { handleWeatherCheck, resetWeatherSourcesForTests } from "../src/handlers/weatherCheck";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
 // Real aviationweather.gov METAR body for HECA, retrieved 2026-11-23.
 const heca = readFileSync(join(__dirname, "fixtures/weather-check/metar-heca.json"), "utf8");
+/** A model body in the shape the handler parses: Celsius, unixtime frame, one decimal. */
+const modelBody = JSON.stringify({
+  latitude: 30.08307, longitude: 31.238375, utc_offset_seconds: 0,
+  current_units: { time: "unixtime", interval: "seconds", temperature_2m: "°C" },
+  current: { time: 1796658300, interval: 900, temperature_2m: 15.8 },
+});
 function stub(body: string | "ERR" = heca): void {
   vi.stubGlobal("fetch", async () => {
     if (body === "ERR") throw new Error("test outage");
@@ -107,7 +113,9 @@ describe("WEATHER_CHECK_TEMPERATURE", () => {
     // Freeze within the fixture's 90-minute freshness window (obs 23:30Z).
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
     stub();
-    const result = await handleWeatherCheck({ location: "heca" });
+    // Ruling 2026-12-07: station-first is exact-uppercase only, so a bare "heca" is a place name now. The station answer is
+    // proven through the explicit station form, which still forces it.
+    const result = await handleWeatherCheck({ location: "icao:HECA" });
     expect(result.temperature_c).toBe(16);
     expect(result.station_name).toBe("Cairo Intl, QH, EG");
     const ans = String(result.answer);
@@ -218,20 +226,29 @@ describe("W1c dual-match ambiguity", () => {
   // Real-shaped METAR body for station LIMA (Torino/Aeritalia), same schema as the HECA fixture.
   const limaMetar = heca.replace(/HECA/g, "LIMA").replace("Cairo Intl, QH, EG", "Torino/Aeritalia Arpt, TO, IT");
 
-  it("a token matching both a reporting station and a place refuses, naming both", async () => {
+  it("a titlecase token that also names a station answers as the place, and never serves the station value", async () => {
+    // Ruling 2026-12-07 replaced the dual-match refusal: station-first is exact-uppercase only, so "Lima" is a place name
+    // and takes the model path. A station sharing the token is at most a disclosed cross-check.
+    resetWeatherSourcesForTests();
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    let modelCalls = 0;
+    const limaStations = JSON.stringify([{ icaoId: "SPJC", siteType: ["METAR"], lat: -12.0464, lon: -77.0428, site: "Lima" }]);
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) { modelCalls += 1; return new Response(modelBody, { status: 200 }); }
       if (u.includes("ids=LIMA")) return new Response(limaMetar, { status: 200 });
+      if (u.includes("ids=SPJC")) return new Response("[]", { status: 200 });
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(limaStations, { status: 200 });
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response(limaGeo, { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    const e: any = await handleWeatherCheck({ location: "Lima" });
-    expect(e.reason_code).toBe("AMBIGUOUS_LOCATION");
-    expect(e.measured).toBe(false);
-    expect(String(e.answer)).toContain("LIMA");
-    expect(String(e.answer)).toContain("Lima, Lima Province, Peru");
-    expect(String(e.answer)).toContain("icao:LIMA");
+    const out: any = await handleWeatherCheck({ location: "Lima" });
+    expect(modelCalls).toBe(1);
+    expect(out.temperature_source).toBe("model");
+    expect(out.temperature_c).toBe(15.8);
+    expect(String(out.resolved_place)).toContain("Lima");
+    // Any station on the spot may be disclosed beside the value, but never as the served reading.
+    if (out.station) expect(out.station_temperature_c).toBe(16);
   });
 
   it("the icao: prefix forces the station reading", async () => {
@@ -296,19 +313,29 @@ describe("W1b/c case rule", () => {
     expect(String(result.answer)).toContain("No reporting station ROME");
   });
 
-  it("a Titlecase token whose geocoder hit sits within 5 km of the station serves the station", async () => {
+  it("a Titlecase token takes the model path even when a reporting station sits on the same spot", async () => {
+    // Ruling 2026-12-07: a Titlecase four-letter token is a place name, so the station is never the served value, only the
+    // disclosed cross-check. Before this, "Heca" within 5 km of HECA served the whole-degree station reading.
+    resetWeatherSourcesForTests();
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    const stations = JSON.stringify([{ icaoId: "HECA", lat: 30.133, lon: 31.405, siteType: ["METAR"] }]);
+    let modelCalls = 0;
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) { modelCalls += 1; return new Response(modelBody, { status: 200 }); }
       if (u.includes("ids=HECA")) return new Response(heca, { status: 200 });
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(stations, { status: 200 });
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) {
         return new Response(JSON.stringify({ results: [{ name: "Heca", latitude: 30.1335, longitude: 31.4055, country: "Egypt" }] }), { status: 200 });
       }
       throw new Error(`unexpected fetch ${u}`);
     });
-    const result = await handleWeatherCheck({ location: "Heca" });
-    expect(result.location).toBe("HECA");
-    expect(result.resolved_place).toBeUndefined();
+    const result: any = await handleWeatherCheck({ location: "Heca" });
+    expect(modelCalls).toBe(1);
+    expect(result.temperature_source).toBe("model");
+    expect(result.temperature_c).toBe(15.8);
+    expect(result.station).toBe("HECA");
+    expect(result.station_temperature_c).toBe(16);
   });
 });
 
@@ -402,5 +429,93 @@ describe("required weather source budget", () => {
     } finally {
       resetWeatherSourcesForTests();
     }
+  });
+});
+
+describe("rulings 2026-12-07", () => {
+  it("station_distance_km carries the reporting station's own distance, not the silent nearest one", async () => {
+    // The nearest METAR-flagged directory entry sits on the queried point but does not report; the station that answers
+    // is ~2773 km away. Before the assignment moved above the model return, the model answer disclosed 0 km.
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    let modelCalls = 0;
+    const directory = JSON.stringify([
+      { icaoId: "NONE", siteType: ["METAR"], lat: 30.133, lon: 31.405 },
+      { icaoId: "HECA", siteType: ["METAR"], lat: 55.073, lon: 31.405 },
+    ]);
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) { modelCalls += 1; return new Response(modelBody, { status: 200 }); }
+      if (u.includes("ids=NONE")) return new Response("[]", { status: 200 });
+      if (u.includes("ids=HECA")) return new Response(heca, { status: 200 });
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(directory, { status: 200 });
+      if (u.startsWith("https://geocoding-api.open-meteo.com/")) {
+        return new Response(JSON.stringify({ results: [{ name: "Cairo", latitude: 30.133, longitude: 31.405, country: "Egypt", country_code: "EG" }] }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out: any = await handleWeatherCheck({ location: "Cairo" });
+    expect(modelCalls).toBe(1);
+    expect(out.temperature_source).toBe("model");
+    expect(out.station).toBe("HECA");
+    // 24.94 degrees of latitude at R=6371 is 2773.2 km.
+    expect(out.station_distance_km).not.toBe(0);
+    expect(out.station_distance_km).toBeCloseTo(2773.2, 0);
+  });
+
+  it("titlecase Oslo with a reporting station inside 5 km serves the model value, modelCalls 1", async () => {
+    // A Titlecase four-letter token is a place name. The station on the spot is disclosed beside the model value and is
+    // never the served reading, so the whole-degree station value cannot win.
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    let modelCalls = 0;
+    const engm = heca.replace(/HECA/g, "ENGM").replace("Cairo Intl, QH, EG", "Oslo/Gardermoen, OS, NO");
+    const directory = JSON.stringify([{ icaoId: "ENGM", siteType: ["METAR"], lat: 59.92, lon: 10.76 }]);
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) { modelCalls += 1; return new Response(modelBody, { status: 200 }); }
+      if (u.includes("ids=ENGM")) return new Response(engm, { status: 200 });
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(directory, { status: 200 });
+      if (u.startsWith("https://geocoding-api.open-meteo.com/")) {
+        return new Response(JSON.stringify({ results: [{ name: "Oslo", latitude: 59.9139, longitude: 10.7522, country: "Norway", country_code: "NO" }] }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out: any = await handleWeatherCheck({ location: "Oslo" });
+    expect(modelCalls).toBe(1);
+    expect(out.temperature_source).toBe("model");
+    expect(out.temperature_c).toBe(15.8);
+    expect(out.station).toBe("ENGM");
+    expect(out.station_distance_km).toBeLessThan(5);
+    expect(String(out.resolved_place)).toContain("Oslo");
+  });
+
+  it("a model read the remaining budget cannot finish is skipped, and the station path answers with its sentence", async () => {
+    // 8s of the 9s source budget goes to the METAR read, leaving 1000 ms: under the 1200 ms floor the model is not
+    // started, so the station value is served with its own measured-observation sentence.
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    let modelCalls = 0;
+    const directory = JSON.stringify([{ icaoId: "HECA", siteType: ["METAR"], lat: 30.133, lon: 31.405 }]);
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) { modelCalls += 1; return new Response(modelBody, { status: 200 }); }
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(directory, { status: 200 });
+      if (u.startsWith("https://geocoding-api.open-meteo.com/")) {
+        return new Response(JSON.stringify({ results: [{ name: "Cairo", latitude: 30.133, longitude: 31.405, country: "Egypt", country_code: "EG" }] }), { status: 200 });
+      }
+      if (u.includes("ids=HECA")) { await new Promise((r) => setTimeout(r, 8000)); return new Response(heca, { status: 200 }); }
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    try {
+      const pending = handleWeatherCheck({ location: "Cairo" }).then((v) => v, (e) => e);
+      await vi.advanceTimersByTimeAsync(8000);
+      const out: any = await pending;
+      expect(modelCalls).toBe(0);
+      expect(out.temperature_source).toBeUndefined();
+      expect(out.station_name).toBe("Cairo Intl, QH, EG");
+      expect(String(out.answer)).toContain("Measured temperature");
+      expect(String(out.answer)).not.toContain("Model temperature");
+    } finally { resetWeatherSourcesForTests(); }
   });
 });

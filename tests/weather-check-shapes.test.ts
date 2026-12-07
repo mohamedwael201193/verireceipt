@@ -21,6 +21,12 @@ import { handleWeatherCheck, resetWeatherSourcesForTests } from "../src/handlers
 import { buildServer } from "../src/server";
 
 const heca = readFileSync(join(__dirname, "fixtures/weather-check/metar-heca.json"), "utf8");
+/** A model body in the shape the handler parses: Celsius, unixtime frame, one decimal. */
+const modelBody = JSON.stringify({
+  latitude: -12.05, longitude: -77.04, utc_offset_seconds: 0,
+  current_units: { time: "unixtime", interval: "seconds", temperature_2m: "°C" },
+  current: { time: 1796658300, interval: 900, temperature_2m: 15.8 },
+});
 const stations = JSON.stringify([{ icaoId: "HECA", lat: 30.133, lon: 31.405, siteType: ["METAR"] }]);
 
 /** The one sentence every unmeasured answer serves, with its own reason. */
@@ -85,19 +91,26 @@ describe("WEATHER_CHECK_TEMPERATURE: every unreadable question is answered, neve
     expect(out.answer).toBe(unmeasured("HECA: unusable observation (station observation is stale or from the future)"));
   });
 
-  it("a token that names both a station and a place names both sides", async () => {
+  it("a titlecase token that names both a station and a place answers as the place", async () => {
+    // Ruling 2026-12-07: station-first is exact-uppercase only, so a titlecase token is a place name and is answered, not
+    // refused as ambiguous. The station sharing the token is never the served value.
+    resetWeatherSourcesForTests();
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
-    const limaMetar = heca.replace(/HECA/g, "LIMA").replace("Cairo Intl, QH, EG", "Torino/Aeritalia Arpt, TO, IT");
+    const limaStations = JSON.stringify([{ icaoId: "SPJC", siteType: ["METAR"], lat: -12.0464, lon: -77.0428, site: "Lima" }]);
     const limaGeo = JSON.stringify({ results: [{ name: "Lima", latitude: -12.0464, longitude: -77.0428, country: "Peru", admin1: "Lima Province", country_code: "PE" }] });
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
-      if (u.includes("ids=LIMA")) return new Response(limaMetar, { status: 200 });
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) return new Response(modelBody, { status: 200 });
+      if (u.includes("ids=SPJC")) return new Response("[]", { status: 200 });
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(limaStations, { status: 200 });
       if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response(limaGeo, { status: 200 });
       throw new Error(`unexpected fetch ${u}`);
     });
-    const out = await handleWeatherCheck({ location: "Lima" });
-    expect(out.reason_code).toBe("AMBIGUOUS_LOCATION");
-    expect(out.answer).toBe(unmeasured('"Lima" matches both a reporting ICAO station (LIMA — Torino/Aeritalia Arpt, TO, IT, 30.133, 31.405) and the place Lima, Lima Province, Peru (-12.0464, -77.0428); no temperature is guessed. For the station pass "icao:LIMA"; for the place pass "place, country"'));
+    const out: any = await handleWeatherCheck({ location: "Lima" });
+    expect(out.measured).not.toBe(false);
+    expect(out.temperature_source).toBe("model");
+    expect(out.temperature_c).toBe(15.8);
+    expect(String(out.resolved_place)).toContain("Lima");
   });
 
   it("sources that cannot be read in the budget", async () => {
