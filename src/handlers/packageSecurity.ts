@@ -693,9 +693,20 @@ async function handleTextReview(t: Extract<SecurityTarget, { kind: 'text' }>): P
   const count = result.findings.length;
   const issues = [...new Set(result.findings.map((f) => f.cwe))];
   const checked = result.checks_run.length;
+  const notRun = result.checks_not_run;
+  // A zero is only worth reading if every applicable check ran. When one could not follow the value reaching the call,
+  // the answer is unverified with that check named rather than clean: a snippet this cannot follow never comes back
+  // Secure, and a count of 0 always means the checks ran and found nothing.
+  if (!count && notRun.length) {
+    return unmeasuredAnswer('SECURITY_REVIEW_GENERAL', 'CHECKS_NOT_RUN',
+      `the code was not followed far enough to run ${notRun.join(' and ')}: the value reaching the call is not a constant in the text and is not one assignment this check can resolve, so a count of 0 would claim a check that never ran`,
+      { target: null, target_shape: 'code_text', vulnerability_count: null, count_kind: null, issues: [], summary: null,
+        observed_at: null, checks_run: result.checks_run, checks_not_run: notRun, findings: [] });
+  }
   const verdict = count ? 'Needs changes' : 'Secure';
+  const notRunNote = notRun.length ? ` ${notRun.join(' and ')} did not run on this text: the value reaching the call could not be resolved.` : '';
   const summary = count
-    ? `${count} of ${checked} pattern checks matched the code supplied: ${result.findings.map((f) => `${f.check} at line ${f.line} (${f.cwe})`).join(', ')}. Each match is a pattern present in the text and is quoted in findings; this is a pattern check on the text supplied, not a vulnerability in any dependency and not a statement about a running system. No package advisory lookup ran for this answer.`
+    ? `${count} of ${checked} pattern checks matched the code supplied: ${result.findings.map((f) => `${f.check} at line ${f.line} (${f.cwe})`).join(', ')}. Each match is a pattern present in the text and is quoted in findings; this is a pattern check on the text supplied, not a vulnerability in any dependency and not a statement about a running system. No package advisory lookup ran for this answer.${notRunNote}`
     : `None of the ${checked} pattern checks matched the code supplied: a SQL string built by concatenation, a shell command built from a value, a weak password hash, unsafe deserialisation, HTML injection and path traversal. That is the absence of those six patterns in this text, not a clean bill of health, and no package advisory lookup ran for this answer.`;
   const observedAt = new Date().toISOString();
   const evidence = JSON.stringify({

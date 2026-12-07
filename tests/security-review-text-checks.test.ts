@@ -181,3 +181,59 @@ describe('shapes that look like a match and are not', () => {
     expect(out.verdict).toBe('unverified');
   });
 });
+
+// The value reaching a call is followed one variable deep. Anything further than that is reported as a check that did
+// not run, so a count of 0 always means the checks ran and found nothing.
+describe('a value assembled on one line and used on another', () => {
+  it('a query assembled into a variable and then executed is a finding on the line that executes it', async () => {
+    const text = `q = "SELECT * FROM users WHERE name = '" + name + "'\ncur.execute(q)`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.verdict).toBe('Needs changes');
+    expect(out.findings[0].check).toBe('SQL_CONCAT');
+    expect(out.findings[0].line).toBe(2);
+    expect(out.findings[0].tainted_at).toBe(1);
+    expect(out.checks_not_run).toEqual([]);
+  });
+
+  it('a command assembled into a variable and then handed to a shell is a finding', async () => {
+    const text = `cmd = 'ping -c 1 ' + host\nos.system(cmd)`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.findings[0].check).toBe('SHELL_INJECTION');
+    expect(out.findings[0].tainted_at).toBe(1);
+  });
+
+  it.each([
+    ['a parameter the text never assigns', `def find(name):\n    cur.execute(query)`],
+    ['a second hop through another name', `a = "SELECT * FROM t WHERE id = " + ident\nb = a\ncur.execute(b)`],
+    ['a name assigned twice', `q = "SELECT * FROM t"\nq = "SELECT * FROM t WHERE id = " + ident\ncur.execute(q)`],
+    ['a value built in a loop', `q = "SELECT * FROM t WHERE 1=1"\nfor col in cols:\n    q = q + col\ncur.execute(q)`],
+    ['an expression this does not follow', `def find(name):\n    cur.execute(build(name))`],
+  ])('%s is a named not_run, never a clean verdict', async (_why, text) => {
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe('CHECKS_NOT_RUN');
+    expect(out.vulnerability_count).toBeNull();
+    expect(out.verdict).toBe('unverified');
+    expect(out.checks_not_run).toEqual(['SQL_CONCAT']);
+    expect(out.checks_run).not.toContain('SQL_CONCAT');
+    expect(String(out.answer)).toContain('SQL_CONCAT');
+  });
+
+  it('a concatenated LIKE pattern bound as a parameter is not assembly', async () => {
+    const text = `Python/Flask: cur.execute("SELECT * FROM items WHERE name LIKE ?", ('%' + term + '%',))`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.verdict).toBe('Secure');
+    expect(out.checks_run).toHaveLength(6);
+    expect(out.checks_not_run).toEqual([]);
+  });
+
+  it('a // inside a string does not cut the code that follows it on the line', async () => {
+    const text = `Node/Express: const note = 'see // here'; const f = path.join(__dirname, 'files', req.query.name)`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.findings[0].check).toBe('PATH_TRAVERSAL');
+  });
+});
