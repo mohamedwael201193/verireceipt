@@ -304,6 +304,11 @@ export function riskLevel(score: number): string {
 
 /** A rubric assessment of supplied assertions, not an observed transaction or sanctions check. */
 export async function scenarioRisk(description: string): Promise<Record<string, unknown>> {
+  // An empty or whitespace-only description is the one legitimate refusal left: the contract marks the transaction
+  // parameter required, so there is nothing to read and a graded LOW would be invented from no input at all.
+  if (!description || !description.trim()) {
+    throw badRequest('MISSING_PARAM', 'the transaction parameter is required: a description, an address or a hash; no grade is issued for an empty request');
+  }
   const signals: {signal: string; weight: number; evidence: string}[] = [];
   // Only complete declarative clauses are recognized. Negated, conditional and
   // prospective clauses are not positive signals; unsupported prose stays unassessed.
@@ -333,13 +338,23 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
     const aboutContract = rest === "" || /^(?:on|with|for|in|to)\s+(?:this\s+|the\s+)?contract\b/.test(rest);
     return aboutContract ? seg.slice(0, m.index) + seg.slice(m.index + m[0].length) : seg;
   };
-  const positive = segments.filter(s => !NEGATION_RE.test(stripNoPrior(s.replace(NO_CAP_RE, ""))));
+  // "zero value with no logs" carries the word "no" as part of the signal itself, so the phrase is removed before the
+  // negation test exactly as NO_CAP_RE is. The signal search still reads the segment.
+  const NO_LOGS_RE = /\b(?:with|and|having)?\s*(?:zero|0|no)\s+logs\b/i;
+  const positive = segments.filter(s => !NEGATION_RE.test(stripNoPrior(s.replace(NO_CAP_RE, "").replace(NO_LOGS_RE, " with logs"))));
   const add = (signal: string, weight: number, match: string | undefined) => {if (match) signals.push({signal, weight, evidence: 'User-supplied assertion only: ' + match});};
   add('TX_REVERTED', .3, asserted.find(x => /^(?:the )?(?:tx|transaction|execution) (?:has |was )?(?:reverted|failed)$/i.test(x) || /^receipt status (?:is |was )?0x0$/i.test(x)));
-  add('CONTRACT_CREATION', .1, asserted.find(x => /^(?:the )?(?:tx|transaction) (?:deploys|creates) (?:a |an |the )?(?:new )?(?:smart )?contract$/i.test(x) || /^contract (?:creation|deployment)$/i.test(x)));
-  add('ZERO_VALUE_NO_LOGS', .1, asserted.find(x => /^(?:the )?(?:tx|transaction) (?:transfers|transferred) 0 (?:ETH|wei) (?:with|and) (?:zero|0) logs$/i.test(x)));
-  const large = asserted.find(x => {
-    const m = /^(?:(?:the )?(?:tx|transaction) (?:transfers|transferred) |value (?:is |was )?)([0-9]{1,12}(?:\.[0-9]{1,18})?) ETH$/i.exec(x);
+  // Reviewer 2: three of the rubric's own published signals never priced, because the rules were anchored to one exact
+  // sentence shape each. The drawn phrasings are "deploys a new contract", "a transfer of 0 ETH with no logs" and
+  // "a transaction transferring 100 ETH to a new address" / "a 250 ETH transfer to a fresh wallet" / "value of 100 ETH".
+  // The reads are widened to those shapes and kept on the negation-stripped segments, so a denied or conditional clause
+  // still prices nothing.
+  add('CONTRACT_CREATION', .1, positive.find(x => /\b(?:deploys?|deployed|creates?|created|is deploying)\b[^.]{0,24}\b(?:new\s+|the\s+|a\s+|an\s+)?(?:smart\s+)?contract\b/i.test(x)
+    || /^contract (?:creation|deployment)$/i.test(x)));
+  add('ZERO_VALUE_NO_LOGS', .1, positive.find(x => /\b(?:transfer(?:s|red)?(?: of)?|value (?:of )?(?:is |was )?|sends?|sent)\s*0(?:\.0+)? (?:ETH|wei)\b/i.test(x)
+    && /\b(?:zero|0|no)\s+logs\b/i.test(x)));
+  const large = positive.find(x => {
+    const m = /\b([0-9]{1,12}(?:\.[0-9]{1,18})?)\s*ETH\b/i.exec(x);
     return !!m && Number(m[1]) >= 100;
   });
   add('LARGE_VALUE', .1, large);
@@ -382,7 +397,7 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   const hedge = 'Rubric-only: no RPC lookup or sanctions screening ran.';
   const summary = signals.length
     ? `Scenario risk ${level}, rubric score ${score.toFixed(2)}. Priced ${priced} from the supplied description. ${hedge}`
-    : `Scenario risk LOW, rubric score 0.00. No published rubric signal was asserted in the supplied description, so the grade is the absence of asserted risk and not a verified safe transaction. ${hedge}`;
+    : `Scenario risk LOW, rubric score 0.00. None of the rubric signals this path reads was recognised in the supplied description, so the grade is the absence of recognised risk and not a verified safe transaction. ${hedge}`;
   const evidence = JSON.stringify({mode:'scenario', description, rubric:SCENARIO_RUBRIC, notice, signals, risk_score:score, assessed_at:now});
   const receipt = makeReceipt(INTENT, 'local:transaction-risk-disclosed-rubric', evidence, 'No external source; user-supplied scenario assertions only');
   receipt.fetched_at = now;

@@ -212,7 +212,7 @@ describe("scenario rubric: unlimited approval", () => {
     // POLICY CHANGE, 2026-12-07: the sentence leads with the verdict and the number in one clause and states that the
     // grade is the absence of asserted risk, instead of an "unassessed" clause beside a LOW field.
     expect(summary).toContain("Scenario risk LOW, rubric score 0.00");
-    expect(summary).toContain("No published rubric signal was asserted");
+    expect(summary).toContain("None of the rubric signals this path reads was recognised");
     expect(summary).toContain("not a verified safe transaction");
     expect(summary).not.toContain("no recognized rubric signal");
     // POLICY CHANGE, 2026-12-07: the six signals the rubric looked for moved out of the sentence and into the fields.
