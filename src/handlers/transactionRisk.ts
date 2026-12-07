@@ -199,6 +199,7 @@ export function familyFromTag(tag: string): SdnFamily | null {
     case "NXT": return "nxt";
     case "ARB": return "arbitrum";
     case "BSC": return "bnb-chain";
+    case "BNB": return "bsc";
     default: return null;
   }
 }
@@ -214,7 +215,10 @@ export function familyFromShape(a: string): SdnFamily | null {
   return null;
 }
 
+const STABLECOIN_TICKERS = new Set(["USDT", "USDC", "BUSD", "DAI", "TUSD", "PAX"]);
+
 export function classifySdnAddress(a: string, tag?: string): SdnFamily | null {
+  if (tag && STABLECOIN_TICKERS.has(tag.toUpperCase())) return familyFromShape(a);
   if (tag) {
     const byTag = familyFromTag(tag);
     // A tag this reader does not know is its own family, not an invitation to guess from the string: an LTC address is
@@ -236,7 +240,7 @@ export function classifySdnAddress(a: string, tag?: string): SdnFamily | null {
 /** Every listed crypto address with the family the file states for it. */
 export function extractSdnEntries(raw: string): SdnEntry[] {
   const out = new Map<string, SdnEntry>();
-  for (const m of raw.matchAll(/Digital Currency Address - ([A-Za-z0-9]+) ([A-Za-z0-9]{20,90})/g)) {
+  for (const m of raw.matchAll(/Digital Currency Address - ([A-Za-z0-9]+) ([A-Za-z0-9]{20,110})/g)) {
     const tag = m[1], token = m[2];
     const family = classifySdnAddress(token, tag);
     if (!family) continue;
@@ -433,7 +437,10 @@ async function screenChainBlob(blob: ChainBlob): Promise<ChainScreen> {
   let sdnScreened = false, sdnMatch: boolean | null = null;
   try {
     const sdn = await fetchSdnAddresses(); raw.sdn = sdn.body; sdnScreened = true;
-    sdnMatch = sdn.addresses.includes(blob.to);
+    // The same gate as the other screening sites: a corpus that cannot hold an EVM address has not screened this one,
+    // so the match is null rather than false and the answer says the screen could not run.
+    sdnScreened = sdn.families.includes("evm");
+    sdnMatch = sdnScreened ? sdn.addresses.includes(blob.to) : null;
     signals.push(sdnMatch
       ? `SANCTIONS_MATCH: ${blob.to} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`
       : `SANCTIONS_SCREEN: ${blob.to} has no exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`);
