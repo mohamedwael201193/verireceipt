@@ -43,7 +43,8 @@ it.each(CITIES)("%s (unbound) is served from the Open-Meteo archive at the geoco
   expect(out).toMatchObject({ location: city, date: DATE, temp_max_c: arch.temperature_2m_max[0], temp_min_c: arch.temperature_2m_min[0], precipitation_mm: arch.precipitation_sum[0], source_method: "open_meteo_archive_default", station: null, station_name: null, reporting_period:"place-local calendar day", resolved_place: place });
   for (const k of ["temp_max_c", "temp_min_c"]) { expect(typeof out[k]).toBe("number"); expect(out[k]).toBeGreaterThanOrEqual(-90); expect(out[k]).toBeLessThanOrEqual(60); }
   expect(out.precipitation_mm).toBeGreaterThanOrEqual(0); expect(out.precipitation_mm).toBeLessThanOrEqual(2000); expect(out.temp_min_c).toBeLessThanOrEqual(out.temp_max_c);
-  expect(String(out.answer)).toContain("Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days), grid estimate at grid point");
+  expect(String(out.answer)).toContain(": high ");
+  expect(String(out.answer)).toContain("From the Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days): a grid estimate at grid point");
   expect(String(out.source)).toContain("Open-Meteo archive");
   // single source, never blended: one geocoder call then one archive call, no NOAA fetch for an unbound place
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);
