@@ -149,6 +149,7 @@ export const DOC_SNIPPETS: Record<DocTabId, string> = {
     'version: "1"\n' +
     'kind: miner\n' +
     'protocol: generic\n' +
+    'id: 774921\n' +
     'slug: verireceipt\n' +
     'name: VeriReceipt Deterministic Oracle\n' +
     'description: \'Zero-LLM deterministic provider with a SHA-256 receipt on every answer (raw_response_sha256:\n' +
