@@ -87,3 +87,16 @@ describe("selecting the entry a question names", () => {
     expect(() => selectEntry(upptime, "")).toThrow(/no service was named/);
   });
 });
+
+describe("the fixtures are pinned to a commit, so a later run reads the same bytes", () => {
+  it("every fixture names the sha it was captured at, and that sha is in the URL it came from", () => {
+    const pins = JSON.parse(readFileSync(join(__dirname, "fixtures/upptime/pins.json"), "utf8")) as { repo: string; sha: string; path: string; source_url: string }[];
+    expect(pins).toHaveLength(4);
+    for (const p of pins) {
+      expect(p.sha).toMatch(/^[0-9a-f]{40}$/);
+      expect(p.source_url).toContain(`/${p.sha}/history/summary.json`);
+      const entries = parseUpptimeSummary(readFileSync(join(__dirname, "..", p.path), "utf8"));
+      expect(entries.length).toBeGreaterThan(3);
+    }
+  });
+});

@@ -1,0 +1,26 @@
+[
+  {
+    "repo": "upptime/upptime",
+    "sha": "028923da96356b0146d4a5c00f3121220b288f6d",
+    "path": "tests/fixtures/upptime/upptime-upptime.json",
+    "source_url": "https://raw.githubusercontent.com/upptime/upptime/028923da96356b0146d4a5c00f3121220b288f6d/history/summary.json"
+  },
+  {
+    "repo": "canonical/upptime",
+    "sha": "6b1d89cc2a43fed008f4dd6d8a476b42b588e702",
+    "path": "tests/fixtures/upptime/canonical-upptime.json",
+    "source_url": "https://raw.githubusercontent.com/canonical/upptime/6b1d89cc2a43fed008f4dd6d8a476b42b588e702/history/summary.json"
+  },
+  {
+    "repo": "openfoodfacts/openfoodfacts-upptime",
+    "sha": "7df80b4cfd50fde6c1c15a44b9bfe7ecc10bdec8",
+    "path": "tests/fixtures/upptime/openfoodfacts-openfoodfacts-upptime.json",
+    "source_url": "https://raw.githubusercontent.com/openfoodfacts/openfoodfacts-upptime/7df80b4cfd50fde6c1c15a44b9bfe7ecc10bdec8/history/summary.json"
+  },
+  {
+    "repo": "searxng/searx-instances-uptime",
+    "sha": "906c985e43cd97ddd09ba9eb7b640e53ba5fdd3f",
+    "path": "tests/fixtures/upptime/searxng-searx-instances-uptime.json",
+    "source_url": "https://raw.githubusercontent.com/searxng/searx-instances-uptime/906c985e43cd97ddd09ba9eb7b640e53ba5fdd3f/history/summary.json"
+  }
+]
