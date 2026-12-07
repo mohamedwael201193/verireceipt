@@ -62,9 +62,11 @@ describe("a code-shaped endpoint is answered from the bundled table", () => {
     expect(codes[0].geocoder.status).toBe("read");
     expect(codes[0].geocoder.distance_km).toBeGreaterThan(1000);
     expect(codes[0].geocoder.disagrees).toBe(true);
-    // Sources disagree, so the answer is not verified.
-    expect(r.endpoint_settlement.verdict).toBe("unverified");
-    expect(String(r.answer_detail)).toContain("the sources disagree");
+    // The geocoder is wrong about the code, so its row never downgrades the answer: the table decides, and the
+    // disagreement stays disclosed.
+    expect(r.endpoint_settlement.verdict).toBe("verified");
+    expect(r.verdict).toBe("verified");
+    expect(String(r.answer_detail)).not.toContain("the sources disagree");
   });
 
   it("BUR next to IST takes both airports' own coordinates and is verified when the geocoder did not answer", async () => {
@@ -90,13 +92,38 @@ describe("a code-shaped endpoint is answered from the bundled table", () => {
     expect(r.verdict).toBe("verified");
   });
 
-  it("a code-shaped token that is not in the table is unmeasured and is never geocoded as a place name", async () => {
+  it("a code-shaped token that is not in the table is read as a place name and never verified as a code", async () => {
+    // Ulm, Rye, Aix and Pau are real places: a three-letter token missing from the table answers as a name, and the answer
+    // says it could be an airport code the table does not cover, so it cannot pass as a settled position.
     const track: string[] = [];
     stub([bursa], { track });
     const r: any = await handleRouteEta({ origin: "QQQ", destination: "LAX" });
-    expect(r.reason_code).toBe("CODE_NOT_IN_TABLE");
-    expect(r.measured).toBe(false);
-    expect(track.some((u) => u.includes("QQQ"))).toBe(false);
+    expect(r.measured).not.toBe(false);
+    expect(r.endpoint_settlement.origin).toBe("uncovered_code");
+    expect(r.endpoint_settlement.verdict).toBe("unverified");
+    expect(r.verdict).toBe("unverified");
+    expect(track.some((u) => u.includes("QQQ"))).toBe(true);
+    const answer = String(r.answer_detail);
+    expect(answer).toContain("could be an airport code the table does not cover");
+    expect(answer).toContain("not settled");
+  });
+
+  it("an uncovered code stays uncovered and unverified even when the dominant rule rewrites how the side settled", async () => {
+    // The pair chooser rewrites settledBy to "dominant" for any side with two or more candidates, so uncovered-ness cannot
+    // live in settledBy: "Aix to Marseille" came back verified with the fallback note in the same object. Two rows for the
+    // token, one unambiguously larger, so the dominant rule fires and the uncovered fact has to survive it.
+    stub([
+      { name: "Ulm", latitude: 48.39841, longitude: 9.99155, country: "Germany", country_code: "DE", admin1: "Baden-Württemberg", feature_code: "PPL", population: 126329 },
+      { name: "Ulm", latitude: 40.0, longitude: -80.0, country: "United States", country_code: "US", admin1: "Pennsylvania", feature_code: "PPL", population: 1200 },
+    ]);
+    const r: any = await handleRouteEta({ origin: "QQQ", destination: "LAX" });
+    expect(r.measured).not.toBe(false);
+    expect(r.endpoint_settlement.origin).toBe("uncovered_code");
+    expect(r.endpoint_settlement.verdict).toBe("unverified");
+    expect(r.verdict).toBe("unverified");
+    // The dominant rule did run: the answer says the population settled the side. The verdict still does not follow it.
+    expect(String(r.answer_detail)).toContain("unambiguously the largest");
+    expect(String(r.answer_detail)).toContain("could be an airport code the table does not cover");
   });
 });
 
