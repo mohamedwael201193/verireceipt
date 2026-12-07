@@ -155,7 +155,7 @@ describe("W1b", () => {
   ]);
   const romeGeo = JSON.stringify({ results: [{ name: "Rome", latitude: 41.8919, longitude: 12.5113, country: "Italy", admin1: "Lazio", country_code: "IT" }] });
 
-  it("(a) a 4-letter place name falls through to the geocoder when no ICAO station matches", async () => {
+  it("(a) a Titlecase 4-letter place name is answered as a place and never claims a station was queried", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url);
@@ -168,7 +168,8 @@ describe("W1b", () => {
     const result = await handleWeatherCheck({ location: "Rome" });
     expect(result.temperature_c).toBe(16);
     expect(String(result.resolved_place)).toContain("Rome, Lazio, Italy");
-    expect(String(result.answer)).toContain("No reporting station ROME");
+    // ROME was never queried on the place-first path, so the answer must not claim it was tried and found silent.
+    expect(String(result.answer)).not.toContain("No reporting station");
     expect(String(result.answer)).toContain("nearest reporting station is HECA");
   });
 
@@ -517,5 +518,51 @@ describe("rulings 2026-12-07", () => {
       expect(String(out.answer)).toContain("Measured temperature");
       expect(String(out.answer)).not.toContain("Model temperature");
     } finally { resetWeatherSourcesForTests(); }
+  });
+});
+
+describe("place-first honesty 2026-12-07", () => {
+  it("a Titlecase four-letter key with the model down never claims a station was queried and found silent", async () => {
+    // Oslo is a place name: the place branch geocodes it and asks ENGM. OSLO is never queried, so neither the answer
+    // nor the receipt evidence may say a station was tried and found silent.
+    resetWeatherSourcesForTests();
+    vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+    const engm = heca.replace(/HECA/g, "ENGM").replace("Cairo Intl, QH, EG", "Oslo/Gardermoen, OS, NO");
+    const directory = JSON.stringify([{ icaoId: "ENGM", siteType: ["METAR"], lat: 59.92, lon: 10.76 }]);
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith("https://api.open-meteo.com/v1/forecast")) return new Response("model down", { status: 500 });
+      if (u.includes("ids=OSLO")) throw new Error("OSLO must not be queried on the place-first path");
+      if (u.includes("ids=ENGM")) return new Response(engm, { status: 200 });
+      if (u.startsWith("https://aviationweather.gov/api/data/stationinfo")) return new Response(directory, { status: 200 });
+      if (u.startsWith("https://geocoding-api.open-meteo.com/")) {
+        return new Response(JSON.stringify({ results: [{ name: "Oslo", latitude: 59.9139, longitude: 10.7522, country: "Norway", country_code: "NO" }] }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out: any = await handleWeatherCheck({ location: "Oslo" });
+    expect(out.station_name).toBe("Oslo/Gardermoen, OS, NO");
+    expect(String(out.answer)).not.toContain("No reporting station");
+    expect(String(out.answer)).toContain("nearest reporting station is ENGM");
+    const rc = out.receipt as { receipt_id: string };
+    const ev = await getReceiptEvidence(rc.receipt_id);
+    const parsed = JSON.parse(String(ev.evidence)) as { icao_fallthrough: string };
+    expect(parsed.icao_fallthrough).toBe("not used");
+  });
+
+  it("a four-letter key that binds no place names the icao: form that would have worked", async () => {
+    for (const key of ["heca", "Heca"]) {
+      resetWeatherSourcesForTests();
+      vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
+      vi.stubGlobal("fetch", async (url: unknown) => {
+        const u = String(url);
+        if (u.startsWith("https://geocoding-api.open-meteo.com/")) return new Response('{"results":[]}', { status: 200 });
+        throw new Error(`unexpected fetch ${u}`);
+      });
+      const out: any = await handleWeatherCheck({ location: key });
+      expect(out.reason_code).toBe("PLACE_NOT_FOUND");
+      expect(out.measured).toBe(false);
+      expect(String(out.answer)).toContain('"icao:HECA"');
+    }
   });
 });

@@ -168,7 +168,10 @@ function weatherReason(code: string, message: string): [string, string] {
   switch (code) {
     case "MISSING_PARAM": return ["MISSING_LOCATION", "no location was supplied, so no temperature was measured; send an ICAO station code, a place name or lat,lon"];
     case "BAD_LOCATION": case "INVALID_LOCATION": return ["UNREADABLE_LOCATION", "the location could not be read as a station code, a place name or latitude,longitude, so no temperature was measured"];
-    case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", "the geocoder returned no place for that location, so no temperature was measured; a place name with its country, or lat,lon, may resolve"];
+    case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", own.includes("icao:")
+      // A four-letter token that binds no place: the refusal names the form that would have worked.
+      ? own
+      : "the geocoder returned no place for that location, so no temperature was measured; a place name with its country, or lat,lon, may resolve"];
     case "AMBIGUOUS_LOCATION": return ["AMBIGUOUS_LOCATION", own];
     case "STATION_NOT_FOUND": return ["STATION_NOT_FOUND", own];
     case "NO_USABLE_OBSERVATION": return ["NO_USABLE_OBSERVATION", own];
@@ -431,10 +434,20 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   // can never serve a whole-degree station reading when a model value is available. "icao:XXXX" still forces the station,
   // and an exact-uppercase token still falls through to the place path when no such station reports.
   const placeFirst = icaoFallthrough && !exactUpper;
+  // A place-first token never queried a station, so nothing on that path may claim one was tried and found silent:
+  // fellThroughFrom stays null there, and only the genuine fallthrough below sets it.
+  // A four-letter token that binds no place name still has one working form, the icao: prefix, so the refusal names it
+  // rather than only suggesting a qualifier or coordinates.
+  const placeMiss = (e: unknown): never => {
+    if (e instanceof ApiError && e.code === "PLACE_NOT_FOUND" && station && /^[A-Za-z]{4}$/.test(station)) {
+      throw unprocessable("PLACE_NOT_FOUND",
+        `no place matching "${locationText}"; if you meant the station ${station}, pass "icao:${station}", or qualify the place name or pass "lat,lon"`);
+    }
+    throw e;
+  };
   let run: Awaited<ReturnType<typeof attempt>>;
   if (placeFirst) {
-    fellThroughFrom = station;
-    const r = await resolveByPlaceOrCoords();
+    const r = await resolveByPlaceOrCoords().catch(placeMiss);
     candidates = r.candidates;
     resolved = r.resolved;
     run = await attempt(candidates.map((c) => c.icaoId));
