@@ -15,11 +15,11 @@ const egll='METAR EGLL 050920Z AUTO 14006KT 7000 OVC020 09/09 Q1035 TEMPO BKN008
 const kjfkQuiet='METAR KJFK 050851Z 21004KT 10SM FEW030 12/08 A2997 RMK AO2 SLP160';
 const metar=egll+'\n'+kjfkQuiet+'\n';
 afterAll(()=>rmSync(dir,{recursive:true,force:true}));afterEach(()=>{resetFlightSourcesForTests();vi.useRealTimers();vi.unstubAllGlobals();});
-function run(clock:string,opts:{page?:string}={}){vi.useFakeTimers();vi.setSystemTime(new Date(clock));vi.stubGlobal('fetch',async(u:unknown)=>{const url=String(u);
+function run(clock:string,opts:{page?:string;adsbdb?:string}={}){vi.useFakeTimers();vi.setSystemTime(new Date(clock));vi.stubGlobal('fetch',async(u:unknown)=>{const url=String(u);
   if(url.includes('flightstats'))return new Response(opts.page?html(opts.page):'no embedded record');
   if(url.includes('nasstatus'))return new Response(nas);
   if(url.includes('aviationweather'))return new Response(metar);
-  if(url.includes('adsbdb'))return new Response(route);
+  if(url.includes('adsbdb'))return new Response(opts.adsbdb??route);
   return new Response('{}');});}
 
 it('a past date with a route echoed: null, unverified, and the date relation stated with its own code',async()=>{
@@ -79,4 +79,39 @@ it('the receipt covers the sources actually read for the dated question',async()
   expect(ev.metar_stations_missing).toEqual([]);
   expect(ev.airport_result_used).toBe(true);
   expect(typeof ev.airport_receipt_id).toBe('string');
+});
+
+// SYNTHETIC EDIT of the recorded AA100 route: callsigns relabelled BA117 and origin/destination swapped, so
+// the fixture publishes LHR-JFK, the sector BA117 actually flies. Labelled, and no live call.
+const ba117Route=(()=>{const d=JSON.parse(route),r=d.response.flightroute;
+  const lhr={...r.destination,iata_code:'LHR',icao_code:'EGLL',country_iso_name:'GB'};
+  const jfk={...r.origin,iata_code:'JFK',icao_code:'KJFK',country_iso_name:'US'};
+  d.response.flightroute={...r,callsign:'BAW117',callsign_icao:'BAW117',callsign_iata:'BA117',origin:lhr,destination:jfk};return JSON.stringify(d);})();
+
+it('a written airport name is compared as codes, so a city pair agrees instead of falsely disagreeing',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:ba117Route});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 London to New York on 2026-12-02'});
+  expect(r).toMatchObject({sector_written:'LONDON-NEW YORK',sector_from_callsign_db:'LHR-JFK',sector_agreement:'agrees',disrupted:null,verdict:'unverified'});
+  expect(r.sector_written_codes.origin).toContain('LHR');
+  expect(r.sector_written_codes.destination).toContain('JFK');
+  expect(r.answer).toContain('resolves to');
+  expect(r.answer).toContain('which contains the sector the public callsign database publishes for this flight (LHR-JFK)');
+  expect(r.answer).not.toContain('disagrees');
+});
+
+it('a written name that resolves to codes the published sector is not inside is a stated disagreement',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:ba117Route});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 London to Madrid on 2026-12-02'});
+  expect(r).toMatchObject({sector_written:'LONDON-MADRID',sector_agreement:'disagrees'});
+  expect(r.sector_written_codes.destination).toContain('MAD');
+  expect(r.answer).toContain('which does not contain the sector the public callsign database publishes for this flight (LHR-JFK)');
+});
+
+it('a written name that resolves to nothing is uncomparable, never a disagreement',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:ba117Route});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 London to Nowhereville on 2026-12-02'});
+  expect(r).toMatchObject({sector_agreement:'unknown',sector_written_codes:{origin:r.sector_written_codes.origin,destination:null}});
+  expect(r.sector_written_codes.origin).toContain('LHR');
+  expect(r.answer).toContain('did not resolve to airport codes, so no agreement or disagreement is stated');
+  expect(r.answer).not.toContain('disagrees');
 });

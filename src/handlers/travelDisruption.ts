@@ -27,6 +27,7 @@ import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { resolveAirportName } from "../data/airportNames";
+import { AIRPORT_CODES } from "../data/airportCodes";
 
 const SOURCE_TIMEOUT_MS = 8000;
 const UA = "VeriReceipt/2.0 travel-disruption observer (+https://verireceipt.vercel.app)";
@@ -81,12 +82,61 @@ export function datedSectorVerdict(input: { relation: DateRelation; airportBool:
   };
 }
 
-/** The sector the question writes against the sector the callsign database publishes. Neither is preferred: a
- *  disagreement is stated, never silently resolved. */
-export function sectorAgreementOf(written: string, callsignSector: string | null): { state: "agrees" | "disagrees" | "unknown"; sentence: string } {
-  if (!callsignSector) return { state: "unknown", sentence: ` The sector written in the question (${written}) could not be checked against a public callsign record for this flight.` };
-  if (written === callsignSector) return { state: "agrees", sentence: ` The sector written in the question (${written}) agrees with the sector the public callsign database publishes for this flight.` };
-  return { state: "disagrees", sentence: ` The sector written in the question (${written}) disagrees with the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.` };
+const nameKey = (text: string): string => String(text ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/** The airport codes one written sector endpoint stands for. The US metro table and the bundled airport-name
+ *  list are tried first, because they carry the coverage the verdict is drawn from; a name neither knows is
+ *  resolved against the bundled IATA table by city or airport name, so "London" and "New York" can be
+ *  compared as codes instead of as text. Null when nothing resolves: an unresolvable name is stated as
+ *  uncomparable, never as a disagreement. */
+export function writtenSectorCodes(name: string): string[] | null {
+  // A written code is already a code, whether or not it is inside the FAA feed's coverage.
+  const token = String(name ?? "").trim().toUpperCase();
+  if (/^[A-Z]{3}$/.test(token) && AIRPORT_CODES[token]) return [token];
+  const named = travelEndpoint(name).map((r) => r.airport);
+  if (named.length) return [...new Set(named)].sort();
+  const key = nameKey(name);
+  if (!key) return null;
+  const out = new Set<string>();
+  for (const [code, entry] of Object.entries(AIRPORT_CODES)) {
+    if (nameKey(entry.city) === key || nameKey(entry.name).includes(key)) out.add(code);
+  }
+  return out.size ? [...out].sort() : null;
+}
+
+/** The sector the question writes against the sector the callsign database publishes. Codes are compared to
+ *  codes, and where the written side resolves to a set (a city or metro name) the test is membership. Neither
+ *  is preferred: a disagreement is stated, never silently resolved, and an uncomparable name is its own state. */
+export function sectorAgreementOf(writtenOrigin: string, writtenDestination: string, callsignSector: string | null): {
+  state: "agrees" | "disagrees" | "unknown"; sentence: string; written_codes: { origin: string[] | null; destination: string[] | null };
+} {
+  const written = `${String(writtenOrigin).toUpperCase()}-${String(writtenDestination).toUpperCase()}`;
+  const originCodes = writtenSectorCodes(writtenOrigin), destinationCodes = writtenSectorCodes(writtenDestination);
+  const written_codes = { origin: originCodes, destination: destinationCodes };
+  if (!callsignSector) return { state: "unknown", sentence: ` The sector written in the question (${written}) could not be checked against a public callsign record for this flight.`, written_codes };
+  const [dbOrigin, dbDestination] = callsignSector.split("-");
+  if (!originCodes || !destinationCodes) {
+    const which = !originCodes && !destinationCodes ? "neither endpoint" : !originCodes ? `the origin (${String(writtenOrigin)})` : `the destination (${String(writtenDestination)})`;
+    return { state: "unknown", sentence: ` The sector written in the question (${written}) could not be compared with the sector the public callsign database publishes for this flight (${callsignSector}): ${which} did not resolve to airport codes, so no agreement or disagreement is stated.`, written_codes };
+  }
+  const plainCodes = originCodes.length === 1 && destinationCodes.length === 1
+    && originCodes[0] === String(writtenOrigin).toUpperCase() && destinationCodes[0] === String(writtenDestination).toUpperCase();
+  if (originCodes.includes(dbOrigin) && destinationCodes.includes(dbDestination)) {
+    return {
+      state: "agrees",
+      sentence: plainCodes
+        ? ` The sector written in the question (${written}) agrees with the sector the public callsign database publishes for this flight.`
+        : ` The sector written in the question (${written}) resolves to ${originCodes.join("/")} and ${destinationCodes.join("/")}, which contains the sector the public callsign database publishes for this flight (${callsignSector}).`,
+      written_codes,
+    };
+  }
+  return {
+    state: "disagrees",
+    sentence: plainCodes
+      ? ` The sector written in the question (${written}) disagrees with the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.`
+      : ` The sector written in the question (${written}) resolves to ${originCodes.join("/")} and ${destinationCodes.join("/")}, which does not contain the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.`,
+    written_codes,
+  };
 }
 
 
@@ -363,7 +413,7 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
       const relation=dateRelation(split.date,snapshotAt);
       const writtenSector=`${String(names[0]).toUpperCase()}-${String(names[1]).toUpperCase()}`;
       const callsignSector=callsign?`${callsign.origin.iata}-${callsign.destination.iata}`:null;
-      const agreement=sectorAgreementOf(writtenSector,callsignSector);
+      const agreement=sectorAgreementOf(String(names[0]),String(names[1]),callsignSector);
       const dated=datedSectorVerdict({relation,airportBool,metarChecked:metar.checked,faaUnread:nasState==='unread',date:split.date,snapshotAt,airportStatus:out.status?String(out.status):null});
       const assessed=dated.assessed;
       const sectorRan=nasState==='read'||metar.checked;
@@ -378,7 +428,7 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
       try{await saveReceipt(evidenceDoc.receipt,evidenceDoc.evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','the weather evidence behind this answer could not be stored');}
       const receipt=evidenceDoc.receipt;
       const [originCode,destinationCode]=routeText.split('-');
-      return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,flight_number:flightId,flight_date:split.date,origin:originCode??null,destination:destinationCode??null,requested_flight:flightId,requested_date:split.date,date_relation:relation,snapshot_at:snapshotAt,sector_written:writtenSector,sector_from_callsign_db:callsignSector,sector_agreement:agreement.state,reason_code:reasonCode,verdict:dated.verdict,confidence:dated.confidence,date_scope:'airport-level current status; no flight-level record for the requested date',resolved_route:callsign?routeText:null,flight_route_source:callsign?callsign.url:null,flight_airline:callsign?callsign.airline:null,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:callsign?{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url}:null,airports_checked:covered,airports_in_faa_list:requested,faa_state:nasState,sector_check_ran:sectorRan},disruption_scope:!assessed?'sector-level: no disruption verdict; not flight-level status':disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status':'sector-level: no airport-level disruption reported by the sources read; not flight-level status',status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',answer};
+      return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,flight_number:flightId,flight_date:split.date,origin:originCode??null,destination:destinationCode??null,requested_flight:flightId,requested_date:split.date,date_relation:relation,snapshot_at:snapshotAt,sector_written:writtenSector,sector_written_codes:agreement.written_codes,sector_from_callsign_db:callsignSector,sector_agreement:agreement.state,reason_code:reasonCode,verdict:dated.verdict,confidence:dated.confidence,date_scope:'airport-level current status; no flight-level record for the requested date',resolved_route:callsign?routeText:null,flight_route_source:callsign?callsign.url:null,flight_airline:callsign?callsign.airline:null,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:callsign?{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url}:null,airports_checked:covered,airports_in_faa_list:requested,faa_state:nasState,sector_check_ran:sectorRan},disruption_scope:!assessed?'sector-level: no disruption verdict; not flight-level status':disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status':'sector-level: no airport-level disruption reported by the sources read; not flight-level status',status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',answer};
     }
   }
   const endpointGroups=names.map(travelEndpoint);
