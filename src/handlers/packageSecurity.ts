@@ -8,6 +8,7 @@ import { unmeasuredAnswer } from '../core/params';
 import { envelope, makeReceipt } from '../core/receipt';
 import { saveReceipt } from '../core/storage';
 import { PublicBodyCache, StartBudget } from '../core/publicSource';
+import { isSolidity, looksLikeCode, runTextChecks } from './securityTextChecks';
 const URL = 'https://api.osv.dev/v1/query';
 let cache = new PublicBodyCache(64, 5 * 60_000);
 let budget = new StartBudget(30, 60_000);
@@ -127,7 +128,8 @@ export type SecurityTarget =
   | { kind: 'package'; ecosystems: Eco[]; name: string; version: string; shape: 'npm' | 'pypi' | 'other'; product?: string }
   | { kind: 'multi'; targets: ProseCoordinate[] }
   | { kind: 'id'; id: string; shape: 'cve' | 'ghsa'; free_text?: true }
-  | { kind: 'unsupported'; shape: 'url' | 'domain' | 'other'; purlType?: string };
+  | { kind: 'unsupported'; shape: 'url' | 'domain' | 'other'; purlType?: string }
+  | { kind: 'text'; text: string };
 const PYPI_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 const PYPI_VERSION = /^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))*(?:(?:a|b|rc)(0|[1-9]\d*))?(?:\.post(0|[1-9]\d*))?(?:\.dev(0|[1-9]\d*))?$/;
 const NPM_PREFIX = /^npm:/i, PYPI_PREFIX = /^(?:pip|pypi):/i;
@@ -343,6 +345,10 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
   // Free text that names exactly one advisory id is an id lookup, not a malformed target: the
   // question "is GHSA-xxxx applicable to this package" is answered by the advisory record itself.
   if (/\s/.test(target)) {
+    // Solidity source is code, and a line like "pragma solidity 0.8.28" would otherwise be read as a package named
+    // solidity at version 0.8.28. It is routed to the text path, which refuses it by name because none of the six
+    // checks covers Solidity.
+    if (isSolidity(target)) return { kind: 'text', text: target };
     const ids = [...target.matchAll(/\b(GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}|CVE-\d{4}-\d{4,19})\b/gi)].map(m => m[1].toUpperCase());
     // Same canonical form the id parser uses: GHSA- prefix upper, the rest lower; CVE upper.
     const canon = (id: string) => id.toUpperCase().startsWith('GHSA-') ? 'GHSA-' + id.slice(5).toLowerCase() : id.toUpperCase();
@@ -357,6 +363,10 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
     const prose = extractProseTargets(target);
     if (prose.length === 1) return { kind: 'package', ...prose[0], shape: 'other' };
     if (prose.length > 1) return { kind: 'multi', targets: prose };
+    // Free text that carries a code construct and names no package and no advisory id is code to check, not a malformed
+    // target. A sentence that names nothing measurable never reaches this branch, because looksLikeCode requires an
+    // actual construct, so the prose refusals keep their shape.
+    if (looksLikeCode(target)) return { kind: 'text', text: target };
   }
   // A bare domain names a website. This intent reviews package advisories and advisory ids, not websites, so the shape
   // is recognised and answered with that limitation rather than with a wrong-shape message about package@version.
@@ -445,7 +455,7 @@ async function handleIdLookup(t: Extract<SecurityTarget, { kind: 'id' }>): Promi
   await persist(receipt, evidence);
   const sev = rec.cvss.length ? `${rec.severity}; ${rec.cvss.join('; ')}` : rec.severity;
   const summary = `OSV has a record for ${rec.id}${rec.aliases.length ? ` (aliases ${rec.aliases.join(', ')})` : ''}: severity ${sev}; OSV lists ${rec.packages.length ? rec.packages.join(', ') : 'no package'} as affected.${rec.summary ? ` ${rec.summary}` : ''} This is a record lookup by id only. It does not say whether your dependency, at the version you use, is affected. ${NOT_AUDIT}`;
-  return envelope('SECURITY_REVIEW_GENERAL', { target: t.id, target_shape: t.shape, vulnerability_count: 1,
+  return envelope('SECURITY_REVIEW_GENERAL', { target: t.id, target_shape: t.shape, vulnerability_count: 1, count_kind: 'active_advisory_records',
     issues: [`${rec.id}${rec.aliases.length ? ` (${rec.aliases.join(', ')})` : ''}; severity ${sev}`],
     aliases: rec.aliases, affected_packages: rec.packages, severity_scores: rec.cvss, references: rec.references, published: rec.published, modified: rec.modified,
     summary, observed_at: obs.fetchedAt }, receipt,
@@ -458,7 +468,7 @@ async function observePackage(eco: Eco, name: string, version: string) {
 }
 export function targetShapeOf(target: unknown): TargetShape {
   try { if (typeof target !== 'string') return 'other'; const t = parseSecurityTarget(target);
-    return t.kind === 'package' ? (t.shape === 'other' ? 'other' : t.shape) : t.kind === 'multi' ? 'other' : t.shape; } catch { return 'other'; }
+    return t.kind === 'package' ? (t.shape === 'other' ? 'other' : t.shape) : t.kind === 'multi' ? 'other' : t.kind === 'text' ? 'other' : t.shape; } catch { return 'other'; }
 }
 const TARGET_LEN_EDGES: [number, string][] = [[0, '0'], [15, '1-15'], [31, '16-31'], [32, '32'], [39, '33-39'], [40, '40'], [63, '41-63'], [64, '64'], [127, '65-127'], [128, '128'], [256, '129-256']];
 /** Closed-vocabulary labels for a target whose shape is "other", for the INVALID_TARGET refusal log only. Never the value or any part of it. */
@@ -489,7 +499,7 @@ async function sourceUnavailable(code: string, reason: string): Promise<Record<s
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'evidence of the attempted source could not be stored; answer unavailable'); }
   return envelope('SECURITY_REVIEW_GENERAL', {
-    target: null, target_shape: null, vulnerability_count: null, issues: [], summary: null, observed_at: null,
+    target: null, target_shape: null, vulnerability_count: null, count_kind: null, issues: [], summary: null, observed_at: null,
     measured: false, reason_code: code, reason, receipt_stored: true,
   }, receipt, { answer: `No value was measured: ${reason}`, verdict: 'unverified', confidence: 0, source: 'OSV query attempted; no response received' });
 }
@@ -497,7 +507,7 @@ async function securityUnmeasured(code: string, reason: string): Promise<Record<
   // Nothing the caller typed is echoed back: the limitation names the accepted formats and
   // the ecosystem class only, so a target never leaves the service inside an answer.
   const answer = await unmeasuredAnswer('SECURITY_REVIEW_GENERAL', code, reason, {
-    target: null, target_shape: null, vulnerability_count: null, issues: [], summary: null, observed_at: null,
+    target: null, target_shape: null, vulnerability_count: null, count_kind: null, issues: [], summary: null, observed_at: null,
   });
   const receipt = answer.receipt as Record<string, unknown> | undefined;
   if (receipt) receipt.quorum_votes = null;
@@ -590,7 +600,7 @@ async function secureReview(eco: Eco, name: string, version: string, observation
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version, zero active advisories; registry-confirmed version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
   await persist(receipt, evidence);
-  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: 0, issues: [], summary,
+  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: 0, count_kind: 'active_advisory_records', issues: [], summary,
     observed_at: observation.fetchedAt }, receipt, { answer: summary, verdict: 'Secure', confidence: 0.85,
       source: `${URL}; exact ${eco} package/version; retrieved ${observation.fetchedAt}; zero active advisories in one database is not a safety guarantee` });
 }
@@ -653,6 +663,7 @@ async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>)
     : `The question names ${rows.length} package versions. ${listing}. The count reported is the worst of those packages: ${worst.out.vulnerability_count} active known advisory record(s) for ${worstLabel}, verdict ${worst.out.verdict}.${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.`;
   return {
     ...worst.out,
+    count_kind: productUnmeasured ? null : 'active_advisory_records',
     target: rows.map((r) => r.label).join(', '),
     vulnerability_count: productUnmeasured ? null : worst.out.vulnerability_count,
     verdict: productUnmeasured ? 'unverified' : worst.out.verdict,
@@ -665,8 +676,45 @@ async function handleMultiTargets(t: Extract<SecurityTarget, { kind: 'multi' }>)
     refused_packages: refused.map((r) => r.label),
   };
 }
+/** A code snippet the caller supplied, answered by the six declared pattern checks. The count is a count of matched
+ * patterns and the answer says so in count_kind: it is not an advisory count, no dependency is resolved, and nothing in
+ * the text is executed. Each finding quotes the line that matched, so the reader can check the match rather than trust
+ * a number. A text carrying no code keeps the shape refusal, and Solidity is refused by name because none of the six
+ * checks covers it. */
+const TEXT_CHECK_SOURCE = 'urn:verireceipt:security-review:pattern-checks';
+async function handleTextReview(t: Extract<SecurityTarget, { kind: 'text' }>): Promise<Record<string, unknown>> {
+  const result = runTextChecks(t.text);
+  if (result.kind === 'solidity') {
+    return securityUnmeasured('SOLIDITY_NOT_CHECKED', 'the target is Solidity source, and the six checks this intent runs do not cover Solidity: a SQL string built by concatenation, a shell command built from a value, a weak password hash, unsafe deserialisation, HTML injection and path traversal. No vulnerability count and no verdict is issued');
+  }
+  if (result.kind === 'not_code') {
+    return securityUnmeasured('INVALID_TARGET', 'target must be npm:name@x.y.z, pip:name@version, PyPI:name@version, name@x.y.z, a CVE-/GHSA- id, or a code snippet for the six pattern checks');
+  }
+  const count = result.findings.length;
+  const issues = [...new Set(result.findings.map((f) => f.cwe))];
+  const checked = result.checks_run.length;
+  const verdict = count ? 'Needs changes' : 'Secure';
+  const summary = count
+    ? `${count} of ${checked} pattern checks matched the code supplied: ${result.findings.map((f) => `${f.check} at line ${f.line} (${f.cwe})`).join(', ')}. Each match is a pattern present in the text and is quoted in findings; this is a pattern check on the text supplied, not a vulnerability in any dependency and not a statement about a running system. No package advisory lookup ran for this answer.`
+    : `None of the ${checked} pattern checks matched the code supplied: a SQL string built by concatenation, a shell command built from a value, a weak password hash, unsafe deserialisation, HTML injection and path traversal. That is the absence of those six patterns in this text, not a clean bill of health, and no package advisory lookup ran for this answer.`;
+  const observedAt = new Date().toISOString();
+  const evidence = JSON.stringify({
+    target_shape: 'code_text', checks_run: result.checks_run, checks_not_run: result.checks_not_run, findings: result.findings,
+    vulnerability_count: count, count_kind: 'pattern_matches', observed_at: observedAt,
+    scope: 'six declared pattern checks over the text the caller supplied; no upstream call, no dependency resolution, no execution of the text',
+  });
+  const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', TEXT_CHECK_SOURCE, evidence, 'six local pattern checks over the supplied text; no upstream source');
+  receipt.fetched_at = observedAt;
+  await persist(receipt, evidence);
+  return envelope('SECURITY_REVIEW_GENERAL', {
+    target: null, target_shape: 'code_text', vulnerability_count: count, issues, summary, observed_at: observedAt,
+    count_kind: 'pattern_matches', checks_run: result.checks_run, checks_not_run: result.checks_not_run, findings: result.findings,
+  }, receipt, { answer: summary, verdict, confidence: count ? 0.9 : 0.8,
+    source: 'no upstream: six declared pattern checks over the text supplied; the count is matched patterns, not active advisory records' });
+}
 async function securityReview(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const t = parseSecurityTarget(q.target);
+  if (t.kind === 'text') return handleTextReview(t);
   if (t.kind === 'unsupported') {
     if (t.shape === 'domain') {
       // Recognised shape, nothing measurable here: a named limitation with the accepted forms, not a wrong-shape error.
@@ -780,7 +828,7 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
   await persist(receipt, evidence);
-  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: advisories.length, unclassified_records: unclassified.unclassified,
+  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: advisories.length, count_kind: 'active_advisory_records', unclassified_records: unclassified.unclassified,
     issues: advisories.map(a => `${a.id}${a.aliases.length ? ` (${a.aliases.join(', ')})` : ''}; severity ${a.severity}; ${a.versionEvidence}`), summary,
     observed_at: observation.fetchedAt }, receipt, { answer: `${summary} Needs changes: review the listed advisories and applicable fixes.`,
       verdict: 'Needs changes', confidence: 0.85, source: `${URL}; exact ${eco} package/version; retrieved ${observation.fetchedAt}; cached at most 5 minutes; advisory count is not a safety guarantee` });
