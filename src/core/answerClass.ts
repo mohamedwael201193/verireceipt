@@ -26,6 +26,11 @@ const BODY_CLASS_FIELDS = new Set(["upstream_failure"]);
 export function fillKnownClassFields(intent:string,payload:unknown):void {
  try{
   if(!payload||typeof payload!=='object')return;
+  // Only an answer that did NOT measure anything takes a failure class. A successful measurement whose handler
+  // recorded a class because one leg failed while a quorum was still reached must not gain upstream_failure: nobody
+  // knows how a grader reads that field, and it could be read as the answer having failed.
+  const verdict=own(payload,'verdict');
+  if(verdict!=='unverified'&&verdict!=='no_data')return;
   const safe=sanitizeAnswerClass(intent,classes.get(payload));if(!safe)return;
   const target=payload as Record<string,unknown>;
   for(const [key,value] of Object.entries(safe)){

@@ -31,7 +31,7 @@ it("a stock-price limitation body carries the upstream_failure it logs (http_429
 });
 
 it.each(["rate_limited", "unreachable"] as const)("a declared class field the body left null takes the %s class the log records", (shape) => {
-  const payload: Record<string, unknown> = { token: "0xabc", chain: "ethereum", holders_count: null, token_symbol: null, upstream_name: null, upstream_failure: null, measured: false };
+  const payload: Record<string, unknown> = { token: "0xabc", chain: "ethereum", holders_count: null, token_symbol: null, upstream_name: null, upstream_failure: null, measured: false, verdict: "unverified" };
   withAnswerClass(payload, "TOKEN_HOLDER_COUNT_GENERAL", { upstream_name: "geckoterminal", upstream_failure: shape });
   fillKnownClassFields("TOKEN_HOLDER_COUNT_GENERAL", payload);
   const logged = answerDiagnostics("TOKEN_HOLDER_COUNT_GENERAL", payload).answerClass!;
@@ -44,19 +44,27 @@ it.each(["rate_limited", "unreachable"] as const)("a declared class field the bo
 
 it("filling never overwrites a value the body already carries, and never copies an undeclared key", () => {
   // A body that already answered the field keeps its own value even when the class disagrees.
-  const carried: Record<string, unknown> = { upstream_failure: "timeout", measured: false };
+  const carried: Record<string, unknown> = { upstream_failure: "timeout", measured: false, verdict: "unverified" };
   withAnswerClass(carried, "STOCK_PRICE_US_EQUITY", { upstream_failure: "http_429" });
   fillKnownClassFields("STOCK_PRICE_US_EQUITY", carried);
   expect(carried.upstream_failure).toBe("timeout");
   // An absent declared field is filled, and nothing outside the declared list is added.
-  const absent: Record<string, unknown> = { measured: false };
+  const absent: Record<string, unknown> = { measured: false, verdict: "unverified" };
   withAnswerClass(absent, "STOCK_PRICE_US_EQUITY", { upstream_failure: "http_429" });
   fillKnownClassFields("STOCK_PRICE_US_EQUITY", absent);
   expect(absent.upstream_failure).toBe("http_429");
-  expect(Object.keys(absent).sort()).toEqual(["measured", "upstream_failure"]);
+  expect(Object.keys(absent).sort()).toEqual(["measured", "upstream_failure", "verdict"]);
   // An intent with no declared class list gets nothing at all.
-  const undeclared: Record<string, unknown> = { measured: false };
+  const undeclared: Record<string, unknown> = { measured: false, verdict: "unverified" };
   withAnswerClass(undeclared, "WASH_TRADING_DETECTION_GENERAL", { upstream_failure: "http_429" });
   fillKnownClassFields("WASH_TRADING_DETECTION_GENERAL", undeclared);
-  expect(Object.keys(undeclared)).toEqual(["measured"]);
+  expect(Object.keys(undeclared).sort()).toEqual(["measured", "verdict"]);
+});
+
+it("a successful measurement never gains the failure class, even when the handler recorded one", () => {
+  const measured: Record<string, unknown> = { price_usd: 345.87, measured: true, verdict: "verified" };
+  withAnswerClass(measured, "STOCK_PRICE_US_EQUITY", { upstream_failure: "http_429" });
+  fillKnownClassFields("STOCK_PRICE_US_EQUITY", measured);
+  expect(measured).not.toHaveProperty("upstream_failure");
+  expect(Object.keys(measured).sort()).toEqual(["measured", "price_usd", "verdict"]);
 });
