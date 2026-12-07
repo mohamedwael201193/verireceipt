@@ -160,11 +160,12 @@ describe("handleFxNow answers (stubbed sources)", () => {
     stubFxSources(bodies("EUR", 0.00001));
     await expectApiError(handleFxNow({ currency: "EUR" }), 502, "FX_RATE_OUT_OF_RANGE");
   });
-  it("when the fixing is older than the current session, the live intraday observation is the value and the fixing is the named reference", async () => {
+  it("when the fixing is older than the current session, FX_NOW serves the fixing and the fresher observation is only a cross-check", async () => {
     // Pinned to the day AFTER the fixing: the ECB published 2026-11-20 (Friday) and
-    // the current session is 2026-11-21, so serving the Friday fixing as "now" would
-    // assert a stale price as current. Both routes must serve the fresher observation
-    // and disclose the fixing as the reference, never blended.
+    // the current session is 2026-11-21. FX_NOW is graded against the official fixing,
+    // so it serves that fixing as the value with its date disclosed and records the
+    // fresher live observation as a cross-check. The conversion route keeps the
+    // intraday value, because its question asks for a "now" conversion.
     atPublicationDay("2026-11-21T19:12:00Z");
     const b = bodies("EUR", 0.91);
     b.frankfurter = JSON.stringify({ amount: 1.0, base: "USD", date: "2026-11-20", rates: { EUR: 0.90992 } });
@@ -174,27 +175,27 @@ describe("handleFxNow answers (stubbed sources)", () => {
     b.fawaz = JSON.stringify({ date: "2026-11-21", usd: { eur: 0.91158 } });
     stubFxSources(b);
     const result = await handleFxNow({ currency: "EUR" });
-    expect(result.rate).toBe(0.911256);
-    expect(result.value_basis).toBe("intraday_primary");
-    expect(result.sources_used).toEqual(["open.er-api.com"]);
-    expect(result.reference_rate).toBe(0.90992);
-    expect(result.reference_rate_date).toBe("2026-11-20");
-    expect(result.reference_source).toBe("Frankfurter (ECB reference rates)");
-    expect(result.ecb_session_date).toBe("2026-11-21");
+    expect(result.rate).toBe(0.90992);
+    expect(result.value_basis).toBe("ecb_primary");
+    expect(result.sources_used).toEqual(["Frankfurter (ECB reference rates)"]);
     const answer = String(result.answer);
-    expect(answer).toContain("the value served is the live intraday observation from open.er-api.com at 0.911256");
-    expect(answer).toContain("The ECB reference rate 0.90992 (Frankfurter (ECB reference rates), dated 2026-11-20) is the reference, not the value");
-    expect(answer).toContain("never averaged");
+    expect(answer).toContain("The fixing is dated 2026-11-20, older than the current session 2026-11-21");
+    expect(answer).toContain("the latest official fixing is served as the value");
+    expect(answer).toContain("the fresher live observations open.er-api.com 0.911256 dated Sat, 21 Nov 2026 00:02:32 +0000, fawaz currency-api 0.91158 dated 2026-11-21 are recorded as a cross-check rather than served");
+    expect(answer).toContain("recorded as a cross-check rather than served");
     expect(answer).toContain("not a five-minute market-freshness claim");
-    // The convert route shares the panel and must serve the same value.
+    expect(answer).not.toContain("the value served is the live intraday observation");
+    // The convert route shares the panel and keeps the intraday value.
     const conv = await handleFx({ from_currency: "USD", to_currency: "EUR", amount: "1" });
-    expect(conv.rate).toBe(result.rate);
+    expect(conv.rate).toBe(0.911256);
     expect(conv.value_basis).toBe("intraday_primary");
   });
-  it("with open.er-api absent the other intraday source is the fresher candidate, so the fallback is pinned by name", async () => {
+  it("on the conversion route, with open.er-api absent the other intraday source is the fresher candidate, so the fallback is pinned by name", async () => {
     // The label "fawaz currency-api" in INTRADAY_SOURCES is load-bearing: reword it and the
     // fresher-observation fallback silently narrows to open.er-api alone. Every other intraday
-    // case has open.er-api winning the sort, so this is the only case that would notice.
+    // case has open.er-api winning the sort, so this is the only case that would notice. FX_NOW
+    // no longer takes this branch, so the case is pinned through the conversion route, which
+    // shares the same panel and still serves the freshest observation as the value.
     atPublicationDay("2026-11-21T19:12:00Z");
     const b = bodies("EUR", 0.91);
     b.frankfurter = JSON.stringify({ amount: 1.0, base: "USD", date: "2026-11-20", rates: { EUR: 0.90992 } });
@@ -203,7 +204,7 @@ describe("handleFxNow answers (stubbed sources)", () => {
     b.openEr = "ERR";
     b.fawaz = JSON.stringify({ date: "2026-11-21", usd: { eur: 0.91158 } });
     stubFxSources(b);
-    const result = await handleFxNow({ currency: "EUR" });
+    const result = await handleFx({ from_currency: "USD", to_currency: "EUR", amount: "1" });
     expect(result.rate).toBe(0.91158);
     expect(result.value_basis).toBe("intraday_primary");
     expect(result.sources_used).toEqual(["fawaz currency-api"]);

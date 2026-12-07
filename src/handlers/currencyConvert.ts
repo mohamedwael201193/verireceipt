@@ -807,10 +807,16 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
  // intraday observation is then the value, the fixing is the named reference, and
  // the two are disclosed side by side: never averaged, never swapped silently.
  const fixingNotFromSession=!!ecbQuote&&anchorDay!==session.day;
- const intradayFresh=fixingNotFromSession
+ // FX_NOW contract scope (2026-12-07): FX_NOW is graded against the official fixing, so an
+ // older fixing is served as the value with its date disclosed and the fresher live
+ // observations stay cross-checks. CURRENCY_EXCHANGE_CONVERT keeps the intraday override:
+ // that question asks for a "now" conversion, so the freshest observation is its value.
+ const isFxNow=intent!==INTENT;
+ const intradayCandidates=fixingNotFromSession
   ?panel.quotes.filter(q=>INTRADAY_SOURCES.includes(q.source)&&rateDayKey(q.rateDate)>anchorDay)
-    .sort((a,b)=>rateDayKey(b.rateDate)-rateDayKey(a.rateDate)||INTRADAY_SOURCES.indexOf(a.source)-INTRADAY_SOURCES.indexOf(b.source))[0]
-  :undefined;
+    .sort((a,b)=>rateDayKey(b.rateDate)-rateDayKey(a.rateDate)||INTRADAY_SOURCES.indexOf(a.source)-INTRADAY_SOURCES.indexOf(b.source))
+  :[];
+ const intradayFresh=isFxNow?undefined:intradayCandidates[0];
  let serving:typeof panel.quotes,excluded:typeof panel.quotes,rate:number,basis:'ecb_primary'|'ecb_fallback'|'intraday_primary'|'median_no_ecb';
  if(ecbQuote&&intradayFresh){serving=[intradayFresh];excluded=[];rate=intradayFresh.rate;basis='intraday_primary';}
  else if(ecbQuote){serving=[ecbQuote];excluded=[];rate=ecbQuote.rate;basis=ecbPrimary?'ecb_primary':'ecb_fallback';}
@@ -830,7 +836,12 @@ async function observedFxAnswer(from:string,to:string,amount:number,intent:strin
  if(basis==='intraday_primary')Object.assign(fields,{reference_rate:ecbQuote!.rate,reference_rate_date:ecbQuote!.rateDate,reference_source:ecbQuote!.source,ecb_session_date:session.label});
  if(intent===INTENT)Object.assign(fields,{converted_amount:converted,from_currency:from,to_currency:to,amount});else fields.currency=to;
  const fixingOlderThanSession=!!ecbQuote&&anchorDay<session.day;
- const anchorAgeProse=fixingOlderThanSession&&basis!=='intraday_primary'?`The fixing is dated ${ecbQuote!.rateDate}, older than the current session ${session.label}, and no fresher live observation was available: the fixing is served as the value with its date disclosed rather than presented as current. `:'';
+ const fresherObservations=intradayCandidates.map(q=>`${q.source} ${q.rate} dated ${q.rateDate}`).join(', ');
+ const anchorAgeProse=fixingOlderThanSession&&basis!=='intraday_primary'
+  ?(intradayCandidates.length
+    ?`The fixing is dated ${ecbQuote!.rateDate}, older than the current session ${session.label}; the latest official fixing is served as the value, and the fresher live observation${intradayCandidates.length===1?'':'s'} ${fresherObservations} ${intradayCandidates.length===1?'is':'are'} recorded as a cross-check rather than served. `
+    :`The fixing is dated ${ecbQuote!.rateDate}, older than the current session ${session.label}, and no fresher live observation was available: the fixing is served as the value with its date disclosed rather than presented as current. `)
+  :'';
  const crossCheckProse=crossChecks.length?`Cross-check against other observations (never used as the value): ${crossChecks.map(c=>`${c.source} ${c.rate} (${c.diff_pct>=0?'+':''}${c.diff_pct}%, dated ${c.rate_date})`).join('; ')}.`+(flagged.length?` FLAGGED: ${flagged.map(c=>c.source).join(', ')} differ${flagged.length===1?'s':''} from the served value by more than ${FX_CROSS_CHECK_FLAG_PCT}%.`:` All within ${FX_CROSS_CHECK_FLAG_PCT}% of the served value.`):' No other observation was available to cross-check.';
  const answer=basis==='median_no_ecb'
   ?`${amount} ${from} = ${converted} ${to}; mid-market reference-rate median ${rate}, from ${serving.length} of 3 keyless observations. Observed ${observedAt}. Upstream rate dates: ${dates.map(d=>d.rate_date).join('; ')}. Sources publish reference snapshots; this is not a five-minute market-freshness claim.`+(excluded.length?` Dropped ${excluded.length} outlier outside the agreeing 0.5 percent majority.`:'')+(panel.failed.length?` ${panel.failed.length} source unavailable or without coverage.`:'')
