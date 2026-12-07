@@ -169,15 +169,35 @@ export async function loadFeeds(): Promise<FeedState[]> {
  * refusing. URL_SCAN does not pass it and keeps its refusal. */
 export function requireBoundedThreatView(view: FeedView, indicator: string, positive: boolean | null, unknownAllowed = false, partialNegativeAllowed = false): void {
   if (!view.unavailable.length) return;
-  const host = /^https?:\/\//i.test(indicator) ? canonicalScreeningHost(indicator) : indicator;
-  const ip = isIP(host) === 4;
-  const url = /^https?:\/\//i.test(indicator);
-  const applicable = view.states.filter(s => ip
-    ? s.feed.kind === "ip" || s.feed.kind === "cidr" || (url && s.feed.kind === "url")
-    : s.feed.kind === "domain" || s.feed.kind === "wildcard-domain" || (url && s.feed.kind === "url"));
-  if (view.unavailable.length > 1 || applicable.length < 2 || (!positive && !unknownAllowed && !partialNegativeAllowed)) {
+  const missing = applicableUnavailable(view, indicator);
+  // A feed that never screens this indicator type cannot make the screening incomplete: a domain with the IP-only
+  // Spamhaus feed down had every applicable feed answer, so that is a measured negative, not a null.
+  if (!missing.length) return;
+  const answered = applicableAnswered(view, indicator);
+  if (missing.length > 1 || answered < 1 || (!positive && !unknownAllowed && !partialNegativeAllowed)) {
     throw upstreamUnavailable("THREAT_FEED_DEGRADED", `Incomplete threat screening: ${view.unavailable.join("; ")}; no supported definitive verdict`);
   }
+}
+/** True when this indicator is screened by a feed of this kind. */
+function screensKind(kind: FeedState["feed"]["kind"], ip: boolean, url: boolean): boolean {
+  return ip
+    ? kind === "ip" || kind === "cidr" || (url && kind === "url")
+    : kind === "domain" || kind === "wildcard-domain" || (url && kind === "url");
+}
+function indicatorShape(indicator: string): { ip: boolean; url: boolean } {
+  const host = /^https?:\/\//i.test(indicator) ? canonicalScreeningHost(indicator) : indicator;
+  return { ip: isIP(host) === 4, url: /^https?:\/\//i.test(indicator) };
+}
+/** The feeds that failed AND would have screened this indicator type. Deciding malicious is null on the raw count
+ * instead of this list is what reported a domain as an incomplete screening when only an IP-only feed was down. */
+export function applicableUnavailable(view: FeedView, indicator: string): FeedState["feed"][] {
+  const { ip, url } = indicatorShape(indicator);
+  return FEEDS.filter((f) => screensKind(f.kind, ip, url) && view.unavailable.some((u) => u.startsWith(f.name)));
+}
+/** How many feeds that screen this indicator type actually answered. */
+export function applicableAnswered(view: FeedView, indicator: string): number {
+  const { ip, url } = indicatorShape(indicator);
+  return view.states.filter((s) => screensKind(s.feed.kind, ip, url)).length;
 }
 export function degradedThreatDisclosure(view: FeedView): string {
   return view.unavailable.length ? ` INCOMPLETE SCREENING: unavailable feeds: ${view.unavailable.join("; ")}. Results cover only ${view.states.length} available feeds; missing data is not a clean result.` : "";
@@ -346,7 +366,8 @@ export async function handleThreatIndicator(query: Record<string, string | undef
   // A completed screening that finds nothing is a measured negative. A screening with feeds
   // missing is not: absence across partial coverage is unknown, so malicious is null and the
   // answer class says partial_feeds rather than not_listed.
-  const malicious: boolean | null = matches.length > 0 ? true : (view.unavailable.length ? null : false);
+  const missingApplicable = applicableUnavailable(view, indicator);
+  const malicious: boolean | null = matches.length > 0 ? true : (missingApplicable.length ? null : false);
   requireBoundedThreatView(view, indicator, malicious, false, true);
   const context = await threatContext(indicator);
   const listedBy = [...new Set([...matches.map(m => m.feed), ...((context.context_listed_by as string[]) ?? [])])];
