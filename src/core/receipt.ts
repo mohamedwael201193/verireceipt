@@ -167,6 +167,14 @@ export function unstoredReceipt(receipt: Receipt | Record<string, unknown>): Rec
   return served;
 }
 
+/** Answers that say, in the served text, that nothing was measured. Only a "verified"
+ * verdict is downgraded by this: unverified, unresolved, unknown and the other unmeasured
+ * words are not claims about the claim and pass through unchanged. */
+const MEASUREMENT_DISCLAIMER = /(No (?:value|price|balance|yield|score|result|quote|supply|attestation)[^.]{0,40}was measured|Nothing was (?:measured|screened|inferred|priced)|No malicious value was measured|could not be measured|is not proof the file is clean|no exact match in the window)/i;
+export function disclaimsMeasurement(answer: string): boolean {
+  return MEASUREMENT_DISCLAIMER.test(answer);
+}
+
 export function envelope(
   intent: string,
   fields: Record<string, unknown>,
@@ -179,12 +187,17 @@ export function envelope(
       throw new Error(`envelope field collides with reserved key: ${key}`);
     }
   }
+  // A verdict is a statement about the claim. When the answer itself says nothing was
+  // measured, no verdict about the claim can be read out of the response, so a "verified"
+  // verdict would assert something the answer denies. The verdict is then null; callers
+  // that already pass an unmeasured word keep it, because those words are not claims.
+  const verdict = meta.verdict === "verified" && disclaimsMeasurement(meta.answer) ? null : meta.verdict;
   return {
     // Put the factual answer before potentially large lists. JSON field names,
     // numeric units, verification status and receipt evidence stay unchanged.
     answer: meta.answer,
     ...fields,
-    verdict: meta.verdict,
+    verdict,
     confidence: meta.confidence,
     source: meta.source,
     ...(meta.omitCheckedAt ? {} : { checked_at: new Date().toISOString() }),
