@@ -1,6 +1,17 @@
 import { upstreamUnavailable } from '../core/errors';
 import { readPublicBody, PublicBodyCache, retryAfterBucket, limitScope } from '../core/publicSource';
-export const STORM_HEURISTIC='VeriReceipt heuristic, not an official warning or contract formula: gust >=60/90/120 km/h OR maximum rolling 24-hour forecast precipitation >=25/50/100 mm gives MODERATE/HIGH/SEVERE (0.5/0.75/1), otherwise LOW (0). For windows shorter than 24h, rain uses that shorter window. Final score is maximum of forecast heuristic and available NWS alert score.';
+export const STORM_HEURISTIC='VeriReceipt heuristic, not an official warning or contract formula. Each of peak gust (km/h) and maximum rolling 24-hour forecast precipitation (mm; windows shorter than 24h use that shorter window) maps to a 0-1 score, and the forecast score is the larger of the two. Gust: below 60 the score is 0.35*gust/60 (0 at 0, LOW); 60 gives 0.5 (MODERATE); 60 to 90 rises linearly to 0.75 (HIGH); 90 to 120 rises linearly to 1 (SEVERE); 120 and above is 1. Rain: below 25 the score is 0.35*rain/25 (LOW); 25 gives 0.5; 25 to 50 rises linearly to 0.75; 50 to 100 rises linearly to 1; 100 and above is 1. Scores are rounded to 4 decimals. Level: LOW below 0.375, MODERATE from 0.375, HIGH from 0.625, SEVERE from 0.875, so the old thresholds gust >=60/90/120 km/h or rain >=25/50/100 mm still give at least MODERATE/HIGH/SEVERE, and levels between the floors now sit higher than the old steps did (for example gust 75 is HIGH and gust 105 is SEVERE). Final score is the maximum of the forecast score and the available NWS alert score (Extreme 1, Severe 0.75, Moderate 0.5, Minor and Unknown 0.25).';
+/** Piecewise-linear score from a measurement and its MODERATE/HIGH/SEVERE floors (x1,x2,x3). Below x1 it is a LOW-range ramp capped under 0.35. */
+export function stormComponentScore(x:number,x1:number,x2:number,x3:number):number {
+ if(!(x>0))return 0;
+ if(x<x1)return 0.35*x/x1;
+ if(x>=x3)return 1;
+ if(x<x2)return 0.5+0.25*(x-x1)/(x2-x1);
+ return 0.75+0.25*(x-x2)/(x3-x2);
+}
+export function stormForecastScore(peakGust:number,max24:number):number {
+ return Number(Math.max(stormComponentScore(peakGust,60,90,120),stormComponentScore(max24,25,50,100)).toFixed(4));
+}
 export function forecastWindow(now:number,hours:number):{start:number;end:number} {
  const start=Math.ceil(now/3600000)*3600000;return {start,end:start+hours*3600000};
 }
@@ -20,7 +31,7 @@ export function parseStormForecast(raw:string,start:number,end:number):StormFore
  }
  const total=rain.reduce((s:number,v:number)=>s+v,0);if(total>5000)throw new Error('forecast precipitation outside contract range');
  let max24=0,rolling=0;for(let i=0;i<n;i++){rolling+=rain[i];if(i>=24)rolling-=rain[i-24];max24=Math.max(max24,rolling);}
- const peak=Math.max(...gusts);const score=peak>=120||max24>=100?1:peak>=90||max24>=50?.75:peak>=60||max24>=25?.5:0;
+ const peak=Math.max(...gusts);const score=stormForecastScore(peak,max24);
  return {peakGust:peak,precipitation:Number(total.toFixed(6)),max24hPrecipitation:Number(max24.toFixed(6)),score,grid:{latitude:j.latitude,longitude:j.longitude}};
 }
 export const FORECAST_DAILY_BUDGET=2000;

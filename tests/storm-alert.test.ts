@@ -105,7 +105,7 @@ describe("STORM_ALERT_GENERAL", () => {
     vi.useFakeTimers(); vi.setSystemTime(FROZEN);
     stub({ alerts: louisvilleNone });
     const result = await handleStormAlert({ location: "38.2527,-85.7585" });
-    expect(result.risk_score).toBe(0);
+    expect(result.risk_score).toBeLessThan(0.375);
     expect(result.risk_level).toBe("LOW");
     expect(String(result.answer)).toContain("scored issued products (none)");
   });

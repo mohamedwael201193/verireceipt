@@ -1,7 +1,7 @@
 import {afterAll,afterEach,describe,it,expect,vi} from 'vitest';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';import {join} from 'node:path';
 const dir=mkdtempSync('/tmp/storm-forecast-');process.env.SQLITE_PATH=join(dir,'db.sqlite');
-import {parseStormForecast,forecastWindow,stormForecastUrl,readStormForecast,resetStormForecastForTests,stormBudgetCountsForTests} from '../src/handlers/stormForecast';
+import {parseStormForecast,stormForecastScore,forecastWindow,stormForecastUrl,readStormForecast,resetStormForecastForTests,stormBudgetCountsForTests} from '../src/handlers/stormForecast';
 import {handleStormAlert} from '../src/handlers/stormAlert';
 import {getReceiptEvidence} from '../src/core/storage';import {sha256Hex} from '../src/core/receipt';
 const raw=readFileSync(join(__dirname,'fixtures/storm-forecast/cairo.json'),'utf8');
@@ -12,13 +12,13 @@ const body=()=>JSON.parse(raw);
 function control(gust:number,rain:number,n=24){const j=body();j.hourly={time:Array.from({length:n},(_,i)=>start/1000+(i+1)*3600),wind_gusts_10m:Array(n).fill(gust),precipitation:Array(n).fill(rain)};return JSON.stringify(j);}
 describe('storm complete aligned forecast window',()=>{
  it('replays actual Cairo body with original hash and exact future window',()=>{
-  expect(sha256Hex(Buffer.from(raw))).toBe(meta.sha256);const f=parseStormForecast(raw,start,end);expect(f.peakGust).toBe(22.3);expect(f.precipitation).toBe(0);expect(f.score).toBe(0);expect(stormForecastUrl(30.0444,31.2357,start,end)).toBe(meta.url);
+  expect(sha256Hex(Buffer.from(raw))).toBe(meta.sha256);const f=parseStormForecast(raw,start,end);expect(f.peakGust).toBe(22.3);expect(f.precipitation).toBe(0);expect(f.score).toBe(0.1301);expect(stormForecastUrl(30.0444,31.2357,start,end)).toBe(meta.url);
  });
  it('rounds forward, never includes preceding current-hour rain',()=>{
   expect(forecastWindow(start-1,24)).toEqual({start,end});expect(forecastWindow(start,24)).toEqual({start,end});expect(forecastWindow(start+1,1)).toEqual({start:start+3600000,end:start+7200000});
  });
- it.each([[59.9,0,0],[60,0,.5],[90,0,.75],[120,0,1],[0,25/24,.5],[0,50/24,.75],[0,100/24,1]])('threshold control gust %s rain/h %s score %s',(g,r,score)=>expect(parseStormForecast(control(g,r),start,end).score).toBe(score));
- it('ten-day accumulation is not mistaken for one severe day',()=>{const f=parseStormForecast(control(0,1,240),start,start+240*3600000);expect(f.precipitation).toBe(240);expect(f.max24hPrecipitation).toBe(24);expect(f.score).toBe(0);});
+ it.each([[59.9,0,0.3494],[60,0,.5],[90,0,.75],[120,0,1],[0,25/24,.5],[0,50/24,.75],[0,100/24,1]])('threshold control gust %s rain/h %s score %s',(g,r,score)=>expect(parseStormForecast(control(g,r),start,end).score).toBe(score));
+ it('ten-day accumulation is not mistaken for one severe day',()=>{const f=parseStormForecast(control(0,1,240),start,start+240*3600000);expect(f.precipitation).toBe(240);expect(f.max24hPrecipitation).toBe(24);expect(f.score).toBe(0.336);});
  it.each(['missing','null','negative','units','rain-units','time-gap','duplicate','extra','nan','range'])('refuses %s malformed control',kind=>{
   const j=body();if(kind==='missing')j.hourly.precipitation.pop();if(kind==='null')j.hourly.precipitation[0]=null;if(kind==='negative')j.hourly.wind_gusts_10m[0]=-1;if(kind==='units')j.hourly_units.wind_gusts_10m='m/s';if(kind==='rain-units')j.hourly_units.precipitation='inch';if(kind==='time-gap')j.hourly.time[1]+=3600;if(kind==='duplicate')j.hourly.time[1]=j.hourly.time[0];if(kind==='extra')j.hourly.time.push(end/1000+3600);if(kind==='nan')j.hourly.precipitation[0]='NaN';if(kind==='range')j.hourly.wind_gusts_10m[0]=501;
   expect(()=>parseStormForecast(JSON.stringify(j),start,end)).toThrow();
@@ -70,4 +70,10 @@ it('burst rejections consume no budgets: real read counts recover atomically',as
  expect(f).toHaveBeenCalledTimes(30);expect(stormBudgetCountsForTests()).toEqual({day:30,hour:30,minute:30});
  await vi.advanceTimersByTimeAsync(60000);await readStormForecast(meta.url+'&after-minute=1');expect(f).toHaveBeenCalledTimes(31);expect(stormBudgetCountsForTests()).toEqual({day:31,hour:31,minute:1});
  await vi.advanceTimersByTimeAsync(3600000);await readStormForecast(meta.url+'&after-hour=1');expect(f).toHaveBeenCalledTimes(32);expect(stormBudgetCountsForTests()).toEqual({day:32,hour:1,minute:1});
+});
+it('storm score is continuous and monotone in gust and 24h rain, with the 0.5/0.75/1 floors kept',()=>{
+  const gs=[0,10,30,59.9,60,75,90,105,120,200].map(g=>stormForecastScore(g,0));for(let i=1;i<gs.length;i++)expect(gs[i]).toBeGreaterThanOrEqual(gs[i-1]);
+  const rs=[0,5,24.9,25,40,50,75,100,300].map(r=>stormForecastScore(0,r));for(let i=1;i<rs.length;i++)expect(rs[i]).toBeGreaterThanOrEqual(rs[i-1]);
+  expect([stormForecastScore(60,0),stormForecastScore(90,0),stormForecastScore(120,0),stormForecastScore(0,25),stormForecastScore(0,50),stormForecastScore(0,100)]).toEqual([.5,.75,1,.5,.75,1]);
+  expect(stormForecastScore(300,300)).toBe(1);expect(stormForecastScore(0,0)).toBe(0);expect(stormForecastScore(59.9,0)).toBeLessThan(.5);
 });
