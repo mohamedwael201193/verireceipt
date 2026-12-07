@@ -26,5 +26,38 @@ describe('served vulnerability_count over the open OSV id space', () => {
     expect(out.ecosystem).toBe('crates.io');
     expect(out.vulnerability_count).toBe(2);
     expect(out.measured).not.toBe(false);
+    expect(out.unclassified_records).toBe(0);
+  });
+
+  it('serves the unclassified count and says the skip happened, on the mixed path', async () => {
+    vi.stubGlobal('fetch', async (u: unknown) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return new Response(JSON.stringify({ vulns: [rec('RUSTSEC-2026-0384'), { ...rec('RHSA-2024:1234') }] }), { status: 200 });
+      throw new Error('unexpected ' + s);
+    });
+    const out: any = await handlePackageSecurity({ target: 'pkg:cargo/tokio@1.54.0' });
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.unclassified_records).toBe(1);
+    expect(String(out.summary)).toContain('1 record(s) in families this intent does not classify');
+    // The surviving record is the one served, and the unclassified record is not in the issues list.
+    expect(String(out.issues)).toContain('RUSTSEC-2026-0384');
+    expect(String(out.issues)).not.toContain('RHSA-2024:1234');
+  });
+
+  it('never claims the registry does not publish a release when every record was merely unclassified', async () => {
+    // Reviewer 2: two unclassified records only used to serve 422 NO_ADVISORY_COVERAGE saying crates.io does not publish
+    // tokio@1.54.0. crates.io does publish it and OSV returned two records; they were skipped, not absent.
+    vi.stubGlobal('fetch', async (u: unknown) => {
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return new Response(JSON.stringify({ vulns: [rec('RHSA-2024:1234'), rec('ALSA-2021-1')] }), { status: 200 });
+      throw new Error('unexpected ' + s);
+    });
+    await expect(handlePackageSecurity({ target: 'pkg:cargo/tokio@1.54.0' })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining('OSV returned 2 record(s)'),
+    });
+    await expect(handlePackageSecurity({ target: 'pkg:cargo/tokio@1.54.0' })).rejects.toMatchObject({
+      message: expect.not.stringContaining('does not publish'),
+    });
   });
 });

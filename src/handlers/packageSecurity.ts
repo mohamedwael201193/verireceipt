@@ -396,7 +396,7 @@ async function fetchOsv(url: string, init: RequestInit, allow404 = false): Promi
 }
 async function query(name: string, version: string, eco: Eco = 'npm') {
   const o = await fetchOsv(QUERY_URL, { method: 'POST', body: JSON.stringify({ package: { name, ecosystem: OSV_ECOSYSTEM[eco] }, version }) });
-  parsePackageAdvisories(o.raw, name, version, eco);
+  parsePackageAdvisories(o.raw, name, version, eco, { unclassified: 0 });
   return { url: QUERY_URL, raw: o.raw, fetchedAt: o.fetchedAt };
 }
 export interface VulnRecord { id: string; aliases: string[]; severity: string; cvss: string[]; packages: string[]; references: string[]; summary: string | null; published: string | null; modified: string | null; withdrawn: boolean }
@@ -723,11 +723,14 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   // One OSV answer per candidate ecosystem, kept rather than overwritten: a bare name is queried in more than one
   // ecosystem, and the receipt has to carry the answer of the ecosystem it names.
   const observations = new Map<Eco, { raw: string; fetchedAt: string }>();
+  // Counted, not silently dropped: a record in a family this intent does not classify is skipped and the number is
+  // served, because a skip nothing reports is indistinguishable from OSV never having answered.
+  const unclassified = { unclassified: 0 };
   for (const candidate of t2.ecosystems) {
     try {
       observation = await observePackage(candidate, t2.name, t2.version);
       observations.set(candidate, observation);
-      advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate);
+      advisories = parsePackageAdvisories(observation.raw, t2.name, t2.version, candidate, unclassified);
     } catch (error) {
       // npm and PyPI keep their 502 on a genuine OSV outage. An ecosystem that was uncovered
       // before this change can only move from a limitation to an answer, never to an error.
@@ -749,6 +752,12 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
       if (published === true) return secureReview(candidate, t2.name, t2.version, answered, versionResolution, t2.product);
       if (published === false) notPublished = candidate;
     }
+    if (unclassified.unclassified > 0) {
+      // Every record OSV returned was in a family this intent does not classify, so the empty list is a skip and not an
+      // absence. The registry may well publish this release; claiming otherwise would be a false fact about a real
+      // release, and that is worse than the refusal it replaced.
+      throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned ${unclassified.unclassified} record(s) for ${t2.name}@${t2.version} in families this intent does not classify, so none was counted; this is a gap in our id coverage, not evidence that no advisory exists and not a statement about whether the release is published. No vulnerability count and no verdict is issued`);
+    }
     if (notPublished) {
       // The registry answered, and its answer was no: the version is not a released one, so an empty OSV list is not a
       // clean record for a real key. Named for what it is rather than reported as an absence of advisories.
@@ -761,15 +770,16 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';
   const resolvedNote = versionResolution ? ` The target named no version: this answer resolved the registry's current version ${t2.version} at ${versionResolution.resolved_at}.` : '';
   const productNote = t2.product ? ` The question named ${t2.product}, which this intent resolves to ${eco} ${t2.name}; that mapping is stated so it can be checked.` : '';
-  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote}${productNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
+  const unclassifiedNote = unclassified.unclassified ? ` OSV also returned ${unclassified.unclassified} record(s) in families this intent does not classify; they are not counted.` : '';
+  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote}${productNote}${unclassifiedNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
   const evidence = JSON.stringify({ target, request: { package: { name: t2.name, ecosystem: eco }, version: t2.version }, source_url: URL,
     ecosystems_tried: t2.ecosystems.slice(0, t2.ecosystems.indexOf(eco) + 1), fetched_at: observation.fetchedAt, advisories, source_raw_body: observation.raw,
     scope: `OSV query membership for exact ${eco} package/version; count is unique active OSV record IDs, not alias count or distinct root-cause count; no transitive dependency scan`,
-    version_resolution: versionResolution ?? null });
+    version_resolution: versionResolution ?? null, unclassified_records: unclassified.unclassified });
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
   await persist(receipt, evidence);
-  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: advisories.length,
+  return envelope('SECURITY_REVIEW_GENERAL', { target, ecosystem: eco, vulnerability_count: advisories.length, unclassified_records: unclassified.unclassified,
     issues: advisories.map(a => `${a.id}${a.aliases.length ? ` (${a.aliases.join(', ')})` : ''}; severity ${a.severity}; ${a.versionEvidence}`), summary,
     observed_at: observation.fetchedAt }, receipt, { answer: `${summary} Needs changes: review the listed advisories and applicable fixes.`,
       verdict: 'Needs changes', confidence: 0.85, source: `${URL}; exact ${eco} package/version; retrieved ${observation.fetchedAt}; cached at most 5 minutes; advisory count is not a safety guarantee` });
