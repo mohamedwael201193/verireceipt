@@ -446,6 +446,45 @@ async function handleSlaComplianceInternal(query: Record<string, string | undefi
   const componentDisclosure=component?`Component filter: only incident titles naming "${component}" as a whole phrase count; ${componentIncidents.length} matching log entries, zero counted incidents if none name it. This is not measured component availability. `:"Service-wide incident log; no component filter. ";
   const counted = componentIncidents.filter((i) => COUNTED_IMPACTS.has(i.impact) && Date.parse(i.started_at) < now && (i.resolved_at === null || Date.parse(i.resolved_at) > winStart));
   const excluded = componentIncidents.filter((i) => !COUNTED_IMPACTS.has(i.impact) && Date.parse(i.started_at) < now && (i.resolved_at === null || Date.parse(i.resolved_at) > winStart));
+  // A component filter that matches nothing that counts in the window is an absence of measurement,
+  // not a perfect score. The incident log lists incidents, not availability: a window in which the
+  // component is never named says nothing about its uptime, and 100% would be a claim the source
+  // never made - the same error as reading "no incident listed" as "stayed up" for a component the
+  // log does not address. Only the component path is affected; a service-wide window with no counted
+  // incident keeps its disclosed 100%, because there the log is addressing the whole service.
+  if (component !== null && counted.length === 0) {
+    const reason = `no incident that counts toward downtime in this window names "${component}" (${componentIncidents.length} log entr${componentIncidents.length === 1 ? 'y' : 'ies'} named it, none counted in the window), so no uptime is measured for it; a window in which a component is never named is not evidence that it stayed up`;
+    const evidence = JSON.stringify({
+      service: serviceShown, host, component_requested: component, component_filtered: true, component_filter_scope: componentDisclosure,
+      period_days: days, window_start: new Date(winStart).toISOString(), window_end: asOf,
+      source: 'public incidents.json pages',
+      component_match: { log_entries_naming_component: componentIncidents.length, counted_in_window: 0 },
+      downtime_rule: 'downtime = union of [started_at, resolved_at-or-now] for statuspage impact major|critical, clipped to the window; minor/none degradations excluded and counted separately',
+      uptime_pct: null, counted_incidents: 0, reason, checked_at: asOf, upstream_pages: bodies,
+    });
+    const upstreamDesc = `statuspage.io incident log https://${host}/api/v2/incidents.json (${bodies.length} page(s), fetched ${asOf})`;
+    const receipt = makeReceipt(INTENT, upstreamDesc.slice(0, 500), evidence, 'No uptime observation for the requested component; no counted incident names it in this window');
+    receipt.fetched_at = asOf;
+    try {
+      await saveReceipt(receipt, evidence);
+    } catch {
+      throw new SlaLimitation('RECEIPT_PERSIST_FAILED', 'the component check could not be stored as evidence, so no value is claimed for it');
+    }
+    const answer = `${serviceShown}: no uptime is stated for the component "${component}" over the last ${days} days as of ${asOf}. ${reason}. ${componentDisclosure}sla_target_pct and compliant are null with it. Unknown is not zero and not fully operational.`;
+    return withAnswerClass(envelope(INTENT, {
+      service: serviceShown,
+      component_requested: component, component_filtered: true, component_filter_scope: componentDisclosure,
+      period: `${days}d`,
+      uptime_pct: null,
+      status: 'unknown',
+      uptime_semantics: 'incident-log estimate, not measured availability or component uptime history',
+      sla_target_pct: null,
+      compliant: null,
+      counted_incidents: 0,
+      downtime_minutes: null,
+      summary: `${serviceShown}: no uptime stated for component "${component}" over ${days}d - no counted incident names it in the window`,
+    }, receipt, { answer, verdict: 'unverified', confidence: 0, source: upstreamDesc }), INTENT, { service_bound: true, alias_name: aliasName, window_covered: true });
+  }
   const intervals = counted.map((i) => [Date.parse(i.started_at), i.resolved_at ? Date.parse(i.resolved_at) : now] as [number, number]);
   const downtimeMs = coveredMs(intervals, winStart, now);
   const windowMs = now - winStart;
