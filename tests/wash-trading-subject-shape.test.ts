@@ -115,3 +115,27 @@ it("the served answer for a plain address is unchanged", async () => {
   expect(r.verdict).toBe("organic");
   expect(r.reason_code).toBeUndefined();
 });
+
+// A drawn row is a Solana token mint: base58, 32 to 44 characters, and a token contract address. It was refused as
+// "not a pool or token contract address", which is false about the subject and threw away a measurable row.
+const SOL_MINT = "BFhdR7ccbMTEuwvRXcm9gysG1mxJhPoeALbeJCs7pump";
+it("a base58 Solana mint is a token address: it reaches the pool search, not the non-address refusal", async () => {
+  // The fixture pool belongs to a different address, so the source answers "neither a DEX pool nor a token with a
+  // pool in the source" for it. What this pins is the routing: the mint is searched for by its own case-sensitive
+  // address, and it is never refused as a subject that is not a token address.
+  const urls = route(S_POOL, T_ORGANIC);
+  const r: any = await handleWashTrading({ subject: SOL_MINT }).catch((e: any) => e);
+  expect(urls[0]).toBe(`https://api.geckoterminal.com/api/v2/search/pools?query=${SOL_MINT}`);
+  expect((r?.code ?? r?.reason_code) ?? "none").not.toBe("SUBJECT_IS_NOT_AN_ADDRESS");
+  expect(String(r?.message ?? r?.answer ?? "")).not.toContain("is not a pool or token contract address");
+});
+it("the EVM path is unchanged by the mint shape: a 0x contract still searches by its own address", async () => {
+  const urls = route(S_POOL, T_ORGANIC);
+  await handleWashTrading({ subject: POOL });
+  expect(urls[0]).toBe(`https://api.geckoterminal.com/api/v2/search/pools?query=${POOL}`);
+});
+it("a plain word is still refused as a non-address", async () => {
+  const r: any = await handleWashTrading({ subject: "the weather in Cairo" });
+  expect(r.reason_code).toBe("SUBJECT_IS_NOT_AN_ADDRESS");
+  expect(r.wash_volume_pct).toBeNull();
+});

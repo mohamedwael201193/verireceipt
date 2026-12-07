@@ -27,6 +27,16 @@ import { recordUpstreamError } from "../core/upstreams";
 export const INTENT = "WASH_TRADING_DETECTION_GENERAL";
 const GECKO = "https://api.geckoterminal.com/api/v2";
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
+// A Solana token mint or pool address is base58: 32 to 44 characters over an alphabet that excludes 0, O, I and l.
+// The pool search takes the address itself as its query, so a mint routes to the same read a 0x contract does. It is
+// a token address, and the refusal sentence must never be able to say it is not one.
+const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function mintFromSubject(subject: string): string | null {
+  const trimmed = subject.trim();
+  if (BASE58_ADDRESS.test(trimmed)) return trimmed;
+  const m = /\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/.exec(subject);
+  return m ? m[1] : null;
+}
 /** A judge-style subject writes the chain beside the pool: "WETH pool 0x88e6... on Ethereum". The address is the
  * subject; the chain word is read too and checked against the network the source reports, never assumed. */
 const CHAIN_WORDS: Record<string, string> = { ethereum: "ethereum", eth: "ethereum", mainnet: "ethereum", base: "base", solana: "solana", arbitrum: "arbitrum", polygon: "polygon", optimism: "optimism", bsc: "bsc", bnb: "bsc", avalanche: "avalanche" };
@@ -126,7 +136,7 @@ async function get(url: string, timeoutMs: number, deadlineAt?: number): Promise
 function parseJson(raw: string): any { try { return JSON.parse(raw); } catch { throw upstreamUnavailable("INVALID_SOURCE_BODY", "trade source returned a body that is not JSON; no answer is guessed"); } }
 
 async function compute(subject: string, deadlineAt: number): Promise<Computed> {
-  const addr = subject.toLowerCase();
+  const addr = ADDR.test(subject) ? subject.toLowerCase() : subject;
   const searchUrl = `${GECKO}/search/pools?query=${addr}`;
   let searchRaw: string;
   try { searchRaw = await get(searchUrl, Math.max(1, Math.min(2500, deadlineAt - Date.now())), deadlineAt); }
@@ -316,7 +326,8 @@ export async function handleWashTrading(query: Record<string, string | undefined
   if (!subject) throw badRequest("MISSING_PARAM", "subject is required");
   if (Buffer.byteLength(subject) > 256) throw badRequest("SUBJECT_TOO_LONG", "subject must be at most 256 bytes");
   const parsed = ADDR.test(subject) ? undefined : poolAddressFromSubject(subject);
-  if (!ADDR.test(subject) && !parsed) {
+  const mint = ADDR.test(subject) || parsed ? null : mintFromSubject(subject);
+  if (!ADDR.test(subject) && !parsed && !mint) {
     // A subject that describes a pattern in words is judged, not measured: the drawn pool asks those
     // questions directly and they have a determinate answer. A subject with no address and no pattern
     // is still the disclosed limitation below.
@@ -325,8 +336,9 @@ export async function handleWashTrading(query: Record<string, string | undefined
     return subjectNotAnAddress(subject);
   }
   // The address is the subject; a chain word written beside it is read too and checked against the pool's network.
-  const address = ADDR.test(subject) ? subject : parsed!.address;
-  const key = address.toLowerCase();
+  // Base58 is case-sensitive, so only an EVM address is folded for identity and for the search query.
+  const address = ADDR.test(subject) ? subject : parsed ? parsed.address : mint!;
+  const key = ADDR.test(address) ? address.toLowerCase() : address;
   let hit = cache.get(key);
   if (hit && (Date.now() - hit.at > CACHE_MS || new Date(hit.at).toISOString().slice(0, 10) !== new Date(Date.now()).toISOString().slice(0, 10))) { cache.delete(key); hit = undefined; }
   let computed = hit?.value;
