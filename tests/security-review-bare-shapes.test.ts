@@ -61,6 +61,20 @@ describe("bare shapes", () => {
     expect(() => parseSecurityTarget("npm:")).toThrow();
     expect(() => parseSecurityTarget("pip:Bad Name!")).toThrow();
   });
+  it("a version-less PyPI name resolves info.version and names it, the same pin as npm", async () => {
+    stub({ osv: emptyOsv, registry: { status: 200, body: JSON.stringify({ info: { version: "2.31.0" } }) } });
+    const out = (await handlePackageSecurity({ target: "pip:requests" })) as Record<string, any>;
+    expect(String(out.target)).toBe("requests@2.31.0");
+    expect(String(out.answer)).toContain("resolved the registry's current version 2.31.0");
+    expect(out.vulnerability_count).toBe(0);
+  });
+  it("a PyPI body whose current version is not x.y.z is a named limitation, never a guessed version", async () => {
+    stub({ osv: emptyOsv, registry: { status: 200, body: JSON.stringify({ info: { version: "2024.1" } }) } });
+    // The version cannot be pinned to x.y.z, so the lookup refuses and says why rather than
+    // querying OSV with a version the registry never called current.
+    await expect(handlePackageSecurity({ target: "pip:requests" })).rejects.toThrow(/registry does not confirm/);
+    await expect(handlePackageSecurity({ target: "pip:requests" })).rejects.not.toThrow(/2024\.1/);
+  });
   it("parses the shapes without inventing a version", () => {
     expect(parseSecurityTarget("example.com")).toMatchObject({ kind: "unsupported", shape: "domain" });
     expect(parseSecurityTarget("sub.example.co.uk")).toMatchObject({ kind: "unsupported", shape: "domain" });

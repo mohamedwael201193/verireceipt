@@ -39,7 +39,14 @@ describe('target classification',()=>{
   expect(String(out.answer)).toContain("resolved the registry's current version 4.17.21");
   vi.unstubAllGlobals();
  });
- it('shape labels never contain the value',()=>{for(const t of ['npm:semver@7.5.1','pip:a@1.0','CVE-2022-25883','GHSA-c2qf-rxjj-qqgw','https://secret.example/x','cargo:secretname@1.0.0','zzz',undefined])expect(['npm','pypi','cve','ghsa','url','other']).toContain(targetShapeOf(t));});
+ it('shape labels never contain the value',()=>{for(const t of ['npm:semver@7.5.1','pip:a@1.0','CVE-2022-25883','GHSA-c2qf-rxjj-qqgw','https://secret.example/x','cargo:secretname@1.0.0','zzz','npm:left-pad','example.com','sub.example.co.uk',undefined])expect(['npm','pypi','cve','ghsa','url','domain','other']).toContain(targetShapeOf(t));});
+ it('a bare domain and a version-less name take the new labels, not other',()=>{
+  expect(targetShapeOf('example.com')).toBe('domain');
+  expect(targetShapeOf('sub.example.co.uk')).toBe('domain');
+  expect(targetShapeOf('npm:left-pad')).toBe('npm');
+  expect(targetShapeOf('pip:requests')).toBe('pypi');
+  expect(targetShapeOf('zzz')).toBe('other');
+ });
 });
 describe('PyPI',()=>{
  it('parses the real PyPI record and confirms ranges locally, PEP 503 names',()=>{
