@@ -1,9 +1,10 @@
 # VeriReceipt
 
 **A deterministic provider for the Telegraph network.** 59 intents registered, 32
-approved on the network's own registration probes, 47 carrying a rank in the newest
-closed epoch, 57 HTTP endpoints, no language model in the answer path (every host the miner can
-reach is enumerated in [`docs/answer-path-hosts.md`](docs/answer-path-hosts.md)). Every answer
+approved on the network's own registration probes, 25 ranks in the last closed epoch (137)
+as of 21:00 UTC on 7 December and 20 more so far in the running one, 57 HTTP endpoints, no
+language model in the answer path (every host the miner can reach is enumerated in
+[`docs/answer-path-hosts.md`](docs/answer-path-hosts.md)). Every answer
 carries the SHA-256 of the exact upstream bytes it was derived from, and the miner
 serves those bytes back, so anyone can recompute the digest with `sha256sum` and
 compare.
