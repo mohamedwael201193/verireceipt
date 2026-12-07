@@ -89,6 +89,28 @@ describe("a clean package the registry publishes", () => {
     stub({ osv: emptyOsv, registry: { status: 404 } });
     await expect(handlePackageSecurity({ target: "npm:not-a-real-package-xyz@1.0.0" })).rejects.toMatchObject({ code: "NO_ADVISORY_COVERAGE" });
   });
+  // A version-less target resolves to a version nobody chose, so the answer and the receipt have to name the version and
+  // the moment the registry said it was current. Without that the Secure verdict is about a version nobody can see, and a
+  // measurement of a moving target reads like a claim about a fixed one.
+  it("a version-less target names the version it resolved and when, in the answer and in the receipt", async () => {
+    const calls = stub({
+      osv: emptyOsv,
+      registry: (u) => (u.endsWith("/latest") ? { status: 200, body: JSON.stringify({ version: "1.3.0" }) } : npmPublishes("1.3.0")),
+    });
+    const out = (await handlePackageSecurity({ target: "https://www.npmjs.com/package/left-pad" })) as Record<string, any>;
+    expect(out.verdict).toBe("Secure");
+    expect(out.vulnerability_count).toBe(0);
+    expect(String(out.answer)).toContain("resolved the registry's current version 1.3.0 at");
+    expect(calls[0]).toBe("https://registry.npmjs.org/left-pad/latest");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    expect(ev.version_resolution).toMatchObject({ resolved_from: "registry_latest", ecosystem: "npm", version: "1.3.0" });
+    expect(String(ev.version_resolution.resolved_at)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+    expect(ev.version_resolution.registry_url).toBe("https://registry.npmjs.org/left-pad/latest");
+    expect(ev.request.version).toBe("1.3.0");
+    expect(ev.registry_confirms_version).toBe(true);
+    expect(String(ev.scope)).toContain("the version was resolved from the registry's current version at");
+  });
+
   // A status code is not the fact. PyPI answers 200 for a version string it does not publish and hands back its nearest
   // published version instead: pypi.org/pypi/six/1.16.0.0/json answers 200 with info.version 1.16.0. Reading only the
   // status there would put "Secure" and "registry_confirms_version true" on a version that does not exist, which is

@@ -148,27 +148,30 @@ export function parseSecurityUrl(target: string): { ecosystems: Eco[]; name: str
 
 /** The newest version the registry itself publishes, or null when the registry does not know the
  * name. Used only to turn a version-less URL into an exact package/version; nothing is guessed. */
-async function latestPublishedVersion(eco: Eco, name: string): Promise<string | null> {
+/** The registry's current version for a package a URL named without one, with the moment the registry said so. The
+ * version is read out of the body, never assumed, and the answer has to be able to name the version it measured and when
+ * that version was current: a version-less target is a moving target. */
+async function latestPublishedVersion(eco: Eco, name: string): Promise<{ version: string; url: string; fetchedAt: string } | null> {
   const url = eco === 'npm'
     ? `https://registry.npmjs.org/${name.startsWith('@') ? name.replace('/', '%2F') : name}/latest`
     : eco === 'RubyGems'
       ? `https://rubygems.org/api/v1/versions/${encodeURIComponent(name)}/latest.json`
       : `https://pypi.org/pypi/${encodeURIComponent(name)}/json`;
-  let raw: string;
+  let obs: { url: string; raw: string; fetchedAt: string };
   try {
-    raw = await idCache.get(`latest:${eco}:${name}`, async () => {
+    obs = await idCache.get(`latest:${eco}:${name}`, async () => {
       const abort = new AbortController(); const timer = setTimeout(() => abort.abort(), 4000);
       try {
         const r = await fetch(url, { redirect: 'error', signal: abort.signal, headers: { accept: 'application/json', 'user-agent': 'VeriReceipt/2.0 package advisory observer' } });
         if (!r.ok) { try { await r.body?.cancel(); } catch { /* body already closed */ } throw new Error(`registry HTTP ${r.status}`); }
         return { url, raw: await r.text(), fetchedAt: new Date().toISOString() };
       } finally { clearTimeout(timer); }
-    }).then(o => o.raw);
+    });
   } catch { return null; }
   try {
-    const j = JSON.parse(raw);
+    const j = JSON.parse(obs.raw);
     const v = eco === 'npm' ? j?.version : eco === 'RubyGems' ? j?.version : j?.info?.version;
-    return typeof v === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) ? v : null;
+    return typeof v === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) ? { version: v, url: obs.url, fetchedAt: obs.fetchedAt } : null;
   } catch { return null; }
 }
 
@@ -390,13 +393,19 @@ async function publishedExactVersion(eco: Eco, name: string, version: string): P
 /** A completed OSV query that returned zero active advisories for a version the registry publishes. The verdict is the
  * field's own enum value; the answer states what was measured, against which database, at which timestamp, and what it
  * is not. This is a measurement of OSV's record for a real key, never a claim that the code is safe. */
-async function secureReview(eco: Eco, name: string, version: string, observation: { raw: string; fetchedAt: string }): Promise<Record<string, unknown>> {
+interface VersionResolution { resolved_from: string; ecosystem: Eco; version: string; resolved_at: string; registry_url: string }
+async function secureReview(eco: Eco, name: string, version: string, observation: { raw: string; fetchedAt: string }, resolved?: VersionResolution): Promise<Record<string, unknown>> {
   const target = `${name}@${version}`;
-  const summary = `OSV reports no active known advisory record for ${eco} ${target} as of ${observation.fetchedAt}. One database's record for this exact version, not a guarantee of safety, and not a source-code audit, exploitability assessment or complete security review.`;
+  // A version-less target resolves to a version nobody chose, so the answer names the version and the moment it was
+  // current: a measurement of a moving target must not read like a claim about a fixed one.
+  const resolvedSentence = resolved
+    ? ` The target named no version: this answer resolved the registry's current version ${version} at ${resolved.resolved_at}, and zero active advisories in OSV is that exact version's record, not whatever the registry publishes later.`
+    : '';
+  const summary = `OSV reports no active known advisory record for ${eco} ${target} as of ${observation.fetchedAt}.${resolvedSentence} One database's record for this exact version, not a guarantee of safety, and not a source-code audit, exploitability assessment or complete security review.`;
   const evidence = JSON.stringify({ target, request: { package: { name, ecosystem: eco }, version }, source_url: URL,
     fetched_at: observation.fetchedAt, advisories: [], vulnerability_count: 0, source_raw_body: observation.raw,
-    scope: `OSV query membership for exact ${eco} package/version, completed with zero active matching advisory records; the registry confirms this exact version is published, so the empty answer is about a real key; no transitive dependency scan`,
-    registry_confirms_version: true });
+    scope: `OSV query membership for exact ${eco} package/version, completed with zero active matching advisory records; the registry confirms this exact version is published, so the empty answer is about a real key; no transitive dependency scan${resolved ? `; the version was resolved from the registry's current version at ${resolved.resolved_at}, so the answer is about that version and not about later ones` : ''}`,
+    registry_confirms_version: true, version_resolution: resolved ?? null });
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version, zero active advisories; registry-confirmed version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
   await persist(receipt, evidence);
@@ -419,16 +428,18 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
   if (t.kind === 'unsupported') return refuseUnsupported(t);
   if (t.kind === 'id') return handleIdLookup(t);
   let pkg = t;
+  let versionResolution: VersionResolution | undefined;
   if (!pkg.version) {
     // A URL that names a package but no version: ask the registry which version is current. A name
     // the registry does not publish resolves to nothing and keeps the refusal.
-    let found: { eco: Eco; version: string } | null = null;
+    let found: { eco: Eco; version: string; url: string; fetchedAt: string } | null = null;
     for (const candidate of pkg.ecosystems) {
-      const version = await latestPublishedVersion(candidate, pkg.name);
-      if (version) { found = { eco: candidate, version }; break; }
+      const latest = await latestPublishedVersion(candidate, pkg.name);
+      if (latest) { found = { eco: candidate, ...latest }; break; }
     }
     if (!found) throw unprocessable('ECOSYSTEM_NOT_COVERED', `${pkg.name} is not published in ${pkg.ecosystems.join(' or ')}; no lookup ran, so no vulnerability count or verdict is issued`);
     pkg = { ...pkg, ecosystems: [found.eco], version: found.version };
+    versionResolution = { resolved_from: 'registry_latest', ecosystem: found.eco, version: found.version, resolved_at: found.fetchedAt, registry_url: found.url };
   }
   const t2 = pkg;
   let eco: Eco | undefined, observation, advisories: ReturnType<typeof parsePackageAdvisories> = [];
@@ -456,17 +467,19 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     for (const candidate of t2.ecosystems) {
       const answered = observations.get(candidate);
       if (!answered) continue;
-      if (await publishedExactVersion(candidate, t2.name, t2.version) === true) return secureReview(candidate, t2.name, t2.version, answered);
+      if (await publishedExactVersion(candidate, t2.name, t2.version) === true) return secureReview(candidate, t2.name, t2.version, answered, versionResolution);
     }
     throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned no active matching advisories${t2.ecosystems.length > 1 ? ` in ${t2.ecosystems.join(' or ')}` : ''} and the registry does not confirm ${t2.name}@${t2.version} is published there, so the empty answer is not about a known key; no vulnerability count and no Secure verdict is issued`);
   }
   const target = `${t2.name}@${t2.version}`;
   const fallbackCount = advisories.filter(a => a.versionEvidence.includes('unavailable')).length;
   const fallbackDisclosure = fallbackCount ? ` For ${fallbackCount} record(s), OSV matched this version but local range interpretation is unavailable.` : '';
-  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}. This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
+  const resolvedNote = versionResolution ? ` The target named no version: this answer resolved the registry's current version ${t2.version} at ${versionResolution.resolved_at}.` : '';
+  const summary = `OSV reports ${advisories.length} active known advisory record(s) for ${eco} ${target}.${resolvedNote} This is a package-version advisory lookup, not a source-code audit, exploitability assessment or complete security review.${fallbackDisclosure}`;
   const evidence = JSON.stringify({ target, request: { package: { name: t2.name, ecosystem: eco }, version: t2.version }, source_url: URL,
     ecosystems_tried: t2.ecosystems.slice(0, t2.ecosystems.indexOf(eco) + 1), fetched_at: observation.fetchedAt, advisories, source_raw_body: observation.raw,
-    scope: `OSV query membership for exact ${eco} package/version; count is unique active OSV record IDs, not alias count or distinct root-cause count; no transitive dependency scan` });
+    scope: `OSV query membership for exact ${eco} package/version; count is unique active OSV record IDs, not alias count or distinct root-cause count; no transitive dependency scan`,
+    version_resolution: versionResolution ?? null });
   const receipt = makeReceipt('SECURITY_REVIEW_GENERAL', URL, evidence, `OSV single database, exact ${eco} package/version; known-advisory coverage only`);
   receipt.fetched_at = observation.fetchedAt;
   await persist(receipt, evidence);
