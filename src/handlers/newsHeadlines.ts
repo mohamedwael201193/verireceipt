@@ -127,7 +127,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // Last widening before a zero is declared: Google News searched on the single most distinctive keyword instead of the
   // whole phrase. Best-effort and budget-gated, and the answer says which of these actually happened rather than
   // claiming a fallback that never ran.
-  let gnewsWidening: "ran" | "single_keyword" | "budget" | "not_needed" = "not_needed";
+  let gnewsWidening: "ran" | "failed" | "single_keyword" | "budget" | "not_needed" = "not_needed";
   let gnewsRelevanceNote: string | null = null;
   let wideGUrl: string | null = null, wideGRaw: string | null = null, gnewsKeyword: string | null = null;
   if(!top){
@@ -137,18 +137,23 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
       const kw=[...keywords].sort((a,b)=>b.length-a.length)[0];
       gnewsKeyword=kw; wideGUrl=gnewsSearchUrl(kw); gnewsWidening="ran";
       try{
-        const wideG=await fetchIndex(wideGUrl,gnewsDeadline); wideGRaw=wideG.body??null;
+        const wideG=await fetchIndex(wideGUrl,gnewsDeadline); wideGRaw=wideG.body||null;
+        // A request that threw or answered nothing is not a relevance result: the widening was attempted and failed,
+        // and saying it "found nothing matching" would report an outcome for a request that never produced a feed.
+        if(!wideGRaw) gnewsWidening="failed";
         const items=(parsedSource(wideG,parseGnewsRss)??[]).filter(i=>inWindow(i,cutoffIso)&&Date.parse(i.published)<=now);
         // Rank by how many DISTINCT topic keywords the title carries, and require two when the topic has two or more.
         // A single-keyword bar let "Mission Impossible 7 filming halted in Paris" answer "Mars rover mission", which is
         // the plausible-but-wrong headline this whole path exists to avoid.
+        if(gnewsWidening!=="failed"){
         const distinct=(t:string)=>keywords.filter(k=>anyHeadlineKeyword([k],t)).length;
         const minDistinct=keywords.length>=2?2:1;
         const ranked=items.filter(i=>distinct(i.title)>=minDistinct).sort((a,b)=>distinct(b.title)-distinct(a.title));
         top=ranked[0]??null;
         if(top)relaxed=`Google News keyword search for "${kw}", last ${windowHours}h`;
         else gnewsRelevanceNote=`found nothing matching at least ${minDistinct} of the topic's keywords`;
-      }catch{}
+        }
+      }catch{ gnewsWidening="failed"; }
     }
   }
   const headlines = [...exactTopic.slice(0,10),...hn.slice(0, 10), ...gnews.slice(0, 10), ...gdelt.slice(0, 10), ...bbc.slice(0, 10)];
@@ -176,6 +181,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     wide.result ? "the HN 7-day any-keyword widening ran" : "the HN 7-day any-keyword widening did not run",
     feedItems.length ? "the BBC title-overlap fallback had items to consider" : "the BBC title-overlap fallback had no items to consider",
     gnewsWidening === "ran" ? `the Google News keyword widening ran (q="${gnewsKeyword}")${gnewsRelevanceNote?" but "+gnewsRelevanceNote:""}`
+      : gnewsWidening === "failed" ? `the Google News keyword widening ran (q="${gnewsKeyword}") but the request failed, so it returned no feed to rank`
       : gnewsWidening === "single_keyword" ? "the Google News keyword widening was skipped because the topic has a single keyword"
       : gnewsWidening === "budget" ? "the Google News keyword widening was skipped because its deadline was spent"
       : "the Google News keyword widening was not needed",
