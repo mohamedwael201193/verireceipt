@@ -141,7 +141,11 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
         // A request that threw or answered nothing is not a relevance result: the widening was attempted and failed,
         // and saying it "found nothing matching" would report an outcome for a request that never produced a feed.
         if(!wideGRaw) gnewsWidening="failed";
-        const items=(parsedSource(wideG,parseGnewsRss)??[]).filter(i=>inWindow(i,cutoffIso)&&Date.parse(i.published)<=now);
+        // A body that arrives but does not parse as a feed is the same failure as no body: the widening produced nothing
+        // to rank, so it must not be reported as having found nothing matching.
+        const wideGParsed=parsedSource(wideG,parseGnewsRss);
+        if(wideGParsed===null) gnewsWidening="failed";
+        const items=(wideGParsed??[]).filter(i=>inWindow(i,cutoffIso)&&Date.parse(i.published)<=now);
         // Rank by how many DISTINCT topic keywords the title carries, and require two when the topic has two or more.
         // A single-keyword bar let "Mission Impossible 7 filming halted in Paris" answer "Mars rover mission", which is
         // the plausible-but-wrong headline this whole path exists to avoid.
