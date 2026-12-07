@@ -29,6 +29,8 @@ describe("bare shapes", () => {
     expect(out.receipt_stored).toBe(false);
     expect(String(out.answer)).toContain("a bare domain names a website");
     expect(String(out.answer)).toContain("name@x.y.z");
+    // The accepted-forms sentence must not read stale now that a prefixed name with no version resolves too.
+    expect(String(out.answer)).toContain("npm:name or pip:name with no version, resolves the registry current version");
     expect(calls).toEqual([]);
   });
   it("a bare package name is a package with no version and resolves the registry current version", async () => {
@@ -68,12 +70,35 @@ describe("bare shapes", () => {
     expect(String(out.answer)).toContain("resolved the registry's current version 2.31.0");
     expect(out.vulnerability_count).toBe(0);
   });
-  it("a PyPI body whose current version is not x.y.z is a named limitation, never a guessed version", async () => {
-    stub({ osv: emptyOsv, registry: { status: 200, body: JSON.stringify({ info: { version: "2024.1" } }) } });
-    // The version cannot be pinned to x.y.z, so the lookup refuses and says why rather than
-    // querying OSV with a version the registry never called current.
-    await expect(handlePackageSecurity({ target: "pip:requests" })).rejects.toThrow(/registry does not confirm/);
-    await expect(handlePackageSecurity({ target: "pip:requests" })).rejects.not.toThrow(/2024\.1/);
+  it("a published package whose current version is not x.y.z says that, not that it is unpublished", async () => {
+    // A name no other test in this file touches, so the latest lookup really runs instead of being
+    // answered from the id cache another test filled.
+    const calls = stub({ osv: emptyOsv, registry: { status: 200, body: JSON.stringify({ info: { version: "2024.1" } }) } });
+    const out = (await handlePackageSecurity({ target: "pip:pytz" })) as Record<string, any>;
+    expect(out.reason_code).toBe("CURRENT_VERSION_NOT_PINNABLE");
+    expect(out.vulnerability_count).toBeNull();
+    expect(out.measured).toBe(false);
+    expect(String(out.answer)).toContain("is published in PyPI");
+    expect(String(out.answer)).toContain("not a plain major.minor.patch release");
+    expect(String(out.answer)).not.toContain("is not published in PyPI");
+    expect(String(out.answer)).not.toContain("2024.1");
+    // No advisory lookup ran at all.
+    expect(calls.filter((u) => u.includes("api.osv.dev"))).toEqual([]);
+  });
+  it("a registry that cannot be read is reported as unreachable, not as an unpublished name", async () => {
+    const calls = stub({ osv: emptyOsv, registry: { status: 503 } });
+    const out = (await handlePackageSecurity({ target: "pip:num2words" })) as Record<string, any>;
+    expect(out.reason_code).toBe("REGISTRY_UNREACHABLE");
+    expect(out.vulnerability_count).toBeNull();
+    expect(String(out.answer)).toContain("could not be read");
+    expect(String(out.answer)).not.toContain("is not published in PyPI");
+    expect(calls.filter((u) => u.includes("api.osv.dev"))).toEqual([]);
+  });
+  it("a name the registry does not know still says it is not published", async () => {
+    stub({ osv: emptyOsv, registry: { status: 404 } });
+    const out = (await handlePackageSecurity({ target: "pip:definitely-not-a-real-package-xyzzy" })) as Record<string, any>;
+    expect(out.reason_code).toBe("ECOSYSTEM_NOT_COVERED");
+    expect(String(out.answer)).toContain("is not published in PyPI");
   });
   it("parses the shapes without inventing a version", () => {
     expect(parseSecurityTarget("example.com")).toMatchObject({ kind: "unsupported", shape: "domain" });
