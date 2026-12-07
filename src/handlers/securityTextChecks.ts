@@ -193,7 +193,9 @@ function resolveSinkArgument(line: string, n: number, arg: string, taint: Map<st
  * finding even though the literal carries a %s, because the value is formatted into the string, not bound to it. */
 function checkSql(line: string, n: number, taint: Map<string, Taint>): LineResult {
   const code = stripComment(line);
-  const m = SQL_SINK.exec(code);
+  // The sink is looked for in the code, not in the text: a call named inside a string is a log line about a call, not a
+  // call. The argument is then read from the original line, and stripping preserves length so the index carries over.
+  const m = SQL_SINK.exec(stripLiterals(code));
   if (!m) return null;
   const arg = firstArgument(code, m.index + m[0].length);
   return resolveSinkArgument(line, n, arg, taint, 'SQL_CONCAT', 'CWE-89',
@@ -205,10 +207,11 @@ function checkSql(line: string, n: number, taint: Map<string, Taint>): LineResul
  * shell=True is not a finding: there is nothing in it to interpolate. */
 function checkShell(line: string, n: number, taint: Map<string, Taint>): LineResult {
   const code = stripComment(line);
-  if (/shell\s*=\s*False/.test(code)) return null;
-  const call = SHELL_CALL.exec(code);
+  const bare = stripLiterals(code);
+  if (/shell\s*=\s*False/.test(bare)) return null;
+  const call = SHELL_CALL.exec(bare);
   if (!call) return null;
-  if (!/\bshell\s*=\s*True/.test(code) && !/os\.system|child_process\./.test(call[0])) return null;
+  if (!/\bshell\s*=\s*True/.test(bare) && !/os\.system|child_process\./.test(call[0])) return null;
   const arg = firstArgument(code, call.index + call[0].length);
   return resolveSinkArgument(line, n, arg, taint, 'SHELL_INJECTION', 'CWE-78',
     'a command string is built from a value and handed to a shell',

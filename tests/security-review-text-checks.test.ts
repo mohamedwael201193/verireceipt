@@ -273,3 +273,28 @@ describe('the sink is the call, whatever the receiver looks like', () => {
     expect(out.checks_not_run).toEqual([]);
   });
 });
+
+// A call named inside a string is a sentence about a call, not a call.
+describe('the sink is code, not text inside a string', () => {
+  it('a log line that names execute( is not a finding', async () => {
+    const text = `Python: logger.info("about to execute(" + q + ")")`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.verdict).toBe('Secure');
+    expect(out.findings).toEqual([]);
+  });
+
+  it('a real sink on the same line as that log line is still a finding', async () => {
+    const text = `Python: logger.info("about to execute("); cur.execute("SELECT * FROM users WHERE name = '" + name + "'")`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.findings[0].check).toBe('SQL_CONCAT');
+  });
+
+  it('a shell sink named inside a string is not a sink either', async () => {
+    const text = `Python: note = "os.system(cmd) is the old way"`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.verdict).toBe('Secure');
+  });
+});
