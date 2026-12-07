@@ -81,7 +81,18 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   if (exact.length > 1) throw unprocessable("AMBIGUOUS_EVENT", "several markets carry this exact question; ask the market by its own id or a longer title so one market is selected");
   const contained = markets.filter((m) => { const n = norm(m.question); return q && (n.includes(q) || q.includes(n)); });
   if (contained.length === 1) return contained[0];
-  if (contained.length === 0) throw unprocessable("EVENT_NOT_FOUND", "no Polymarket market matches this question; resolved Polymarket markets only, nothing is inferred");
+  if (contained.length === 0) {
+    // The venue's own slug is the canonical spelling of its market question, and it is the one place where a season
+    // written 202526 and a question printed 2025-26 are the same market: the payload "Will Crystal Palace win the
+    // 202526 English Premier League?" kebab-cases to exactly the slug the venue itself publishes. Exact string
+    // equality, never a rewrite of the year, so this cannot drift into matching a different season. It is consulted
+    // only when containment found nothing, which is what keeps a payload that several markets answer ambiguous: those
+    // are caught above, before this rule is ever reached.
+    const bySlug = markets.filter((m) => m.slug !== "" && m.slug === q.replace(/ /g, "-"));
+    if (bySlug.length === 1) return bySlug[0];
+    if (bySlug.length > 1) throw unprocessable("AMBIGUOUS_EVENT", `${bySlug.length} markets carry this question's own slug; ask the exact market question so one market is selected`);
+    throw unprocessable("EVENT_NOT_FOUND", "no Polymarket market matches this question; resolved Polymarket markets only, nothing is inferred");
+  }
   throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
 
