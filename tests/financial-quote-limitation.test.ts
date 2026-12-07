@@ -60,7 +60,8 @@ describe("price-source limitation", () => {
 
   it("a cooldown that stops the request before it leaves records request_made false", async () => {
     stubFetch(async () => new Response(chart));
-    noteYahooRateLimit(null);
+    // Change 1 holds the cooldown per observation key, so the block has to name the key the chart leg uses.
+    noteYahooRateLimit("quote:AAPL", null);
     const out: any = await handleFinancialData({ asset: "AAPL" });
     expect(out).toMatchObject({ measured: false, reason_code: "quote_unavailable", verdict: "unverified" });
     expect(out.answer).toContain("was not contacted");
