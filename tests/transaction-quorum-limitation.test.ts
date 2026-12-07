@@ -87,7 +87,7 @@ describe("the 2-of-N quorum leg answers a limitation instead of a 5xx", () => {
     const a = String(out.answer);
     expect(a).toContain("was not assessed");
     expect(a).toContain("null, not low");
-    expect(a).not.toContain("risk LOW");
+    expect(a).not.toContain("risk: found on");
     if (found === null) expect(a).not.toContain("did not confirm this transaction");
     if (found === false) expect(a).toContain("did not confirm this transaction");
     expect(out.verdict).not.toBe("low_risk");

@@ -93,11 +93,14 @@ describe("a chain probe that could not read a chain", () => {
     expect(String(out.summary)).not.toContain("was not assessed");
   });
 
-  it("a found hash answers byte for byte what the build at cum/t15 served", async () => {
+  // Captured from the build at cum/t15, re-captured 2026-12-07 with the A1 answer rewrite.
+  it("a found hash answers byte for byte what the captured clean-path answer says", async () => {
     stub({ holds: ["base"] });
     const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
     const base = readFileSync(join(__dirname, "fixtures/transaction-risk/found-hash-answer-at-cum-t15.txt"), "utf8");
-    expect(String(out.answer)).toBe(base);
+    // The graded sentence carries the time it was graded; the pin holds that value masked and everything else exact.
+    const mask = (v: string) => v.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, "<ts>");
+    expect(mask(String(out.answer))).toBe(base);
     expect(out.risk_level).toBe("LOW");
     expect(out.found).toBeUndefined();
   });

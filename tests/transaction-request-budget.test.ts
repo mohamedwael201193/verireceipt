@@ -117,7 +117,7 @@ describe("the transaction-risk request budget", () => {
     expect(a).toContain("was not assessed");
     expect(a).toContain("null, not low");
     expect(a).toContain("OFAC SDN list could not be read");
-    expect(a).not.toContain("risk LOW");
+    expect(a).not.toContain("risk: found on");
   });
 
   it("an OFAC fetch that runs past the budget is cut, and the stage is sanctions screening", async () => {
@@ -164,7 +164,7 @@ describe("the transaction-risk request budget", () => {
     expect(receipt.upstream_url).toBe("local:transaction-risk-quorum base");
     // Still no quorum and no grade claimed anywhere.
     expect(JSON.stringify(out)).not.toContain("Located on null");
-    expect(JSON.stringify(out)).not.toContain("risk LOW");
+    expect(JSON.stringify(out)).not.toContain("risk: found on");
   });
 
   it("the locator clamp is what stops the scan, not the pre-chain check alone", async () => {

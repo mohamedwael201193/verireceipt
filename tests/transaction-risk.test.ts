@@ -62,8 +62,8 @@ describe("TRANSACTION_RISK_GENERAL", () => {
     expect(result.risk_level).toBe("LOW");
     expect(result.risk_score).toBe(0);
     const ans = String(result.answer);
-    expect(ans).toContain("no rubric signal fired");
-    expect(ans).toContain("not that the transaction is safe");
+    expect(ans).toContain("LOW means no listed signal raised this transaction above LOW");
+    expect(ans).toContain("not a claim that the transaction is safe");
     const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string; intent: string };
     expect(receipt.intent).toBe("TRANSACTION_RISK_GENERAL");
     const stored = await getReceiptEvidence(receipt.receipt_id);
@@ -167,6 +167,96 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     expect(unreadable.reason_code).toBe("RPC_QUORUM_DISAGREEMENT");
     expect(unreadable.risk_level).toBeNull();
     expect(unreadable.risk_score).toBeNull();
+  });
+
+  // A1 (2026-12-07): the graded sentence states what this call measured - chain, block, value, logs, the screening
+  // result, the recorded probe set and the quorum chain - and it stays true when a signal fires. The probe list is
+  // read back out of the stored evidence, so a constant written into the sentence would fail this test.
+  it("the graded answer names the measured numbers and the recorded probe set", async () => {
+    stub();
+    const result = await handleTransactionRisk({ transaction: TX_HASH });
+    expect(result.risk_level).toBe("LOW");
+    const receipt = result.receipt as { receipt_id: string };
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    if (!stored.evidence) throw new Error("missing evidence");
+    const ev = JSON.parse(stored.evidence.toString()) as { probe_bodies: Record<string, unknown> };
+    const recordedProbes = Object.keys(ev.probe_bodies).join(", ");
+    expect(recordedProbes.length).toBeGreaterThan(0);
+    const logs = (receiptResult.logs as unknown[] | undefined) ?? [];
+    const expected =
+      `Transaction ${TX_HASH} on Ethereum is LOW risk: found on ethereum at block ${Number(BigInt(txResult.blockNumber))}, ` +
+      `value ${BigInt(String(txResult.value)).toString()} wei, ${logs.length} logs emitted, and neither party on the OFAC SDN list\\. ` +
+      `Located by one probe per chain across ${recordedProbes}, then graded on a 2-of-N quorum on ethereum at \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\\. ` +
+      `LOW means no listed signal raised this transaction above LOW; it is not a claim that the transaction is safe\\.`;
+    expect(String(result.answer)).toMatch(new RegExp(`^${expected}$`));
+  });
+
+  it("the sanctions clause states the finding when the screening fires, and the verdict clause names the signal", async () => {
+    stub({ sdn: sdnWith });
+    const result = await handleTransactionRisk({ transaction: TX_HASH });
+    expect(result.risk_level).toBe("CRITICAL");
+    const ans = String(result.answer);
+    expect(ans).toContain("is CRITICAL risk");
+    expect(ans).toContain(`the sender ${T_FROM} appears verbatim in the OFAC SDN digital-currency address list`);
+    expect(ans).toContain("The verdict rests on SANCTIONED_COUNTERPARTY");
+    expect(ans).not.toContain("neither party on the OFAC SDN list");
+    expect(ans).toContain("not a claim that the transaction is safe");
+  });
+
+  // The five fields the graded sentence names, and the response shape miner.yaml declares for this intent. miner.yaml
+  // declares no response field list for /v1/transaction-risk, only the endpoint, its intent and its required param,
+  // so the declared shape that a body must satisfy is the global signal_mapping: confidence, answer, source.
+  it("the body satisfies what miner.yaml declares for this intent, with the sentence's own values as fields", async () => {
+    stub();
+    const out = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    const yamlText = readFileSync(join(__dirname, "../miner.yaml"), "utf8");
+    const declared = (key: string) => yamlText.match(new RegExp(`${key}:\\s*(\\w+)`))?.[1];
+    expect(declared("confidence_field")).toBe("confidence");
+    expect(declared("label_field")).toBe("answer");
+    expect(declared("reason_field")).toBe("source");
+    expect(typeof out.confidence).toBe("number");
+    expect(typeof out.answer).toBe("string");
+    expect(typeof out.source).toBe("string");
+    expect(yamlText).toContain("path: /v1/transaction-risk");
+    expect(out.receipt.intent).toBe("TRANSACTION_RISK_GENERAL");
+    // The fields the sentence names, typed, all read from evidence this call already holds.
+    expect(out.found_chain).toBe("ethereum");
+    expect(out.block_number).toBe(Number(BigInt(txResult.blockNumber)));
+    expect(out.value_wei).toBe(BigInt(String(txResult.value)).toString());
+    expect(out.log_count).toBe(((receiptResult.logs as unknown[] | undefined) ?? []).length);
+    expect(out.sanctioned_counterparty).toBeNull();
+    // And the sentence states exactly those values, so the two cannot drift apart.
+    const ans = String(out.answer);
+    expect(ans).toContain(`found on ${out.found_chain} at block ${out.block_number}`);
+    expect(ans).toContain(`value ${out.value_wei} wei`);
+    expect(ans).toContain(`${out.log_count} logs emitted`);
+  });
+
+  // The branches where a listed signal fires and the verdict still lands LOW. The old closing clause ("LOW means no
+  // listed signal fired") was false in both, in the same sentence that listed the signal.
+  const stubBody = (tx: Record<string, unknown>, rc: Record<string, unknown>) => {
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+      if (!isEthRpc(u)) return notThisChain();
+      const method = JSON.parse(String(init?.body ?? "{}")).method;
+      return new Response(rpcBody(method === "eth_getTransactionReceipt" ? rc : tx), { status: 200 });
+    });
+  };
+
+  it.each([
+    ["contract creation", { to: null }, "CONTRACT_CREATION"],
+    ["a 100 ETH transfer", { value: "0x" + (200n * 10n ** 18n).toString(16) }, "LARGE_VALUE"],
+  ])("a listed signal under a LOW verdict is stated honestly: %s", async (_label, patch, signal) => {
+    stubBody({ ...txResult, ...patch }, receiptResult);
+    const out = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
+    expect(out.risk_level).toBe("LOW");
+    const ans = String(out.answer);
+    expect(out.signals.join(" ")).toContain(signal);
+    expect(ans).toContain(signal);
+    expect(ans).not.toContain("no listed signal fired");
+    expect(ans).toContain("did not raise this transaction above LOW");
+    expect(ans).toContain("it is not a claim that the transaction is safe");
   });
 });
 

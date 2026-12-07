@@ -658,7 +658,7 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     narrowing: "located by sequential single-probe scan over 5 EVM chains (one RPC per chain); graded on 2-of-N quorum on the found chain",
     probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {},
     rubric: RUBRIC,receipt_quorum_policy:receipt.policy,
-    heuristic_notice: "only the OFAC SDN exact address match is ground truth; every other signal is a heuristic flag with a published weight, and a LOW grade means no listed signal fired, never that the transaction is safe",
+    heuristic_notice: "only the OFAC SDN exact address match is ground truth; every other signal is a heuristic flag with a published weight, and a LOW grade means no listed signal raised the verdict above LOW, never that the transaction is safe",
     from, to, value_wei: valueWei.toString(), native_unit: unit, reverted, log_count: logs.length,
     sdn_crypto_addresses: sdn.addresses.length, sanctioned_from: sanctionedFrom, sanctioned_to: sanctionedTo,
     raw_bodies: { tx: tx.bodies, receipt: receipt.bodies, sdn: sdn.body }, fetched_at: fetchedAt });
@@ -676,13 +676,42 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   const signalText = signals.length
     ? signals.map((s) => `${s.signal} (${s.evidence})`).join("; ")
     : "no rubric signal fired";
-  const summary = `Tx ${txHash.slice(0, 10)}… on ${chain}: risk ${level} (score ${score}). Signals: ${signalText}. ` +
-    `Only an exact OFAC SDN address match is ground truth; the rest are disclosed heuristics, and ${level === "LOW" ? "LOW means no listed signal fired, not that the transaction is safe" : "the rubric is published in the receipt"}.`;
+  // The graded label field, in the order the work happened: verdict, the numbers behind it, then the read.
+  // Every value comes from what this call already measured - the probe set is the one the locator recorded, the
+  // block is the one the transaction body carries, and the sanctions clause states what the screening found rather
+  // than a fixed reassurance, so it stays true when a signal fires.
+  const probedChains = Object.keys(probe.bodies ?? {});
+  const chainList = probedChains.length ? probedChains.join(", ") : PROBED;
+  const chainLabel = chain.charAt(0).toUpperCase() + chain.slice(1);
+  const blockHex = (tx.result as Record<string, unknown>).blockNumber;
+  const blockNumber = typeof blockHex === "string" && blockHex ? Number(BigInt(blockHex)) : null;
+  const blockClause = blockNumber === null ? "at a block the quorum did not report" : `at block ${blockNumber}`;
+  const logClause = logs.length === 0 ? "no logs emitted" : `${logs.length} log${logs.length === 1 ? "" : "s"} emitted`;
+  const sanctionsClause = sanctionedFrom || sanctionedTo
+    ? `${sanctionedFrom ? `the sender ${from}` : `the recipient ${to ?? "unknown"}`} appears verbatim in the OFAC SDN digital-currency address list`
+    : "neither party on the OFAC SDN list";
+  // True in every LOW branch, including the ones where a heuristic fires and the score still lands LOW
+  // (contract creation, a 100 ETH transfer, a zero-value call with no logs): LOW is the absence of a signal that
+  // raised the verdict, not the absence of signals.
+  const verdictClause = level === "LOW"
+    ? signals.length === 0
+      ? "LOW means no listed signal raised this transaction above LOW; it is not a claim that the transaction is safe."
+      : `LOW means the listed signal${signals.length === 1 ? "" : "s"} ${signals.map((s) => s.signal).join(", ")} did not raise this transaction above LOW; it is not a claim that the transaction is safe.`
+    : `The verdict rests on ${signalText}; ${level} is a rubric grade, not a claim that the transaction is safe.`;
+  const summary = `Transaction ${txHash} on ${chainLabel} is ${level} risk: found on ${chain} ${blockClause}, value ${valueWei.toString()} wei, ${logClause}, and ${sanctionsClause}. ` +
+    `Located by one probe per chain across ${chainList}, then graded on a 2-of-N quorum on ${chain} at ${fetchedAt}. ${verdictClause}`;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage: "clean", cut: false, chain }));
   return withAnswerClass(envelope(INTENT, {
     risk_level: level,
     risk_score: score,
     signals: signals.map((s) => `${s.signal}: ${s.evidence}`),
+    // The values the graded sentence names, as fields: a reader can check the sentence against the response
+    // without opening the receipt. All five come from the evidence this call already holds.
+    found_chain: chain,
+    block_number: blockNumber,
+    value_wei: valueWei.toString(),
+    log_count: logs.length,
+    sanctioned_counterparty: sanctionedFrom ? "from" : sanctionedTo ? "to" : null,
     summary,
     // Present only on the degraded path: the clean answer keeps the field set it has always served.
     ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),

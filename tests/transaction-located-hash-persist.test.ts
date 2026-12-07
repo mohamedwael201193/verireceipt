@@ -12,8 +12,9 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
 
-// The base build's own clean-path answer, captured at a4dd584 and stored here with only the run-volatile values
-// (ISO timestamps, receipt ids, the digest that hashes them) replaced by placeholders.
+// The build's own clean-path answer, captured at a4dd584 and re-captured 2026-12-07 with the A1 answer rewrite (the
+// graded sentence changed; no other field of the body did), stored here with only the run-volatile values (ISO
+// timestamps, receipt ids, the digest that hashes them) replaced by placeholders.
 const captured = JSON.parse(readFileSync(join(__dirname, "fixtures/transaction-risk/located-clean-path-a4dd584.json"), "utf8"));
 const state = vi.hoisted(() => ({ persistFails: false }));
 vi.mock("../src/core/storage", async (importOriginal) => {
@@ -82,7 +83,7 @@ function normalize(v: unknown): string {
 }
 
 describe("the located-hash branch: storage failure and the untouched clean path", () => {
-  it("the clean path is byte-identical to the answer captured at a4dd584", async () => {
+  it("the clean path is byte-identical to the captured clean-path answer", async () => {
     state.persistFails = false;
     stubClean();
     const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
@@ -103,8 +104,10 @@ describe("the located-hash branch: storage failure and the untouched clean path"
     expect(out.risk_score).toBe(0);
     expect(out.signals).toEqual([]);
     expect(out.verdict).toBe("verified");
-    expect(out.answer).toBe(captured.answer);
-    expect(out.summary).toBe(captured.summary);
+    // The graded sentence now carries the time it was graded, so the two sides are compared with that one
+    // run-volatile value masked - everything else in the answer is compared exactly.
+    expect(normalize(out.answer)).toBe(normalize(captured.answer));
+    expect(normalize(out.summary)).toBe(normalize(captured.summary));
     // The storage fault is disclosed, in the field the file's other degraded paths already use.
     expect(out.receipt_status).toBe("persist_failed");
     // A receipt that was never written must not be quoted: no id and no audit link that would resolve to nothing.
