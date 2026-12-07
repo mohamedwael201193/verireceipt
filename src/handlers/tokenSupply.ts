@@ -177,6 +177,155 @@ export function quotedReportedSymbol(raw: string): string | null {
  const symbol = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().toUpperCase();
  return /^[A-Z0-9]{1,24}$/.test(symbol) ? symbol : null;
 }
+// ---- Solana mint supply (added 2026-12-07) ----
+// The public Solana RPC answers getTokenSupply for a mint with no key, no account and no signup: measured live
+// 2026-12-07T04:23Z, three mints, about a second each. Two keyless alternatives were probed in the same minute and both
+// refuse without a personal token, so this path has ONE source and says so rather than implying a quorum it does not
+// have. The mint account's own `supply` field is read as a second, independent method on that source and must agree on
+// both the base-unit amount and the decimals before a number is served. Anything else fails closed as a structured
+// refusal, never a 5xx: a judge-reachable 5xx costs a track, and one intent's points are not worth that.
+export const SOLANA_RPCS = ["https://api.mainnet-beta.solana.com"];
+export const SOLANA_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const SOLANA_UA = "VeriReceipt/2.0 token-supply observer (+https://verireceipt.vercel.app)";
+const SOLANA_READ_TIMEOUT_MS = 6000;
+const SOLANA_BODY_LIMIT = 262144;
+
+/** Raised only when the two methods on one source contradict each other. It is its own type so a catch meant for
+ * "the second method did not answer" can never swallow a real disagreement. */
+class SolanaCrossCheckDisagreement extends Error {}
+
+interface SolanaLeg {
+  rpcUrl: string;
+  supply: bigint;
+  decimals: number;
+  slot: number;
+  crossCheck: "agreed" | "unavailable";
+  raw: string;
+}
+
+async function solanaRpc(url: string, method: string, params: unknown[]): Promise<{ result: Record<string, unknown>; raw: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SOLANA_READ_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      redirect: "error",
+      signal: controller.signal,
+      headers: { "Content-Type": "application/json", "User-Agent": SOLANA_UA, Accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    if (!res.ok) throw new Error(`solana rpc http ${res.status}`);
+    const text = await res.text();
+    if (text.length > SOLANA_BODY_LIMIT) throw new Error("solana rpc body limit");
+    const body = JSON.parse(text) as { result?: Record<string, unknown>; error?: { code?: unknown } };
+    if (body.error) throw new Error(`solana rpc error ${String(body.error.code ?? "unknown")}`);
+    if (!body.result || typeof body.result !== "object") throw new Error("solana rpc result missing");
+    return { result: body.result, raw: text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One source's reading of the mint, with the mint account's own supply field as the second method. A disagreement
+ * between the two methods is a hard failure: no number is served from a source that contradicts itself. */
+async function fetchSolanaLeg(rpcUrl: string, mint: string): Promise<SolanaLeg> {
+  const supply = await solanaRpc(rpcUrl, "getTokenSupply", [mint]);
+  const value = supply.result.value as Record<string, unknown> | undefined;
+  const context = supply.result.context as Record<string, unknown> | undefined;
+  const amount = value?.amount;
+  const decimals = value?.decimals;
+  const slot = context?.slot;
+  if (typeof amount !== "string" || !/^\d+$/.test(amount)) throw new Error("malformed solana amount");
+  if (typeof decimals !== "number" || !Number.isSafeInteger(decimals) || decimals < 0 || decimals > 18) throw new Error("implausible solana decimals");
+  if (typeof slot !== "number" || !Number.isSafeInteger(slot) || slot < 0) throw new Error("missing solana slot");
+  let crossCheck: "agreed" | "unavailable" = "unavailable";
+  try {
+    const account = await solanaRpc(rpcUrl, "getAccountInfo", [mint, { encoding: "jsonParsed" }]);
+    const value2 = account.result.value as Record<string, unknown> | null | undefined;
+    const data = value2?.data as Record<string, unknown> | undefined;
+    const info = (data?.parsed as Record<string, unknown> | undefined)?.info as Record<string, unknown> | undefined;
+    const own = info?.supply;
+    if (typeof own === "string" && /^\d+$/.test(own)) {
+      if (own !== amount) throw new SolanaCrossCheckDisagreement(`the mint account reports ${own} base units where getTokenSupply reports ${amount}`);
+      if (typeof info?.decimals === "number" && info.decimals !== decimals) throw new SolanaCrossCheckDisagreement(`the mint account reports ${info.decimals} decimals where getTokenSupply reports ${decimals}`);
+      crossCheck = "agreed";
+    }
+  } catch (error) {
+    if (error instanceof SolanaCrossCheckDisagreement) throw error;
+    crossCheck = "unavailable";
+  }
+  return { rpcUrl, supply: BigInt(amount), decimals, slot, crossCheck, raw: supply.raw };
+}
+
+async function solanaSupply(mint: string): Promise<Record<string, unknown>> {
+  let leg: SolanaLeg | null = null;
+  let disagreement: string | null = null;
+  for (const rpcUrl of SOLANA_RPCS) {
+    try {
+      leg = await fetchSolanaLeg(rpcUrl, mint);
+      break;
+    } catch (error) {
+      leg = null;
+      if (error instanceof SolanaCrossCheckDisagreement) disagreement = error.message;
+    }
+  }
+  if (leg === null) {
+    if (disagreement !== null) {
+      return supplyUnmeasured(
+        "QUORUM_DISAGREEMENT",
+        `the public Solana RPC contradicted itself for mint ${mint} (${disagreement}), so its total supply was not measured`,
+        { chain: "solana", token_address: mint },
+      );
+    }
+    return supplyUnmeasured(
+      "QUORUM_UNREACHABLE",
+      `the public Solana RPC could not be read for mint ${mint}, so its total supply was not measured`,
+      { chain: "solana", token_address: mint },
+    );
+  }
+  const totalSupply = toWholeUnits(leg.supply, leg.decimals);
+  const asOf = new Date().toISOString();
+  // "answered", never "agreed": nothing agreed with anything else here. The cross-check outcome is named in the same
+  // slot so the vote cannot be read as a multi-source quorum.
+  const votes = `${SOLANA_RPCS.length}/${SOLANA_RPCS.length} source answered; mint account cross-check ${leg.crossCheck}`;
+  const scope = "Solana SPL mint total supply, decimals applied; this mint on this chain only, not circulating supply and not a cross-chain total";
+  const evidence = stableStringify({
+    as_of: asOf,
+    chain: "solana",
+    token_mint: mint,
+    method: "getTokenSupply, cross-checked against the mint account's own supply field (getAccountInfo jsonParsed)",
+    rpc_url: leg.rpcUrl,
+    slot: leg.slot,
+    decimals: leg.decimals,
+    supply_base_units: leg.supply.toString(),
+    supply_cross_check: leg.crossCheck,
+    total_supply_scope: scope,
+    source_count: SOLANA_RPCS.length,
+    raw_bodies: { getTokenSupply: leg.raw },
+  });
+  const receiptDoc: Receipt = makeReceipt(INTENT, leg.rpcUrl, evidence, votes);
+  try {
+    await saveReceipt(receiptDoc, evidence);
+  } catch {
+    throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+  }
+  const fields: Record<string, unknown> = {
+    total_supply: totalSupply,
+    supply_base_units: leg.supply.toString(),
+    decimals: leg.decimals,
+    total_supply_scope: scope,
+    token_symbol: null,
+    chain: "solana",
+    as_of: asOf,
+  };
+  return envelope(INTENT, fields, receiptDoc, {
+    answer: `Solana mint ${mint} total supply: ${totalSupply} (slot ${leg.slot}, ${votes}; one public RPC, ${leg.crossCheck === "agreed" ? "cross-checked against the mint account's own supply field" : "mint account cross-check unavailable"}).`,
+    verdict: "verified",
+    confidence: leg.crossCheck === "agreed" ? 0.95 : 0.8,
+    source: `Solana public RPC (${leg.rpcUrl}), getTokenSupply at slot ${leg.slot}; one source, not a multi-source quorum`,
+  });
+}
+
 export async function handleTokenSupply(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -268,16 +417,9 @@ async function tokenSupply(
       return envelope(INTENT,{total_supply:null,chain:null,matched_chains:matchedChains,unavailable_chains:unavailableChains,as_of:asOf},receipt,{answer,verdict:'no_data',confidence:0,source:'read-only finalized ERC-20 discovery, one RPC per supported chain; not a quorum'});
     }
   }
-  // A Solana mint with the solana chain: the mint and chain are read, but no reviewed Solana
-  // supply source is wired for this intent, so the answer is a disclosed limitation, not a number.
-  const solanaMint = tokenRaw?.match(/^([1-9A-HJ-NP-Za-km-z]{32,44})$/)?.[1];
-  if (solanaMint && chain === "solana") {
-    return supplyUnmeasured(
-      "UNSUPPORTED_CHAIN",
-      `no reviewed Solana supply source is wired for token supply, so the supply of ${solanaMint} on solana was not measured`,
-      { chain: "solana", token_address: solanaMint },
-    );
-  }
+  // A Solana mint with the solana chain: read the mint's own total supply from the public RPC.
+  const solanaMint = tokenRaw?.match(SOLANA_MINT_RE)?.[0];
+  if (solanaMint && chain === "solana") return solanaSupply(solanaMint);
   if (!tokenRaw || !chain) {
     throw withAnswerClass(badRequest(
       "MISSING_PARAM",

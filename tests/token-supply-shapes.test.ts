@@ -184,27 +184,51 @@ describe("TOKEN_TOTAL_SUPPLY reads a label and an address together", () => {
   }, 30000);
 });
 
+// The public Solana RPC, answered with real body shapes so the packed-mint rules can be exercised without a network
+// call. The mint account body is a real capture for the first mint; synthetic mints get the same shape.
+const SOLANA_AMOUNTS: Record<string, string> = {
+  A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6: "6640168610139",
+  CCz3SGVziFeLYk2xfEstkiqJfYkjaSWb2GCABYsVcjo2: "66241407626",
+  GyWgeqpy5GueU2YbkE8xqUeVEokCMMCEeUrfbtMw6phr: "374475890390000",
+};
+function stubSolanaRpc() {
+  return vi.fn(async (url: unknown, init?: { body?: unknown }) => {
+    if (new URL(String(url)).hostname !== "api.mainnet-beta.solana.com") throw new Error("unexpected host " + String(url));
+    const request = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+    const mint = String(request.params[0]);
+    const amount = SOLANA_AMOUNTS[mint] ?? "1000000";
+    if (request.method === "getTokenSupply") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", result: { context: { slot: 478450292 }, value: { amount, decimals: 6, uiAmount: Number(amount) / 1e6, uiAmountString: String(Number(amount) / 1e6) } }, id: 1 }));
+    }
+    return new Response(JSON.stringify({ jsonrpc: "2.0", result: { value: { data: { parsed: { info: { supply: amount, decimals: 6 } } } } }, id: 1 }));
+  });
+}
+
 describe("a solana mint packed with its chain in the token string", () => {
   const mints = [
     "A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6",
     "CCz3SGVziFeLYk2xfEstkiqJfYkjaSWb2GCABYsVcjo2",
     "GyWgeqpy5GueU2YbkE8xqUeVEokCMMCEeUrfbtMw6phr",
   ];
-  it("answers the limitation with the mint and chain read and no upstream call", async () => {
-    const fetchStub = vi.fn();
+  it("reads each packed mint's own supply from the public RPC instead of refusing it", async () => {
+    const fetchStub = stubSolanaRpc();
     vi.stubGlobal("fetch", fetchStub);
     for (const mint of mints) {
       const out: any = await handleTokenSupply({ token: `${mint} solana` });
-      expect(out.answer).toBe(`No value was measured: no reviewed Solana supply source is wired for token supply, so the supply of ${mint} on solana was not measured. No result is claimed, and no receipt was written for this answer.`);
-      expect(out).toMatchObject({ measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null, supply_base_units: null, decimals: null, token_symbol: null, chain: "solana", token_address: mint, receipt_stored: false, verdict: "unverified", confidence: 0 });
-      expect(out.receipt.quorum_votes).toBeNull();
+      expect(out.reason_code).toBeUndefined();
+      expect(out).toMatchObject({ chain: "solana", decimals: 6, supply_base_units: SOLANA_AMOUNTS[mint], verdict: "verified" });
+      expect(out.total_supply).toBe(Number(SOLANA_AMOUNTS[mint]) / 1e6);
+      expect(String(out.answer)).toContain(`Solana mint ${mint} total supply:`);
+      expect(String(out.answer)).toContain("one public RPC");
+      expect(out.receipt.quorum_votes).toBe("1/1 source answered; mint account cross-check agreed");
     }
-    expect(fetchStub).not.toHaveBeenCalled();
+    expect(fetchStub).toHaveBeenCalled();
   });
   it("reads the same mint from a declared chain parameter", async () => {
+    vi.stubGlobal("fetch", stubSolanaRpc());
     const out: any = await handleTokenSupply({ token: mints[0], chain: "solana" });
-    expect(out.answer).toBe(`No value was measured: no reviewed Solana supply source is wired for token supply, so the supply of ${mints[0]} on solana was not measured. No result is claimed, and no receipt was written for this answer.`);
-    expect(out).toMatchObject({ chain: "solana", token_address: mints[0], measured: false, reason_code: "UNSUPPORTED_CHAIN", total_supply: null });
+    expect(out.reason_code).toBeUndefined();
+    expect(out).toMatchObject({ chain: "solana", decimals: 6, supply_base_units: SOLANA_AMOUNTS[mints[0]], verdict: "verified" });
   });
   it("a mint glued to the chain word is not read as a packed chain", async () => {
     const fetchStub = vi.fn();
@@ -217,20 +241,21 @@ describe("a solana mint packed with its chain in the token string", () => {
   });
 
   it("a packed mint is read at 32 and 44 characters and not at 31 or 45", async () => {
-    const fetchStub = vi.fn();
+    const fetchStub = stubSolanaRpc();
     vi.stubGlobal("fetch", fetchStub);
     const b = mints[0] + mints[1];
     for (const n of [32, 44]) {
       const m = b.slice(0, n);
       const out: any = await handleTokenSupply({ token: `${m} solana` });
-      expect(out).toMatchObject({ chain: "solana", token_address: m, reason_code: "UNSUPPORTED_CHAIN", measured: false });
+      expect(out.reason_code).toBeUndefined();
+      expect(out).toMatchObject({ chain: "solana", supply_base_units: SOLANA_AMOUNTS[m] ?? "1000000" });
+      expect(String(out.answer)).toContain(`Solana mint ${m} total supply:`);
     }
     for (const n of [31, 45]) {
       const out: any = await handleTokenSupply({ token: `${b.slice(0, n)} solana` });
       expect(out).toMatchObject({ reason_code: "MISSING_TOKEN", chain: null, measured: false });
       expect(out.token_address).toBeUndefined();
     }
-    expect(fetchStub).not.toHaveBeenCalled();
   });
 
   it("a string that is not 32 to 44 base58 characters is not a mint", async () => {
@@ -255,11 +280,10 @@ describe("a solana mint packed with its chain in the token string", () => {
     expect(fetchStub).not.toHaveBeenCalled();
   });
 
-  it("every limitation answer leaves the vote slot empty", async () => {
+  it("every limitation answer leaves the vote slot empty, including a Solana read that cannot reach its source", async () => {
     const fetchStub = vi.fn();
     vi.stubGlobal("fetch", fetchStub);
     const shapes = [
-      { token: `${mints[0]} solana` },
       { token: "", chain: "ethereum" },
       { token: "USDC on wrong-chain" },
       { token: `${mints[0]} solana`, chain: "ethereum" },
@@ -271,6 +295,12 @@ describe("a solana mint packed with its chain in the token string", () => {
       expect(out.receipt.quorum_votes).toBeNull();
     }
     expect(fetchStub).not.toHaveBeenCalled();
+    vi.stubGlobal("fetch", async () => { throw new Error("down"); });
+    const out: any = await handleTokenSupply({ token: `${mints[0]} solana` });
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("QUORUM_UNREACHABLE");
+    expect(out.receipt_stored).toBe(false);
+    expect(out.receipt.quorum_votes).toBeNull();
   });
 
   it("a conflicting declared chain answers the mismatch limitation", async () => {
