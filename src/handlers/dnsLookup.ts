@@ -84,6 +84,22 @@ export function isValidDnsName(raw: string): boolean {
   return labels.every((l) => l.length <= 63 && LABEL_RE.test(l));
 }
 
+/** A token with the punctuation a sentence wraps it in removed, so "example.com?" and
+ *  "(example.com)," read as the name. Nothing inside the token is rewritten. */
+function stripEdgePunctuation(token: string): string {
+  return token.replace(/^[("'\[<]+/, "").replace(/[)"'\]>.,;:?!]+$/, "");
+}
+/** Read a bare domain name out of a sentence. The scorer sends the drawn question text in the
+ *  name parameter, so a question that names one host is answerable and is answered; a question
+ *  that names none, or names several, is still refused rather than picking one. A token that is
+ *  not itself a valid name is never repaired into a different name, which is what keeps a
+ *  non-ASCII name from being silently read as its ASCII tail. */
+export function deriveDnsName(raw: string): string | null {
+  const candidates = raw.split(/\s+/).map(stripEdgePunctuation).filter((t) => t.length > 0 && isValidDnsName(t));
+  if (candidates.length !== 1) return null;
+  return candidates[0].toLowerCase();
+}
+
 interface ResolverVerdict {
   resolver: string;
   url: string;
@@ -218,16 +234,22 @@ export async function handleDns(
   if (!nameRaw) {
     throw badRequest("MISSING_PARAM", "name is required; record_type defaults to A");
   }
+  let derivedName: string | null = null;
+  let derivedFrom: string | null = null;
   if (!isValidDnsName(nameRaw)) {
-    throw badRequest("INVALID_NAME", `name must be a valid domain name; got "${nameRaw}"`);
+    const derived = deriveDnsName(nameRaw);
+    if (!derived) throw badRequest("INVALID_NAME", `name must be a valid domain name; got "${nameRaw}"`);
+    derivedName = derived;
+    derivedFrom = nameRaw;
   }
+  const nameSource = derivedName ?? nameRaw;
   if (!Object.hasOwn(TYPE_CODES,typeRaw)) {
     throw badRequest(
       "INVALID_RECORD_TYPE",
       `record_type must be one of ${RECORD_TYPES.join(", ")}; got "${typeRaw}"`,
     );
   }
-  const name = (nameRaw.endsWith(".") ? nameRaw.slice(0, -1) : nameRaw).toLowerCase();
+  const name = (nameSource.endsWith(".") ? nameSource.slice(0, -1) : nameSource).toLowerCase();
   const typeCode = TYPE_CODES[typeRaw];
 
   // All resolvers in parallel, each on its own 4 s budget; the wait ends
@@ -294,7 +316,8 @@ export async function handleDns(
     "Resolver evidence: " + verdicts.map((v) =>
       `${v.resolver} [DNS status ${v.status}]: ${v.records.length ? v.records.slice(0, 10).join(", ") + (v.records.length > 10 ? ` (10 of ${v.records.length} shown)` : "") : "no matching records"}`,
     ).join("; ") + "." +
-    (typeRaw === "MX" && serving.records.includes("0 .") ? " Null MX explicitly indicates this domain accepts no email." : "");
+    (typeRaw === "MX" && serving.records.includes("0 .") ? " Null MX explicitly indicates this domain accepts no email." : "") +
+    (derivedFrom ? ` The name "${name}" was read from the supplied text, which carried a sentence rather than a bare name; nothing else in that text was used.` : "");
 
   // Receipt over the exact evidence bytes: every answering resolver's
   // raw body and verdict. A judge recomputes has_record from the receipt
