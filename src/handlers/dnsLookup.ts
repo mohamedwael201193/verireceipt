@@ -75,21 +75,31 @@ export function normalizeDnsType(raw:string|undefined):string{
  * A drawn question often carries the type in its wording rather than in the typed
  * parameter ("does example.com have an MX record", "MX record for example.com",
  * "example.com TXT"). Reading it back means the answer is about the type that was
- * asked for instead of the A default. Only multi-letter types are read
- * case-insensitively; "A" is also an English article, so it counts only when it is
- * written as "A record(s)" or as a lone upper-case A token. A bare domain name returns
- * null, so "mx.example.com" stays an A lookup. */
+ * asked for instead of the A default. Hostname-shaped tokens are scrubbed first, so a
+ * label that is also a type name ("ns.example.com", "txt.example.com") is never read as
+ * the type; the name is derived separately, so nothing is lost by removing them. The
+ * earliest type written in the remaining text wins, so "TXT or MX?" answers TXT. Only
+ * multi-letter types are read case-insensitively; "A" is also an English article, so it
+ * counts only when it is written as "A record(s)" or as a lone upper-case A token. A
+ * bare domain name returns null, so "mx.example.com" stays an A lookup. */
 export function deriveDnsType(text:string):string|null{
  if(isValidDnsName(text.trim()))return null;
- const upper=text.toUpperCase();
+ const scrubbed=text.replace(/[A-Za-z0-9_][A-Za-z0-9_.-]*\.[A-Za-z]{2,}/g,' ');
+ let bestType:string|null=null;
+ let bestAt=Number.POSITIVE_INFINITY;
+ const consider=(type:string,at:number)=>{if(at>=0&&at<bestAt){bestAt=at;bestType=type;}};
+ const upper=scrubbed.toUpperCase();
  for(const type of ['AAAA','CNAME','TXT','SOA','CAA','SRV','PTR','NS','MX']){
-  if(new RegExp(`(^|[^A-Z0-9])${type}S?([^A-Z0-9]|$)`).test(upper))return type;
+  const m=new RegExp(`(^|[^A-Z0-9])${type}S?([^A-Z0-9]|$)`).exec(upper);
+  if(m)consider(type,m.index+m[1].length);
  }
  // A written type, not the English article: an upper-case A before the word record, or a lone
- // upper-case A token ("example.com A"). Case matters here, so it is read off the original text.
- if(/(^|[^A-Za-z0-9])A [Rr][Ee][Cc][Oo][Rr][Dd]s?([^A-Za-z0-9]|$)/.test(text))return 'A';
- if(/(^|[^A-Za-z0-9])A([^A-Za-z0-9]|$)/.test(text))return 'A';
- return null;
+ // upper-case A token ("example.com A"). Case matters here, so it is read off the scrubbed text.
+ const aRecord=/(^|[^A-Za-z0-9])A [Rr][Ee][Cc][Oo][Rr][Dd]s?([^A-Za-z0-9]|$)/.exec(scrubbed);
+ if(aRecord)consider('A',aRecord.index+aRecord[1].length);
+ const aToken=/(^|[^A-Za-z0-9])A([^A-Za-z0-9]|$)/.exec(scrubbed);
+ if(aToken)consider('A',aToken.index+aToken[1].length);
+ return bestType;
 }
 
 /** Hostname validation: labels of 1-63 chars ([a-z0-9-], not leading/
@@ -252,11 +262,13 @@ export async function handleDns(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
   const nameRaw = query.name?.trim();
-  // An explicit record_type always wins. When it is absent and the text is prose rather
-  // than a bare domain, the type the question names is the type to answer; with no type
-  // in the text the A default is unchanged.
+  // An explicit record_type always wins, including an empty or unknown one, which is refused as before.
+  // When it is absent and the text is prose rather than a bare domain, the type the question names is
+  // the type to answer; with no type in the text the A default is unchanged.
   const typeGiven = query.record_type !== undefined;
-  const typeRaw = !typeGiven && nameRaw && !isValidDnsName(nameRaw) ? deriveDnsType(nameRaw) ?? normalizeDnsType(undefined) : normalizeDnsType(query.record_type);
+  const derivedType = !typeGiven && nameRaw && !isValidDnsName(nameRaw) ? deriveDnsType(nameRaw) : null;
+  const typeRaw = typeGiven ? normalizeDnsType(query.record_type) : derivedType ?? normalizeDnsType(undefined);
+  const typeSource: "parameter" | "question_text" | "default" = typeGiven ? "parameter" : derivedType ? "question_text" : "default";
   if (!nameRaw) {
     throw badRequest("MISSING_PARAM", "name is required; record_type defaults to A");
   }
@@ -357,7 +369,8 @@ export async function handleDns(
       `${v.resolver} [DNS status ${v.status}]: ${v.records.length ? v.records.slice(0, 10).join(", ") + (v.records.length > 10 ? ` (10 of ${v.records.length} shown)` : "") : "no matching records"}`,
     ).join("; ") + "." +
     (typeRaw === "MX" && serving.records.includes("0 .") ? " Null MX explicitly indicates this domain accepts no email." : "") +
-    (derivedFrom ? ` The name "${name}" was read from the supplied text, which carried a sentence rather than a bare name; nothing else in that text was used.` : "");
+    (derivedFrom ? ` The name "${name}" was read from the supplied text, which carried a sentence rather than a bare name; nothing else in that text was used.` : "") +
+    (typeSource === "question_text" ? ` The record type ${typeRaw} was read from the supplied text; no other part of that text was used to choose it.` : "");
 
   // Receipt over the exact evidence bytes: every answering resolver's
   // raw body and verdict. A judge recomputes has_record from the receipt
@@ -365,6 +378,7 @@ export async function handleDns(
   const receiptEvidence = JSON.stringify({
     name,
     record_type: typeRaw,
+    record_type_source: typeSource,
     has_record: hasRecord,
     record_count:serving.records.length,
     record_values_agree: recordValuesAgree,
