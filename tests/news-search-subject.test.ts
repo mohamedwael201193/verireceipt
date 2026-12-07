@@ -115,7 +115,9 @@ it("a dead GDELT leg is named as unavailable and does not change a truthful zero
   const ev2 = JSON.parse((saveReceipt as any).mock.calls.at(-1)[1]);
   expect(ev2.unavailable_indexes).toContain("GDELT DOC 2.0 article index");
   expect(out.result_count).toBe(0);
-  expect(out.verdict).toBe("verified");
+  // A truthful zero is not a verification: nothing matched, so the claim layer says no_data with confidence 0.
+  expect(out.verdict).toBe("no_data");
+  expect(out.confidence).toBe(0);
 });
 
 it("the stated story-search window is the window that produced the matches, never a constant", async () => {
