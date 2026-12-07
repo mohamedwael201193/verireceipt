@@ -177,15 +177,30 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
   // claimed a dissent had survived and that the legs it was built from had not answered.
   const finalUrls = new Set(read.readings.map((r) => r.url));
   const lost = read.prior_readings.filter((r) => !finalUrls.has(r.url));
+  // A leg that answered on both polls at a DIFFERENT number is neither part of an uncontradicted figure nor a lost
+  // dissent: it reported the served figure's source saying something else a moment earlier. Reviewer 2 measured this on
+  // blockstream 100 -> 105 with the other two legs down, where the answer named only the lost legs and served 105 as if
+  // nothing had ever said otherwise. A transaction confirming between the polls or an Esplora backend on a different tip
+  // produces exactly that, which is why the repoll exists.
+  const changed = read.prior_readings.filter((r) => finalUrls.has(r.url) && r.confirmed_sats !== read.sats.toString());
   const repollAgreed = read.repoll && !read.single_source
     ? `; the repoll agreed on ${read.sats.toString()} sats from ${read.readings.map((r) => host(r.url)).join(" + ")}`
     : "";
+  const changedClause = changed.length === 0 ? "" : (() => {
+    const nowByUrl = new Map(read.readings.map((r) => [r.url, r.confirmed_sats]));
+    const listed = changed.map((r) => `${host(r.url)} reported ${r.confirmed_sats} sats on the first poll and ${nowByUrl.get(r.url)} on the repoll`).join(", ");
+    return `; ${listed}, so the figure served here was not the one ${changed.length > 1 ? "those legs" : "that leg"} reported a moment earlier`;
+  })();
   const lostClause = lost.length === 0 ? "" : (() => {
     const listed = lost.map((r) => `${host(r.url)} ${r.confirmed_sats} sats`).join(", ");
     const contradicted = lost.some((r) => r.confirmed_sats !== read.sats.toString());
-    return contradicted
+    // "one of the numbers that had disagreed" is only true when the served figure really was one of the earlier readings;
+    // when every earlier reading differs, the served figure is new and saying otherwise would invent an agreement.
+    const servedWasPrior = read.prior_readings.some((r) => r.confirmed_sats === read.sats.toString());
+    if (!contradicted) return `; on the first poll ${listed} had answered and did not answer on the repoll`;
+    return servedWasPrior
       ? `; on the first poll ${listed} had answered and disagreed with this figure, and did not answer on the repoll, so this figure is one of the numbers that had disagreed`
-      : `; on the first poll ${listed} had answered and did not answer on the repoll`;
+      : `; on the first poll ${listed} had answered and disagreed with this figure, and did not answer on the repoll, so the figure served here is a new number rather than one of the earlier ones`;
   })();
   const silentClause = read.sources_unanswered.length === 0 ? "" : (() => {
     const why = (f: string) => f === "rate_limited" ? "rate-limited" : f === "http_error" ? "an HTTP error" : "unreachable or unusable";
@@ -238,7 +253,7 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     },
     receiptDoc,
     {
-      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}${dissentClause}${silentClause}${repollAgreed}${lostClause}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
+      answer: `${address} holds ${balance} BTC on bitcoin (confirmed, ${votes}${dissentClause}${silentClause}${repollAgreed}${changedClause}${lostClause}). ${read.sats > 0n ? "Funded" : "Zero balance"}.`,
       verdict: read.single_source ? "single_source" : "verified",
       confidence: read.single_source ? 0.6 : 1.0,
       source: read.single_source

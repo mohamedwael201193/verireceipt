@@ -334,11 +334,54 @@ describe("quorum, retry, and the single-source floor", () => {
     expect(String(res.answer)).toContain("had answered and disagreed with this figure, and did not answer on the repoll");
     expect(String(res.answer)).toContain("this figure is one of the numbers that had disagreed");
     // The leg that answered on both polls is the figure served here, so it must not be named as one that went silent.
-    expect(String(res.answer)).not.toContain("mempool.space 5772186754 sats had answered");
+    expect(String(res.answer)).not.toContain("mempool.space 5772186754 sats");
     const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
     expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["5772186753", "5772186754", "5772186752"]);
     expect(ev.sources_answered).toBe(1);
     expect(ev.single_source).toBe(true);
+    expect(t.calls).toHaveLength(6);
+  });
+  // The three cases reviewer 2 measured against v3: a survivor whose number changed, a repoll quorum at a new value, and
+  // the served figure being new rather than one of the earlier readings. Values are the reviewer's own (100/101/105).
+  const sats = (n: number) => JSON.stringify({ address: GENESIS, chain_stats: { funded_txo_sum: n, spent_txo_sum: 0, tx_count: 1 } });
+  it("a leg that answered on both polls at a different number is named with both of its values, not left out", async () => {
+    let bsCalls = 0, mpCalls = 0;
+    const t = transport({
+      bs: () => resp(sats(bsCalls++ === 0 ? 100 : 105)),
+      mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(101)) : resp("slow down", 429); },
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.verdict).toBe("single_source");
+    expect(res.balance_base_units).toBe("105");
+    expect(String(res.answer)).toContain("1/3 sources answered (blockstream.info); a single source is not a quorum");
+    // The source the figure now rests on said 100 a poll earlier, and that is the fact v3 dropped entirely.
+    expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 105 on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 101 sats");
+    // 105 is in no earlier reading, so it is a new number and the answer must not claim it was one of the disagreements.
+    expect(String(res.answer)).toContain("the figure served here is a new number rather than one of the earlier ones");
+    expect(String(res.answer)).not.toContain("one of the numbers that had disagreed");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["100", "101"]);
+    expect(t.calls).toHaveLength(6);
+  });
+  it("a repoll quorum at a new value says both legs had reported other numbers a moment earlier", async () => {
+    let bsCalls = 0, mpCalls = 0;
+    const t = transport({
+      bs: () => resp(sats(bsCalls++ === 0 ? 100 : 102)),
+      mp: () => resp(sats(mpCalls++ === 0 ? 101 : 102)),
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.verdict).toBe("verified");
+    expect(res.balance_base_units).toBe("102");
+    expect(String(res.answer)).toContain("the repoll agreed on 102 sats from blockstream.info + mempool.space");
+    expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 102 on the repoll");
+    expect(String(res.answer)).toContain("mempool.space reported 101 sats on the first poll and 102 on the repoll");
+    expect(String(res.answer)).toContain("so the figure served here was not the one those legs reported a moment earlier");
+    expect(String(res.answer)).not.toContain("one of the numbers that had disagreed");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["100", "101"]);
     expect(t.calls).toHaveLength(6);
   });
   it("a repoll that produces a quorum says the repoll agreed and claims no surviving dissent", async () => {
