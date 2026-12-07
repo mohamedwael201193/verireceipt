@@ -4,7 +4,24 @@ Verify every claim below against the live service at
 `https://verireceipt.onrender.com`. No account, no key, no login is needed.
 Each check is a single `curl`; the whole guide takes about two minutes.
 
-## 1. Six endpoints to call
+## 1. The six endpoints this guide drills
+
+The miner declares 59 intents under registration `6220`; the node record lists all of
+them (`https://devnode.telegraphprotocol.com/api/miners/6220`), and `miner.yaml` in this
+repository carries the same list. This guide drills six of them, one per family, and
+each drill names the intent it exercises:
+
+| Endpoint | Intent |
+| --- | --- |
+| `/v1/tx` | `ONCHAIN_TX_LOOKUP_GENERAL` |
+| `/v1/filings` | `REGULATORY_FILING_MONITOR_GENERAL` |
+| `/v1/tvl` | `TVL_LOOKUP_GENERAL` |
+| `/v1/route` | `OPTIMAL_EXECUTION_ROUTE_GENERAL` |
+| `/v1/grid-price` | `GRID_POWER_PRICE_GENERAL` |
+| `/v1/validator` | `VALIDATOR_PERFORMANCE_VERIFY_GENERAL` |
+
+The other families answer under the same contract; the last part of this section says
+what to expect from them.
 
 ```bash
 BASE=https://verireceipt.onrender.com
@@ -45,10 +62,37 @@ or future returns. At least two of four public beacon sources must agree;
 conflicting in-budget replies or fewer than two agreements fail closed (502).
 The receipt digest checks stored evidence bytes, not independent source truth.
 
+### The other families, under the same contract
+
+Spot-checked on the live service on 2026-12-07, one call each. Every one returned
+`verdict`, `source`, `confidence` and a 64-character receipt digest, or a body that
+named the reason it measured nothing:
+
+- Weather and place: `/v1/weather-history?location=Paris&date=2026-11-15` returns the
+  archive daily maximum and minimum with `source_method: open_meteo_archive_default`. A date
+  before the archive begins answers 200 with `DATE_BEFORE_ARCHIVE`, not a value.
+- Transaction risk: `/v1/transaction-risk?transaction=...` returns a rubric score with
+  the signals it priced, and says the answer is scenario-only when it is.
+- Academic search: `/v1/academic-search?query=...` returns the total, the date window it
+  applied and the ranked titles the count came from.
+- Sanctions: `/v1/sanctions-screen?name=...` returns `NAME_NOT_COMPARABLE` instead of a
+  match when the name is not in a comparable script.
+- Corporate registry: `/v1/corporate-registry?company=Siemens&jurisdiction=DE` returns
+  the registry's legal name, registration number and status, or a stated refusal.
+- Storm: `/v1/storm-alert?location=Cairo` returns a continuous score with the gust and
+  the threshold behind it.
+
+A 200 carries either a measured answer with its receipt or a refusal that names the
+reason. A 400 means the request was refused: no value is claimed. A 502 means an upstream
+failed; the refusal is the answer, not a wrong number.
+
 ## 2. Drills: nothing is invented
 
-Three of these four answer with HTTP 200 and a body that says no value was
-measured; only the last one is an HTTP error. Read the body, not just the status.
+One of these four answers with HTTP 200 and a body that says no value was measured: the
+malformed hash. The future grid interval answers 200 too, but with the nearest finished
+interval and an `interval_substitution` naming it, never a price for the future interval.
+The other two are refused before any lookup, and both returned 400 when this was written.
+Read the body, not just the status.
 
 ```bash
 BASE=https://verireceipt.onrender.com
@@ -63,8 +107,9 @@ curl -i "$BASE/v1/tx?tx_hash=not-a-hash&chain=ethereum"
 # A pair this build cannot bind to an on-chain quote
 curl -i "$BASE/v1/route?pair=BTC%2FUSD"
 # Expect: no amount_out. The body names the pair, says no verifiable route exists
-# for it, and lists the pairs this build can quote. The HTTP status on this path
-# is not stable (400 today); the refusal is what to check, not the code.
+# for it, and lists the pairs this build can quote. The refusal code is NO_ROUTE;
+# the HTTP status on this path is not stable (400 today). Check the refusal, not
+# the code.
 
 # Grid interval that has not finished yet
 curl -i "$BASE/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2999-01-01T00%3A00%3A00Z"

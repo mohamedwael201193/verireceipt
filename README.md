@@ -1,7 +1,7 @@
 # VeriReceipt
 
 **A deterministic provider for the Telegraph network.** 59 intents registered, 32
-approved on the network's own registration probes, 46 carrying a rank in the newest
+approved on the network's own registration probes, 47 carrying a rank in the newest
 closed epoch, 57 HTTP endpoints, no language model in the answer path (every host the miner can
 reach is enumerated in [`docs/answer-path-hosts.md`](docs/answer-path-hosts.md)). Every answer
 carries the SHA-256 of the exact upstream bytes it was derived from, and the miner
@@ -14,45 +14,50 @@ compare.
 [2-minute verification guide](JUDGE.md) ·
 [Node record](https://devnode.telegraphprotocol.com/api/miners/6220)
 
-## Status, read 2026-12-06 15:17 UTC
+## Status, read 2026-12-07 08:55 UTC
 
 | | |
 | --- | --- |
 | Registration | `6220`, `active`, Telegraph testnet (Ethereum Sepolia) |
 | Intents registered | 59, served by 57 endpoints |
 | Registration probes | 32 approved, 13 rejected at registration, 14 not yet probed. All 59 stay registered and routable |
-| Epoch 131 (newest closed at the time of writing, read 17:17 EET on 2026-12-06; epoch 132 was still filling) | ranked on 46 of the 134 intents the node graded: 1st on 5, 2nd or 3rd on 6 more |
+| Epoch 136 (newest closed at the time of writing; epoch 137 was still filling at 08:55 UTC on 2026-12-07) | 47 intents scored, all 47 ranked, of the 133 intents the node graded: 1st on 4, 2nd or 3rd on 9 more, 20 of the 47 at or above 0.5 |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
+| Bond | 5,300,000 Test USDC base units ($5.30): `minerBond(6220)` = `quoteMinerBond(59)`, read by `eth_call` on Sepolia at block 12,284,652, and again at head block 12,287,781 on 2026-12-07, both returning 5,300,000 |
 | Demo film | [Walkthrough of the miner and the Desk](https://www.youtube.com/watch?v=5O77YASBndE) — the cut at that URL is being replaced, so this page does not pin its length |
-| Uptime check | `GET /health` returns 200 with per-upstream status |
+| Uptime check | `GET https://verireceipt.onrender.com/health` returns 200 with per-upstream status |
 
 Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220` for the registration,
 read at the time above. The per-intent rank list for an epoch is
-`GET https://devnode.telegraphprotocol.com/scores?epoch=131` (`limit` up to 500, paged
-with `offset`; 1,819 score rows for epoch 131, which stopped scoring at 13:02 UTC; epoch 132
-was still filling at 15:16 UTC and is not counted as closed), and the registration verdicts
-are in the `validation` array of the miner record.
+`GET https://devnode.telegraphprotocol.com/scores?epoch=136` (`limit` up to 500, paged
+with `offset`; 1,784 score rows for epoch 136 across 133 intents and 1,115 miners, scored
+02:17 to 04:00 UTC on 2026-12-07; epoch 137 was still filling at 08:51 UTC and is not
+counted as closed), and the registration verdicts are in the `validation` array of the
+miner record.
 
 About the registration split: the 13 rejections are a verdict from the node's first
 probes, recorded against a fixed set of test questions at registration time. They are
 not removed intents. Every one of the 59 stays registered and routable, and several of
-the rejected ones carry a rank in epoch 131, with TVL (1st), event outcome (3rd) and gas
-price (13th) among them. The 14 not-yet-probed intents have had no probe ask, so their verdict is
-simply unset.
+the rejected ones carry a rank in epoch 136, with TVL 7th, gas price 13th and event
+outcome 30th among them. Those three placements sit on scores under 0.01, so they say the
+node graded the answer, not that the answer was strong. The 14 not-yet-probed intents
+have had no probe ask, so their verdict is simply unset.
 
-## The build that serves traffic, read 2026-12-06 18:40 EET
+## The build that serves traffic, read 2026-12-07 08:27 UTC
 
-The commit serving traffic is `d4fb4f4d455b786915fd029dc1b6302725daf4d0`, on branch
-`cum/t18d`. `GET /health` is the authority on this: it reports the commit the running
-process was built from, so read it rather than inferring the build from this file.
+The commit serving traffic at that read is `5eefa2a43ba344254ed889326ac7f817f4e82314`, which was
+`main`'s tip at that moment. `GET https://verireceipt.onrender.com/health` is the authority on this: the
+Render service reports the commit the running process was built from, so read it rather
+than inferring the build from this file. The Vercel frontend serves its single-page HTML
+at `/health` and the same JSON at `/api/health`.
 
-`main` carries both lines now: the judge-facing documentation (this README, `JUDGE.md`,
-and the app's `/docs` page, which the frontend is built from) and, since merge commit
-`0e9b5a0`, every commit the miner was built from. The process serving traffic was built
-from `d4fb4f4`, an ancestor of `main`'s tip, so `/health` reports an ancestor until the
-next deploy. After that deploy the test is mechanical: `/health` reports the commit
-`main` points at. Every claim in this file about what the miner answers was checked
-against the build `/health` reports, not against a branch name.
+`main` carries both lines: the judge-facing documentation (this README, `JUDGE.md`, and
+the app's `/docs` page, which the frontend is built from) and every commit the miner was
+built from. That endpoint reported `5eefa2a4` at 08:27 UTC on 2026-12-07, equal to the
+`main` tip at that moment. The commits above it change no code the miner runs, so a later
+deploy reports a new tip over the same build; read `/health` and compare it with the
+commit that deploy was cut from. Every claim in this file about what the miner answers
+was checked against the build that endpoint reports, not against a branch name.
 
 ## The proof in one command
 
