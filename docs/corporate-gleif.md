@@ -52,13 +52,26 @@ upstream response alone.
 
 ## Reading a name out of the caller's question, and where that stops
 
-A `company` parameter that carries a question rather than a name - it contains a
-question word or ends in a question mark - has the entity name read out of it,
-and the jurisdiction too when the text names one: "What is the registration
-number of Acme Ltd?" searches `Acme Ltd` in GB. A parameter that does not carry a
-question is searched exactly as typed, so "Do It For You Ltd", "Who What Wear
-Ltd" and "About Time Ltd" are never reinterpreted. Text that is a question but
-names no company returns null and the existing answer stands.
+A `company` parameter is read out of only when three things hold together: it is
+question-shaped (it contains a question word or ends in a question mark), a known
+lead-in phrase puts the entity after it, and what remains is a plain name, with no
+question word left in it and at most eight words. The jurisdiction comes out of
+the text only when the text names a country; a question that names none still
+needs the `jurisdiction` parameter.
+
+Measured against the handler:
+- "What is the registration number of Acme Ltd in the UK?" reads `Acme Ltd` in GB,
+  and "Who is registered as Siemens AG in Germany?" reads `Siemens AG` in DE.
+- "What is the registration number of Acme Ltd?" reads the name but names no
+  country, so called without a jurisdiction parameter it answers MISSING_PARAM
+  and no registry record is read.
+- "Do It For You Ltd" and "About Time Ltd" are not question-shaped and are
+  searched exactly as typed. "Who What Wear Ltd" is question-shaped and is also
+  searched as typed, because after the lead-in strip what remains still contains a
+  question word, so the derivation refuses it.
+- "Can you look up Acme Ltd?" and "What about Acme Ltd?" are question-shaped and
+  do name a company, but carry no lead-in phrase this rule knows, so the whole
+  question is searched as supplied and echoed back as the searched name.
 
 When the name was read out of the text, the GLEIF answer opens by saying so, and
 the stored evidence carries `company_input`, the caller's own question. The key is
