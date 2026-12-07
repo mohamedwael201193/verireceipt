@@ -72,8 +72,10 @@ describe("wallet_quorum_failed", () => {
     expect(String(out.answer)).toContain("the one observed finalized head");
     expect(String(out.answer)).not.toContain("observed finalized heads");
     const l = only("wallet_quorum_failed");
-    expect(l).toMatchObject({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_unavailable",
-      chain_class: "ethereum", leg_count: 3, answered_count: 1, is_native: true });
+    // toEqual, not toMatchObject: dropping leg_classes and elapsed_ms_bucket would let the line lose fields no
+    // other test asserts.
+    expect(l).toEqual({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_unavailable",
+      chain_class: "ethereum", leg_count: 3, answered_count: 1, leg_classes: { other: 4 }, elapsed_ms_bucket: "le_4000", is_native: true });
     expectClosed(l);
   });
   it("pin stage: heads below the minimum block number give head_too_low", async () => {

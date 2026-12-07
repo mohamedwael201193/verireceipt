@@ -814,6 +814,10 @@ export async function handleBalance(
       const { context_evidence: soloContextEvidence, block_number: soloContextBlock, ...soloAccountContext } = soloContext;
       return envelope(INTENT, {
         ...soloAccountContext, account_context_block_number: soloContextBlock,
+        // The same machine-readable leg counts the verified path carries: the reason a solo answer is served
+        // instead of a refusal is that it discloses how many legs answered, and a client must be able to check that.
+        quorum: { legs_total: asked, legs_answered: 1, legs_failed: asked - 1, stage: "round1" },
+        receipt_stored: true,
         balance_wei: contract === null ? solo.balance.toString() : null,
         balance_base_units: solo.balance.toString(), block_number: Number(blockNumber), funded: solo.balance > 0n,
         funding_status: solo.balance > 0n ? "funded" : "zero_balance", address, chain, balance: soloBalance, token_symbol: soloSymbol, as_of: asOfSolo,

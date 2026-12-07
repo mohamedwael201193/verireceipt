@@ -6,6 +6,7 @@
 // eth_getBlockByNumber "finalized"; captured values are served whatever pinned block the handler asks for;
 // the empty-body leg is a synthetic empty string. No endpoint is live.
 import { it, expect, vi, afterEach, describe } from "vitest";
+import { getReceiptEvidence } from "../src/core/storage";
 import { mkdtempSync } from "node:fs";
 process.env.SQLITE_PATH = mkdtempSync("/tmp/wallet-gnosis-") + "/db";
 import { handleBalance } from "../src/handlers/walletBalance";
@@ -103,6 +104,11 @@ describe("gnosis wallet balance (captured fixtures)", () => {
     expect(out.verdict).toBe("single_source");
     expect(out.balance).toEqual(expect.any(Number));
     expect(String(out.answer)).toContain("a single source is not a quorum");
+    // The served solo answer is evidenced like any other: a receipt exists and can be read back.
+    expect(out.receipt?.receipt_id).toBeTruthy();
+    const ev = JSON.parse((await getReceiptEvidence(out.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.single_source).toBe(true);
+    expect(ev.sources_answered).toBe(1);
   });
   it("name variants resolve", async () => {
     for (const c of ["Gnosis", "GNOSIS", "xdai", "gnosis chain", "100", "eip155:100", "on Gnosis"]) expect(normalizeChain(c)).toBe("gnosis");
