@@ -128,9 +128,9 @@ describe("answer from the two recorded sources", () => {
     // The suffix and the parameter naming the same chain in different spellings is one chain, not two.
     for (const [suffix, chain] of [["btc", "bitcoin"], ["Bitcoin", "BTC"], ["bitcoin-mainnet", "btc"]] as const) {
       resetBitcoinCacheForTests();
-      const out: any = await run({ address: `${GENESIS} on ${suffix}`, chain }, transport());
+      const out: any = await run({ address: `${ORDINARY} on ${suffix}`, chain }, ordinaryTransport());
       expect(out.reason_code).toBeUndefined();
-      expect(String(out.answer)).toContain("holds 57.721867 BTC on bitcoin (confirmed, 3/3 sources agreed (blockstream.info + mempool.space + blockchain.info; all three agreed and the set crosses implementations))");
+      expect(String(out.answer)).toContain("holds 0.000011 BTC on bitcoin (confirmed, 3/3 sources agreed (blockstream.info + mempool.space + blockchain.info; all three agreed and the set crosses implementations))");
     }
     await unmeasured(run({ address: `${GENESIS} on ethereum`, chain: "bitcoin" }), "CHAIN_MISMATCH", "this intent will not pick one of two named chains");
   });
@@ -151,10 +151,10 @@ describe("answer from the two recorded sources", () => {
     expect(t.calls).toHaveLength(0);
   });
   it("the BTC token that sentence offers is read, and the answer is the native coin", async () => {
-    const out: any = await run({ address: GENESIS, chain: "bitcoin", token: "BTC" }, transport());
+    const out: any = await run({ address: ORDINARY, chain: "bitcoin", token: "BTC" }, ordinaryTransport());
     expect(out.reason_code).toBeUndefined();
-    expect(out).toMatchObject({ chain: "bitcoin", token_symbol: "BTC", balance: 57.721867 });
-    expect(String(out.answer)).toContain("holds 57.721867 BTC on bitcoin (confirmed, 3/3 sources agreed (blockstream.info + mempool.space + blockchain.info; all three agreed and the set crosses implementations))");
+    expect(out).toMatchObject({ chain: "bitcoin", token_symbol: "BTC", balance_base_units: String(ORDINARY_SATS) });
+    expect(String(out.answer)).toContain("holds 0.000011 BTC on bitcoin (confirmed, 3/3 sources agreed (blockstream.info + mempool.space + blockchain.info; all three agreed and the set crosses implementations))");
   });
 });
 

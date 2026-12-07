@@ -65,7 +65,7 @@ it('one side is a unique named match: it stays fixed, the other side picks the n
  const a=String(r.v.answer_detail);expect(a).toContain('Origin: chose Esbville');expect(a).toContain('of 1 matches returned by Open-Meteo (rank 1, provider order; not confirmed unique)');expect(a).toContain('closest pair among 1 x 5');
 });
 const pt=(lat:number,lon:number,rank:number,label='x')=>({latitude:lat,longitude:lon,label,rank,provider:'Photon'});
-const rp=(cands:any[],lat=0,lon=0)=>({lat,lon,label:'L',selection:'S',geocoders:[],candidates:cands,count:cands.length,provider:'Photon'});
+const rp=(cands:any[],lat=0,lon=0)=>({lat,lon,label:'L',head:'',selection:'S',geocoders:[],candidates:cands,count:cands.length,provider:'Photon'});
 it('tie-break: equal distance goes to the better provider rank (rank sum, then origin rank)',()=>{
  const o=rp([pt(0,0,1,'o1'),pt(0,2,2,'o2')]);const d=rp([pt(0,1,1,'d1'),pt(0,1,2,'d2')]);
  // o1-d1, o1-d2, o2-d1, o2-d2 are all 1 degree apart or the same: o1/d1 (rank sum 2) wins
