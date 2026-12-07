@@ -8,7 +8,10 @@ import {resetThreatIntelCacheForTests} from '../src/handlers/threatIntel';
 import {extractSdnCryptoAddresses} from '../src/handlers/transactionRisk';
 import {sha256Hex} from '../src/core/receipt';
 const sdn=readFileSync(join(__dirname,'fixtures/fraud/sdn.csv'),'utf8');
-const listed=extractSdnCryptoAddresses(sdn)[0];
+// Family-aware, not order-dependent: the extractor's first row is whatever family the file lists first, and this file
+// uppercases the subject, so an address must be picked by its family rather than by position.
+const listed=extractSdnCryptoAddresses(sdn).find((a)=>/^0x/i.test(a))??extractSdnCryptoAddresses(sdn)[0];
+const listedTron=extractSdnCryptoAddresses(sdn).find((a)=>/^T[1-9A-HJ-NP-Za-km-z]{20,40}$/.test(a));
 const fixtures:Record<string,string>={'spamhaus.org':'spamhaus-drop','emergingthreats.net':'et-compromised','blocklist.de':'blocklistde','stamparm':'ipsum','Phishing.Database':'phishing-db','hagezi':'hagezi-tif','openphish':'openphish'};
 beforeEach(()=>resetThreatIntelCacheForTests({}));
 afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();resetThreatIntelCacheForTests();});
@@ -17,6 +20,19 @@ it('actual captured OFAC address is suspicious exposure, not proven fraud; exact
  expect(out.verdict).toBe('SUSPICIOUS');expect(out.risk_score).toBe(1);expect(out.assessment_status).toBe('unverified');
  expect(String(out.answer)).toContain('not a probability of fraud');
  const[r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));expect(JSON.parse(e).raw_body).toBe(sdn);
+});
+it('a listed Tron address is screened through the same corpus gate, not called inconclusive',async()=>{
+ expect(listedTron).toBeDefined();
+ vi.stubGlobal('fetch',async()=>new Response(sdn));const out=await handleFraudDetection({subject:String(listedTron)});
+ expect(out.verdict).toBe('SUSPICIOUS');expect(out.risk_score).toBe(1);
+ expect(String(out.answer)).toContain('not a probability of fraud');
+});
+it('a corpus that cannot hold the subject family fails closed by name instead of reporting no match',async()=>{
+ // A synthetic all-EVM corpus of 60 rows: well formed, past the handler's 50-address floor, and structurally unable to
+ // hold a Tron address. The gate must refuse by name rather than serve a clean negative.
+ const ethOnly=Array.from({length:60},(_,i)=>`"${90000+i}","Test Entity ${i}","Entity","-0- ","Digital Currency Address - ETH 0x${String(i).padStart(40,'a')}"`).join('\n');
+ vi.stubGlobal('fetch',async()=>new Response(ethOnly));
+ await expect(handleFraudDetection({subject:String(listedTron)})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});
 });
 it('absence does not become legitimate or measured zero risk',async()=>{
  vi.stubGlobal('fetch',async()=>new Response(sdn));const out=await handleFraudDetection({subject:'0x'+'0'.repeat(40)});

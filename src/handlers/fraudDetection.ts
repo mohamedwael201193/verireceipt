@@ -2,7 +2,7 @@ import {isIP} from 'node:net';
 import {badRequest,upstreamUnavailable} from '../core/errors';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
-import {extractSdnCryptoAddresses,RUBRIC} from './transactionRisk';
+import {extractSdnCryptoAddresses,extractSdnEntries,sdnFamilies,familyFromShape,RUBRIC} from './transactionRisk';
 import {loadFeeds,matchIndicator,canonicalScreeningHost} from './threatIntel';
 const SDN='https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV';
 export async function handleFraudDetection(query:Record<string,string|undefined>):Promise<Record<string,unknown>> {
@@ -12,7 +12,12 @@ export async function handleFraudDetection(query:Record<string,string|undefined>
  let verdict='INCONCLUSIVE';let score:number|null=null;const signals:string[]=[];
  let source='Supplied subject only; no independent evidence';let evidence:Record<string,unknown>={};
  let fetchedAt=new Date().toISOString();
- if(/^0x[a-f0-9]{40}$/i.test(subject)) {
+ // Every address family the SDN file can carry, not 0x only: a listed Tron or Bitcoin address used to fall through to
+ // INCONCLUSIVE with no corpus read at all, which is two answers to one question from the same repo (TRANSACTION_RISK
+ // flags that address, this handler calls it inconclusive). The family comes from the address's own shape, and the
+ // corpus gate below is the same one transaction risk applies.
+ const addressFamily=familyFromShape(/^0x/i.test(subject)?'0x'+subject.slice(2):subject);
+ if(addressFamily) {
   const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),8000);
   try {
    const response=await fetch(SDN,{signal:controller.signal,headers:{accept:'text/csv','user-agent':'VeriReceipt/2.0 fraud-screen observer'}});
@@ -21,9 +26,12 @@ export async function handleFraudDetection(query:Record<string,string|undefined>
    const reader=response.body?.getReader();if(!reader)throw new Error('SDN missing');
    const chunks:Uint8Array[]=[];let bytes=0;
    try {while(true){const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>12000000){await reader.cancel();throw new Error('SDN oversized');}chunks.push(part.value);}}finally{reader.releaseLock();}
-   const raw=Buffer.concat(chunks).toString('utf8');const addresses=extractSdnCryptoAddresses(raw);
+   const raw=Buffer.concat(chunks).toString('utf8');const entries=extractSdnEntries(raw);const addresses=entries.map((e)=>e.address);
    if(addresses.length<50)throw new Error('SDN incomplete');
-   const listed=addresses.includes(subject.toLowerCase());
+   // A corpus that cannot hold this family was not screened, so no match result may be stated for it.
+   const families=sdnFamilies(entries);
+   if(!families.includes(addressFamily))throw new Error(`SDN corpus cannot hold a ${addressFamily} address (families: ${families.join(', ')||'none'})`);
+   const listed=addresses.includes(subject.toLowerCase())||addresses.includes(subject);
    fetchedAt=new Date().toISOString();source=SDN;
    if(listed){verdict='SUSPICIOUS';score=1;signals.push('Exact OFAC SDN Digital Currency Address match. The existing transaction rubric assigns sanctions exposure weight 1; this is not a probability of fraud or proof of a fraudulent act.');}
    else signals.push('No exact address match in the fetched OFAC SDN crypto-address entries; other sanctions lists and fraud evidence are not checked.');
