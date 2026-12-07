@@ -127,3 +127,57 @@ describe('the package coordinate path is unchanged', () => {
     expect(String(out.answer)).toContain('OSV reports no active known advisory record');
   });
 });
+
+// The reviewer's six counterexamples, one fixture each, so the next round cannot regress them.
+describe('shapes that look like a match and are not', () => {
+  it('a comparison or a read of innerHTML is not a write', async () => {
+    const text = `const safe = document.getElementById('out').innerHTML == 'hello';`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.verdict).toBe('Secure');
+    expect(out.findings).toEqual([]);
+  });
+
+  it('a constant command with a percent directive is not interpolation', async () => {
+    const text = `Python: subprocess.run('printf "%s\\n" hello', shell=True)`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.findings).toEqual([]);
+  });
+
+  it('a placeholder bound as a parameter is not a finding', async () => {
+    const text = `Python/Flask: cur.execute("SELECT * FROM users WHERE name = %s", (name,))`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(0);
+    expect(out.findings).toEqual([]);
+  });
+
+  it('a value formatted into a SQL literal is a finding even though the literal carries %s', async () => {
+    const text = `Python/Flask: cur.execute("SELECT * FROM users WHERE name = '%s'" % name)`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.verdict).toBe('Needs changes');
+    expect(out.findings[0].check).toBe('SQL_CONCAT');
+  });
+
+  it('an allowlist named only in a comment is not a guard', async () => {
+    const text = `Node/Express: const f = path.join(__dirname, 'files', req.query.name) // allowlist enforced upstream`;
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.vulnerability_count).toBe(1);
+    expect(out.findings[0].check).toBe('PATH_TRAVERSAL');
+  });
+
+  it.each([
+    'is bcrypt safe to use for passwords?',
+    'should I use innerHTML or textContent?',
+    'does pickle.loads accept untrusted input?',
+    'is path.join safe with req.query.name?',
+  ])('a question that names a function is never answered as a clean snippet: %s', async (text) => {
+    expect(looksLikeCode(text)).toBe(false);
+    const out = (await handlePackageSecurity({ target: text })) as Record<string, any>;
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe('INVALID_TARGET');
+    expect(out.vulnerability_count).toBeNull();
+    expect(out.verdict).toBe('unverified');
+  });
+});
