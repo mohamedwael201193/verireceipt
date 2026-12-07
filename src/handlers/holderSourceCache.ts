@@ -77,7 +77,9 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
   const queueDeadline = Math.min(deadlineAt, enqueuedAt + 3_000);
   const operation = tail.then(async () => {
     if (expired) throw new Error("holder queue deadline exceeded");
-    { // One provider attempt per check, including HTTP 429.
+    { // One provider attempt per check, plus at most one extra read: a wait-free retry for the
+      // transient class, or a 429 re-read that first waits out the cooldown this function recorded.
+      // Never a second provider attempt outside those two cases.
       const waitForSlot = Math.max(0, nextAllowed - Date.now());
       if ((!started && Date.now() + waitForSlot > queueDeadline) || Date.now() + waitForSlot + 100 >= deadlineAt) {
         throw new Error("holder source wait exceeds remaining request budget");
@@ -126,10 +128,17 @@ export async function cachedHolderBody(url: string, load: (remainingMs: number) 
           const prior = staleFallback(rateLimited ? "GeckoTerminal HTTP 429" : "GeckoTerminal request failed");
           if (prior) return prior;
           // No cached observation to fall back on. The egress address is shared, so a 429 is often another
-          // tenant's burst: ONE re-read after a short jittered wait that honours Retry-After, only when the
-          // wait and the re-read both fit this request's own deadline. A longer Retry-After means no retry.
+          // tenant's burst: at most ONE re-read, and only after waiting out the cooldown this function just
+          // recorded for every caller (the backoff below is a floor, never a shortcut past that cooldown),
+          // and only when the whole wait and the re-read both fit this request's own deadline. Otherwise the
+          // limitation stands and no re-read is made.
           if (error.status === 429 && !retryError) {
-            const wait = geckoRetryDelayMs({ retryAfterMs: error.retryAfterMs }, 0, { baseMs: 1_000, maxWaitMs: 2_500 });
+            const backoff = geckoRetryDelayMs({ retryAfterMs: error.retryAfterMs }, 0, { baseMs: 1_000, maxWaitMs: 2_500 });
+            // The cooldown we just announced is the floor. A re-read inside it would contradict the
+            // Retry-After every other caller is told, so wait the longer of the backoff and the
+            // cooldown, and only when that whole wait plus the re-read fits this request's deadline.
+            // When it does not fit, the limitation below stands exactly as before.
+            const wait = backoff === undefined ? undefined : Math.max(backoff, rateLimitedUntil - Date.now());
             if (wait !== undefined && Date.now() + wait + 1_500 < deadlineAt) {
               holderRetryStats.retries++;
               try { console.info(JSON.stringify({ event: "holder_429_backoff_retry", wait_ms: wait, retries_total: holderRetryStats.retries })); } catch { /* observability never changes an answer */ }

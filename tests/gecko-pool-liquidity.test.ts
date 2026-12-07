@@ -57,3 +57,10 @@ it('spends at most25source starts per minute and the26th performs no fetch',asyn
  for(let i=0;i<25;i++)await s.read(query,new AbortController().signal);
  await expect(s.read(query,new AbortController().signal)).rejects.toThrow('start budget');expect(f).toHaveBeenCalledTimes(25);
 });
+it('a transport failure on the tight-deadline pool path is not retried: one fetch, then the limitation',async()=>{
+ // retryTransport:false at the call site is what keeps this to one provider attempt. Flip it to true and the
+ // retry (wait ~200-400 ms, minAttemptMs 800, deadline 2500 ms) fires a second fetch, so this pins the flag.
+ let n=0;vi.stubGlobal('fetch',async()=>{n++;throw new TypeError('fetch failed');});
+ await expect(geckoPoolLiquiditySource([],GECKOTERMINAL_APPROVAL).read(query,new AbortController().signal)).rejects.toThrow();
+ expect(n).toBe(1);
+});

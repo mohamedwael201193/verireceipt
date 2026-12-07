@@ -16,7 +16,7 @@ it("health names GeckoTerminal on 429 and never credits stale fallback as a fres
  await app.inject({method:"GET",url:"/v1/token-holders?token=USDC&chain=base"});
  const initial=getUpstreamsSnapshot().geckoterminal.last_ok;
  await vi.advanceTimersByTimeAsync(900001);limited=true;
- const rp=app.inject({method:"GET",url:"/v1/token-holders?token=USDC&chain=base"});await vi.advanceTimersByTimeAsync(4000);const r=await rp;expect(r.statusCode).toBe(200);
+ const rp=app.inject({method:"GET",url:"/v1/token-holders?token=USDC&chain=base"});await vi.advanceTimersByTimeAsync(6_000);const r=await rp;expect(r.statusCode).toBe(200);
  const h=(await app.inject({method:"GET",url:"/health"})).json();
  expect(h.upstreams.geckoterminal.last_error).toBe("UPSTREAM_RATE_LIMITED");
  expect(h.upstreams.geckoterminal.last_ok).toBe(initial);expect(h.upstreams.blockscout).toBeUndefined();
