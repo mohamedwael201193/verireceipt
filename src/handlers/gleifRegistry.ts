@@ -221,7 +221,10 @@ async function gleifRecord(lei:string):Promise<{raw:string;fetchedAt:string;url:
  if(!parsed?.data?.attributes?.entity)throw new Error('malformed GLEIF record');
  return {raw:body.raw,fetchedAt:body.fetchedAt,url,row:parsed.data};
 }
-export async function handleGleifRegistry(company:string,jurisdictionRaw:string):Promise<Record<string,unknown>> {
+export async function handleGleifRegistry(company:string,jurisdictionRaw:string,readFromText?:string):Promise<Record<string,unknown>> {
+ // readFromText is the caller's original question when the name above was read out of it. It is
+ // disclosed in the answer, the same way the token and route handlers disclose what they read,
+ // so a reader can see which words were interpreted rather than inferring it.
  // A jurisdiction the reader cannot map to an ISO code is answered, not refused: a 400 counts at the grader as no
  // answer at all, while "no registry record was read, and here is why" is an answer. The reader itself keeps its
  // throwing contract - it is a parser other paths call - and only that one code is caught here.
@@ -333,7 +336,7 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
  const evidence=JSON.stringify({company,name_variants_tried:variants,requested_jurisdiction:jurisdictionRaw,...fields,source_policy:notice,terms:{url:TERMS,checked_at:'2026-11-24',licence:'CC0 1.0',commercial_use:true,redistribution:true},raw_body:body.raw,source_url:url.toString(),fetched_at:body.fetchedAt});
  const receipt=makeReceipt('CORPORATE_REGISTRY_LOOKUP_GENERAL',url.toString(),evidence,'GLEIF LEI reference data, incomplete coverage');receipt.fetched_at=body.fetchedAt;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','registry evidence could not be stored');}
- const answer=match?`${readAs}${fields.legal_name}, registration ${fields.registration_id}, jurisdiction ${jurisdiction}, entity status ${e.status}; registered address ${address}; entity creation date ${creation??'not supplied'}. ${notice}`:`GLEIF was searched for ${company} in ${jurisdiction} under the name variants ${variants.map(v=>`"${v}"`).join(', ')}, and no single registry entity could be settled from that name. That is a search result, not a finding that the register holds no such company. ${notice}`;
+ const answer=(readFromText?`The company parameter carried a question rather than a name, so "${company}" was read from the supplied text. `:'')+(match?`${readAs}${fields.legal_name}, registration ${fields.registration_id}, jurisdiction ${jurisdiction}, entity status ${e.status}; registered address ${address}; entity creation date ${creation??'not supplied'}. ${notice}`:`GLEIF was searched for ${company} in ${jurisdiction} under the name variants ${variants.map(v=>`"${v}"`).join(', ')}, and no single registry entity could be settled from that name. That is a search result, not a finding that the register holds no such company. ${notice}`);
  return envelope('CORPORATE_REGISTRY_LOOKUP_GENERAL',fields,receipt,{answer,verdict:match?'verified':'not_found',confidence:match?0.85:0,source:url.toString()});
 }
 

@@ -1,4 +1,5 @@
 import {macroCandidateIds} from './macroCandidates';
+import {isQuestionText, longestPhraseMatches} from '../core/deriveFromText';
 // MACRO_ECONOMIC_INDICATOR_GENERAL — GET /v1/macro?indicator=&country=&year=
 //
 // Published World Bank annual observations with receipts over raw source bytes.
@@ -213,7 +214,21 @@ export function normalizeIndicator(input: string, exactOnly=false): string | nul
     const words=new Set(tokens(name));
     if(wanted.every(w=>words.has(w))&&[...words].every(w=>wanted.includes(w)))candidates.set(canonical,wanted.length);
   }
-  return candidates.size===1?[...candidates.keys()][0]:null;
+  if (candidates.size===1) return [...candidates.keys()][0];
+  // A question-shaped indicator ("What is the latest US CPI inflation rate?") is read, not refused:
+  // the known indicator phrases it contains are matched as spans, and the answer is accepted only
+  // when every phrase found names one series. Two different measures in one sentence is ambiguous
+  // and keeps the existing no-mapping answer, exactly as before.
+  if (isQuestionText(input)) {
+    const phraseToCanonical=new Map<string,string>();
+    for (const [name,canonical] of [...Object.keys(SERIES).map(k=>[k,k] as [string,string]),...Object.entries(aliases)]) {
+      if (name.trim().length>=4) phraseToCanonical.set(name.toLowerCase(),canonical);
+    }
+    const matches=longestPhraseMatches(input,[...phraseToCanonical.keys()]);
+    const canonical=new Set(matches.map(m=>phraseToCanonical.get(m.phrase)).filter((v):v is string=>!!v));
+    if (canonical.size===1) return [...canonical][0];
+  }
+  return null;
 }
 
 /**

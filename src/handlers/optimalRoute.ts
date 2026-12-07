@@ -1990,6 +1990,8 @@ class HeaderGarbageError extends Error {}
 // Handler.
 // ---------------------------------------------------------------------------
 
+import { derivePairFromText } from "./routePairFromText";
+
 export function normalizeRoutePhrase(raw: string | undefined): string | undefined {
   if (raw === undefined || /[\x00-\x1f]/.test(raw)) return raw;
   const phrase = raw.match(/^ *(?:1 +)?([A-Za-z0-9.]+|0x[0-9a-fA-F]{40}) +(?:to|for) +([A-Za-z0-9.]+|0x[0-9a-fA-F]{40}) *$/i);
@@ -2598,8 +2600,22 @@ async function handleRouteCore(
 ): Promise<Record<string, unknown>> {
   const requestedPair = query.pair;
   // Accept only explicit one-unit language; do not silently change quantities.
-  const pair = normalizeRoutePhrase(requestedPair);
-  const pairNormalization = pair !== requestedPair ? `Requested "${requestedPair}" resolved explicitly to ${pair}; the quote sells the first token, never the reverse direction${ctx.amountOverride === undefined ? ", exactly one unit of it" : " for the requested amount"}. ` : "";
+  let pair = normalizeRoutePhrase(requestedPair);
+  // A pair parameter that carries a question rather than a pair is read, not refused. Only reached
+  // when the typed path above could not parse it at all, and only accepted when the pair read from
+  // the text resolves in the same verified registry a typed pair does, so no route is invented and
+  // every other malformed pair keeps its existing refusal.
+  let pairReadFromText = false;
+  if (pair !== undefined && classifyPair(pair).kind === "malformed") {
+    const derived = derivePairFromText(pair);
+    if (derived !== null && parsePair(derived) !== null) {
+      pair = derived;
+      pairReadFromText = true;
+    }
+  }
+  const pairNormalization = pairReadFromText
+    ? `The pair parameter carried a question rather than a pair, so ${pair} was read from the supplied text; the quote sells the first token, never the reverse direction${ctx.amountOverride === undefined ? ", exactly one unit of it" : " for the requested amount"}. `
+    : pair !== requestedPair ? `Requested "${requestedPair}" resolved explicitly to ${pair}; the quote sells the first token, never the reverse direction${ctx.amountOverride === undefined ? ", exactly one unit of it" : " for the requested amount"}. ` : "";
   if (pair === undefined) {
     throw badRequest("MISSING_PARAM", `pair is required; supported pairs: ${SUPPORTED_PAIRS.join(", ")}`);
   }

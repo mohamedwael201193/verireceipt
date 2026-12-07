@@ -1,4 +1,5 @@
 import {discoverSupplyChains} from './tokenChainDiscovery';
+import {deriveTokenFromText} from './tokenFromText';
 import {withAnswerClass} from '../core/answerClass';
 import {symbolBucket} from '../core/symbolVocab';
 // TOKEN_TOTAL_SUPPLY_VERIFY_GENERAL — GET /v1/token-supply?token=
@@ -404,6 +405,24 @@ async function tokenSupply(
       homeChain = home.chain;
     }
   }
+  // A token parameter that carries a question rather than a symbol is read, not refused: the
+  // symbol and any chain word are taken from the caller's own text. Only reached when the literal
+  // value bound no chain above, and only when the text names exactly one symbol; otherwise the
+  // MISSING_CHAIN answer below is exactly what it was.
+  let tokenFromText: { symbol: string; chain: string | null } | null = null;
+  if (tokenRaw && !chain && !ADDRESS_RE.test(tokenRaw)) {
+    const derived = deriveTokenFromText(tokenRaw);
+    if (derived) {
+      tokenFromText = derived;
+      tokenRaw = derived.symbol;
+      if (derived.chain) {
+        chain = derived.chain;
+      } else {
+        const home = canonicalHomeChain(tokenRaw);
+        if (home) { chain = home.chain; homeChain = home.chain; }
+      }
+    }
+  }
   let discovery:Awaited<ReturnType<typeof discoverSupplyChains>>|undefined;
   if(tokenRaw&&ADDRESS_RE.test(tokenRaw)&&!chain){
     discovery=await discoverSupplyChains(tokenRaw);
@@ -527,7 +546,9 @@ async function tokenSupply(
     block_tag: "finalized",
     chain,
     ...(discovery?{chain_discovery:discovery}:{}),
-    chain_resolution: discovery?{resolved_chain:chain,note:"unique complete read-only discovery; numeric supply independently requires finalized quorum"}:homeChain
+    chain_resolution: discovery?{resolved_chain:chain,note:"unique complete read-only discovery; numeric supply independently requires finalized quorum"}:tokenFromText
+      ? { input: tokenInput, read_symbol: tokenFromText.symbol, resolved_chain: chain, note: "the token parameter carried a question, so the symbol was read from the supplied text; the chain is the one that text names, or the symbol's canonical home chain when it names none" }
+      : homeChain
       ? { input: tokenInput, resolved_chain: homeChain, note: "no chain given; resolved to the symbol's canonical home chain in the registry, disclosed, never a silent pick" }
       : "not used (chain given)",
     total_supply_scope: "chain-specific ERC-20 totalSupply, decimals applied; not a global asset or circulating supply",
@@ -550,7 +571,7 @@ async function tokenSupply(
   }
 
   return envelope(INTENT, fields, receiptDoc, {
-    answer: `${requestedLabel !== null ? `The label ${requestedLabel} matches the contract's own symbol ${winner.symbol}. ` : ""}${discovery?`No chain was given; exactly one supported chain matched bounded discovery: ${chain}. Finalized quorum checked separately. `:""}${homeChain ? `No chain was given; ${symbol} resolved to its canonical home chain ${homeChain} (disclosed, not a silent pick). ` : ""}${symbol} total supply on ${chain}: ${totalSupply} (finalized block, ${votes}).`,
+    answer: `${requestedLabel !== null ? `The label ${requestedLabel} matches the contract's own symbol ${winner.symbol}. ` : ""}${discovery?`No chain was given; exactly one supported chain matched bounded discovery: ${chain}. Finalized quorum checked separately. `:""}${tokenFromText ? `The token parameter carried a question rather than a symbol, so ${symbol} was read from the supplied text${tokenFromText.chain ? `, which also names the chain ${tokenFromText.chain}` : homeChain ? `, which names no chain, and ${symbol} resolved to its canonical home chain ${homeChain}` : ""} (disclosed, not a silent pick). ` : ""}${homeChain ? `No chain was given; ${symbol} resolved to its canonical home chain ${homeChain} (disclosed, not a silent pick). ` : ""}${symbol} total supply on ${chain}: ${totalSupply} (finalized block, ${votes}).`,
     verdict: "verified",
     confidence: pair.count === total ? 1.0 : 0.9,
     source: `EVM RPC quorum (${chain}, 2-of-${total}, finalized)`,
