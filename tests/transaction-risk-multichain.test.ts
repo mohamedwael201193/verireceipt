@@ -9,7 +9,7 @@ const scratch = mkdtempSync("/tmp/tx-multichain-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
-import { handleTransactionRisk, parseChainBlob, PROBE_CHAINS } from "../src/handlers/transactionRisk";
+import { handleTransactionRisk, parseChainBlob, PROBE_CHAINS, familyFromTag, classifySdnAddress } from "../src/handlers/transactionRisk";
 import { answerDiagnostics } from "../src/core/answerClass";
 import { getReceiptEvidence } from "../src/core/storage";
 import { CHAIN_RPCS } from "../src/config/chains";
@@ -336,5 +336,79 @@ describe("Change C: a bare base58 signature is unchanged", () => {
     expect(out.assessment_mode).toBe("scenario");
     expect(out.risk_score).toBe(0);
     expect(f).not.toHaveBeenCalled();
+  });
+});
+
+// K1/K2/K3, round five of review, 2026-12-07. The rule the reviewer gave: a gate that only edits the sentence leaves
+// the number and the evidence behind it saying the old thing, so each of these pins a field, not a phrase.
+describe("round five: an exact list match moves the grade, not only the sentence", () => {
+  const LISTED = "0xc917c3fa468f2c4b9c84c72caa46420eb9825249"; // an ETH row in the fixture SDN excerpt
+  const blobTo = (to: string) => JSON.stringify({ vendor: "DataForge API", purpose: PAY, evidence: JSON.stringify({ chain: "base", to, data: erc20 }) });
+
+  it("a payment-context blob whose evidence.to is a listed address is CRITICAL at score 1, and the rubric score is kept as its own field", async () => {
+    // The full excerpt, not the stub's default corpus (which rewrites the ETH rows to an unlisted address).
+    stub({ holds: [], quietWallet: true, sdn: sdnRaw });
+    const out = (await handleTransactionRisk({ transaction: blobTo(LISTED) })) as Record<string, any>;
+    expect(out.assessment_mode).toBe("payment_context");
+    // The grade is the ground truth, not the chargeback heuristic that used to serve MEDIUM 0.25 here.
+    expect(out.risk_level).toBe("CRITICAL");
+    expect(out.risk_score).toBe(1);
+    expect(out.risk_basis).toBe("sdn_exact_match");
+    expect(out.sanctions_screened).toBe(true);
+    expect(out.sanctions_match).toBe(true);
+    // The heuristic value is not lost, it just no longer decides the grade.
+    expect(out.rubric_score).toBeLessThan(1);
+    expect(out.rubric_risk_level).not.toBe("CRITICAL");
+    const ans = String(out.answer);
+    expect(ans.startsWith("Sanctions match, ground truth:")).toBe(true);
+    expect(ans).toContain("supersedes the chargeback score");
+    expect(ans).toContain("NOT a calibrated chargeback probability");
+    expect(out.verdict).toBe("risk_flagged");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    expect(ev.risk_score).toBe(1);
+    expect(ev.risk_basis).toBe("sdn_exact_match");
+    expect(ev.sanctions_match).toBe(true);
+    expect(String(out.receipt.upstream_url)).toBe("local:payment-risk-disclosed-rubric");
+  });
+
+  it("a corpus that cannot hold an EVM address says screened false in the field AND in the evidence object", async () => {
+    // The same CSV rows, relabelled to the two families that are not EVM, so the corpus is well formed and simply
+    // cannot hold this address. The gate must say so instead of reporting a clean negative.
+    const sdnNoEvm = sdnRaw
+      .replace(/Digital Currency Address - ETH 0xc917c3fa468f2c4b9c84c72caa46420eb9825249/g, "Digital Currency Address - XBT 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")
+      .replace(/Digital Currency Address - ETH 0x8589427373D6D84E98730D7795D8f6f8731FDA16/g, "Digital Currency Address - SOL 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM");
+    stub({ holds: [], quietWallet: true, sdn: sdnNoEvm });
+    const out = (await handleTransactionRisk({ transaction: blobTo(LISTED) })) as Record<string, any>;
+    expect(out.sanctions_screened).toBe(false);
+    expect(out.sanctions_match).toBeNull(); // not false: unscreened is not a clean negative
+    expect(out.risk_basis).toBe("disclosed_rubric");
+    expect(String(out.answer)).toContain("SANCTIONS_NOT_SCREENED");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    // The contradiction K2 named: screened:true beside sdn_screened:false.
+    expect(ev.chain_screening.sdn_screened).toBe(false);
+    expect(ev.chain_screening.screened).toBe(false);
+    expect(ev.chain_screening.chain_probed).toBe(true);
+  });
+
+  it("the graded EVM hash answer states both sanctions fields the other sites state", async () => {
+    stub({ holds: ["ethereum"] });
+    const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
+    expect(out.risk_level).toBe("LOW");
+    expect(out.sanctions_screened).toBe(true);
+    expect(out.sanctions_match).toBe(false);
+  });
+});
+
+describe("round five: one chain, one name", () => {
+  it("BSC and BNB are different chains and neither borrows the other's name", () => {
+    expect(familyFromTag("BSC")).toBe("bsc");
+    expect(familyFromTag("BNB")).toBe("bnb-beacon-chain");
+    // A bech32 BNB Beacon Chain row is not an EVM address and must not be filed as one.
+    expect(classifySdnAddress("bnb1grpf0955h0ykzq3ar5nmum7y6gdfl6lxfn46h2", "BNB")).toBe("bnb-beacon-chain");
+  });
+
+  it("an address in EVM format is in the evm family whatever tag it carries, so a BSC-tagged 0x row still gates evm", () => {
+    expect(classifySdnAddress("0x198b7b6b6e4f89d0e2a622a378c2d5325e7b6013", "BSC")).toBe("evm");
+    expect(classifySdnAddress("0x198b7b6b6e4f89d0e2a622a378c2d5325e7b6013", "ETH")).toBe("evm");
   });
 });

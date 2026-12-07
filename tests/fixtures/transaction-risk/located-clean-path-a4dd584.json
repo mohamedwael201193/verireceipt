@@ -21,5 +21,7 @@
   "source": "base RPC quorum (https://base-mainnet.public.blastapi.io, https://base.drpc.org, https://mainnet.base.org) + OFAC SDN https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV; located by sequential single-probe scan over ethereum, base, arbitrum, optimism, polygon; fetched <ts>",
   "summary": "Transaction 0x3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c on Base is LOW risk: found on base at block 26474442, value 0 wei, 4 logs emitted, and neither party on the OFAC SDN list. Located by one probe per chain across ethereum, base, arbitrum, optimism, polygon, then graded on a 2-of-N quorum on base at <ts>. LOW means no listed signal raised this transaction above LOW; it is not a claim that the transaction is safe.",
   "value_wei": "0",
-  "verdict": "verified"
+  "verdict": "verified",
+  "sanctions_screened": true,
+  "sanctions_match": false
 }

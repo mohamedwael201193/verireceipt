@@ -198,8 +198,12 @@ export function familyFromTag(tag: string): SdnFamily | null {
     case "BTG": return "bitcoin-gold";
     case "NXT": return "nxt";
     case "ARB": return "arbitrum";
-    case "BSC": return "bnb-chain";
-    case "BNB": return "bsc";
+    // Two names, two chains, and they are not the same one. BSC is BNB Smart Chain, an EVM chain whose addresses are
+    // 0x-format. BNB is BNB Beacon Chain, whose addresses are bech32 (bnb1...), which no EVM corpus can hold. Swapping
+    // them labelled a real bech32 BNB row with an EVM chain's name, and the next family that gets gated would have
+    // screened against the wrong corpus.
+    case "BSC": return "bsc";
+    case "BNB": return "bnb-beacon-chain";
     default: return null;
   }
 }
@@ -227,9 +231,11 @@ export function classifySdnAddress(a: string, tag?: string): SdnFamily | null {
     if (byTag) {
       const byShape = familyFromShape(a);
       // A stablecoin ticker is not a chain: the same ticker is issued on EVM chains and on Tron, so those rows are
-      // classified by shape. Every real chain tag above wins over shape.
-      if (byTag && byShape && byTag !== byShape && ["evm", "tron"].includes(byTag) === false) return byTag;
-      if (["evm", "tron"].includes(byTag) && byShape && byShape !== byTag) return byShape;
+      // classified by shape. Every real chain tag above wins over shape, with one exception that runs the other way:
+      // an address in EVM or Tron format belongs to that family whatever the tag says, because a 0x address is the
+      // same address on every EVM chain and a Tron address is never anything else. Without this, a 0x row tagged BSC
+      // was filed under a family no EVM corpus contains, which would abstain on a transaction the corpus could screen.
+      if (byShape === "evm" || byShape === "tron") return byShape;
       return byTag;
     }
     return tag.toLowerCase();
@@ -453,7 +459,10 @@ async function screenChainBlob(blob: ChainBlob): Promise<ChainScreen> {
     signals.push(`ERC20_TRANSFER: calldata selector 0xa9059cbb is an ERC-20 transfer of ${amount} base units to ${recipient} (token decimals are not guessed).`);
   }
   return { chain, supported: true, read_errors: readErrors, signals,
-    evidence: { chain, screened: true, address: blob.to, nonce: nonce === null ? null : nonce.toString(), balance_wei: balance === null ? null : balance.toString(), native_unit: unit, sdn_screened: sdnScreened, sdn_match: sdnMatch, raw_bodies: raw } };
+    // `screened` follows the sanctions gate, not the fact that the RPC reads ran: with a corpus that cannot hold an
+    // EVM address, sdn_screened is false, and an evidence object saying screened:true beside it contradicts the
+    // sentence a reader is given. chain_probed records the wallet reads, which is a different fact.
+    evidence: { chain, screened: sdnScreened, chain_probed: true, address: blob.to, nonce: nonce === null ? null : nonce.toString(), balance_wei: balance === null ? null : balance.toString(), native_unit: unit, sdn_screened: sdnScreened, sdn_match: sdnMatch, raw_bodies: raw } };
 }
 
 /** Payment-context chargeback score for free text, or null when the text is not payment context. */
@@ -462,7 +471,15 @@ export async function paymentRisk(input: string, screen?: () => Promise<ChainScr
   if (a === null) return null;
   // External evidence runs only for a payment-context blob; every other input keeps its current answer byte-for-byte.
   const chainScreen = screen ? await screen() : null;
-  const level = riskLevel(a.score);
+  // K1: an exact SDN match is ground truth and it sets the grade. The chargeback rubric is a disclosed heuristic on
+  // text, so it cannot hold a listed address at MEDIUM: a reader takes risk_level and risk_score and drops the
+  // sentence that explains them, which is exactly how a payment to a sanctioned address read as ordinary risk.
+  const rubricScore = a.score, rubricLevel = riskLevel(rubricScore);
+  const sdnScreened = chainScreen ? Boolean(chainScreen.supported && chainScreen.evidence.sdn_screened) : false;
+  const sdnMatch = chainScreen && chainScreen.supported && typeof chainScreen.evidence.sdn_match === 'boolean' ? chainScreen.evidence.sdn_match as boolean : null;
+  const groundTruth = sdnMatch === true;
+  const score = groundTruth ? 1 : rubricScore;
+  const level = groundTruth ? 'CRITICAL' : rubricLevel;
   const now = new Date().toISOString();
   const lines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
   const parts = a.signals.map(s => {
@@ -470,15 +487,20 @@ export async function paymentRisk(input: string, screen?: () => Promise<ChainScr
     return `${label ? label + ' ' : ''}${s.value} ${formatPoints(s.hundredths)}`;
   });
   const notice = 'This is a rule-based heuristic score on a 0 to 1 scale, NOT a calibrated chargeback probability: no issuer, network or historical data was consulted, and the weights are a disclosed rubric. Details not covered by the rubric were not assessed.';
-  const rubricAnswer = `Chargeback risk score ${a.score.toFixed(2)} of 1.00 (${level}): ${parts.join('; ')}. ${notice}`;
-  const answer = chainScreen ? `${rubricAnswer} External evidence on ${chainScreen.chain}: ${chainScreen.signals.join(' ')}` : rubricAnswer;
-  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: a.score, risk_level: level, ...(chainScreen ? { chain_screening: chainScreen.evidence, chain_screening_signals: chainScreen.signals } : {}), assessed_at: now });
-  const receipt = makeReceipt(INTENT, 'local:payment-risk-disclosed-rubric', evidence, 'No external source; user-supplied payment context and disclosed rubric only');
+  const rubricAnswer = `Chargeback risk score ${rubricScore.toFixed(2)} of 1.00 (${rubricLevel}): ${parts.join('; ')}. ${notice}`;
+  const matchClause = groundTruth
+    ? `Sanctions match, ground truth: ${String(chainScreen!.evidence.address)} appears verbatim in the OFAC SDN Digital Currency Address entries. That exact list match sets this assessment to ${level} at score 1.00 of 1.00, above the heuristic scale below, and it supersedes the chargeback score. `
+    : '';
+  const answer = chainScreen ? `${matchClause}${rubricAnswer} External evidence on ${chainScreen.chain}: ${chainScreen.signals.join(' ')}` : rubricAnswer;
+  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: score, risk_level: level, risk_basis: groundTruth ? 'sdn_exact_match' : 'disclosed_rubric', rubric_score: rubricScore, rubric_risk_level: rubricLevel, sanctions_screened: sdnScreened, sanctions_match: sdnMatch, ...(chainScreen ? { chain_screening: chainScreen.evidence, chain_screening_signals: chainScreen.signals } : {}), assessed_at: now });
+  const receipt = makeReceipt(INTENT, 'local:payment-risk-disclosed-rubric', evidence, groundTruth
+    ? 'Supplied payment context + disclosed local rubric + the OFAC SDN exact address match, which is the grade served'
+    : 'No external source; user-supplied payment context and disclosed rubric only');
   receipt.fetched_at = now;
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
-  return withAnswerClass(envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: chainScreen ? Boolean(chainScreen.supported && chainScreen.evidence.sdn_screened) : false, ...(chainScreen ? { chain: chainScreen.chain, chain_screening: chainScreen.signals } : {}) }, receipt,
-    { answer, verdict: 'unverified', confidence: 0, source: chainScreen ? `Supplied payment context + disclosed local rubric + external evidence on ${chainScreen.chain}` : 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT,
+  return withAnswerClass(envelope(INTENT, { risk_score: score, risk_level: level, risk_basis: groundTruth ? 'sdn_exact_match' : 'disclosed_rubric', rubric_score: rubricScore, rubric_risk_level: rubricLevel, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: sdnScreened, sanctions_match: sdnMatch, ...(chainScreen ? { chain: chainScreen.chain, chain_screening: chainScreen.signals } : {}) }, receipt,
+    { answer, verdict: groundTruth ? 'risk_flagged' : 'unverified', confidence: groundTruth ? 0.9 : 0, source: chainScreen ? `Supplied payment context + disclosed local rubric + external evidence on ${chainScreen.chain}${groundTruth ? ', including an exact OFAC SDN address match' : ''}` : 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT,
     { ...riskTextClass('payment_context', input, level, a.signals.length), ...(chainScreen ? { found_chain: chainScreen.supported ? chainScreen.chain : 'none', probe_errors_bucket: chainScreen.read_errors > 0 ? '1+' : '0' } : {}) });
 }
 
@@ -1126,6 +1148,10 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, p
     value_wei: valueWei.toString(),
     log_count: logs.length,
     sanctioned_counterparty: sanctionedFrom ? "from" : sanctionedTo ? "to" : null,
+    // K3: the same two fields the other screening sites serve. Reaching here means the corpus held the evm family
+    // (gradeHashOnChain abstains before any RPC read otherwise), so screened is true and the match is the finding.
+    sanctions_screened: true,
+    sanctions_match: sanctionedFrom || sanctionedTo,
     summary,
     // Present only on the degraded path: the clean answer keeps the field set it has always served.
     ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),
