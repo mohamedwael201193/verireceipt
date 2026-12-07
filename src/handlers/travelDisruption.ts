@@ -83,6 +83,11 @@ export function datedSectorVerdict(input: { relation: DateRelation; airportBool:
 }
 
 const nameKey = (text: string): string => String(text ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** The city field without its parenthesised qualifier: CDG's "Paris (Roissy-en-France, Val-d'Oise)" is "paris". */
+const cityKey = (city: string): string => nameKey(String(city ?? "").split("(")[0]);
+/** A whole-word name match is only a comparison when it is specific. Past this many codes the word names a class
+ *  of airports ("port"), not a place, and a set that large would rubber-stamp any published sector as agreeing. */
+const NAME_MATCH_CAP = 25;
 
 /** The airport codes one written sector endpoint stands for. The US metro table and the bundled airport-name
  *  list are tried first, because they carry the coverage the verdict is drawn from; a name neither knows is
@@ -97,10 +102,15 @@ export function writtenSectorCodes(name: string): string[] | null {
   if (named.length) return [...new Set(named)].sort();
   const key = nameKey(name);
   if (!key) return null;
-  const out = new Set<string>();
+  const exact = new Set<string>(), word = new Set<string>();
+  const whole = new RegExp(`(^| )${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`);
   for (const [code, entry] of Object.entries(AIRPORT_CODES)) {
-    if (nameKey(entry.city) === key || nameKey(entry.name).includes(key)) out.add(code);
+    if (cityKey(entry.city) === key) exact.add(code);
+    else if (whole.test(nameKey(entry.name))) word.add(code);
   }
+  // An exact city match is the comparison. A whole-word name match is only a fallback, and only while it stays
+  // specific: beyond the cap the word names a class of airports, so nothing is claimed and the state is unknown.
+  const out = exact.size ? exact : word.size <= NAME_MATCH_CAP ? word : new Set<string>();
   return out.size ? [...out].sort() : null;
 }
 

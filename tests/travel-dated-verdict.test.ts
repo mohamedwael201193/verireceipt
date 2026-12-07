@@ -115,3 +115,26 @@ it('a written name that resolves to nothing is uncomparable, never a disagreemen
   expect(r.answer).toContain('did not resolve to airport codes, so no agreement or disagreement is stated');
   expect(r.answer).not.toContain('disagrees');
 });
+
+// SYNTHETIC EDIT of the recorded AA100 route: callsigns relabelled BA117, origin CDG and destination LHR, so the
+// fixture publishes CDG-LHR. Labelled, and no live call.
+const cdgLhrRoute=(()=>{const d=JSON.parse(route),r=d.response.flightroute;
+  const cdg={...r.origin,iata_code:'CDG',icao_code:'LFPG',country_iso_name:'FR'};
+  d.response.flightroute={...r,callsign:'BAW117',callsign_icao:'BAW117',callsign_iata:'BA117',origin:cdg,destination:{...r.destination,iata_code:'LHR',icao_code:'EGLL',country_iso_name:'GB'}};return JSON.stringify(d);})();
+
+it('a city whose table entry carries a parenthesised qualifier still agrees: Paris matches CDG',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:cdgLhrRoute});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 Paris to London on 2026-12-02'});
+  expect(r).toMatchObject({sector_written:'PARIS-LONDON',sector_from_callsign_db:'CDG-LHR',sector_agreement:'agrees'});
+  expect(r.sector_written_codes.origin).toContain('CDG');
+  expect(r.answer).toContain('which contains the sector the public callsign database publishes for this flight (CDG-LHR)');
+});
+
+it('a word that names a class of airports is uncomparable, never a confirmation',async()=>{
+  run('2026-12-07T12:00:00Z',{adsbdb:cdgLhrRoute});
+  const r:any=await handleTravelDisruption({route_or_flight:'BA117 International to London on 2026-12-02'});
+  expect(r).toMatchObject({sector_agreement:'unknown'});
+  expect(r.sector_written_codes.origin).toBeNull();
+  expect(r.answer).toContain('did not resolve to airport codes, so no agreement or disagreement is stated');
+  expect(r.answer).not.toContain('which contains the sector');
+});
