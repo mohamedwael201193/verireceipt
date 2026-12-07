@@ -1,0 +1,153 @@
+{
+ "data": [
+  {
+   "type": "lei-records",
+   "id": "335800A16O7QD1TDQO62",
+   "attributes": {
+    "lei": "335800A16O7QD1TDQO62",
+    "entity": {
+     "legalName": {
+      "name": "SAMSUNG ELECTRONICS COMPANY LIMITED",
+      "language": "en"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "en",
+      "addressLines": [
+       "C/102, KRISHNA APARTMENT, OPP. MILAP PETROL PUMP, MILAP SHOPPING CENTER BUILDING, S.V. ROAD, KANDIVALI (WEST)"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "MUMBAI",
+      "region": "IN-MH",
+      "country": "IN",
+      "postalCode": "400067"
+     },
+     "headquartersAddress": {
+      "language": "ko",
+      "addressLines": [
+       "\uacbd\uae30\ub3c4 \uc218\uc6d0\uc2dc \uc601\ud1b5\uad6c \uc0bc\uc131\ub85c 129 (\ub9e4\ud0c4\ub3d9), \uc0bc\uc131\uc804\uc790"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Suwon",
+      "region": "KR-41",
+      "country": "KR",
+      "postalCode": "16677"
+     },
+     "registeredAt": {
+      "id": "RA000394",
+      "other": null
+     },
+     "registeredAs": "F04529",
+     "jurisdiction": "KR",
+     "category": "BRANCH",
+     "legalForm": {
+      "id": "5RCH",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": "2013-03-13T18:30:00Z",
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": [
+      {
+       "groupType": "STANDALONE",
+       "events": [
+        {
+         "validationDocuments": "OTHER_OFFICIAL_DOCUMENTS",
+         "effectiveDate": "2026-11-11T18:30:00Z",
+         "recordedDate": "2026-11-11T18:30:00Z",
+         "type": "CHANGE_HQ_ADDRESS",
+         "status": "COMPLETED"
+        }
+       ]
+      },
+      {
+       "groupType": "STANDALONE",
+       "events": [
+        {
+         "validationDocuments": "OTHER_OFFICIAL_DOCUMENTS",
+         "effectiveDate": "2023-02-08T18:30:00Z",
+         "recordedDate": "2023-02-08T18:30:00Z",
+         "type": "CHANGE_HQ_ADDRESS",
+         "status": "COMPLETED"
+        }
+       ]
+      }
+     ]
+    },
+    "registration": {
+     "initialRegistrationDate": "2022-11-24T08:55:58Z",
+     "lastUpdateDate": "2026-11-12T10:44:19Z",
+     "status": "ISSUED",
+     "nextRenewalDate": "2027-11-11T18:30:00Z",
+     "managingLou": "335800FVH4MOKZS9VH40",
+     "corroborationLevel": "FULLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000394",
+      "other": null
+     },
+     "validatedAs": "F04529",
+     "otherValidationAuthorities": []
+    },
+    "bic": null,
+    "mic": null,
+    "ocid": null,
+    "qcc": null,
+    "gem": null,
+    "spglobal": null,
+    "conformityFlag": "CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/335800A16O7QD1TDQO62/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/335800A16O7QD1TDQO62/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/335800A16O7QD1TDQO62/field-modifications"
+     }
+    },
+    "head-office": {
+     "links": {
+      "lei-record": "https://api.gleif.org/api/v1/lei-records/335800A16O7QD1TDQO62/head-office",
+      "relationship-record": "https://api.gleif.org/api/v1/lei-records/335800A16O7QD1TDQO62/head-office-relationship"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/335800A16O7QD1TDQO62"
+   }
+  }
+ ],
+ "meta": {
+  "pagination": {
+   "total": 1,
+   "current_page": 1,
+   "per_page": 1
+  }
+ }
+}

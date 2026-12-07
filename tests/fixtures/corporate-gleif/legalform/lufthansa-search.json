@@ -1,0 +1,166 @@
+{
+ "data": [
+  {
+   "type": "lei-records",
+   "id": "529900PH63HYJ86ASW55",
+   "attributes": {
+    "lei": "529900PH63HYJ86ASW55",
+    "entity": {
+     "legalName": {
+      "name": "Deutsche Lufthansa Aktiengesellschaft",
+      "language": "de"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de",
+      "addressLines": [
+       "Venloer Stra\u00dfe 151 - 153"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "K\u00f6ln",
+      "region": "DE-NW",
+      "country": "DE",
+      "postalCode": "50672"
+     },
+     "headquartersAddress": {
+      "language": "de",
+      "addressLines": [
+       "Airportring, LAC"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Frankfurt am Main",
+      "region": "DE-HE",
+      "country": "DE",
+      "postalCode": "60546"
+     },
+     "registeredAt": {
+      "id": "RA000280",
+      "other": null
+     },
+     "registeredAs": "HRB 2168",
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "6QQB",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": "1953-01-05T23:00:00Z",
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": [
+      {
+       "groupType": "STANDALONE",
+       "events": [
+        {
+         "validationDocuments": "SUPPORTING_DOCUMENTS",
+         "effectiveDate": "2023-07-19T22:00:00Z",
+         "recordedDate": "2023-07-20T08:10:01Z",
+         "type": "CHANGE_HQ_ADDRESS",
+         "status": "COMPLETED"
+        }
+       ]
+      }
+     ]
+    },
+    "registration": {
+     "initialRegistrationDate": "2013-09-05T07:18:55Z",
+     "lastUpdateDate": "2026-08-03T11:07:47Z",
+     "status": "ISSUED",
+     "nextRenewalDate": "2027-09-05T07:18:55Z",
+     "managingLou": "5299000J2N45DDNE4Y28",
+     "corroborationLevel": "FULLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000280",
+      "other": null
+     },
+     "validatedAs": "HRB 2168",
+     "otherValidationAuthorities": []
+    },
+    "bic": [
+     "LHAGDEFFXXX"
+    ],
+    "mic": null,
+    "ocid": "de/R3306_HRB2168",
+    "qcc": "QDED3CS01D",
+    "gem": null,
+    "spglobal": [
+     "410152"
+    ],
+    "conformityFlag": "CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/ultimate-parent-reporting-exception"
+     }
+    },
+    "direct-children": {
+     "links": {
+      "relationship-records": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/direct-child-relationships",
+      "related": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/direct-children"
+     }
+    },
+    "ultimate-children": {
+     "links": {
+      "relationship-records": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/ultimate-child-relationships",
+      "related": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/ultimate-children"
+     }
+    },
+    "isins": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55/isins"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/529900PH63HYJ86ASW55"
+   }
+  }
+ ],
+ "meta": {
+  "pagination": {
+   "total": 1,
+   "current_page": 1,
+   "per_page": 1
+  }
+ }
+}

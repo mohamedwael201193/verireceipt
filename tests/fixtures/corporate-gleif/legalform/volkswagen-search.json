@@ -1,0 +1,288 @@
+{
+ "data": [
+  {
+   "type": "lei-records",
+   "id": "549300PSVDV3P50KHS39",
+   "attributes": {
+    "lei": "549300PSVDV3P50KHS39",
+    "entity": {
+     "legalName": {
+      "name": "VOLKSWAGEN AKTIENGESELLSCHAFT",
+      "language": "de"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de",
+      "addressLines": [
+       "BERLINER RING 2"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "WOLFSBURG",
+      "region": "DE-NI",
+      "country": "DE",
+      "postalCode": "38440"
+     },
+     "headquartersAddress": {
+      "language": "de",
+      "addressLines": [
+       "BERLINER RING 2"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "WOLFSBURG",
+      "region": "DE-NI",
+      "country": "DE",
+      "postalCode": "38440"
+     },
+     "registeredAt": {
+      "id": "RA000372",
+      "other": null
+     },
+     "registeredAs": null,
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "6QQB",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "NULL",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": "529900NNUPAGGOMPXZ31",
+      "name": null
+     },
+     "successorEntities": [
+      {
+       "lei": "529900NNUPAGGOMPXZ31"
+      }
+     ],
+     "creationDate": null,
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": []
+    },
+    "registration": {
+     "initialRegistrationDate": "2017-12-12T15:34:00Z",
+     "lastUpdateDate": "2023-08-10T08:36:29Z",
+     "status": "DUPLICATE",
+     "nextRenewalDate": "2018-12-08T11:37:00Z",
+     "managingLou": "213800WAVVOPS85N2205",
+     "corroborationLevel": "PARTIALLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000372",
+      "other": null
+     },
+     "validatedAs": "unknown",
+     "otherValidationAuthorities": []
+    },
+    "bic": null,
+    "mic": null,
+    "ocid": null,
+    "qcc": null,
+    "gem": null,
+    "spglobal": null,
+    "conformityFlag": "NOT_APPLICABLE"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/ultimate-parent-reporting-exception"
+     }
+    },
+    "successor-entity": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/successor-entity"
+     }
+    },
+    "successor-entities": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39/successor-entities"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/549300PSVDV3P50KHS39"
+   }
+  },
+  {
+   "type": "lei-records",
+   "id": "529900NNUPAGGOMPXZ31",
+   "attributes": {
+    "lei": "529900NNUPAGGOMPXZ31",
+    "entity": {
+     "legalName": {
+      "name": "VOLKSWAGEN AKTIENGESELLSCHAFT",
+      "language": "de"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de",
+      "addressLines": [
+       "Berliner Ring 2"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Wolfsburg",
+      "region": "DE-NI",
+      "country": "DE",
+      "postalCode": "38440"
+     },
+     "headquartersAddress": {
+      "language": "de",
+      "addressLines": [
+       "Berliner Ring 2"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Wolfsburg",
+      "region": "DE-NI",
+      "country": "DE",
+      "postalCode": "38440"
+     },
+     "registeredAt": {
+      "id": "RA000221",
+      "other": null
+     },
+     "registeredAs": "HRB 100484",
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "6QQB",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": "1960-07-05T23:00:00Z",
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": []
+    },
+    "registration": {
+     "initialRegistrationDate": "2013-11-14T10:04:05Z",
+     "lastUpdateDate": "2026-10-26T10:43:02Z",
+     "status": "ISSUED",
+     "nextRenewalDate": "2027-11-14T10:04:05Z",
+     "managingLou": "5299000J2N45DDNE4Y28",
+     "corroborationLevel": "FULLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000221",
+      "other": null
+     },
+     "validatedAs": "HRB 100484",
+     "otherValidationAuthorities": []
+    },
+    "bic": [
+     "VWAGDE22XXX"
+    ],
+    "mic": null,
+    "ocid": "de/P1103_HRB100484",
+    "qcc": null,
+    "gem": "E100000000459",
+    "spglobal": [
+     "377732"
+    ],
+    "conformityFlag": "CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/ultimate-parent-reporting-exception"
+     }
+    },
+    "direct-children": {
+     "links": {
+      "relationship-records": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/direct-child-relationships",
+      "related": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/direct-children"
+     }
+    },
+    "ultimate-children": {
+     "links": {
+      "relationship-records": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/ultimate-child-relationships",
+      "related": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/ultimate-children"
+     }
+    },
+    "isins": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31/isins"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/529900NNUPAGGOMPXZ31"
+   }
+  }
+ ],
+ "meta": {
+  "pagination": {
+   "total": 2,
+   "current_page": 1,
+   "per_page": 2
+  }
+ }
+}

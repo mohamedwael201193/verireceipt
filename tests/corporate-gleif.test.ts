@@ -46,8 +46,14 @@ it('hard deadline bounds an unresponsive source',async()=>{
 it('absent or invalid creation date stays null, never substituted with LEI date',async()=>{
  const j=JSON.parse(raw('tesco'));j.data[0].attributes.entity.creationDate='1947-02-30T00:00:00Z';vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(j)));const out=await handleGleifRegistry('TESCO PLC','GB');expect(out.incorporated).toBeNull();
 });
-it('malformed positive source refuses rather than asserting a verified entity',async()=>{
- const j=JSON.parse(raw('tesco'));delete j.data[0].attributes.entity.registeredAs;vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(j)));await expect(handleGleifRegistry('TESCO PLC','GB')).rejects.toMatchObject({code:'GLEIF_UNAVAILABLE'});
+it('a positive row with no registered number answers unmeasured instead of a 5xx',async()=>{
+ // Live GLEIF serves rows like Siemens Stiftung (391200HRVVXK0TAQJU80) with registeredAs null.
+ // That is a field missing from a row the register did answer with, so it is answered as a
+ // limitation that names the field, never as a source outage and never as a verified entity.
+ const j=JSON.parse(raw('tesco'));delete j.data[0].attributes.entity.registeredAs;vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(j)));
+ const out:any=await handleGleifRegistry('TESCO PLC','GB');
+ expect(out).toMatchObject({measured:false,reason_code:'INCOMPLETE_RECORD',active:null,legal_name:null,registration_id:null,lookup_status:null,receipt_stored:false});
+ expect(String(out.answer)).toContain('entity.registeredAs');
 });
 it('inactive entity is false even with an ISSUED LEI',async()=>{
  const j=JSON.parse(raw('tesco'));j.data[0].attributes.entity.status='INACTIVE';j.data[0].attributes.registration.status='ISSUED';vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(j)));expect((await handleGleifRegistry('TESCO PLC','GB')).active).toBe(false);

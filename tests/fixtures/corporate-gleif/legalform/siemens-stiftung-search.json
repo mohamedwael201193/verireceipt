@@ -1,0 +1,509 @@
+{
+ "data": [
+  {
+   "type": "lei-records",
+   "id": "391200HRVVXK0TAQJU80",
+   "attributes": {
+    "lei": "391200HRVVXK0TAQJU80",
+    "entity": {
+     "legalName": {
+      "name": "Siemens Stiftung",
+      "language": "de"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de",
+      "addressLines": [
+       "Kaiserstr. 16"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "München",
+      "region": "DE-BY",
+      "country": "DE",
+      "postalCode": "80801"
+     },
+     "headquartersAddress": {
+      "language": "de",
+      "addressLines": [
+       "Kaiserstr. 16"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "München",
+      "region": "DE-BY",
+      "country": "DE",
+      "postalCode": "80801"
+     },
+     "registeredAt": {
+      "id": "RA000704",
+      "other": null
+     },
+     "registeredAs": null,
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "V2YH",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": "2008-09-23T22:00:00Z",
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": []
+    },
+    "registration": {
+     "initialRegistrationDate": "2017-09-05T09:30:11Z",
+     "lastUpdateDate": "2026-08-26T08:13:06Z",
+     "status": "ISSUED",
+     "nextRenewalDate": "2027-09-05T09:30:11Z",
+     "managingLou": "39120001KULK7200U106",
+     "corroborationLevel": "FULLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000704",
+      "other": null
+     },
+     "validatedAs": null,
+     "otherValidationAuthorities": []
+    },
+    "bic": null,
+    "mic": null,
+    "ocid": null,
+    "qcc": null,
+    "gem": null,
+    "spglobal": [
+     "538001649"
+    ],
+    "conformityFlag": "CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/391200HRVVXK0TAQJU80/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/391200HRVVXK0TAQJU80/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/391200HRVVXK0TAQJU80/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/391200HRVVXK0TAQJU80/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/391200HRVVXK0TAQJU80/ultimate-parent-reporting-exception"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/391200HRVVXK0TAQJU80"
+   }
+  },
+  {
+   "type": "lei-records",
+   "id": "5299000J3XG2XUHLS867",
+   "attributes": {
+    "lei": "5299000J3XG2XUHLS867",
+    "entity": {
+     "legalName": {
+      "name": "Hertha-von-Siemens-Stiftung",
+      "language": "de-DE"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de-DE",
+      "addressLines": [
+       "n.a."
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Bad Harzburg",
+      "region": "DE-NI",
+      "country": "DE",
+      "postalCode": "38667"
+     },
+     "headquartersAddress": {
+      "language": "de-DE",
+      "addressLines": [
+       "Wittelsbacher Platz 2"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "München",
+      "region": "DE-BY",
+      "country": "DE",
+      "postalCode": "80333"
+     },
+     "registeredAt": {
+      "id": "RA000772",
+      "other": null
+     },
+     "registeredAs": null,
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "V2YH",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": null,
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": []
+    },
+    "registration": {
+     "initialRegistrationDate": "2018-05-03T06:39:53Z",
+     "lastUpdateDate": "2022-05-02T23:30:03Z",
+     "status": "LAPSED",
+     "nextRenewalDate": "2022-05-03T06:39:53Z",
+     "managingLou": "5299000J2N45DDNE4Y28",
+     "corroborationLevel": "PARTIALLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000772",
+      "other": null
+     },
+     "validatedAs": null,
+     "otherValidationAuthorities": []
+    },
+    "bic": null,
+    "mic": null,
+    "ocid": null,
+    "qcc": null,
+    "gem": null,
+    "spglobal": [
+     "569574999"
+    ],
+    "conformityFlag": "NON_CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/5299000J3XG2XUHLS867/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/5299000J3XG2XUHLS867/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/5299000J3XG2XUHLS867/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/5299000J3XG2XUHLS867/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/5299000J3XG2XUHLS867/ultimate-parent-reporting-exception"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/5299000J3XG2XUHLS867"
+   }
+  },
+  {
+   "type": "lei-records",
+   "id": "391200RMKWH5LXKGTN85",
+   "attributes": {
+    "lei": "391200RMKWH5LXKGTN85",
+    "entity": {
+     "legalName": {
+      "name": "Stiftung Werner-von-Siemens-Ring",
+      "language": "de"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de",
+      "addressLines": [
+       "Steinplatz 1"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Berlin",
+      "region": null,
+      "country": "DE",
+      "postalCode": "10623"
+     },
+     "headquartersAddress": {
+      "language": "de",
+      "addressLines": [
+       "Steinplatz 1"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "Berlin",
+      "region": null,
+      "country": "DE",
+      "postalCode": "10623"
+     },
+     "registeredAt": {
+      "id": "RA999999",
+      "other": null
+     },
+     "registeredAs": null,
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "V2YH",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": "1916-12-12T23:00:00Z",
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": []
+    },
+    "registration": {
+     "initialRegistrationDate": "2024-03-14T13:09:30Z",
+     "lastUpdateDate": "2026-02-21T13:14:49Z",
+     "status": "ISSUED",
+     "nextRenewalDate": "2027-03-14T13:09:49Z",
+     "managingLou": "529900F6BNUR3RJ2WH29",
+     "corroborationLevel": "ENTITY_SUPPLIED_ONLY",
+     "validatedAt": {
+      "id": "RA999999",
+      "other": null
+     },
+     "validatedAs": null,
+     "otherValidationAuthorities": []
+    },
+    "bic": null,
+    "mic": null,
+    "ocid": null,
+    "qcc": null,
+    "gem": null,
+    "spglobal": [
+     "1874881267"
+    ],
+    "conformityFlag": "CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/391200RMKWH5LXKGTN85/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/391200RMKWH5LXKGTN85/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/391200RMKWH5LXKGTN85/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/391200RMKWH5LXKGTN85/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/391200RMKWH5LXKGTN85/ultimate-parent-reporting-exception"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/391200RMKWH5LXKGTN85"
+   }
+  },
+  {
+   "type": "lei-records",
+   "id": "529900G5YSI5UWVYW969",
+   "attributes": {
+    "lei": "529900G5YSI5UWVYW969",
+    "entity": {
+     "legalName": {
+      "name": "Carl Friedrich von Siemens Stiftung",
+      "language": "de"
+     },
+     "otherNames": [],
+     "transliteratedOtherNames": [],
+     "legalAddress": {
+      "language": "de",
+      "addressLines": [
+       "Südliches Schlossrondell 23"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "München",
+      "region": "DE-BY",
+      "country": "DE",
+      "postalCode": "80638"
+     },
+     "headquartersAddress": {
+      "language": "de",
+      "addressLines": [
+       "Südliches Schlossrondell 23"
+      ],
+      "addressNumber": null,
+      "addressNumberWithinBuilding": null,
+      "mailRouting": null,
+      "city": "München",
+      "region": "DE-BY",
+      "country": "DE",
+      "postalCode": "80638"
+     },
+     "registeredAt": {
+      "id": "RA000704",
+      "other": null
+     },
+     "registeredAs": null,
+     "jurisdiction": "DE",
+     "category": "GENERAL",
+     "legalForm": {
+      "id": "V2YH",
+      "other": null
+     },
+     "associatedEntity": {
+      "lei": null,
+      "name": null
+     },
+     "status": "ACTIVE",
+     "expiration": {
+      "date": null,
+      "reason": null
+     },
+     "successorEntity": {
+      "lei": null,
+      "name": null
+     },
+     "successorEntities": [],
+     "creationDate": "1958-11-26T23:00:00Z",
+     "subCategory": null,
+     "otherAddresses": [],
+     "eventGroups": []
+    },
+    "registration": {
+     "initialRegistrationDate": "2017-07-20T10:45:38Z",
+     "lastUpdateDate": "2026-06-09T06:34:27Z",
+     "status": "ISSUED",
+     "nextRenewalDate": "2027-07-21T06:02:27Z",
+     "managingLou": "5299000J2N45DDNE4Y28",
+     "corroborationLevel": "FULLY_CORROBORATED",
+     "validatedAt": {
+      "id": "RA000704",
+      "other": null
+     },
+     "validatedAs": null,
+     "otherValidationAuthorities": []
+    },
+    "bic": null,
+    "mic": null,
+    "ocid": null,
+    "qcc": null,
+    "gem": null,
+    "spglobal": [
+     "532025499"
+    ],
+    "conformityFlag": "CONFORMING"
+   },
+   "relationships": {
+    "managing-lou": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900G5YSI5UWVYW969/managing-lou"
+     }
+    },
+    "lei-issuer": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900G5YSI5UWVYW969/lei-issuer"
+     }
+    },
+    "field-modifications": {
+     "links": {
+      "related": "https://api.gleif.org/api/v1/lei-records/529900G5YSI5UWVYW969/field-modifications"
+     }
+    },
+    "direct-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/529900G5YSI5UWVYW969/direct-parent-reporting-exception"
+     }
+    },
+    "ultimate-parent": {
+     "links": {
+      "reporting-exception": "https://api.gleif.org/api/v1/lei-records/529900G5YSI5UWVYW969/ultimate-parent-reporting-exception"
+     }
+    }
+   },
+   "links": {
+    "self": "https://api.gleif.org/api/v1/lei-records/529900G5YSI5UWVYW969"
+   }
+  }
+ ],
+ "meta": {
+  "goldenCopy": {
+   "publishDate": "2026-12-07T00:00:00Z"
+  },
+  "pagination": {
+   "currentPage": 1,
+   "perPage": 100,
+   "from": 1,
+   "to": 4,
+   "total": 4,
+   "lastPage": 1
+  }
+ }
+}

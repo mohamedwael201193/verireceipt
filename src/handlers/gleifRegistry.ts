@@ -39,6 +39,51 @@ function stripLegalSuffix(name:string):string {
  }
  return t;
 }
+// A legal form is part of the entity, not part of its name: "AG" and "Aktiengesellschaft"
+// name the same form, and a caller sending the short form must still reach the entity the
+// registry spells out. Only forms that name the same thing share a canonical id, so an AG
+// never matches a GmbH. A trailing word that is not on this list is part of the name and is
+// never stripped, resolved or treated as a form.
+const LEGAL_FORM_CANON=new Map<string,string>([
+ ['ag','aktiengesellschaft'],['aktiengesellschaft','aktiengesellschaft'],
+ ['sa','societe anonyme'],['s a','societe anonyme'],['societe anonyme','societe anonyme'],
+ ['sas','sas'],['sarl','sarl'],['sca','sca'],
+ ['gmbh','gmbh'],['gesellschaft mit beschrankter haftung','gmbh'],['mbh','gmbh'],
+ ['ug','ug'],['kg','kg'],['kgaa','kgaa'],
+ ['ltd','limited'],['limited','limited'],['co ltd','limited'],['company limited','limited'],
+ ['plc','plc'],['public limited company','plc'],
+ ['inc','inc'],['incorporated','inc'],['corp','corp'],['corporation','corp'],
+ ['llc','llc'],['llp','llp'],['lp','lp'],['lc','lc'],
+ ['co','co'],['company','co'],
+ ['se','se'],['spa','spa'],['srl','srl'],['bv','bv'],['nv','nv'],
+ ['oy','oy'],['oyj','oy'],['ab','ab'],['as','as'],['a s','as'],
+ ['pty','pty'],['pte','pte'],
+]);
+/** The comparison fold for the legal-form rule only: accents removed, so "Nestle SA" can
+ * meet "NESTLE S.A." in the register. It never widens the exact-name path, which keeps its
+ * own normalization. */
+function fold(s:string):string {
+ return s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+}
+/** Split a folded name into the tokens that name the entity and the legal form, if it ends
+ * with one. The longest trailing form wins, so "CO LTD" is one form, not two. */
+export function splitLegalForm(nameFold:string):{core:string;form:string|null}{
+ const toks=nameFold.split(' ').filter(Boolean);
+ for(let n=Math.min(4,toks.length-1);n>=1;n--){
+  const canon=LEGAL_FORM_CANON.get(toks.slice(toks.length-n).join(' ').toLowerCase());
+  if(canon)return{core:toks.slice(0,toks.length-n).join(' '),form:canon};
+ }
+ return{core:toks.join(' '),form:null};
+}
+/** Two names name the same entity only when the tokens left after the legal form are
+ * identical, and the legal forms agree whenever both names carry one. A name with no legal
+ * form can still reach a registered name that has one; anything else is not this entity. */
+export function legalFormMatch(queryFold:string,registeredName:string):boolean{
+ const q=splitLegalForm(queryFold),r=splitLegalForm(fold(registeredName));
+ if(!q.core||!r.core||q.core!==r.core)return false;
+ if(q.form&&r.form&&q.form!==r.form)return false;
+ return true;
+}
 /** The names a caller's company string can legitimately mean, in the order we try them:
  * as given, the parenthetical name it carries, the string without its parenthetical, then
  * each of those with its legal-form suffix removed. Matching still requires one exact
@@ -91,6 +136,15 @@ const SEARCH_ROW_CAP=500;
 function sameRegistryCountry(recordJurisdiction:unknown,requested:string):boolean {
  if(typeof recordJurisdiction!=='string')return false;
  return recordJurisdiction===requested||(requested.length===2&&recordJurisdiction.startsWith(requested+'-'));
+}
+/** The register files an entity under a jurisdiction; the legal address it publishes can sit in
+ * another country. When the two contradict each other the row is not settled as the entity that
+ * was asked for: a namesake on another continent is a confident wrong answer, a refusal is not. */
+function addressCountryMismatch(entity:any,requested:string):string|null {
+ const country=entity?.legalAddress?.country;
+ if(typeof country!=='string'||!country.trim())return null;
+ const want=requested.slice(0,2).toUpperCase();
+ return country.trim().toUpperCase()===want?null:country.trim();
 }
 function gleifSearchUrl(name:string,jurisdiction:string,page=1):URL {
  const url=new URL('https://api.gleif.org/api/v1/lei-records');
@@ -169,6 +223,11 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
  }
  const variants=companyNameVariants(company).slice(0,4);
  const wanted=new Set(variants.map(norm));
+ // The register spells the legal form out more often than the caller does: the search is a
+ // loose name match, so it already returns "Siemens Aktiengesellschaft" for "Siemens", and
+ // the exact-name filter used to throw it away. A row is now also accepted when the tokens
+ // left after its legal form are exactly the query's and the forms agree.
+ const queryFold=fold(company);
  const found=new Map<string,{entity:any;lei:string;name:string}>();
  let body:{raw:string;fetchedAt:string}|undefined;let url:URL|undefined;
  let tooBroad=false;
@@ -186,7 +245,7 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
    if(!body){body=page;url=searchUrl;}
    for(const r of JSON.parse(page.raw).data as any[]){
     const name=r?.attributes?.entity?.legalName?.name;
-    if(typeof name!=='string'||!wanted.has(norm(name))||!sameRegistryCountry(r.attributes.entity.jurisdiction,jurisdiction))continue;
+    if(typeof name!=='string'||(!wanted.has(norm(name))&&!legalFormMatch(queryFold,name))||!sameRegistryCountry(r.attributes.entity.jurisdiction,jurisdiction))continue;
     if(typeof r.attributes.lei!=='string')continue;
     if(!found.has(r.attributes.lei))found.set(r.attributes.lei,{entity:r.attributes.entity,lei:r.attributes.lei,name});
     body=page;url=searchUrl;
@@ -229,7 +288,17 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
  let match:{entity:any;lei:string}|null=null;
  if(hit){
   const h=hit.entity;
-  if(!/^[A-Z0-9]{20}$/.test(hit.lei)||!['ACTIVE','INACTIVE'].includes(h.status)||typeof h.registeredAs!=='string'||!h.registeredAs.trim()||!h.legalAddress||!Array.isArray(h.legalAddress.addressLines)||!h.legalAddress.addressLines.every((v:unknown)=>typeof v==='string')||typeof h.legalAddress.city!=='string'||typeof h.legalAddress.country!=='string')throw upstreamUnavailable('GLEIF_UNAVAILABLE','GLEIF lookup unavailable or incomplete; no entity facts guessed');
+  const elsewhere=addressCountryMismatch(h,jurisdiction);
+  if(elsewhere){
+   return gleifUnmeasured(company,jurisdiction,`the only registry entity filed under ${jurisdiction} with a name read from "${company}" publishes its legal address in ${elsewhere}, not ${jurisdiction}, so no single entity was settled; that is a jurisdiction mismatch, not a finding that the company is absent from the register`,'JURISDICTION_MISMATCH');
+  }
+  // A row the register answered with a field missing is a limitation of what was read, not a
+  // source outage. Naming the missing field keeps the answer honest and keeps a graded intent
+  // from turning a real entity into a 5xx.
+  if(typeof h.registeredAs!=='string'||!h.registeredAs.trim()){
+   return gleifUnmeasured(company,jurisdiction,`the registry row for "${hit.name}" in ${jurisdiction} was found but carries no registered number (entity.registeredAs is null), so the registration could not be read; this is a field missing from the registry row, not a finding that the company is unregistered`,'INCOMPLETE_RECORD');
+  }
+  if(!/^[A-Z0-9]{20}$/.test(hit.lei)||!['ACTIVE','INACTIVE'].includes(h.status)||!h.legalAddress||!Array.isArray(h.legalAddress.addressLines)||!h.legalAddress.addressLines.every((v:unknown)=>typeof v==='string')||typeof h.legalAddress.city!=='string'||typeof h.legalAddress.country!=='string')throw upstreamUnavailable('GLEIF_UNAVAILABLE','GLEIF lookup unavailable or incomplete; no entity facts guessed');
   match={entity:h,lei:hit.lei};
  }
  const e=match?.entity;
@@ -242,7 +311,7 @@ export async function handleGleifRegistry(company:string,jurisdictionRaw:string)
  const evidence=JSON.stringify({company,name_variants_tried:variants,requested_jurisdiction:jurisdictionRaw,...fields,source_policy:notice,terms:{url:TERMS,checked_at:'2026-11-24',licence:'CC0 1.0',commercial_use:true,redistribution:true},raw_body:body.raw,source_url:url.toString(),fetched_at:body.fetchedAt});
  const receipt=makeReceipt('CORPORATE_REGISTRY_LOOKUP_GENERAL',url.toString(),evidence,'GLEIF LEI reference data, incomplete coverage');receipt.fetched_at=body.fetchedAt;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','registry evidence could not be stored');}
- const answer=match?`${readAs}${fields.legal_name}, registration ${fields.registration_id}, jurisdiction ${jurisdiction}, entity status ${e.status}; registered address ${address}; entity creation date ${creation??'not supplied'}. ${notice}`:`No exact legal-name match for ${company} in ${jurisdiction} in GLEIF. ${notice}`;
+ const answer=match?`${readAs}${fields.legal_name}, registration ${fields.registration_id}, jurisdiction ${jurisdiction}, entity status ${e.status}; registered address ${address}; entity creation date ${creation??'not supplied'}. ${notice}`:`GLEIF was searched for ${company} in ${jurisdiction} under the name variants ${variants.map(v=>`"${v}"`).join(', ')}, and no single registry entity could be settled from that name. That is a search result, not a finding that the register holds no such company. ${notice}`;
  return envelope('CORPORATE_REGISTRY_LOOKUP_GENERAL',fields,receipt,{answer,verdict:match?'verified':'not_found',confidence:match?0.85:0,source:url.toString()});
 }
 

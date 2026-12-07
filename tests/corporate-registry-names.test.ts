@@ -120,7 +120,7 @@ it("a same-name row in another country is skipped in the search and never served
   const out: any = await handleGleifRegistry("Payward, Inc.", "US");
   expect(out.lookup_status).toBe("not_found");
   expect(out.lei).toBeNull();
-  expect(String(out.answer)).toContain("No exact legal-name match");
+  expect(String(out.answer)).toContain("no single registry entity could be settled from that name");
 }, 20000);
 
 it("a completion candidate in another country is skipped and never served", async () => {
