@@ -374,7 +374,7 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/security-review", async (request) => trackIntent("security-review", async () => { const url = request.raw.url ?? "", allowed = ["target"]; return withQueryNotes(await handlePackageSecurity(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/game-result", async (request) => trackIntent("game-result", () => handleGameResult(asQuery(request.query))));
   app.get("/v1/corporate-registry", async (request) => trackIntent("corporate-registry", () => handleCorporateRegistry(asQuery(request.query))));
-  app.get("/v1/air-quality", async (request) => trackIntent("air-quality", async () => { const url = request.raw.url ?? "", allowed = ["lat", "lon"]; return withQueryNotes(await handleAirQuality(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/air-quality", async (request) => trackIntent("air-quality", async () => { const url = request.raw.url ?? "", allowed = ["lat", "lon", "location", "place", "city", "query"]; return withQueryNotes(await handleAirQuality(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/storm-alert", async (request) => trackIntent("storm-alert", () => handleStormAlert(asQuery(request.query))));
   app.get("/v1/news-headlines", async (request) => trackIntent("news-headlines", () => handleNewsHeadlines(asQuery(request.query))));
   app.get("/v1/news-search", async (request) => trackIntent("news-search", () => handleNewsSearch(asQuery(request.query))));
