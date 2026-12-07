@@ -187,7 +187,19 @@ export function parseSecurityTarget(target: string | undefined): SecurityTarget 
     if (!resolved) return { kind: 'unsupported', shape: 'url' };
     return { kind: 'package', ecosystems: resolved.ecosystems, name: resolved.name, version: resolved.version ?? '', shape: 'other' };
   }
+  // A prefixed name with no version is the same version-less shape as a bare name: the registry's
+  // current version is resolved and named in the answer, not refused for want of a version.
+  if (NPM_PREFIX.test(target) && target.slice(4).indexOf("@", 1) === -1) {
+    const name = target.slice(4);
+    if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) throw bad();
+    return { kind: 'package', ecosystems: ['npm'], name, version: '', shape: 'npm' };
+  }
   if (NPM_PREFIX.test(target)) { const p = parsePackageTarget(target); return { kind: 'package', ecosystems: ['npm'], ...p, shape: 'npm' }; }
+  if (PYPI_PREFIX.test(target) && !/@/.test(target.slice(target.indexOf(':') + 1))) {
+    const name = target.slice(target.indexOf(':') + 1);
+    if (!PYPI_NAME.test(name)) throw bad();
+    return { kind: 'package', ecosystems: ['PyPI'], name, version: '', shape: 'pypi' };
+  }
   if (PYPI_PREFIX.test(target)) {
     const m = /^[^:]+:([^@]+)@([^@]+)$/.exec(target);
     if (!m || !PYPI_NAME.test(m[1]) || !PYPI_VERSION.test(m[2])) throw bad();

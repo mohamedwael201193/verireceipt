@@ -46,6 +46,21 @@ describe("bare shapes", () => {
     expect(out.reason_code).toBe("ECOSYSTEM_NOT_COVERED");
     expect(out.vulnerability_count).toBeNull();
   });
+  it("a prefixed name with no version is the same version-less shape, npm: and pip:", async () => {
+    expect(parseSecurityTarget("npm:left-pad")).toMatchObject({ kind: "package", ecosystems: ["npm"], name: "left-pad", version: "", shape: "npm" });
+    expect(parseSecurityTarget("npm:@scope/pkg")).toMatchObject({ kind: "package", ecosystems: ["npm"], name: "@scope/pkg", version: "" });
+    expect(parseSecurityTarget("pip:requests")).toMatchObject({ kind: "package", ecosystems: ["PyPI"], name: "requests", version: "", shape: "pypi" });
+    expect(parseSecurityTarget("PyPI:requests")).toMatchObject({ kind: "package", ecosystems: ["PyPI"], name: "requests", version: "" });
+    stub({ osv: emptyOsv, registry: { status: 200, body: JSON.stringify({ name: "left-pad", version: "1.3.0" }) } });
+    const out = (await handlePackageSecurity({ target: "npm:left-pad" })) as Record<string, any>;
+    expect(String(out.target)).toBe("left-pad@1.3.0");
+    expect(String(out.answer)).toContain("resolved the registry's current version 1.3.0");
+  });
+  it("a prefixed name that is not a valid name is still refused, not resolved", () => {
+    expect(() => parseSecurityTarget("npm:Not A Name")).toThrow();
+    expect(() => parseSecurityTarget("npm:")).toThrow();
+    expect(() => parseSecurityTarget("pip:Bad Name!")).toThrow();
+  });
   it("parses the shapes without inventing a version", () => {
     expect(parseSecurityTarget("example.com")).toMatchObject({ kind: "unsupported", shape: "domain" });
     expect(parseSecurityTarget("sub.example.co.uk")).toMatchObject({ kind: "unsupported", shape: "domain" });
