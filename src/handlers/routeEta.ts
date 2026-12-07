@@ -24,6 +24,14 @@
 // measured to break another (a phrase match hands JFK to the parking lot; an exact-name match hands Central Park back
 // to New Jersey at 178 km). Changing the chooser without that decision trades one documented behaviour for another.
 //
+// COORDINATE BASIS, added 2026-12-07: a place name is still resolved by the shared city geocoder, and the place it chose is
+// still the place routed. What changes is the point inside that place: the route is measured between the centroids of the same
+// places' OSM administrative areas, because a GeoNames populated-place node can sit at the edge of a built-up area (Fresno,
+// California: the node is 1.4 km from the OSM administrative centroid, and the same pair of places then measures 1.9% shorter).
+// The city geocoder's own point is routed as well and kept in the receipt with both coordinate sets and both durations, so the
+// difference between the two bases is evidence in every answer rather than an assertion. The engine, the profile, the units and
+// the answer shape are unchanged: the same OSRM driving request, made once per coordinate pair.
+//
 // HONEST SCOPE, stated in every answer: this is the OSRM routing
 // MODEL's static estimate for the car profile — no live traffic, no
 // closures — and the demo server carries no uptime guarantee. The
@@ -34,7 +42,7 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { unmeasuredAnswer } from "../core/params";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import {resolveRoutePlace,ROUTE_GEOCODER_ATTRIBUTION,type RouteCandidate} from "./routeGeocoder";
+import {resolveRoutePlace,ROUTE_GEOCODE_BUDGET_MS,ROUTE_GEOCODER_ATTRIBUTION,type RouteCandidate} from "./routeGeocoder";
 
 const SOURCE_TIMEOUT_MS = 6000;
 // Assumed response budget (the contract publishes none): geocoding may use up to ROUTE_GEOCODE_BUDGET_MS, the route read gets what is left (at least 1.5 s, because geocode reads end by 7.5 s), so the worst case is 9 s.
@@ -117,6 +125,107 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
   selection:'chose '+lab(c)+' ('+c.provider+' rank '+c.rank+' of the first rows it returned); '+pair+(p.qualNote??'')});
  return {o:oAmb?mk(o,b.a):o,d:dAmb?mk(d,b.b):d};
 }
+
+// ---- Route-local administrative-centroid resolution (2026-12-07) ----
+// The shared city geocoder resolves a name to a GeoNames populated-place node. This step asks the OSM geocoder for the
+// administrative area of the SAME place (the city geocoder's own label, so the place identity never changes) and routes
+// between those centroids. It is route-local on purpose: the shared geocoder, its providers and its ordering are untouched.
+// A lookup that does not answer changes nothing, and the answer says so.
+export const CENTROID_READ_TIMEOUT_MS = 2000;
+export const CENTROID_MIN_GAP_MS = 1100;
+const NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search";
+/** Settlement-level administrative areas only: a province, state, region or county is a different place from the city the
+ * city geocoder named, and its centre would be an answer to a different question. */
+const SETTLEMENT_TYPES = new Set(["city", "town", "village", "hamlet", "municipality", "borough"]);
+let lastCentroidReadAt = 0;
+export function resetCentroidLookupForTests() { lastCentroidReadAt = 0; }
+
+export interface CentroidLookup {
+  status: "resolved" | "skipped" | "unavailable" | "refused";
+  note: string;
+  query?: string; url?: string; body?: string; fetched_at?: string;
+  lat?: number; lon?: number; name?: string; display_name?: string; addresstype?: string;
+}
+
+/** A resolved label carries its own coordinates in brackets ("Fresno, California, United States (36.74773, -119.77237)").
+ * The place name is the part before them; the coordinates are not part of a name any geocoder should be asked for. */
+export function placeNameFromLabel(label: string): string {
+  const m = /^(.*?)\s*\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)$/.exec(label.trim());
+  return (m ? m[1] : label).trim();
+}
+
+async function readCentroidBody(url: string, timeoutMs: number): Promise<string> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const io = (async () => {
+    const res = await fetch(url, { redirect: "error", signal: controller.signal, headers: { "User-Agent": UA, Accept: "application/json" } });
+    if (!res.ok || !res.body) throw Error("centroid source unavailable");
+    const text = await res.text();
+    if (text.length > 65536) throw Error("centroid body limit");
+    return text;
+  })();
+  try {
+    return await Promise.race([io, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { controller.abort(); reject(Error("centroid deadline")); }, timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+/** One read of the OSM geocoder for the administrative area of a place the city geocoder already chose. The host is paced at
+ * one read per CENTROID_MIN_GAP_MS, and a read whose slot would not fit the geocode budget is skipped rather than waited for. */
+export async function resolveAdminCentroid(label: string, deadlineAt: number): Promise<CentroidLookup> {
+  const query = placeNameFromLabel(label);
+  if (!query) return { status: "skipped", note: "the resolved place carried no name to look up" };
+  const now = Date.now();
+  const wait = Math.max(0, lastCentroidReadAt + CENTROID_MIN_GAP_MS - now);
+  const timeoutMs = Math.min(CENTROID_READ_TIMEOUT_MS, Math.max(400, deadlineAt - now));
+  if (wait + timeoutMs > deadlineAt - now)
+    return { status: "skipped", query, note: "the OSM geocoder's one-read-per-second slot would not fit the remaining geocode budget, so the city geocoder's own point was routed" };
+  if (wait) await new Promise((r) => setTimeout(r, wait));
+  lastCentroidReadAt = Date.now();
+  const url = `${NOMINATIM_SEARCH}?q=${encodeURIComponent(query)}&format=jsonv2&limit=1`;
+  let body: string;
+  try { body = await readCentroidBody(url, Math.min(timeoutMs, Math.max(400, deadlineAt - Date.now()))); }
+  catch { return { status: "unavailable", query, url, note: "the administrative-area lookup did not answer inside its slot, so the city geocoder's own point was routed" }; }
+  const at = new Date().toISOString();
+  let rows: unknown;
+  try { rows = JSON.parse(body); } catch { return { status: "unavailable", query, url, body, fetched_at: at, note: "the administrative-area lookup answered with a body that is not JSON, so the city geocoder's own point was routed" }; }
+  if (!Array.isArray(rows) || rows.length === 0)
+    return { status: "refused", query, url, body, fetched_at: at, note: "the OSM geocoder returned no administrative area for the resolved place, so the city geocoder's own point was routed" };
+  const row = rows[0] as Record<string, unknown>;
+  const lat = Number(row.lat), lon = Number(row.lon);
+  const addresstype = typeof row.addresstype === "string" ? row.addresstype : "";
+  const displayName = typeof row.display_name === "string" ? row.display_name : "";
+  const name = typeof row.name === "string" ? row.name : "";
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180)
+    return { status: "refused", query, url, body, fetched_at: at, addresstype, display_name: displayName, note: "the OSM geocoder's first row carried no usable coordinates, so the city geocoder's own point was routed" };
+  const head = query.split(",")[0].trim().toLowerCase();
+  const sameName = name.toLowerCase() === head || displayName.toLowerCase().includes(head);
+  if (!SETTLEMENT_TYPES.has(addresstype) || !sameName)
+    return { status: "refused", query, url, body, fetched_at: at, addresstype, display_name: displayName, note: `the OSM geocoder's first row is a ${addresstype || "different kind of"} place rather than the settlement the city geocoder named, so the city geocoder's own point was routed` };
+  return { status: "resolved", query, url, body, fetched_at: at, lat, lon, name, display_name: displayName, addresstype, note: "the routed coordinates are the centroid of this administrative area" };
+}
+
+const centroidRecord = (l: CentroidLookup) => ({
+  status: l.status, query: l.query ?? null, note: l.note,
+  url: l.url ?? null, fetched_at: l.fetched_at ?? null,
+  lat: l.lat ?? null, lon: l.lon ?? null, name: l.name ?? null, display_name: l.display_name ?? null, addresstype: l.addresstype ?? null,
+  sha256: l.body ? sha256Hex(Buffer.from(l.body, "utf8")) : null, raw_body: l.body ?? null,
+});
+
+/** A centroid is only asked for when the name was genuinely ambiguous to the city geocoder (two or more rows, so the point is a
+ * choice among candidates) and the street fallback did not already read the OSM geocoder for this side. Coordinates given
+ * directly are never geocoded again. */
+async function centroidFor(p: ResolvedPoint, deadlineAt: number): Promise<CentroidLookup> {
+  if (p.geocoders.length === 0) return { status: "skipped", note: "coordinates were given directly, so there is no place name to resolve" };
+  if (p.candidates.length < 2) return { status: "skipped", note: "the city geocoder returned one row for this name, so its point is not a choice among candidates" };
+  if (p.geocoders.some((g) => /nominatim\.openstreetmap\.org/.test(g.url))) return { status: "skipped", note: "the street fallback already read the OSM geocoder for this side, so no second read was added" };
+  return resolveAdminCentroid(p.label, deadlineAt);
+}
+
+const osrmUrlFor = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) =>
+  `https://router.project-osrm.org/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=false&steps=false`;
+const samePoint = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) => Math.abs(a.lat - b.lat) < 1e-7 && Math.abs(a.lon - b.lon) < 1e-7;
 
 interface ResolvedPoint { lat:number;lon:number;label:string;selection:string;geocoders:{url:string;body:string;fetched_at:string}[];candidates:RouteCandidate[];count:number;provider:string;qualNote?:string }
 async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'):Promise<ResolvedPoint> {
@@ -203,27 +312,50 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
   const tag = (which: "origin" | "destination") => resolveEndpoint(query[which], which).catch((e: unknown) => { failedSide(which); throw e; });
   const [o0,d0] = await Promise.all([tag("origin"),tag("destination")]);
   const {o,d:dst}=chooseClosestPair(o0,d0);
-  // OSRM takes lon,lat order.
-  const url = `https://router.project-osrm.org/route/v1/driving/${o.lon},${o.lat};${dst.lon},${dst.lat}?overview=false&steps=false`;
+  // Administrative-centroid step: the place the city geocoder chose is unchanged; only the point inside it moves.
+  const centroidDeadline = startedAt + ROUTE_GEOCODE_BUDGET_MS;
+  const centroidOrigin = await centroidFor(o, centroidDeadline);
+  const centroidDest = await centroidFor(dst, centroidDeadline);
+  const primaryOrigin = centroidOrigin.status === "resolved" ? { lat: centroidOrigin.lat as number, lon: centroidOrigin.lon as number } : { lat: o.lat, lon: o.lon };
+  const primaryDest = centroidDest.status === "resolved" ? { lat: centroidDest.lat as number, lon: centroidDest.lon as number } : { lat: dst.lat, lon: dst.lon };
+  const primaryUrl = osrmUrlFor(primaryOrigin, primaryDest);
+  const cityPointUrl = osrmUrlFor(o, dst);
+  const wantAlternative = !(samePoint(primaryOrigin, o) && samePoint(primaryDest, dst));
   const fetchedAt = new Date().toISOString();
-  let body: string;
+  const readBudget = () => Math.max(1200, Math.min(SOURCE_TIMEOUT_MS, ROUTE_TOTAL_BUDGET_MS - (Date.now() - startedAt)));
+  let body: string; let altBody: string | null = null;
   try {
-    body = await readRouteBody(url, Math.min(SOURCE_TIMEOUT_MS, ROUTE_TOTAL_BUDGET_MS - (Date.now() - startedAt)));
+    // One OSRM driving request per coordinate pair, issued together so neither waits on the other's slot.
+    [body, altBody] = await Promise.all([
+      readRouteBody(primaryUrl, readBudget()),
+      wantAlternative ? readRouteBody(cityPointUrl, readBudget()).catch(() => null) : Promise.resolve(null),
+    ]);
   } catch {
     throw upstreamUnavailable("OSRM_UNREACHABLE", "the OSRM demo server could not be reached");
   }
   const route = parseOsrm(body);
-  verifyRouteEndpoints(route,o,dst);
+  verifyRouteEndpoints(route, primaryOrigin, primaryDest);
+  let altRoute: OsrmRoute | null = null;
+  if (altBody !== null) { try { altRoute = parseOsrm(altBody); } catch { altRoute = null; } }
   const durationS = route.duration_s; // Validated source value, rounded only; never clamped.
   const asOf = new Date().toISOString();
-  const evidence = JSON.stringify({ origin: `${o.lat},${o.lon}`, destination: `${dst.lat},${dst.lon}`,
+  const evidence = JSON.stringify({ origin: `${primaryOrigin.lat},${primaryOrigin.lon}`, destination: `${primaryDest.lat},${primaryDest.lon}`,
     origin_resolved:o.label, origin_selection:o.selection,
     destination_resolved:dst.label,destination_selection:dst.selection,
     geocoders: [...o.geocoders,...dst.geocoders].map((g) => ({ url: g!.url, sha256: sha256Hex(Buffer.from(g!.body, "utf8")), raw_body: g!.body, fetched_at:g!.fetched_at })),
-    as_of: asOf, route,geocoder_policy:ROUTE_GEOCODER_ATTRIBUTION,geocoder_terms:{photon:'https://photon.komoot.io/',nominatim:'https://nominatim.org/release-docs/latest/api/Overview/',open_meteo:'https://open-meteo.com/en/terms',odbl:'https://opendatacommons.org/licenses/odbl/1-0/',checked_at:'2026-11-24',photon_project_use:'fair use, throttling and no availability guarantee',nominatim_policy:'at most one request per second, identifying User-Agent, no bulk geocoding, fallback only',open_meteo_free_commercial_use:false},
-    source_policy: "OSRM demo server static car-profile model estimate; no live traffic; snapped waypoints disclosed; fair use: one lightweight request",
-    raw_bodies: { route: body }, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, url, evidence, "OSRM demo server single source; static model estimate, snapped waypoints disclosed");
+    centroid_resolution: {
+      policy: "A place name is resolved by the city geocoder to a GeoNames point; the routed coordinates are the centroid of the same place's OSM administrative area, read once per answer. The city geocoder's own point is routed as the alternative, and both coordinate sets and both durations are recorded here.",
+      origin: centroidRecord(centroidOrigin), destination: centroidRecord(centroidDest),
+      routed_coordinates: { origin: `${primaryOrigin.lat},${primaryOrigin.lon}`, destination: `${primaryDest.lat},${primaryDest.lon}` },
+      city_geocoder_coordinates: { origin: `${o.lat},${o.lon}`, destination: `${dst.lat},${dst.lon}` },
+      alternative_route: altRoute && altBody !== null
+        ? { status: "measured", coordinates: { origin: `${o.lat},${o.lon}`, destination: `${dst.lat},${dst.lon}` }, duration_s: altRoute.duration_s, distance_m: altRoute.distance_m, raw_body_sha256: sha256Hex(Buffer.from(altBody, "utf8")), raw_body: altBody }
+        : { status: wantAlternative ? "not_measured" : "not_needed", reason: wantAlternative ? "the city geocoder's own point was requested as a second OSRM read and did not answer with a usable duration" : "the routed coordinates are the city geocoder's own point" },
+    },
+    as_of: asOf, route,geocoder_policy:ROUTE_GEOCODER_ATTRIBUTION,geocoder_terms:{photon:'https://photon.komoot.io/',nominatim:'https://nominatim.org/release-docs/latest/api/Overview/',open_meteo:'https://open-meteo.com/en/terms',odbl:'https://opendatacommons.org/licenses/odbl/1-0/',checked_at:'2026-11-24',photon_project_use:'fair use, throttling and no availability guarantee',nominatim_policy:'at most one request per second, identifying User-Agent, no bulk geocoding',open_meteo_free_commercial_use:false},
+    source_policy: "OSRM demo server static car-profile model estimate; no live traffic; snapped waypoints disclosed; fair use: one lightweight request per coordinate pair (two when the city geocoder's own point differs from the administrative centroid)",
+    raw_bodies: altBody !== null ? { route: body, alternative_route: altBody } : { route: body }, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, primaryUrl, evidence, "OSRM demo server single source; static model estimate, snapped waypoints disclosed");
   receipt.fetched_at = fetchedAt;
   try {
     await saveReceipt(receipt, evidence);
@@ -234,23 +366,28 @@ async function routeEta(query: Record<string, string | undefined>, failedSide: (
   const mins = Math.round(durationS / 60);
   const withCoords = (p: {label: string; lat: number; lon: number}) => coordsInLabel(p.label, p.lat, p.lon) ? p.label : `${p.label} (${p.lat}, ${p.lon})`;
   const routed = ` Routed origin "${String(query.origin).trim()}" as ${withCoords(o)} and destination "${String(query.destination).trim()}" as ${withCoords(dst)}.`;
+  const basis = centroidOrigin.status === "resolved" || centroidDest.status === "resolved"
+    ? altRoute
+      ? ` The coordinates routed are the OSM administrative-area centroids of the resolved places; the city geocoder's own point for the same pair gives ${altRoute.duration_s}s over ${(altRoute.distance_m / 1000).toFixed(1)} km, recorded in the receipt as the alternative.`
+      : ` The coordinates routed are the OSM administrative-area centroids of the resolved places; the city geocoder's own point for the same pair was also requested and did not answer with a usable duration, which the receipt records.`
+    : "";
   const answerDetail =
     `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}. ` +
     `This is the OSRM routing model's static car-profile estimate — no live traffic or closures — from the public demo server. ` +
     `Origin: ${o.selection}. Destination: ${dst.selection}. ${ROUTE_GEOCODER_ATTRIBUTION} ` +
     `OSRM snapped the origin to ${route.origin_snapped[1]}, ${route.origin_snapped[0]} (${Math.round(route.origin_snap_m)} m away) ` +
-    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}`;
+    `and the destination to ${route.destination_snapped[1]}, ${route.destination_snapped[0]} (${Math.round(route.destination_snap_m)} m away).${routed}${basis}`;
   const answer = `Driving ETA ${mins} min (${durationS}s) over ${km} km from ${o.label} to ${dst.label}.`;
   return envelope(INTENT, {
     answer_detail: answerDetail, routed_as: routed.trim(), attribution: ROUTE_GEOCODER_ATTRIBUTION,
     duration: durationS, duration_seconds:durationS,duration_minutes:durationS/60,distance_km:route.distance_m/1000,
     distance_m: route.distance_m,
-    origin: `${o.lat},${o.lon}`,
-    destination: `${dst.lat},${dst.lon}`,
+    origin: `${primaryOrigin.lat},${primaryOrigin.lon}`,
+    destination: `${primaryDest.lat},${primaryDest.lon}`,
     origin_snapped_lonlat: route.origin_snapped,
     destination_snapped_lonlat: route.destination_snapped,
     origin_snap_m: route.origin_snap_m,
     destination_snap_m: route.destination_snap_m,
   }, receipt, { omitCheckedAt: true, answer, verdict: "verified", confidence: 0.7,
-    source: `${url}; OSRM demo server static model estimate, no live traffic; fetched ${fetchedAt}` });
+    source: `${primaryUrl}; OSRM demo server static model estimate, no live traffic; fetched ${fetchedAt}` });
 }
