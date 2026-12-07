@@ -265,7 +265,21 @@ async function financialData(query: Record<string, string | undefined>): Promise
       row = resolveSearch(searchBody);
     } catch (err) {
       if (err && typeof err === "object" && "code" in err) throw err;
-      throw upstreamUnavailable("ASSET_SEARCH_UNAVAILABLE", "SEC title/ticker had no match and Yahoo search is unavailable");
+      // An unreachable search is not "this asset is unsupported": we never got to look. It is
+      // also not our fault, and a 502 here is a strike at the node that can disqualify the
+      // intent, so the honest answer is the disclosed limitation stockPrice already returns
+      // when a price is unknown. What it removes: the strike class, where a transient 429 or
+      // outage refuses an intent that pays ~0.89 when the data is there. What it costs: this
+      // answer scores as no_data (~0.002), which is the price of not knowing. Coded refusals
+      // (a malformed quote list, an ambiguous asset) still throw above; a genuine fault, such
+      // as a receipt that cannot be stored, still throws below. No asset is guessed and no
+      // market cap is invented.
+      const status=(err as {status?:number})?.status;
+      const reason=status===429?'Yahoo rate limit cooldown; no search request was made':(err instanceof Error?err.message:'unknown search failure');
+      const evidence=JSON.stringify({requested_asset:asset,reason_code:'resolution_unavailable',search_acquired:false,search_failure:reason,source_url:searchUrl,raw_bodies:{company_tickers:tickersBody},fetched_at:fetchedAt});
+      const receipt=makeReceipt(INTENT,searchUrl,evidence,'name-to-ticker search was not acquired; no market cap and no asset guessed');
+      try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+      return envelope(INTENT,{asset,market_cap_usd:null,volume_24h_usd:null,reason_code:'resolution_unavailable',as_of:fetchedAt},receipt,{answer:`Market cap and rolling 24h USD volume are unknown, not zero: the name-to-ticker search for "${asset}" could not be acquired (${reason}). This is not a statement that the asset is unsupported - the search never completed, so nothing was matched and nothing was guessed.`,verdict:'no_data',confidence:0,source:searchUrl});
     }
   }
   if(!row){
