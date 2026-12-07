@@ -197,6 +197,19 @@ describe("financial fail-closed boundaries", () => {
       await expect(handleFinancialData({ asset: "ETH" })).rejects.toMatchObject({ status: 502, code: "BAD_MARKET_DATA" });
     });
   }
+  // The ticker resolved from the SEC index; the price source did not answer. That is not a statement
+  // about the asset and it must not be a 5xx, which is a strike at the node and can disqualify the
+  // intent. The receipt records that no chart request was made at all.
+  it("an unreachable price source answers the limitation, not a 502", async () => {
+    vi.stubGlobal("fetch", async (input: unknown) => {
+      const u = String(input);
+      if (u.includes("finance/chart")) throw new Error("Yahoo HTTP429 cooldown; no request made");
+      return new Response(u.includes("company_tickers") ? tickers : shares);
+    });
+    const out: any = await handleFinancialData({ asset: "AAPL" });
+    expect(out).toMatchObject({ measured: false, reason_code: "quote_unavailable", verdict: "unverified", market_cap_usd: null, volume_24h_usd: null });
+    expect(out.answer).toContain("unknown, not zero");
+  });
   for (const source of ["company_tickers", "companyconcept", "finance/chart"]) {
     it(`malformed ${source} is a disclosed 502`, async () => {
       vi.stubGlobal("fetch", async (input: unknown) => {

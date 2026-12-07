@@ -292,17 +292,50 @@ async function financialData(query: Record<string, string | undefined>): Promise
   const ticker = String(row.ticker).toUpperCase();
   const cik10 = String(row.cik_str).padStart(10, "0");
   let quote: EquityObservation;
-  try {
-    [sharesObservation, quote] = await Promise.all([
-      cachedSecFinancial('shares',cik10,()=>fetchText(`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik10}/dei/EntityCommonStockSharesOutstanding.json`,ua),body=>{const d=JSON.parse(body);if(d.cik!==Number(cik10)||d.taxonomy!=='dei'||d.tag!=='EntityCommonStockSharesOutstanding')throw Error('wrong SEC shares identity');const r=latestShares(body);if(!Number.isFinite(r.val)||r.val<=0||!Number.isFinite(Date.parse(r.end))||!Number.isFinite(Date.parse(r.filed)))throw Error('invalid SEC shares');}),
-      cachedEquityQuote(ticker, () => fetchText(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`), body => {
+    // The two legs are independent - an SEC filing read and a price-source chart read - and they fail
+    // for different reasons. Tagging each one lets an unreachable price source answer the disclosed
+    // limitation while a SEC fault keeps its 502: a 5xx is a strike at the node, a limitation is not.
+    const leg = <T,>(p: Promise<T>, name: 'sec' | 'quote') => p.then(
+      v => ({ ok: true as const, name, v }),
+      e => ({ ok: false as const, name, e }),
+    );
+    const [sharesLeg, quoteLeg] = await Promise.all([
+      leg(
+      cachedSecFinancial('shares',cik10,()=>fetchText(`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik10}/dei/EntityCommonStockSharesOutstanding.json`,ua),body=>{const d=JSON.parse(body);if(d.cik!==Number(cik10)||d.taxonomy!=='dei'||d.tag!=='EntityCommonStockSharesOutstanding')throw Error('wrong SEC shares identity');const r=latestShares(body);if(!Number.isFinite(r.val)||r.val<=0||!Number.isFinite(Date.parse(r.end))||!Number.isFinite(Date.parse(r.filed)))throw Error('invalid SEC shares');}), 'sec'),
+      leg(cachedEquityQuote(ticker, () => fetchText(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`), body => {
+        // A body we cannot read is a malformed response, not an unreachable source: it keeps its 502.
+        try {
         const m = JSON.parse(body)?.chart?.result?.[0]?.meta;
         if (!m || m.symbol !== ticker || m.instrumentType !== "EQUITY" || m.currency !== "USD" || typeof m.regularMarketPrice !== "number" || !Number.isFinite(m.regularMarketPrice) || m.regularMarketPrice <= 0 || typeof m.regularMarketTime !== "number" || !Number.isFinite(m.regularMarketTime) || m.regularMarketTime * 1000 > Date.now()+60_000 || Date.now()-m.regularMarketTime*1000 > 7*86400000) throw new Error("invalid or over7day quote");
-      }),
+      
+        } catch (e) { throw Object.assign(new Error(e instanceof Error ? e.message : 'unreadable chart response'), { malformed: true }); }}), 'quote'),
     ]);
-  } catch (err) {
-    throw upstreamUnavailable("SOURCE_UNREACHABLE", `an equity source could not be reached: ${err instanceof Error ? err.message : "unknown"}`);
-  }
+    if (!sharesLeg.ok) throw upstreamUnavailable("SOURCE_UNREACHABLE", `an equity source could not be reached: ${sharesLeg.e instanceof Error ? sharesLeg.e.message : "unknown"}`);
+    if (!quoteLeg.ok) {
+      // A price source we could not reach is not a statement about the asset: the ticker resolved, the
+      // quote did not arrive. Same honesty as the search path: no value, measured false, a reason that
+      // says the source was not reached, and a receipt that records whether a request was made at all.
+      const failure = quoteLeg.e instanceof Error ? quoteLeg.e.message : 'unknown price source failure';
+      // Coded and malformed responses are the source answering badly, and they keep their 502. Only an
+      // unreachable source - a cooldown, a timeout, a transport failure - becomes the limitation.
+      if ((quoteLeg.e as { malformed?: boolean })?.malformed) throw upstreamUnavailable("SOURCE_UNREACHABLE", `an equity source could not be reached: ${failure}`);
+      const cooldown = /cooldown/i.test(failure) || (quoteLeg.e as { status?: number })?.status === 429;
+      const reason = cooldown ? 'price source rate limit cooldown; no chart request was made' : failure;
+      const chartUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=1d&range=1d`;
+      const evidence = JSON.stringify({requested_asset: asset, reason_code: 'quote_unavailable', ticker, search_acquired: true,
+        search_acquired_at: searchObservation?.fetchedAt, quote_failure: reason, request_made: !cooldown, source_url: chartUrl,
+        scope: 'nothing was measured: the price source was not reached, so no market cap and no volume is claimed'});
+      const receipt = makeReceipt(INTENT, chartUrl, evidence, 'price source not reached; no market data invented');
+      try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
+      return envelope(INTENT,
+        {asset, market_cap_usd: null, volume_24h_usd: null, measured: false, reason_code: 'quote_unavailable', as_of: fetchedAt},
+        receipt,
+        {answer: `Market cap and rolling 24h USD volume are unknown, not zero: ${ticker} resolved from the SEC index, but the price source could not be reached (${reason}). This is not a statement that the asset is unsupported, and no figure is estimated.`,
+          verdict: 'unverified', confidence: 0,
+          source: `SEC EDGAR company index (${TICKERS_URL}); the price source was not reached`});
+    }
+    sharesObservation = sharesLeg.v; quote = quoteLeg.v;
+
   sharesBody=sharesObservation.body;
   const secObservations={company_index_fetched_at:indexObservation.fetchedAt,shares_fetched_at:sharesObservation.fetchedAt,company_index_cache_max_age_seconds:3600,shares_cache_max_age_seconds:900};
   chartBody = quote.body;
