@@ -180,7 +180,7 @@ describe("a leg that dissents", () => {
   });
 });
 
-describe("fail closed", () => {
+describe("quorum, retry, and the single-source floor", () => {
   it("a 429 from one leg is tolerated when the other two agree to the satoshi, and the answer says 2/3", async () => {
     const t = transport({ mp: () => resp("slow down", 429) });
     const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
@@ -188,22 +188,47 @@ describe("fail closed", () => {
     expect(String(res.answer)).toContain("2/3 sources agreed (blockstream.info + blockchain.info; the agreeing pair crossed implementations)");
     expect(t.calls).toHaveLength(3);
   });
-  it("two legs down is a disclosed 502, with no retry and nothing cached", async () => {
-    const t = transport({ mp: () => resp("slow down", 429), bc: () => resp("slow down", 429) });
-    await err(run({ address: GENESIS, chain: "bitcoin" }, t), 502, "QUORUM_UNREACHABLE");
-    expect(t.calls).toHaveLength(3);
-    expect(JSON.parse(warns[0])).toEqual({ event: "bitcoin_balance_outcome", agree: false, repoll: false, failure_class: "rate_limited" });
-    const t2 = transport(); await run({ address: GENESIS, chain: "bitcoin" }, t2); expect(t2.calls).toHaveLength(3);
+  it("a leg that failed is retried once with backoff, and the retry can make the quorum", async () => {
+    let mpCalls = 0;
+    const delays: number[] = [];
+    const t = transport({ mp: () => (mpCalls++ === 0 ? resp("slow down", 429) : resp(MP)), bc: () => { throw new Error("down"); } });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t, { sleepFn: async (ms) => { delays.push(ms); } }) as any;
+    expect(delays).toEqual([400]);
+    expect(res.balance_base_units).toBe("5772186754");
+    expect(res.verdict).toBe("verified");
+    expect(res.confidence).toBe(1);
+    expect(String(res.answer)).toContain("2/3 sources agreed (blockstream.info + mempool.space; one implementation confirming itself)");
+    expect(String(res.answer)).toContain("blockchain.info did not answer (unreachable or unusable)");
+    expect(t.calls).toHaveLength(5);
+    expect(JSON.parse(warns[0])).toMatchObject({ agree: true, repoll: true });
   });
-  it("the failure reason separates a rate-limited leg from a dropped one", async () => {
+  it("two legs down: the failed legs are retried once, then the surviving leg answers as single_source", async () => {
+    const t = transport({ mp: () => resp("slow down", 429), bc: () => resp("slow down", 429) });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("5772186754");
+    expect(res.verdict).toBe("single_source");
+    expect(res.confidence).toBe(0.6);
+    expect(String(res.answer)).toContain("1/3 sources answered (blockstream.info); a single source is not a quorum");
+    expect(String(res.answer)).toContain("mempool.space did not answer (rate-limited)");
+    expect(String(res.answer)).toContain("blockchain.info did not answer (rate-limited)");
+    expect(t.calls).toHaveLength(5);
+    expect(JSON.parse(warns[0])).toEqual({ event: "bitcoin_balance_outcome", agree: false, repoll: true, single_source: true, failure_class: "rate_limited" });
+    const t2 = transport();
+    const again = await run({ address: GENESIS, chain: "bitcoin" }, t2) as any;
+    expect(again.balance_base_units).toBe("5772186754");
+    expect(t2.calls).toHaveLength(0);
+  });
+  it("the receipt records which sources answered and which did not, with the failure class", async () => {
     const t = transport({ mp: () => resp("slow down", 429), bc: () => { throw new Error("down"); } });
-    try {
-      await run({ address: GENESIS, chain: "bitcoin" }, t);
-      throw new Error("expected an ApiError");
-    } catch (e) {
-      expect(String((e as Error).message)).toContain("1 of 3 Bitcoin sources gave a confirmed balance");
-      expect(String((e as Error).message)).toContain("1 rate-limited, 1 unreachable or unusable");
-    }
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.sources_answered).toBe(1);
+    expect(ev.single_source).toBe(true);
+    expect(ev.sources).toHaveLength(1);
+    expect(ev.sources_unanswered).toEqual([
+      { url: `https://mempool.space/api/address/${GENESIS}`, failure: "rate_limited" },
+      { url: `https://blockchain.info/q/addressbalance/${GENESIS}?confirmations=1`, failure: "other" },
+    ]);
   });
   it.each([
     ["500", () => resp("x", 500)], ["not json", () => resp("<html>")], ["array body", () => resp("[]")],
@@ -212,10 +237,14 @@ describe("fail closed", () => {
     ["float sum", () => resp(BS.replace("5772186754", "5772186754.5"))],
     ["spent above funded", () => resp(BS.replace('"spent_txo_sum":0,"tx_count":67613', '"spent_txo_sum":9999999999,"tx_count":67613'))],
     ["network error", () => { throw new Error("down"); }],
-  ] as const)("one source failing (%s) leaves a single leg, which is never an answer", async (_n, bs) => {
+  ] as const)("one source failing (%s) leaves one answering leg, served as single_source and named", async (_n, bs) => {
     const t = transport({ bs: bs as () => Response, bc: () => resp("not a number") });
-    await err(run({ address: GENESIS, chain: "bitcoin" }, t), 502, "QUORUM_UNREACHABLE");
-    expect(t.calls).toHaveLength(3);
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("5772186754");
+    expect(res.verdict).toBe("single_source");
+    expect(res.confidence).toBe(0.6);
+    expect(String(res.answer)).toContain("1/3 sources answered (mempool.space); a single source is not a quorum");
+    expect(t.calls).toHaveLength(5);
   });
   it("a source that never answers is cut off at the time cap", async () => {
     vi.useFakeTimers();
@@ -223,9 +252,34 @@ describe("fail closed", () => {
       const fetchImpl = ((u: string, init: RequestInit) => new Promise((_r, rej) => { init.signal!.addEventListener("abort", () => rej(new Error("aborted"))); })) as unknown as typeof fetch;
       const p = handleBalance({ address: GENESIS, chain: "bitcoin" }, {}, { fetchImpl, sleepFn });
       const assertion = expect(p).rejects.toMatchObject({ status: 502, code: "QUORUM_UNREACHABLE" });
-      await vi.advanceTimersByTimeAsync(4600);
+      await vi.advanceTimersByTimeAsync(9600);
       await assertion;
     } finally { vi.useRealTimers(); }
+  });
+  it("no leg answering at all is still a disclosed 502, never a number from nothing", async () => {
+    const t = transport({ bs: () => { throw new Error("down"); }, mp: () => resp("x", 500), bc: () => resp("x", 500) });
+    try {
+      await run({ address: GENESIS, chain: "bitcoin" }, t);
+      throw new Error("expected an ApiError");
+    } catch (e) {
+      expect((e as ApiError).code).toBe("QUORUM_UNREACHABLE");
+      expect(String((e as Error).message)).toContain("0 of 3 Bitcoin sources gave a confirmed balance");
+    }
+    expect(t.calls).toHaveLength(6);
+  });
+  it("a read whose remaining budget cannot fit the retry answers single_source without a repoll", async () => {
+    const t = transport({ mp: () => resp("slow down", 429), bc: () => resp("slow down", 429) });
+    let calls = 0;
+    const nowFn = () => (calls++ < 2 ? 0 : 6000); // cache check and read start at 0, then 6.0 s of the 9.0 s ceiling is spent
+    const delays: number[] = [];
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t, { nowFn, sleepFn: async (ms) => { delays.push(ms); } }) as any;
+    expect(delays).toEqual([]);
+    expect(t.calls).toHaveLength(3);
+    expect(res.verdict).toBe("single_source");
+    expect(res.balance_base_units).toBe("5772186754");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.retry_skipped_for_budget).toBe(true);
+    expect(ev.repoll).toBe(false);
   });
   it("a disagreement that resolves on the repoll is served, with repoll disclosed", async () => {
     let bsCalls = 0, bcCalls = 0;
@@ -252,18 +306,145 @@ describe("fail closed", () => {
     expect(t.calls).toHaveLength(6);
     expect(JSON.parse(warns[0])).toMatchObject({ agree: false, repoll: true, failure_class: "mismatch" });
   });
-  it("a 429 on the retry poll is still disclosed, not bypassed", async () => {
+  it("a repoll whose disagreeing legs come back unusable leaves one leg, served as single_source", async () => {
     let bsCalls = 0, bcCalls = 0;
     const t = transport({
-      bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : "no", bsCalls === 2 ? 429 : 200),
-      bc: () => resp(bcCalls++ === 0 ? "5772186752" : "no", bcCalls === 2 ? 429 : 200),
+      bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : "no"),
+      bc: () => resp(bcCalls++ === 0 ? "5772186752" : "no"),
     });
-    await err(run({ address: GENESIS, chain: "bitcoin" }, t), 502, "QUORUM_UNREACHABLE");
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.verdict).toBe("single_source");
+    expect(res.balance_base_units).toBe("5772186754");
+    expect(String(res.answer)).toContain("1/3 sources answered (mempool.space); a single source is not a quorum");
+    expect(String(res.answer)).toContain("blockstream.info did not answer (unreachable or unusable)");
     expect(t.calls).toHaveLength(6);
   });
-  it("a lone blockchain.info leg is never an answer: the quorum compares, it does not trust the last leg standing", async () => {
+  it("a three-way disagreement whose repoll loses two legs serves the third and discloses the earlier values", async () => {
+    let bsCalls = 0, bcCalls = 0;
+    const t = transport({
+      bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : "no"),
+      bc: () => resp(bcCalls++ === 0 ? "5772186752" : "no"),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("5772186754");
+    expect(res.verdict).toBe("single_source");
+    expect(res.confidence).toBe(0.6);
+    expect(String(res.answer)).toContain("blockstream.info 5772186753 sats");
+    expect(String(res.answer)).toContain("blockchain.info 5772186752 sats");
+    expect(String(res.answer)).toContain("had answered and disagreed with this figure, and did not answer on the repoll");
+    expect(String(res.answer)).toContain("this figure is one of the numbers that had disagreed");
+    // The leg that answered on both polls is the figure served here, so it must not be named as one that went silent.
+    expect(String(res.answer)).not.toContain("mempool.space 5772186754 sats");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["5772186753", "5772186754", "5772186752"]);
+    expect(ev.sources_answered).toBe(1);
+    expect(ev.single_source).toBe(true);
+    expect(t.calls).toHaveLength(6);
+  });
+  // The three cases reviewer 2 measured against v3: a survivor whose number changed, a repoll quorum at a new value, and
+  // the served figure being new rather than one of the earlier readings. Values are the reviewer's own (100/101/105).
+  const sats = (n: number) => JSON.stringify({ address: GENESIS, chain_stats: { funded_txo_sum: n, spent_txo_sum: 0, tx_count: 1 } });
+  it("a leg that answered on both polls at a different number is named with both of its values, not left out", async () => {
+    let bsCalls = 0, mpCalls = 0;
+    const t = transport({
+      bs: () => resp(sats(bsCalls++ === 0 ? 100 : 105)),
+      mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(101)) : resp("slow down", 429); },
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.verdict).toBe("single_source");
+    expect(res.balance_base_units).toBe("105");
+    expect(String(res.answer)).toContain("1/3 sources answered (blockstream.info); a single source is not a quorum");
+    // The source the figure now rests on said 100 a poll earlier, and that is the fact v3 dropped entirely.
+    expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 105 on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 101 sats");
+    // 105 is in no earlier reading, so it is a new number and the answer must not claim it was one of the disagreements.
+    expect(String(res.answer)).toContain("the figure served here is a new number rather than one of the earlier ones");
+    expect(String(res.answer)).not.toContain("one of the numbers that had disagreed");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["100", "101"]);
+    expect(t.calls).toHaveLength(6);
+  });
+  it("a lost leg whose first-poll value equals the served figure is not called a disagreement", async () => {
+    // Reviewer 1's sequence: 100 / 101 / 102 on the first poll, then only blockchain.info answers the repoll at 100.
+    let bsCalls = 0, mpCalls = 0, bcCalls = 0;
+    const t = transport({
+      bs: () => { const first = bsCalls++ === 0; return first ? resp(sats(100)) : resp("slow down", 429); },
+      mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(101)) : resp("slow down", 429); },
+      bc: () => { const first = bcCalls++ === 0; return first ? resp("102") : resp("100"); },
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("100");
+    expect(res.verdict).toBe("single_source");
+    expect(String(res.answer)).toContain("blockstream.info 100 sats had answered the same figure on the first poll and did not answer on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 101 sats had answered and disagreed with this figure, and did not answer on the repoll");
+    // The equal-valued leg must not be swept into the plural disagreement claim.
+    expect(String(res.answer)).not.toContain("blockstream.info 100 sats, mempool.space 101 sats had answered and disagreed");
+    expect(String(res.answer)).toContain("blockchain.info reported 102 sats on the first poll and 100 on the repoll");
+    expect(String(res.answer)).not.toContain("undefined");
+  });
+  it("a survivor that changed while a lost leg equals the served figure names each in its own clause", async () => {
+    let bsCalls = 0, mpCalls = 0;
+    const t = transport({
+      bs: () => resp(sats(bsCalls++ === 0 ? 100 : 105)),
+      mp: () => { const first = mpCalls++ === 0; return first ? resp(sats(105)) : resp("slow down", 429); },
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("105");
+    expect(res.verdict).toBe("single_source");
+    expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 105 on the repoll");
+    expect(String(res.answer)).toContain("mempool.space 105 sats had answered the same figure on the first poll and did not answer on the repoll");
+    expect(String(res.answer)).not.toContain("mempool.space 105 sats had answered and disagreed");
+    // Dropping the final-url filter from the changed list would quote a lost leg as "undefined on the repoll".
+    expect(String(res.answer)).not.toContain("undefined");
+  });
+  it("a repoll quorum at a new value says both legs had reported other numbers a moment earlier", async () => {
+    let bsCalls = 0, mpCalls = 0;
+    const t = transport({
+      bs: () => resp(sats(bsCalls++ === 0 ? 100 : 102)),
+      mp: () => resp(sats(mpCalls++ === 0 ? 101 : 102)),
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.verdict).toBe("verified");
+    expect(res.balance_base_units).toBe("102");
+    expect(String(res.answer)).toContain("the repoll agreed on 102 sats from blockstream.info + mempool.space");
+    expect(String(res.answer)).toContain("blockstream.info reported 100 sats on the first poll and 102 on the repoll");
+    expect(String(res.answer)).toContain("mempool.space reported 101 sats on the first poll and 102 on the repoll");
+    expect(String(res.answer)).toContain("so the figure served here was not the one those legs reported a moment earlier");
+    expect(String(res.answer)).not.toContain("one of the numbers that had disagreed");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["100", "101"]);
+    expect(t.calls).toHaveLength(6);
+  });
+  it("a repoll that produces a quorum says the repoll agreed and claims no surviving dissent", async () => {
+    let bsCalls = 0;
+    const t = transport({
+      bs: () => resp(bsCalls++ === 0 ? BS.replace("5772186754", "5772186753") : BS),
+      bc: () => resp("slow down", 429),
+    });
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.balance_base_units).toBe("5772186754");
+    expect(res.verdict).toBe("verified");
+    expect(res.confidence).toBe(1);
+    expect(String(res.answer)).toContain("2/3 sources agreed (blockstream.info + mempool.space; one implementation confirming itself)");
+    expect(String(res.answer)).toContain("the repoll agreed on 5772186754 sats from blockstream.info + mempool.space");
+    expect(String(res.answer)).not.toContain("had answered and disagreed");
+    expect(String(res.answer)).not.toContain("this figure is one of the numbers that had disagreed");
+    expect(String(res.answer)).not.toContain("5772186753 sats had answered");
+    const ev = JSON.parse((await getReceiptEvidence(res.receipt.receipt_id)).evidence!.toString("utf8"));
+    expect(ev.prior_readings.map((r: any) => r.confirmed_sats)).toEqual(["5772186753", "5772186754"]);
+    expect(ev.single_source).toBe(false);
+  });
+  it("a lone leg is served as single_source, named, and never called a quorum", async () => {
     const t = transport({ bs: () => { throw new Error("down"); }, mp: () => resp("x", 500) });
-    await err(run({ address: GENESIS, chain: "bitcoin" }, t), 502, "QUORUM_UNREACHABLE");
+    const res = await run({ address: GENESIS, chain: "bitcoin" }, t) as any;
+    expect(res.verdict).toBe("single_source");
+    expect(res.balance_base_units).toBe(BC);
+    expect(String(res.answer)).toContain("1/3 sources answered (blockchain.info); a single source is not a quorum");
+    expect(String(res.source)).toContain("no second source answered");
+    expect(t.calls).toHaveLength(5);
   });
 });
 

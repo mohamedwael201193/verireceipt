@@ -1,8 +1,11 @@
-// Bitcoin mainnet confirmed balance of one address, from two independent keyless Esplora indexes that must agree.
+// Bitcoin mainnet confirmed balance of one address, from three keyless sources that are compared on satoshis.
 // Address validation is local (base58check and BIP173/BIP350 bech32), before any network call. Confirmed balance is
-// chain_stats funded minus spent in satoshis (BigInt); the mempool is ignored. Fails closed: any source error, a
-// persistent disagreement, or a rate limit is a disclosed 502, never a guessed balance. 15 s cache and single-flight
-// per address, one request per source per read, one gated retry after 400 ms only when both answered but differ.
+// chain_stats funded minus spent in satoshis (BigInt); the mempool is ignored. Two legs that agree to the satoshi are a
+// quorum and the answer says which pair ran. A leg that failed is retried once after a short backoff, because a rate
+// limit is the common failure and the number is worth a second ask. When exactly one leg answers after that, the figure
+// is served as single_source - named, with a lower confidence and the silent legs recorded - rather than refused, so a
+// number that exists is never thrown away as a 502. Two legs that disagree still refuse, because there is no number to
+// certify. 15 s cache and single-flight per address.
 import { createHash } from "node:crypto";
 import { upstreamUnavailable } from "../core/errors";
 import { base58Decode } from "./solanaRpc";
@@ -14,6 +17,10 @@ import { base58Decode } from "./solanaRpc";
 export const BITCOIN_SOURCES: readonly string[] = ["https://blockstream.info/api", "https://mempool.space/api", "https://blockchain.info"];
 const HTTP_TIMEOUT_MS = 4500;
 export const BITCOIN_RETRY_DELAY_MS = 400;
+/** The same 9.0 s ceiling the wallet handler honours for a read that has to touch upstreams. A retry is only worth
+ * starting when the budget left can pay for the backoff AND a whole second poll inside that ceiling; otherwise the
+ * retry would turn a served answer into a timeout, which is worse than the single-source floor it is meant to avoid. */
+export const BITCOIN_REQUEST_BUDGET_MS = 9000;
 export const BITCOIN_CACHE_MS = 15000;
 
 // ---- Address validation -----------------------------------------------------------------------------------------
@@ -144,12 +151,22 @@ export interface BitcoinRead {
   repoll: boolean;
   fetchedAt: string;
   readings: { url: string; confirmed_sats: string; tx_count: number | null }[];
+  /** True when exactly one leg answered: the figure is that leg's confirmed balance, not a quorum. */
+  single_source: boolean;
+  /** Every leg that did not answer, with the class of its failure, so the receipt records who was asked and who was not. */
+  sources_unanswered: { url: string; failure: BitcoinFailureClass }[];
+  /** True when the retry was skipped because the request budget could not pay for it: the read answered on what it had. */
+  retry_skipped_for_budget: boolean;
+  /** What the FIRST poll's answering legs reported, when a repoll followed. A leg that contradicted the served figure on
+   * the first poll and then failed to answer on the repoll must not disappear from the record: the served number is one
+   * of several that disagreed, and the receipt and the answer both say so. */
+  prior_readings: { url: string; confirmed_sats: string; tx_count: number | null }[];
 }
 
 /** Closed-list label line. Never an address, amount or URL. */
-function logOutcome(agree: boolean, repoll: boolean, failure: BitcoinFailureClass | undefined): void {
+function logOutcome(agree: boolean, repoll: boolean, failure: BitcoinFailureClass | undefined, singleSource = false): void {
   try {
-    console.warn(JSON.stringify({ event: "bitcoin_balance_outcome", agree, repoll, ...(failure === undefined ? {} : { failure_class: failure }) }));
+    console.warn(JSON.stringify({ event: "bitcoin_balance_outcome", agree, repoll, ...(singleSource ? { single_source: true } : {}), ...(failure === undefined ? {} : { failure_class: failure }) }));
   } catch {}
 }
 
@@ -178,34 +195,68 @@ async function readUncached(address: string, d: Required<BitcoinDeps>): Promise<
     throw upstreamUnavailable("QUORUM_UNREACHABLE",
       `quorum unreachable: ${c.answered} of ${rs.length} Bitcoin sources gave a confirmed balance and two must agree (${c.rateLimited} rate-limited, ${c.unreachable} unreachable or unusable)`);
   };
+  const startedAt = d.nowFn();
+  // The retry is a whole extra poll, so it only runs when the ceiling can still pay for the backoff and that poll.
+  let budgetSkipped = false;
+  const canRetry = (): boolean => BITCOIN_REQUEST_BUDGET_MS - (d.nowFn() - startedAt) > BITCOIN_RETRY_DELAY_MS + HTTP_TIMEOUT_MS;
   let repoll = false;
   let rs = await pollAll(address, d);
+  // The first poll's answers are kept before any repoll replaces them.
+  const firstPoll = rs;
   let group = agreeingGroup(rs);
-  if (!group) {
-    if (rs.filter((r) => r.ok).length < 2) return unreachable(rs, false);
+  if (!group && !canRetry()) {
+    budgetSkipped = true;
+  } else if (!group) {
     repoll = true;
     await d.sleepFn(BITCOIN_RETRY_DELAY_MS);
-    rs = await pollAll(address, d);
+    // Fewer than two legs answered, so nothing can be compared yet: only the legs that failed are asked again, and the
+    // ones that already answered are kept as they are. A rate limit is the failure this retry exists for.
+    rs = rs.filter((r) => r.ok).length < 2
+      ? await Promise.all(rs.map((r) => (r.ok ? Promise.resolve(r) : readSource(r.leg, address, d.fetchImpl))))
+      : await pollAll(address, d);
     group = agreeingGroup(rs);
-    if (!group) {
-      const ok = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
-      if (ok.length < 2) return unreachable(rs, true);
+  }
+  const okLegs = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
+  const unanswered = rs.filter((r): r is SourceReading & { ok: false } => !r.ok)
+    .map((r) => ({ url: r.leg.url(address), failure: r.failure }));
+  const priorReadings = (repoll ? firstPoll : []).filter((r): r is SourceReading & { ok: true } => r.ok)
+    .map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount }));
+  if (!group) {
+    if (okLegs.length === 0) return unreachable(rs, repoll);
+    if (okLegs.length >= 2) {
       // A disagreement is a finding, so the answer carries it: each source's number and the spread between them, never
       // one of the values presented as the balance.
-      const detail = ok.map((r) => `${new URL(r.leg.base).hostname} ${r.sats.toString()}`).join(", ");
-      const vals = ok.map((r) => r.sats).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const detail = okLegs.map((r) => `${new URL(r.leg.base).hostname} ${r.sats.toString()}`).join(", ");
+      const vals = okLegs.map((r) => r.sats).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       logOutcome(false, true, "mismatch");
       throw upstreamUnavailable("QUORUM_DISAGREEMENT", `the Bitcoin sources gave different confirmed balances twice, ${(vals[vals.length - 1] - vals[0]).toString()} sats apart (${detail}); no balance certified`);
     }
+    // One leg answered and the retry did not produce a second. The figure that exists is served, labelled for what it
+    // is: one source, named, no agreement claimed, and the legs that stayed silent recorded beside it.
+    logOutcome(false, repoll, unanswered[0]?.failure, true);
+    return {
+      address,
+      sats: okLegs[0].sats,
+      repoll,
+      fetchedAt: new Date(d.nowFn()).toISOString(),
+      readings: okLegs.map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
+      single_source: true,
+      sources_unanswered: unanswered,
+      retry_skipped_for_budget: budgetSkipped,
+      prior_readings: priorReadings,
+    };
   }
   logOutcome(true, repoll, undefined);
-  const answered = rs.filter((r): r is SourceReading & { ok: true } => r.ok);
   return {
     address,
     sats: group.sats,
     repoll,
     fetchedAt: new Date(d.nowFn()).toISOString(),
-    readings: answered.map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
+    readings: okLegs.map((r) => ({ url: r.leg.url(address), confirmed_sats: r.sats.toString(), tx_count: r.txCount })),
+    single_source: false,
+    sources_unanswered: unanswered,
+    retry_skipped_for_budget: budgetSkipped,
+    prior_readings: priorReadings,
   };
 }
 
