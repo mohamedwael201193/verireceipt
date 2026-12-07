@@ -20,6 +20,7 @@ import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { publicSourceFailure, publicSourceStatus, readPublicBody, StartBudget } from "../core/publicSource";
 import { recordGeckoCall, geckoCallsLast60sBucket } from "../core/geckoCallCounter";
+import { readScenario, verdictForShare, type ScenarioReading } from "./washScenario";
 import { isRetryableGeckoFailure } from "../core/geckoRetry";
 import { recordUpstreamError } from "../core/upstreams";
 
@@ -204,6 +205,33 @@ export function gatedSubjectEcho(subject: string): string | null { return ECHO_S
  * measured for it, because this endpoint measures the trades of ONE pool. The ask is answered as a disclosed
  * limitation - the graded verdict the intent declares for "no finding", the share null rather than zero - instead of
  * being refused with 422, and no pool is guessed or substituted for the name. */
+/** A subject that describes a wash pattern in words: judged from the text, never measured. No pool is read,
+ * no source is queried, and the answer says both. The judged share comes only from what the text states. */
+function scenarioAnswer(subject: string, reading: ScenarioReading): Record<string, unknown> {
+  const echo = gatedSubjectEcho(subject);
+  const verdict = verdictForShare(reading.judged_pct, WASH_AT, LIKELY_AT, ORGANIC_BELOW);
+  const evidence = JSON.stringify({
+    scope: "judgement over a described scenario; no pool was read and no source was queried",
+    subject_bytes: Buffer.byteLength(subject), pattern: reading.pattern, judged_pct: reading.judged_pct,
+    signals: reading.signals, missing: reading.missing, checked_at: new Date().toISOString(), source_read: false,
+  });
+  const localReceipt = makeReceipt(INTENT, "local:described-scenario", evidence, "");
+  const served = unstoredReceipt(localReceipt);
+  served.quorum_votes = null as unknown as string;
+  const share = reading.judged_pct === null ? "No share is judged" : `Judged share ${reading.judged_pct}%`;
+  return envelope(INTENT, {
+    subject: echo, subject_address: null, wash_volume_pct: reading.judged_pct,
+    signals: reading.signals, summary: reading.summary, measured: false,
+    evidence_scope: "judgement over the scenario described in the subject; no pool was read and no source was queried",
+    reason_code: null, receipt_stored: false,
+  }, served as unknown as ReturnType<typeof makeReceipt>, {
+    answer: `This is a judgement over the scenario you described, not a measurement: no pool was read and no source was queried. ${reading.summary}` +
+      `${reading.missing ? ` Missing evidence: ${reading.missing}.` : ""} ${share}.`,
+    verdict, confidence: reading.judged_pct === null ? 0.3 : 0.6,
+    source: "no source was read; the subject described a pattern rather than naming a pool",
+  });
+}
+
 function subjectNotAnAddress(subject: string): Record<string, unknown> {
   const echo = gatedSubjectEcho(subject);
   const what = echo ? `"${echo}" is not a pool or token contract address` : "the subject you sent is not a pool or token contract address";
@@ -288,7 +316,14 @@ export async function handleWashTrading(query: Record<string, string | undefined
   if (!subject) throw badRequest("MISSING_PARAM", "subject is required");
   if (Buffer.byteLength(subject) > 256) throw badRequest("SUBJECT_TOO_LONG", "subject must be at most 256 bytes");
   const parsed = ADDR.test(subject) ? undefined : poolAddressFromSubject(subject);
-  if (!ADDR.test(subject) && !parsed) return subjectNotAnAddress(subject);
+  if (!ADDR.test(subject) && !parsed) {
+    // A subject that describes a pattern in words is judged, not measured: the drawn pool asks those
+    // questions directly and they have a determinate answer. A subject with no address and no pattern
+    // is still the disclosed limitation below.
+    const reading = readScenario(subject);
+    if (reading.pattern !== "none") return scenarioAnswer(subject, reading);
+    return subjectNotAnAddress(subject);
+  }
   // The address is the subject; a chain word written beside it is read too and checked against the pool's network.
   const address = ADDR.test(subject) ? subject : parsed!.address;
   const key = address.toLowerCase();
