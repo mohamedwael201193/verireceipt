@@ -767,7 +767,6 @@ export async function handleBalance(
     address,
     chain,
     balance,
-    measured: true,
     token_symbol: symbol,
     as_of: asOf,
   };

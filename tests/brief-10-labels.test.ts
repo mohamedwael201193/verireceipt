@@ -154,9 +154,10 @@ describe("wallet_quorum_failed", () => {
     expect(await callBalance()).toMatchObject({ measured: false, reason_code: "QUORUM_UNREACHABLE" });
     vi.mocked(console.warn).mockReset().mockImplementation(() => {});
     walletStub(["ok", "ok", "ok"]);
-    // toBeTruthy() was vacuous: a limitation object satisfies it too. A measured answer is the only
-    // thing this tail is about, so it says so.
-    expect(await handleBalance({ chain: "ethereum", address })).toMatchObject({ measured: true });
+    // toBeTruthy() was vacuous: a limitation object satisfies it too. A success envelope carries no
+    // measured field in this family, so the test names what only a measurement has - a number balance
+    // and a verified verdict.
+    expect(await handleBalance({ chain: "ethereum", address })).toMatchObject({ verdict: "verified", balance: expect.any(Number) });
     expect(warns("wallet_quorum_failed")).toHaveLength(0);
   });
 });
