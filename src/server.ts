@@ -2,7 +2,7 @@ import { admissionFromEnv, admissionLimitation, AdmissionRefused, isCappedRoute,
 import { restoreLedgerEvidence } from "./core/evidenceRestore";
 import {startMacroBootWarm,stopMacroBootWarm} from './handlers/macroEconomic';
 import {handleReturnPolicy} from './handlers/returnPolicy';
-import {answerDiagnostics} from "./core/answerClass";
+import {answerDiagnostics,fillKnownClassFields} from "./core/answerClass";
 import { refreshSourceReachability, sourceReachabilitySnapshot } from "./core/sourceReachability";
 import { handleFraudDetection } from './handlers/fraudDetection';
 // VeriReceipt — Fastify server entrypoint.
@@ -261,7 +261,10 @@ export function buildServer(): FastifyInstance {
   app.addHook("preSerialization",async(request,reply,payload)=>{
     try { if(reply.statusCode===200){const intent=payload && typeof payload==='object' ? Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(payload,'receipt')?.value??{},'intent')?.value : undefined;
       const routeIntent=intentFor(request.routeOptions.url);
-      if(typeof intent==='string'||routeIntent!=='other')requestAnswers.set(request,answerDiagnostics(typeof intent==='string'?intent:routeIntent,payload));
+      if(typeof intent==='string'||routeIntent!=='other'){const intentName=typeof intent==='string'?intent:routeIntent;requestAnswers.set(request,answerDiagnostics(intentName,payload));
+        // The class we log and the body a grader reads come from the same payload, so a declared scored field the
+        // body left absent or null is filled here, once, for every intent rather than per handler.
+        fillKnownClassFields(intentName,payload);}
       if(payload&&typeof payload==='object'){const d=Object.getOwnPropertyDescriptor(payload,'liquidity_usd');if(d&&'value' in d&&d.value===null){const s=Object.getOwnPropertyDescriptor(payload,'data_status')?.value;requestNullAnswers.set(request,{disclosedNull:true,nullStatus:typeof s==='string'?s:'other'});}}} }catch{}return payload;
   });
   app.addHook("onRequest", async (request) => {

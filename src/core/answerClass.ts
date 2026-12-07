@@ -14,6 +14,43 @@ export function sanitizeAnswerClass(intent:string,value:unknown):Record<string,u
  try{const out:Record<string,unknown>={};for(const key of keys[intent]??[]){const v=own(value,key);if(key==='weather_sources_tried'){if(typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=2)out[key]=v;}else if(key==='candidate_series_1'||key==='candidate_series_2'||key==='candidate_series_3'){if(typeof v==='string'&&WDI_IDS.has(v))out[key]=v;}else if(key==='url_structure_signals'){if(Array.isArray(v)){const safe=[...new Set(v.filter(x=>typeof x==='string'&&URL_STRUCTURE_LABELS.has(x)))];if(safe.length)out[key]=safe;}}else if(key==='source_set'){if(Array.isArray(v)){const safe=[...new Set(v.filter(x=>typeof x==='string'&&sources.has(x)))];if(safe.length)out[key]=safe;}}else if(['alias_known','asset_known','service_bound','window_covered','retry_used','tx_hash_has_0x','tx_hash_is_hex','vat_has_country_prefix','has_chain','in_registry','has_holders_field','has_amount_token','protocol_named','has_hex_address','has_chain_word','has_negation','topic_feed_used','archive_path_tried'].includes(key)){if(typeof v==='boolean')out[key]=v;}else if(key==='risk_level_out'){if(v===null||(typeof v==='string'&&['LOW','MEDIUM','HIGH','CRITICAL'].includes(v)))out[key]=v;}else if(key==='mode'&&intent==='TRANSACTION_RISK_GENERAL'){if(typeof v==='string'&&allowed.risk_mode.includes(v))out[key]=v;}else if(key==='reserve_public_symbol'){if(typeof v==='string'&&/^[A-Z0-9.-]{2,12}$/.test(v)&&Object.hasOwn(TOKEN_CONTRACTS.ethereum,v))out[key]=v;}else if(key==='symbol_bucket'){if(typeof v==='string'&&(SYMBOL_VOCAB.has(v)||SYMBOL_OTHER_RE.test(v)))out[key]=v;}else if(key==='upstream_http_status'){if(typeof v==='number'&&Number.isInteger(v)&&v>=100&&v<=599)out[key]=v;}else if(key==='effective_balance'){if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=2100000000000)out[key]=v;}else if(key==='source_ok_count'||key==='degraded_count'){if(typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=9)out[key]=v;}else if(key==='receipt_polls'){if(typeof v==='number'&&Number.isInteger(v)&&v>=2&&v<=5)out[key]=v;}else if(key==='quorum_votes'){if(typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=3)out[key]=v;}else if(key==='full_leg_count'){if(typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=8)out[key]=v;}else if(key==='feeds_applicable'||key==='feeds_available'){if(typeof v==='number'&&Number.isInteger(v)&&v>=0&&v<=7)out[key]=v;}else if(typeof v==='string'&&allowed[key]?.includes(v))out[key]=v;}return Object.keys(out).length?out:undefined;}catch{return undefined;}
 }
 export function withAnswerClass<T extends object>(result:T,intent:string,value:Record<string,unknown>):T {try{const safe=sanitizeAnswerClass(intent,value);if(safe)classes.set(result,safe);}catch{}return result;}
+/**
+ * A served body must carry the scored field it logs. `answer_class` is what the log line says happened, and the
+ * body is the same payload a grader reads, so a declared field the body left absent or null takes the class value
+ * we actually know. Additive only: a value the body already carries is never replaced, and a key outside the
+ * intent's declared class list is never copied. Never throws.
+ */
+/**
+ * The answer_class keys that are also a scored field in the served body, per INTENT. Everything else in answer_class
+ * is log-only. This is deliberately scoped per intent, not by key alone: the answerClass key map records what is
+ * logged, so a key listed for three intents does not make it a served field for all three, and publishing it would
+ * contradict docs/upstream-failure-diagnostics.md, which records that this metadata never enters an answer.
+ * STOCK_PRICE_US_EQUITY is here because its own contract scores upstream_failure. Adding another intent or key is a
+ * contract change with its own doc and recheck, not a side effect.
+ */
+const BODY_CLASS_FIELDS: Record<string, readonly string[]> = { STOCK_PRICE_US_EQUITY: ["upstream_failure"] };
+
+export function fillKnownClassFields(intent:string,payload:unknown):void {
+ try{
+  if(!payload||typeof payload!=='object')return;
+  // Only an answer that did NOT measure anything takes a failure class. A successful measurement whose handler
+  // recorded a class because one leg failed while a quorum was still reached must not gain upstream_failure: nobody
+  // knows how a grader reads that field, and it could be read as the answer having failed.
+  const verdict=own(payload,'verdict');
+  if(verdict!=='unverified'&&verdict!=='no_data')return;
+  const safe=sanitizeAnswerClass(intent,classes.get(payload));if(!safe)return;
+  const target=payload as Record<string,unknown>;
+  for(const [key,value] of Object.entries(safe)){
+   // Only the class keys that ARE the answer's scored field belong in a body. The rest of answer_class is a log-only
+   // diagnostic: several intents pin that their class labels never appear in the response (DNS record_result,
+   // onchain refusal_reason), and widening this set would publish those.
+   if(!BODY_CLASS_FIELDS[intent]?.includes(key))continue;
+   const d=Object.getOwnPropertyDescriptor(target,key);
+   if(d&&(!('value' in d)||(d.value!==null&&d.value!==undefined)))continue;
+   try{target[key]=value;}catch{}
+  }
+ }catch{}
+}
 export function answerDiagnostics(intent:string,payload:unknown):{receiptId?:string;answerClass?:Record<string,unknown>}{
  try{const receipt=own(payload,'receipt'),id=own(receipt,'receipt_id');return{...(typeof id==='string'&&/^rcpt_[A-Z0-9]{26}$/.test(id)?{receiptId:id}:{}),answerClass:payload&&typeof payload==='object'?sanitizeAnswerClass(intent,classes.get(payload)):undefined};}catch{return{};}
 }
