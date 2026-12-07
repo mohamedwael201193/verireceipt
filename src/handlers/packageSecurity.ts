@@ -17,6 +17,20 @@ export function parsePackageTarget(target: string | undefined): { name: string; 
   return { name: match[1], version: `${match[2]}.${match[3]}.${match[4]}` };
 }
 type Obj = Record<string, any>;
+/** The advisory id families OSV returns, defined once. The record-id gate, the id-lookup gate and the alias filter all
+ * derive their pattern from this list: three hand-kept copies drift, and the drift shows up as a record silently dropped
+ * from a count, which is worse than a refusal because nothing says it happened. */
+export const OSV_ID_FAMILIES: { prefix: string; shape: string }[] = [
+  { prefix: 'GHSA', shape: '[a-z0-9-]+' },
+  { prefix: 'CVE', shape: '\\d{4}-\\d+' },
+  { prefix: 'OSV', shape: '[A-Za-z0-9-]+' },
+  { prefix: 'PYSEC', shape: '\\d{4}-\\d+' },
+  { prefix: 'RUSTSEC', shape: '\\d{4}-\\d+' },
+  { prefix: 'GO', shape: '\\d{4}-\\d+' },
+  { prefix: 'GSD', shape: '\\d{4}-\\d+' },
+  { prefix: 'MAL', shape: '\\d{4}-\\d+' },
+];
+export const OSV_ID_RE = new RegExp(`^(?:${OSV_ID_FAMILIES.map((f) => `${f.prefix}-${f.shape}`).join('|')})$`);
 const SEVERITY: Record<string, number> = { CRITICAL: 4, HIGH: 3, MODERATE: 2, MEDIUM: 2, LOW: 1 };
 type Eco = 'npm' | 'PyPI' | 'RubyGems' | 'crates.io' | 'Go' | 'NuGet' | 'Maven' | 'Packagist';
 /** Ecosystems whose OSV ranges are SEMVER (the npm comparison applies); the rest are ECOSYSTEM ranges. */
@@ -82,7 +96,7 @@ export function parsePackageAdvisories(raw: string, name: string, version?: stri
   if (!Array.isArray(d.vulns)) throw new Error('malformed advisories');
   const records = new Map<string, { id: string; severity: string; aliases: string[]; versionEvidence: string }>();
   for (const v of d.vulns) {
-    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !/^(GHSA-[a-z0-9-]+|CVE-\d{4}-\d+|OSV-[A-Za-z0-9-]+|PYSEC-\d{4}-\d+)$/.test(v.id) ||
+    if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !OSV_ID_RE.test(v.id) ||
         !Array.isArray(v.affected) || !v.affected.some((a: Obj) => a?.package?.ecosystem === eco && typeof a.package.name === 'string' && normName(eco, a.package.name) === normName(eco, name)))
       throw new Error('advisory package identity mismatch');
     if (v.withdrawn) continue;
@@ -385,8 +399,8 @@ export interface VulnRecord { id: string; aliases: string[]; severity: string; c
 export function parseVulnRecord(raw: string, requested: string): VulnRecord {
   const v = JSON.parse(raw) as Obj;
   if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.id !== 'string') throw new Error('malformed OSV vulnerability');
-  const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && /^(CVE-\d{4}-\d+|GHSA-[a-z0-9-]+|PYSEC-\d{4}-\d+|OSV-[A-Za-z0-9-]+)$/.test(x)) : [];
-  if (!/^(GHSA-[a-z0-9-]+|CVE-\d{4}-\d+|OSV-[A-Za-z0-9-]+|PYSEC-\d{4}-\d+)$/.test(v.id)) throw new Error('unexpected OSV id');
+  const aliases = Array.isArray(v.aliases) ? v.aliases.filter((x: unknown): x is string => typeof x === 'string' && OSV_ID_RE.test(x)) : [];
+  if (!OSV_ID_RE.test(v.id)) throw new Error('unexpected OSV id');
   if (v.id.toUpperCase() !== requested.toUpperCase() && !aliases.some(a => a.toUpperCase() === requested.toUpperCase())) throw new Error('OSV record identity mismatch');
   const packages = [...new Set((Array.isArray(v.affected) ? v.affected : []).map((a: Obj) => typeof a?.package?.name === 'string' && typeof a.package.ecosystem === 'string' ? `${a.package.ecosystem}:${a.package.name}` : '').filter(Boolean))] as string[];
   const cvss = (Array.isArray(v.severity) ? v.severity : []).filter((s: Obj) => typeof s?.type === 'string' && typeof s.score === 'string').map((s: Obj) => `${s.type}: ${s.score}`);
