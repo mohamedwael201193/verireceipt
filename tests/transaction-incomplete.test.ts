@@ -2,15 +2,17 @@ import {it,expect,vi,afterEach} from 'vitest';
 import {readFileSync} from 'node:fs';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
-import {handleTransactionRisk,extractSdnCryptoAddresses} from '../src/handlers/transactionRisk';
+import {handleTransactionRisk,extractSdnEntries} from '../src/handlers/transactionRisk';
 import {sha256Hex} from '../src/core/receipt';
 const raw=readFileSync('tests/fixtures/fraud/sdn.csv','utf8');
-const listed=extractSdnCryptoAddresses(raw)[0];
+// Family-aware, not extraction-order-aware: the corpus now carries several address families, so the EVM subject is
+// selected by the family the file states for it rather than by being the first row.
+const listed=extractSdnEntries(raw).filter(e=>e.family==='evm').map(e=>e.address)[0];
 const actualTx=JSON.parse(readFileSync('tests/fixtures/crypto-transfer/eth-usdc-transfer-tx.json','utf8'));
 const unlisted=String(actualTx.from).toLowerCase();
 afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();});
 it.each([true,false])('address-shaped input exact SDN match=%s without RPC or invented transaction grade',async match=>{
- expect(listed).toMatch(/^0x[a-f0-9]{40}$/);expect(extractSdnCryptoAddresses(raw)).not.toContain(unlisted);
+ expect(listed).toMatch(/^0x[a-f0-9]{40}$/);expect(extractSdnEntries(raw).map(e=>e.address)).not.toContain(unlisted);
  const f=vi.fn(async()=>new Response(raw));vi.stubGlobal('fetch',f);
  const out=await handleTransactionRisk({transaction:match?listed.toUpperCase():unlisted.slice(2)});
  expect(f).toHaveBeenCalledOnce();expect(String(f.mock.calls[0][0])).toContain('ofac.treas.gov');

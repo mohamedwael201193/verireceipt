@@ -13,8 +13,10 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => vi.unstubAllGlobals());
 
 // The build's own clean-path answer, captured at a4dd584 and re-captured 2026-12-07 with the A1 answer rewrite (the
-// graded sentence changed; no other field of the body did), stored here with only the run-volatile values (ISO
-// timestamps, receipt ids, the digest that hashes them) replaced by placeholders.
+// graded sentence changed; no other field of the body did) and again the same day for review round five's K3, which
+// added sanctions_screened and sanctions_match to this answer so the four screening sites state the same two fields.
+// Stored here with only the run-volatile values (ISO timestamps, receipt ids, the digest that hashes them) replaced by
+// placeholders.
 const captured = JSON.parse(readFileSync(join(__dirname, "fixtures/transaction-risk/located-clean-path-a4dd584.json"), "utf8"));
 const state = vi.hoisted(() => ({ persistFails: false }));
 vi.mock("../src/core/storage", async (importOriginal) => {

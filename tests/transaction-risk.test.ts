@@ -30,6 +30,7 @@ type Opts = { sdn?: string | "ERR"; rpc?: "ok" | "down" | "notfound" };
 function stub(opts: Opts = {}): void {
   vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
     const u = String(url);
+    if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
     if (u.includes("ofac.treas.gov")) {
       if (opts.sdn === "ERR") throw new Error("sdn outage");
       return new Response(opts.sdn ?? sdnWithout, { status: 200 });
@@ -90,7 +91,7 @@ describe("TRANSACTION_RISK_GENERAL", () => {
     // failed and grades nothing.
     expect(await handleTransactionRisk({ transaction: TX_HASH })).toMatchObject({ risk_level: null, measured: false, reason_code: "SANCTIONS_UNAVAILABLE" });
   });
-  it("an RPC outage is a limitation answer and an unknown hash is an assessed negative", async () => {
+  it("an RPC outage is a limitation answer and an unknown hash is an unassessed refusal, not a LOW grade", async () => {
     stub({ rpc: "down" });
     const outage = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
     expect(outage.risk_level).toBeNull();
@@ -103,8 +104,12 @@ describe("TRANSACTION_RISK_GENERAL", () => {
     stub({ rpc: "notfound" });
     const out = (await handleTransactionRisk({ transaction: TX_HASH })) as Record<string, any>;
     expect(out.found).toBe(false);
-    expect(out.risk_level).toBe("LOW");
-    expect(out.verdict).toBe("low_risk");
+    // Rewritten 2026-12-07: an unknown hash used to be graded LOW/0.2 here. A risk verdict on a transaction we never
+    // located is the same defect class as asserting a quorum that never ran, so both graded fields are now null.
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
+    expect(out.reason_code).toBe("TX_NOT_FOUND");
+    expect(out.verdict).toBe("unverified");
   });
   it("risk levels follow the published rubric", () => {
     expect(riskLevel(0)).toBe("LOW");
@@ -127,6 +132,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     const revertedReceipt = { ...receiptResult, status: "0x0", logs: [] };
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
+      if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
       if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;
@@ -142,6 +148,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     (byzantine as Record<string, unknown>).root = "0x" + "ab".repeat(32);
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
+      if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
       if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;
@@ -154,6 +161,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
     delete (noRoot as Record<string, unknown>).status;
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
+      if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
       if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;
@@ -237,6 +245,7 @@ describe("transaction-risk follow-ups (reviewer)", () => {
   const stubBody = (tx: Record<string, unknown>, rc: Record<string, unknown>) => {
     vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
       const u = String(url);
+      if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
       if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
       if (!isEthRpc(u)) return notThisChain();
       const method = JSON.parse(String(init?.body ?? "{}")).method;

@@ -1,7 +1,7 @@
 // TRANSACTION_RISK: a probe that could not read a chain is unknown, not absence and not a refusal.
 // Before this change a single unreadable leg turned a genuine not-found into a 502, which the node counts
-// as no usable answer for the epoch. It now answers 200 with nulls and the limitation named, and a clean
-// all-null scan keeps serving exactly what it served before.
+// as no usable answer for the epoch. It now answers 200 with nulls and the limitation named. A clean all-null
+// scan no longer serves the old LOW floor: it is TX_NOT_FOUND with both graded fields null (rewritten 2026-12-07).
 // Offline only: every body is a synthetic fixture body, the transport is a stub, no live call is made.
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -31,6 +31,8 @@ function stub(plan: Plan) {
   vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
     const u = String(url);
     if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+    // The Bitcoin leg is asked only after a clean all-null EVM scan; both mirrors answer 404 here, a definite absence.
+    if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
     const method = JSON.parse(String(init?.body ?? "{}")).method as string;
     const chain = chainOf(u) ?? "";
     if (plan.errorOn?.includes(chain)) throw new Error("synthetic probe outage");
@@ -81,16 +83,20 @@ describe("a chain probe that could not read a chain", () => {
     expect(String(one.answer)).not.toContain("3 of 5");
   });
 
-  it("a clean all-null scan still serves the LOW floor, unchanged", async () => {
+  it("a clean all-null scan is TX_NOT_FOUND with no grade, not the LOW floor", async () => {
+    // Rewritten 2026-12-07 with the same policy change as transaction-risk.test.ts and
+    // transaction-risk-multichain.test.ts: a hash no chain returned was graded LOW 0.2, which is a verdict on a
+    // transaction that was never located. The third file pinning the old floor was missed on the first pass.
     stub({ holds: [] });
     const out = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
-    expect(out.risk_level).toBe("LOW");
-    expect(out.risk_score).toBe(0.2);
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
     expect(out.found).toBe(false);
-    expect(out.measured).toBeUndefined();
-    expect(out.reason_code).toBeUndefined();
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("TX_NOT_FOUND");
+    expect(out.verdict).toBe("unverified");
     expect(String(out.summary)).toContain("every probe answered cleanly");
-    expect(String(out.summary)).not.toContain("was not assessed");
+    expect(String(out.summary)).toContain("no risk level and no risk score are issued");
   });
 
   // Captured from the build at cum/t15, re-captured 2026-12-07 with the A1 answer rewrite.
@@ -110,6 +116,8 @@ describe("a chain probe that could not read a chain", () => {
       vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
         const u = String(url);
         if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+    // The Bitcoin leg is asked only after a clean all-null EVM scan; both mirrors answer 404 here, a definite absence.
+    if (u.includes("blockstream.info") || u.includes("mempool.space")) return new Response("Transaction not found", { status: 404 });
         const method = JSON.parse(String(init?.body ?? "{}")).method as string;
         const chain = chainOf(u) ?? "";
         if (chain === "base" && method === "eth_getTransactionByHash") {

@@ -163,13 +163,108 @@ async function rpcCall(url: string, method: string, params: unknown[], timeoutMs
   }
 }
 
-/** Exact 0x addresses listed as OFAC SDN Digital Currency Address features. */
-export function extractSdnCryptoAddresses(raw: string): string[] {
-  const out = new Set<string>();
-  for (const m of raw.matchAll(/Digital Currency Address - [A-Z0-9]+ (0x[a-fA-F0-9]{40})/g)) {
-    out.add(m[1].toLowerCase());
+export type SdnFamily = string;
+export interface SdnEntry { address: string; family: SdnFamily }
+export interface SdnCorpus { addresses: string[]; families: string[]; body: string }
+
+/**
+ * The SDN file states each entry's chain in its own tag - "Digital Currency Address - SOL <value>", "- XBT", "- ETH",
+ * "- TRX" - so the tag decides the family and shape is only a fallback when a row carries none this reader knows.
+ * Deriving the chain from string shape was a guess: a Tron address is 32-44 characters of base58 like a Solana
+ * account, and a legacy Bitcoin address is base58 starting with 1 or 3, so shape alone both invents a family and
+ * misses a real match against the address it is looking at.
+ */
+export function familyFromTag(tag: string): SdnFamily | null {
+  switch (tag.toUpperCase()) {
+    case "ETH": return "evm";
+    // USDT, USDC and the other stablecoin tickers are token tags, not chains: the same ticker is issued on EVM chains
+    // and on Tron, so a row carrying one is classified by its address shape instead. Treating the ticker as a chain
+    // read a Tron USDT address as an Ethereum one.
+    case "USDT": case "USDC": case "BUSD": case "DAI": case "TUSD": case "PAX": return null;
+    case "XBT": case "BTC": return "bitcoin";
+    case "SOL": return "solana";
+    case "TRX": case "TRON": return "tron";
+    case "LTC": return "litecoin";
+    case "XRP": return "xrp";
+    case "BCH": return "bitcoin-cash";
+    case "BSV": return "bitcoin-sv";
+    case "ZEC": return "zcash";
+    case "DASH": return "dash";
+    case "XMR": return "monero";
+    case "ETC": return "ethereum-classic";
+    case "ADA": return "cardano";
+    case "DOGE": return "dogecoin";
+    case "XVG": return "verge";
+    case "BTG": return "bitcoin-gold";
+    case "NXT": return "nxt";
+    case "ARB": return "arbitrum";
+    // Two names, two chains, and they are not the same one. BSC is BNB Smart Chain, an EVM chain whose addresses are
+    // 0x-format. BNB is BNB Beacon Chain, whose addresses are bech32 (bnb1...), which no EVM corpus can hold. Swapping
+    // them labelled a real bech32 BNB row with an EVM chain's name, and the next family that gets gated would have
+    // screened against the wrong corpus.
+    case "BSC": return "bsc";
+    case "BNB": return "bnb-beacon-chain";
+    default: return null;
   }
-  return [...out];
+}
+
+/** Shape, used only when a row carries no tag this reader recognises. */
+export function familyFromShape(a: string): SdnFamily | null {
+  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return "evm";
+  if (/^(bc1)[ac-hj-np-z02-9]{11,71}$/i.test(a)) return "bitcoin";
+  if (/^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a)) return "bitcoin";
+  if (/^T[1-9A-HJ-NP-Za-km-z]{20,40}$/.test(a)) return "tron";
+  if (/^[1-9A-HJ-NP-Za-km-z]{64}$/.test(a)) return "bitcoin";
+  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) return "solana";
+  return null;
+}
+
+const STABLECOIN_TICKERS = new Set(["USDT", "USDC", "BUSD", "DAI", "TUSD", "PAX"]);
+
+export function classifySdnAddress(a: string, tag?: string): SdnFamily | null {
+  if (tag && STABLECOIN_TICKERS.has(tag.toUpperCase())) return familyFromShape(a);
+  if (tag) {
+    const byTag = familyFromTag(tag);
+    // A tag this reader does not know is its own family, not an invitation to guess from the string: an LTC address is
+    // 32-44 characters of base58 like a Solana account, so a shape guess files Litecoin rows as Solana and then reports
+    // a Solana transaction as screened against a corpus that holds no Solana address.
+    if (byTag) {
+      const byShape = familyFromShape(a);
+      // A stablecoin ticker is not a chain: the same ticker is issued on EVM chains and on Tron, so those rows are
+      // classified by shape. Every real chain tag above wins over shape, with one exception that runs the other way:
+      // an address in EVM or Tron format belongs to that family whatever the tag says, because a 0x address is the
+      // same address on every EVM chain and a Tron address is never anything else. Without this, a 0x row tagged BSC
+      // was filed under a family no EVM corpus contains, which would abstain on a transaction the corpus could screen.
+      if (byShape === "evm" || byShape === "tron") return byShape;
+      return byTag;
+    }
+    return tag.toLowerCase();
+  }
+  return familyFromShape(a);
+}
+
+/** Every listed crypto address with the family the file states for it. */
+export function extractSdnEntries(raw: string): SdnEntry[] {
+  const out = new Map<string, SdnEntry>();
+  for (const m of raw.matchAll(/Digital Currency Address - ([A-Za-z0-9]+) ([A-Za-z0-9]{20,110})/g)) {
+    const tag = m[1], token = m[2];
+    const family = classifySdnAddress(token, tag);
+    if (!family) continue;
+    const address = /^0x/i.test(token) ? token.toLowerCase() : token;
+    if (!out.has(address)) out.set(address, { address, family });
+  }
+  return [...out.values()];
+}
+
+/** Exact OFAC SDN Digital Currency Address features, every address family the file carries, not only 0x. */
+export function extractSdnCryptoAddresses(raw: string): string[] {
+  return extractSdnEntries(raw).map((e) => e.address);
+}
+
+/** The families a corpus can actually screen. A chain whose family is absent was never screened, and no answer may
+ * report it as screened. */
+export function sdnFamilies(entries: SdnEntry[]): string[] {
+  return [...new Set(entries.map((e) => e.family))].sort();
 }
 
 /** OFAC redirects exports to its government S3 publication host. Follow only
@@ -190,15 +285,15 @@ async function readSdnBody(timeoutMs:number=SDN_TIMEOUT_MS):Promise<{raw:string}
  }finally{clearTimeout(timer);}
 }
 
-async function fetchSdnAddresses(timeoutMs: number = SDN_TIMEOUT_MS): Promise<{ addresses: string[]; body: string }> {
+async function fetchSdnAddresses(timeoutMs: number = SDN_TIMEOUT_MS): Promise<SdnCorpus> {
  let timer:ReturnType<typeof setTimeout>;
  try{
   const got=await Promise.race([readSdnBody(timeoutMs),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('sanctions source deadline')),timeoutMs+100);})]);
-  const body=got.raw,addresses=extractSdnCryptoAddresses(body);
+  const body=got.raw,entries=extractSdnEntries(body),addresses=entries.map((e)=>e.address),families=sdnFamilies(entries);
   // A200 error page/empty body is not a negative screening result. This checks
   // corpus shape and address presence, not cryptographic completeness/currentness.
   if(!addresses.length||body.trimStart().startsWith('<')||!body.split(/\r?\n/).some(line=>/^"?\d+"?,/.test(line)))throw Error('unusable sanctions corpus');
-  return {addresses,body};
+  return {addresses,families,body};
  }finally{clearTimeout(timer!);}
 }
 
@@ -288,7 +383,9 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   receipt.fetched_at = now;
   try {await saveReceipt(receipt,evidence);}
   catch {throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
-  return withAnswerClass(envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false},receipt,
+  // Both sanctions fields are always stated, and an absent field reads differently to a parser than a null one. This
+  // path screens nothing, so the match is an explicit null and no grade is invented from it.
+  return withAnswerClass(envelope(INTENT,{risk_level:level,risk_score:score,signals:signals.map(s=>s.signal+': '+s.evidence),summary,assessment_mode:'scenario',sanctions_screened:false,sanctions_match:null},receipt,
     {answer:summary,verdict:'unverified',confidence:0,source:'Supplied description + disclosed local rubric; no external evidence'}),INTENT,riskTextClass('scenario',description,level,signals.length));
 }
 
@@ -347,11 +444,16 @@ async function screenChainBlob(blob: ChainBlob): Promise<ChainScreen> {
   }
   let sdnScreened = false, sdnMatch: boolean | null = null;
   try {
-    const sdn = await fetchSdnAddresses(); raw.sdn = sdn.body; sdnScreened = true;
-    sdnMatch = sdn.addresses.includes(blob.to);
-    signals.push(sdnMatch
+    const sdn = await fetchSdnAddresses(); raw.sdn = sdn.body;
+    // The same gate as the other screening sites: a corpus that cannot hold an EVM address has not screened this one,
+    // so the match is null rather than false and the answer says the screen could not run.
+    sdnScreened = sdn.families.includes("evm");
+    sdnMatch = sdnScreened ? sdn.addresses.includes(blob.to) : null;
+    signals.push(sdnMatch === true
       ? `SANCTIONS_MATCH: ${blob.to} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`
-      : `SANCTIONS_SCREEN: ${blob.to} has no exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`);
+      : sdnMatch === false
+        ? `SANCTIONS_SCREEN: ${blob.to} has no exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`
+        : `SANCTIONS_NOT_SCREENED: the OFAC SDN corpus read here covers only ${sdn.families.length ? sdn.families.join(", ") : "no recognisable address family"}, so it cannot hold an EVM address and this address was not screened; no match result is stated.`);
   } catch { readErrors++; signals.push(`SCREEN_UNAVAILABLE: the OFAC SDN address list could not be validated; no sanctions result is stated.`); }
   if (blob.data && blob.data.toLowerCase().startsWith(ERC20_TRANSFER_SELECTOR) && blob.data.length >= 138) {
     const recipient = "0x" + blob.data.slice(34, 74).toLowerCase();
@@ -359,7 +461,10 @@ async function screenChainBlob(blob: ChainBlob): Promise<ChainScreen> {
     signals.push(`ERC20_TRANSFER: calldata selector 0xa9059cbb is an ERC-20 transfer of ${amount} base units to ${recipient} (token decimals are not guessed).`);
   }
   return { chain, supported: true, read_errors: readErrors, signals,
-    evidence: { chain, screened: true, address: blob.to, nonce: nonce === null ? null : nonce.toString(), balance_wei: balance === null ? null : balance.toString(), native_unit: unit, sdn_screened: sdnScreened, sdn_match: sdnMatch, raw_bodies: raw } };
+    // `screened` follows the sanctions gate, not the fact that the RPC reads ran: with a corpus that cannot hold an
+    // EVM address, sdn_screened is false, and an evidence object saying screened:true beside it contradicts the
+    // sentence a reader is given. chain_probed records the wallet reads, which is a different fact.
+    evidence: { chain, screened: sdnScreened, chain_probed: true, address: blob.to, nonce: nonce === null ? null : nonce.toString(), balance_wei: balance === null ? null : balance.toString(), native_unit: unit, sdn_screened: sdnScreened, sdn_match: sdnMatch, raw_bodies: raw } };
 }
 
 /** Payment-context chargeback score for free text, or null when the text is not payment context. */
@@ -368,31 +473,52 @@ export async function paymentRisk(input: string, screen?: () => Promise<ChainScr
   if (a === null) return null;
   // External evidence runs only for a payment-context blob; every other input keeps its current answer byte-for-byte.
   const chainScreen = screen ? await screen() : null;
-  const level = riskLevel(a.score);
+  // K1: an exact SDN match is ground truth and it sets the grade. The chargeback rubric is a disclosed heuristic on
+  // text, so it cannot hold a listed address at MEDIUM: a reader takes risk_level and risk_score and drops the
+  // sentence that explains them, which is exactly how a payment to a sanctioned address read as ordinary risk.
+  const rubricScore = a.score, rubricLevel = riskLevel(rubricScore);
+  const sdnScreened = chainScreen ? Boolean(chainScreen.supported && chainScreen.evidence.sdn_screened) : false;
+  const sdnMatch = chainScreen && chainScreen.supported && typeof chainScreen.evidence.sdn_match === 'boolean' ? chainScreen.evidence.sdn_match as boolean : null;
+  const groundTruth = sdnMatch === true;
+  const score = groundTruth ? 1 : rubricScore;
+  const level = groundTruth ? 'CRITICAL' : rubricLevel;
   const now = new Date().toISOString();
-  const lines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
+  const heuristicLines = a.signals.map(s => `${s.signal}: ${formatPoints(s.hundredths)}: ${s.value}`);
+  // A reader of signals alone must not see only heuristics under a risk_score of 1: the ground-truth line is the
+  // signal that produced that score, so it is the first entry whenever it fires.
+  const lines = groundTruth
+    ? [`SANCTIONS_MATCH: exact OFAC SDN Digital Currency Address match for ${String(chainScreen!.evidence.address)} (ground truth, risk_score 1; supersedes the chargeback rubric)`, ...heuristicLines]
+    : heuristicLines;
   const parts = a.signals.map(s => {
     const label = s.signal === 'AMOUNT' ? 'amount' : s.signal === 'MERCHANT_CATEGORY' ? 'merchant category' : s.signal === 'VELOCITY' ? '' : s.signal === 'CHARGEBACK_HISTORY' ? 'chargeback history' : s.signal.toLowerCase().replace(/_/g, ' ');
     return `${label ? label + ' ' : ''}${s.value} ${formatPoints(s.hundredths)}`;
   });
   const notice = 'This is a rule-based heuristic score on a 0 to 1 scale, NOT a calibrated chargeback probability: no issuer, network or historical data was consulted, and the weights are a disclosed rubric. Details not covered by the rubric were not assessed.';
-  const rubricAnswer = `Chargeback risk score ${a.score.toFixed(2)} of 1.00 (${level}): ${parts.join('; ')}. ${notice}`;
-  const answer = chainScreen ? `${rubricAnswer} External evidence on ${chainScreen.chain}: ${chainScreen.signals.join(' ')}` : rubricAnswer;
-  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: a.score, risk_level: level, ...(chainScreen ? { chain_screening: chainScreen.evidence, chain_screening_signals: chainScreen.signals } : {}), assessed_at: now });
-  const receipt = makeReceipt(INTENT, 'local:payment-risk-disclosed-rubric', evidence, 'No external source; user-supplied payment context and disclosed rubric only');
+  const rubricAnswer = `Chargeback risk score ${rubricScore.toFixed(2)} of 1.00 (${rubricLevel}): ${parts.join('; ')}. ${notice}`;
+  const matchClause = groundTruth
+    ? `Sanctions match, ground truth: ${String(chainScreen!.evidence.address)} appears verbatim in the OFAC SDN Digital Currency Address entries. That exact list match sets this assessment to ${level} at score 1.00 of 1.00, above the heuristic scale below, and it supersedes the chargeback score. `
+    : '';
+  const answer = chainScreen ? `${matchClause}${rubricAnswer} External evidence on ${chainScreen.chain}: ${chainScreen.signals.join(' ')}` : rubricAnswer;
+  const evidence = JSON.stringify({ mode: 'payment_context', input, rubric: PAYMENT_RUBRIC, parsed: a.parsed, signals: lines, not_assessed: a.notAssessed, risk_score: score, risk_level: level, risk_basis: groundTruth ? 'sdn_exact_match' : 'disclosed_rubric', rubric_score: rubricScore, rubric_risk_level: rubricLevel, sanctions_screened: sdnScreened, sanctions_match: sdnMatch, ...(chainScreen ? { chain_screening: chainScreen.evidence, chain_screening_signals: chainScreen.signals } : {}), assessed_at: now });
+  const receipt = makeReceipt(INTENT, 'local:payment-risk-disclosed-rubric', evidence, groundTruth
+    ? 'Supplied payment context + disclosed local rubric + the OFAC SDN exact address match, which is the grade served'
+    : 'No external source; user-supplied payment context and disclosed rubric only');
   receipt.fetched_at = now;
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
-  return withAnswerClass(envelope(INTENT, { risk_score: a.score, risk_level: level, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: chainScreen ? Boolean(chainScreen.supported && chainScreen.evidence.sdn_screened) : false, ...(chainScreen ? { chain: chainScreen.chain, chain_screening: chainScreen.signals } : {}) }, receipt,
-    { answer, verdict: 'unverified', confidence: 0, source: chainScreen ? `Supplied payment context + disclosed local rubric + external evidence on ${chainScreen.chain}` : 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT,
+  return withAnswerClass(envelope(INTENT, { risk_score: score, risk_level: level, risk_basis: groundTruth ? 'sdn_exact_match' : 'disclosed_rubric', rubric_score: rubricScore, rubric_risk_level: rubricLevel, assessment_mode: 'payment_context', signals: lines, not_assessed: a.notAssessed, rubric: PAYMENT_RUBRIC, notice, sanctions_screened: sdnScreened, sanctions_match: sdnMatch, ...(chainScreen ? { chain: chainScreen.chain, chain_screening: chainScreen.signals } : {}) }, receipt,
+    { answer, verdict: groundTruth ? 'risk_flagged' : 'unverified', confidence: groundTruth ? 0.9 : 0, source: chainScreen ? `Supplied payment context + disclosed local rubric + external evidence on ${chainScreen.chain}${groundTruth ? ', including an exact OFAC SDN address match' : ''}` : 'Supplied payment context + disclosed local rubric; no external evidence' }), INTENT,
     { ...riskTextClass('payment_context', input, level, a.signals.length), ...(chainScreen ? { found_chain: chainScreen.supported ? chainScreen.chain : 'none', probe_errors_bucket: chainScreen.read_errors > 0 ? '1+' : '0' } : {}) });
 }
 
 /** Incomplete hash/address screening never pretends to assess a transaction. */
 async function incompleteTransaction(input:string):Promise<Record<string,unknown>>{
  const normalized=input.toLowerCase().replace(/^0x/,'');
- const address=/^[a-f0-9]{40}$/.test(normalized)?'0x'+normalized:null;
- let sdn:{addresses:string[];body:string}|null=null;
+ // Every family the corpus can carry, not only 0x: a listed Tron or Bitcoin address submitted as the subject used to
+ // fall through to a scenario grade, which is a LOW verdict on an address we never screened.
+ const shapeFamily = familyFromShape(input) ?? familyFromShape(/^[a-f0-9]{40}$/i.test(normalized) ? '0x'+normalized : '');
+ const address = shapeFamily === 'evm' ? (/^[a-f0-9]{40}$/.test(normalized) ? '0x'+normalized : null) : shapeFamily ? input.trim() : null;
+ let sdn:SdnCorpus|null=null;
  let sdnFailure=false;
  if(address){
   try{sdn=await fetchSdnAddresses();if(!sdn.addresses.length)throw Error('empty address corpus');}
@@ -400,14 +526,27 @@ async function incompleteTransaction(input:string):Promise<Record<string,unknown
   // two in a row take the intent out, so the answer says the list could not be read and leaves the match null.
   catch{sdn=null;sdnFailure=true;}
  }
- const matched=address&&sdn?sdn.addresses.includes(address):null;
+ const matched=address&&sdn?sdn.addresses.includes(address)||sdn.addresses.includes(address.toLowerCase()):null;
+ // A family the corpus cannot hold was not screened: refuse the shape with a named reason instead of reporting a clean
+ // negative against a list that structurally cannot contain the address.
+ if(address&&shapeFamily&&sdn&&!sdn.families.includes(shapeFamily)){
+  const now=new Date().toISOString();
+  const families=sdn.families.length?sdn.families.join(', '):'no recognisable address family';
+  const answer=`Address-shaped input of the ${shapeFamily} family was not screened: the OFAC SDN corpus read here covers only ${families}, so it cannot contain this address and a match of false would be a false negative. No risk level and no sanctions verdict are issued for it.`;
+  const ev=JSON.stringify({mode:'address_screening',input_family:shapeFamily,address,sanctions_screened:false,sanctions_match:null,sdn_address_count:sdn.addresses.length,sdn_families:sdn.families,checked_at:now});
+  const rc=makeReceipt(INTENT,SDN_URL,ev,'the SDN corpus could not hold this address family, so the address was not screened');rc.fetched_at=now;
+  let st='stored';try{await saveReceipt(rc,ev);}catch{st='persist_failed';}
+  return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:[],summary:answer,assessment_mode:'address_screening',found:null,measured:false,reason_code:'UNSUPPORTED_ADDRESS_SHAPE',sanctions_screened:false,sanctions_match:null,input_family:shapeFamily,receipt_status:st},rc,{answer,verdict:'unverified',confidence:0,source:`${SDN_URL}; corpus families ${families}`}),INTENT,{mode:'address_screening',risk_level_out:null,signal_count:signalBucket(0)});
+ }
  const notice='Hash lookup cannot run because the value is not a full 64-hex transaction hash. No transaction lookup or transaction risk level was inferred.';
  const summary=address?sdnFailure?`Address-shaped input ${address}: the OFAC SDN address list could not be read, so this address was not screened. sanctions_match is null, not false: this is a limitation of the measurement, not a clean screening. ${notice}`:`Address-shaped input ${address}: ${matched?'exact match found':'no exact match found'} in ${sdn!.addresses.length} OFAC SDN Digital Currency Address entries. Address screening only, not a transaction assessment or a claim of safety. ${notice}`:notice;
  const now=new Date().toISOString();
  const evidence=JSON.stringify({mode:address?'address_screening':'incomplete_hash',input,address,sanctions_screened:!!sdn,sanctions_match:matched,sdn_address_count:sdn?.addresses.length??null,raw_bodies:{sdn:sdn?.body??null},notice,assessed_at:now});
  const receipt=makeReceipt(INTENT,address?SDN_URL:'local:transaction-risk-incomplete-hash',evidence,address?'Exact SDN address screening only; transaction risk unassessed':'No external lookup; incomplete transaction hash');receipt.fetched_at=now;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched,...(sdnFailure?{measured:false,reason_code:'SANCTIONS_UNAVAILABLE',reason:'the OFAC SDN address list could not be read, so this address was not screened'}:{})},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
+ // The grade stays null because this is a screening, not a transaction assessment. risk_basis says so in a field, so a
+ // reader of risk_level alone can see why there is no grade instead of reading a null as an unfinished answer.
+ return withAnswerClass(envelope(INTENT,{risk_level:null,risk_score:null,risk_basis:matched===true?'sdn_exact_match':sdnFailure?'not_screened':address?'address_screening_only':'no_address_to_screen',signals:matched?['SDN_ADDRESS_MATCH']:[],summary,assessment_mode:address?'address_screening':'incomplete_hash',sanctions_screened:!!sdn,sanctions_match:matched,...(sdnFailure?{measured:false,reason_code:'SANCTIONS_UNAVAILABLE',reason:'the OFAC SDN address list could not be read, so this address was not screened'}:{})},receipt,{answer:summary,verdict:'unverified',confidence:0,source:address?SDN_URL:'Input shape only; no external evidence'}),INTENT,{mode:address?'address_screening':'incomplete_hash',risk_level_out:null,signal_count:signalBucket(matched?1:0)});
 }
 
 const MAX_TRANSACTION_CHARS = 2000;
@@ -453,9 +592,26 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   }
   const normalized = input.toLowerCase();
   const txHash = /^(?:0x)?[0-9a-f]{64}$/.test(normalized) ? '0x' + normalized.replace(/^0x/, '') : null;
+  if (!txHash && /^[1-9A-HJ-NP-Za-km-z]{87,88}$/.test(input)) {
+    // A Solana signature is base58 and 87 or 88 characters; it is never 64-hex, so this shape is the only way it can
+    // reach this intent. It gets the same treatment as an EVM hash: locate first, grade only what was located.
+    const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
+    const fetchedAt = new Date().toISOString();
+    let sdn: SdnCorpus;
+    try { sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now())); }
+    catch {
+      if (Date.now() >= deadline) return budgetLimitationAnswer(input, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
+      return quorumLimitationAnswer(input, null, "SANCTIONS_UNAVAILABLE", null,
+        "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", { errors: null, bodies: {} }, fetchedAt);
+    }
+    const sol = await locateSolana(input, deadline);
+    if (sol.hit) return nonEvmAssessment(sol.hit, input, sdn, fetchedAt);
+    if (sol.errors > 0) return incompleteProbeAssessment(input, { errors: 1, bodies: sol.bodies, failed: ["solana"] }, fetchedAt, 1);
+    return notFoundAssessment(input, { errors: 0, bodies: sol.bodies }, fetchedAt, "solana (public mainnet RPC getTransaction)");
+  }
   if (!txHash) {
     // Hash-shaped input is disclosed as unassessed, never a narrative rubric.
-    if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input)) return incompleteTransaction(input);
+    if (/^(?:0x)?[a-f0-9]+$/i.test(input) || /^0x\S*$/i.test(input) || familyFromShape(input)) return incompleteTransaction(input);
     const blob = parseChainBlob(input);
     const payment = await paymentRisk(input, blob ? () => screenChainBlob(blob) : undefined);
     if (payment !== null) return payment;
@@ -465,7 +621,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   // locator and both quorums all draw from it.
   const budget = startBudget(INTENT), startedAt = budget.startedAt, deadline = budget.deadline;
   const fetchedAt = new Date().toISOString();
-  let sdn: { addresses: string[]; body: string };
+  let sdn: SdnCorpus;
   try {
     sdn = await fetchSdnAddresses(Math.max(250, deadline - Date.now()));
   } catch {
@@ -480,7 +636,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
       "the OFAC SDN list could not be read, and a risk grade without sanctions screening is never served", noProbe, fetchedAt);
   }
   if (Date.now() >= deadline) return budgetLimitationAnswer(txHash, null, "sanctions screening", { errors: null, bodies: {} }, fetchedAt, startedAt);
-  const probe = await probeChains(txHash, deadline);
+  let probe = await probeChains(txHash, deadline);
   if (probe.budgetCut) {
     // A scan that was cut after it had already located the hash must say which chain it found: the chain is a fact
     // this code established, and "no chain was settled" would be the same defect in the other direction - an answer
@@ -492,10 +648,25 @@ export async function handleTransactionRisk(query: Record<string, string | undef
   if (probe.hits.length > 1) {
     throw unprocessable("AMBIGUOUS_CHAIN", `this hash resolves on more than one chain (${probe.hits.map((h) => h.chain).join(", ")}); the chain is never guessed`);
   }
+  let chainsAsked = PROBE_CHAINS.length;
+  if (probe.hits.length === 0 && probe.errors === 0) {
+    // A 64-hex hash is also the shape of a Bitcoin txid, and the five EVM chains cannot speak for it. The Bitcoin leg
+    // runs only after every EVM chain answered cleanly with nothing, so a chain that could not be read still wins the
+    // answer: unknown beats absent. One Bitcoin leg, two keyless Esplora mirrors behind it.
+    // A Bitcoin txid is bare hex: Esplora addresses it without the 0x prefix this intent normalizes onto EVM hashes.
+    const btcId = txHash.replace(/^0x/, "");
+    const btc = await locateBitcoin(btcId, deadline);
+    if (btc.hit) {
+      console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage: "located on bitcoin", cut: false, chain: "bitcoin" }));
+      return nonEvmAssessment(btc.hit, btcId, sdn, fetchedAt);
+    }
+    chainsAsked = PROBE_CHAINS.length + NON_EVM_CHAIN_COUNT;
+    probe = { ...probe, errors: btc.errors, bodies: { ...probe.bodies, bitcoin: btc.bodies.bitcoin ?? "no bitcoin mirror answered" }, failed: btc.errors ? ["bitcoin"] : [] };
+  }
   if (probe.hits.length === 0) {
     // A failed probe is unknown, not absence: only a clean all-null scan is a not-found.
     const stage = probe.errors > 0 ? "incomplete probe" : "not found";
-    const answer = probe.errors > 0 ? await incompleteProbeAssessment(txHash, probe, fetchedAt) : await notFoundAssessment(txHash, probe, fetchedAt);
+    const answer = probe.errors > 0 ? await incompleteProbeAssessment(txHash, probe, fetchedAt, chainsAsked) : await notFoundAssessment(txHash, probe, fetchedAt);
     console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage, cut: false, chain: null }));
     return answer;
   }
@@ -503,36 +674,217 @@ export async function handleTransactionRisk(query: Record<string, string | undef
 }
 
 /**
- * A clean all-null scan is a definite negative, not a refusal. The intent asks for a transaction risk assessment and
- * "this hash is not on the five chains we probe" is one, so it answers in the declared field set (risk_level,
- * risk_score, signals, summary) with the scope disclosed, instead of a 422 that scores nothing and counts toward
- * disqualifying the intent. The score is the rubric's floor, not a claim that the transaction is safe.
+ * Keyless non-EVM coverage. A bare 64-hex string is as likely to be a Bitcoin txid as an EVM hash, and an 87 or 88
+ * character base58 string is a Solana signature. Before this, a real Bitcoin txid was scanned against the five EVM
+ * chains, found nothing, and answered as absent - a false negative on a transaction that exists. Bitcoin is read from
+ * two Esplora mirrors and Solana from the public mainnet RPC, all keyless, and every address the located transaction
+ * touches is matched against the same OFAC SDN corpus the EVM path screens with.
  */
-async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string): Promise<Record<string, unknown>> {
+export const BITCOIN_ESPLORA = ["https://blockstream.info/api", "https://mempool.space/api"] as const;
+export const SOLANA_RPC = "https://api.mainnet-beta.solana.com";
+const NON_EVM_CHAIN_COUNT = 1;
+const FULL_SCOPE = `${PROBED} and bitcoin`;
+
+export interface NonEvmHit { chain: "bitcoin" | "solana"; source: string; facts: Record<string, unknown>; addresses: string[] }
+
+export const BITCOIN_RUBRIC: readonly string[] = [
+  "sanctioned output address (exact OFAC SDN address match) -> 1.0 CRITICAL",
+  "unconfirmed, not in a block yet -> +0.3",
+  "moved value >= 100 BTC -> +0.2",
+  "heuristic-only combinations are capped at 0.4, so a transaction with no ground-truth signal never reaches HIGH",
+];
+export const SOLANA_RUBRIC: readonly string[] = [
+  "sanctioned account (exact OFAC SDN address match) -> 1.0 CRITICAL",
+  "transaction meta carries an error, so it did not execute as intended -> +0.3",
+  "heuristic-only combinations are capped at 0.4, so a transaction with no ground-truth signal never reaches HIGH",
+];
+
+async function readJson(url: string, timeoutMs: number, init?: { method: string; headers: Record<string, string>; body: string }): Promise<{ status: number; json: unknown }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: init?.method ?? "GET", signal: controller.signal,
+      headers: { "User-Agent": UA, ...(init?.headers ?? {}) }, ...(init ? { body: init.body } : {}) });
+    const text = await res.text();
+    let json: unknown = null;
+    try { json = JSON.parse(text); } catch { /* a non-JSON body is not an answer */ }
+    return { status: res.status, json };
+  } finally { clearTimeout(timer); }
+}
+
+/**
+ * Bitcoin by Esplora /tx/{txid}. A 404 is a definite absence and a 200 carrying this txid is a definite presence; any
+ * other status, an unparseable body or a timeout is unknown, and one unreadable mirror does not fail the chain while
+ * the other answers. The chain counts as unreadable only when no mirror answered at all, so a mirror that blinks
+ * cannot turn a real transaction into "not found".
+ */
+export async function locateBitcoin(txid: string, deadline: number): Promise<{ hit: NonEvmHit | null; errors: number; bodies: Record<string, string> }> {
+  const bodies: Record<string, string> = {};
+  let answered = false;
+  for (const base of BITCOIN_ESPLORA) {
+    const left = deadline - Date.now();
+    if (left <= 0) { bodies.bitcoin = `${base} not tried: the request budget ran out first`; break; }
+    try {
+      const { status, json } = await readJson(`${base}/tx/${txid}`, Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)));
+      const tx = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
+      if (status === 200 && tx && String(tx.txid ?? "").toLowerCase() === txid.toLowerCase()) {
+        const vout = Array.isArray(tx.vout) ? (tx.vout as Record<string, unknown>[]) : [];
+        const st = (tx.status ?? {}) as Record<string, unknown>;
+        const value = vout.reduce((n, o) => n + (Number(o?.value) || 0), 0);
+        const addresses = vout.map((o) => o?.scriptpubkey_address).filter((a): a is string => typeof a === "string" && a.length > 0);
+        bodies.bitcoin = `${base} returned this txid`;
+        return { hit: { chain: "bitcoin", source: base, addresses, facts: {
+          confirmed: st.confirmed === true, block_height: st.block_height ?? null, block_time: st.block_time ?? null,
+          value_sats: value, fee_sats: Number(tx.fee) || null, weight: tx.weight ?? null, output_count: vout.length } }, errors: 0, bodies };
+      }
+      if (status === 404) { answered = true; bodies.bitcoin = `${base} answered 404 for this txid`; continue; }
+      bodies.bitcoin = `${base} answered HTTP ${status}, which is not an absence`;
+    } catch { bodies.bitcoin = `${base} did not answer`; }
+  }
+  return { hit: null, errors: answered ? 0 : 1, bodies };
+}
+
+/** Solana by getTransaction on the public mainnet RPC. A null result is a definite absence. */
+export async function locateSolana(signature: string, deadline: number): Promise<{ hit: NonEvmHit | null; errors: number; bodies: Record<string, string> }> {
+  const left = deadline - Date.now();
+  const bodies: Record<string, string> = {};
+  if (left <= 0) return { hit: null, errors: 1, bodies: { solana: "not tried: the request budget ran out first" } };
+  try {
+    const { status, json } = await readJson(SOLANA_RPC, Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [signature, { encoding: "json", maxSupportedTransactionVersion: 0 }] }),
+    });
+    const body = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
+    if (status === 200 && body && body.error === undefined && body.result === null) {
+      bodies.solana = "the public mainnet RPC answered null for this signature";
+      return { hit: null, errors: 0, bodies };
+    }
+    if (status === 200 && body && body.result && typeof body.result === "object") {
+      const r = body.result as Record<string, unknown>, meta = r.meta as Record<string, unknown> | null | undefined;
+      const msg = (r.transaction ?? {}) as Record<string, unknown>;
+      const message = (msg.message ?? {}) as Record<string, unknown>;
+      const keys = Array.isArray(message.accountKeys) ? message.accountKeys : [];
+      const signatures = Array.isArray(msg.signatures) ? msg.signatures : [];
+      // A 200 carrying an empty object is not a located transaction: require the shape that says one was returned, and
+      // require it to be the transaction that was asked for. Without the second check a response about some other
+      // signature would be graded as this one, which is a served number about a different subject.
+      if (!meta || typeof meta !== "object" || !keys.length || !signatures.length) {
+        bodies.solana = "the public mainnet RPC answered 200 without a transaction body and meta, which is not a located transaction";
+        return { hit: null, errors: 1, bodies };
+      }
+      if (String(signatures[0]) !== signature) {
+        bodies.solana = "the public mainnet RPC answered 200 with a different signature than the one asked for, which is not an answer about this transaction";
+        return { hit: null, errors: 1, bodies };
+      }
+      const addresses = keys.map((k) => (typeof k === "string" ? k : (k as Record<string, unknown>)?.pubkey)).filter((k): k is string => typeof k === "string");
+      bodies.solana = `the public mainnet RPC returned this transaction in slot ${String(r.slot)}`;
+      return { hit: { chain: "solana", source: SOLANA_RPC, addresses, facts: {
+        slot: r.slot ?? null, block_time: r.blockTime ?? null, failed: meta.err !== null && meta.err !== undefined,
+        fee_lamports: meta.fee ?? null } }, errors: 0, bodies };
+    }
+    bodies.solana = `the public mainnet RPC answered HTTP ${status}${body && body.error ? " with an error object" : ""}, which is not an absence`;
+    return { hit: null, errors: 1, bodies };
+  } catch { return { hit: null, errors: 1, bodies: { solana: "the public mainnet RPC did not answer" } }; }
+}
+
+/** A located non-EVM transaction is graded on its own chain's disclosed rubric, with the same SDN corpus and the same
+ * heuristic-only cap as the EVM path. Only signals this code actually read are priced. */
+async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: SdnCorpus, fetchedAt: string): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
-  const risk_score = 0.2;
+  const listed = new Set(sdn.addresses);
+  const sanctioned = hit.addresses.filter((a) => listed.has(a));
+  const corpusFamilies = sdn.families;
+  const screenedFamily = corpusFamilies.includes(hit.chain);
+  // H1, one policy at all three sites: a family the corpus cannot hold was not screened, and an unscreened transaction
+  // gets no grade. A LOW with a note that nothing was screened is the same fabricated verdict as LOW on a transaction
+  // we never located, because a reader takes the number and drops the note.
+  if (!screenedFamily) return unscreenedFamilyAnswer(hit.chain, subject, sdn, fetchedAt, hit);
+  const signals: string[] = [];
+  let score = 0;
+  if (sanctioned.length) {
+    score = 1;
+    signals.push(`SANCTIONS_MATCH: ${sanctioned.join(", ")} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`);
+  } else {
+    const families = sdn.families;
+    const family = hit.chain;
+    const covered = families.includes(family);
+    if (!covered) {
+      signals.push(`SANCTIONS_NOT_SCREENED: the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families.length ? families.join(", ") : "no recognisable address family"}, so it cannot contain a ${family} address and this transaction was not screened; sanctions_match is null, not false.`);
+    } else {
+      signals.push(`SANCTIONS_SCREEN: none of the ${hit.addresses.length} addresses this transaction touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries, whose families covered here are ${families.join(", ")}; list membership only, never a clearance.`);
+    }
+  }
+  if (hit.chain === "bitcoin") {
+    if (hit.facts.confirmed !== true) { score += 0.3; signals.push("UNCONFIRMED: the transaction is not in a block yet."); }
+    const sats = Number(hit.facts.value_sats ?? 0);
+    if (sats >= 100 * 1e8) { score += 0.2; signals.push(`LARGE_VALUE: ${(sats / 1e8).toFixed(8)} BTC moved in this transaction.`); }
+  } else if (hit.facts.failed === true) {
+    score += 0.3;
+    signals.push("FAILED_ON_CHAIN: the transaction's meta carries an error, so it did not execute as intended.");
+  }
+  const risk_score = Math.round(Math.min(sanctioned.length ? 1 : 0.4, score) * 1e6) / 1e6;
   const level = riskLevel(risk_score);
-  const signals = [`NOT_FOUND_ON_PROBED_CHAINS: no eth_getTransactionByHash on any of the ${PROBE_CHAINS.length} probed chains (${PROBED}) returned this hash`];
-  const summary = `Transaction risk ${level} (score ${risk_score.toFixed(2)} of 1.00): the hash was not found on any of the ${PROBE_CHAINS.length} probed chains (${PROBED}), one RPC per chain, every probe answered cleanly. ` +
-    `No value, logs, counterparty or sanctions signal could be read for it, so the score reflects the absence of any observed on-chain risk signal, not a verified-safe transaction. ` +
-    `A hash absent from these chains is not proof it does not exist on another chain.`;
-  const evidence = JSON.stringify({ transaction: txHash, found: false, verdict: "low_risk", risk_level: level, risk_score,
-    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; all ${PROBE_CHAINS.length} answered null`,
-    probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC,
-    heuristic_notice: "no signal could be read because the hash was not found; LOW is the rubric floor, never a claim of safety",
-    checked_at: now, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, `local:transaction-risk-not-found over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; no quorum read because no chain returned the hash`);
+  const rubric = hit.chain === "bitcoin" ? BITCOIN_RUBRIC : SOLANA_RUBRIC;
+  const factsSentence = hit.chain === "bitcoin"
+    ? `${hit.facts.confirmed === true ? `confirmed in block ${String(hit.facts.block_height)}` : "unconfirmed and not in a block yet"}, moving ${(Number(hit.facts.value_sats ?? 0) / 1e8).toFixed(8)} BTC in ${String(hit.facts.output_count)} outputs`
+    : `in slot ${String(hit.facts.slot)}${hit.facts.failed === true ? " and it failed on chain" : " with no error in its meta"}`;
+  const summary = `Transaction risk ${level} (score ${risk_score.toFixed(2)} of 1.00): the hash was located on ${hit.chain} by ${hit.source} and is ${factsSentence}. ` +
+    `${sanctioned.length ? `One of its addresses appears verbatim in the OFAC SDN list, which alone carries this to CRITICAL.`
+      : screenedFamily
+        ? `No address it touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries, whose families covered here are ${corpusFamilies.join(", ")}; that is list membership only, never a clearance.`
+        : `It was not screened for sanctions: the ${sdn.addresses.length}-address OFAC corpus read here covers only ${corpusFamilies.length ? corpusFamilies.join(", ") : "no recognisable address family"}, which cannot hold a ${hit.chain} address, so sanctions_match is null rather than false.`} ` +
+    `The EVM rubric does not apply on ${hit.chain}, so only the signals listed here were priced, and a LOW grade means no listed signal fired, never that the transaction is safe.`;
+  const evidence = JSON.stringify({ transaction: subject, chain: hit.chain, found: true, risk_level: level, risk_score, signals,
+    located_by: hit.source, facts: hit.facts, addresses_touched: hit.addresses.length, sanctioned_addresses: sanctioned,
+    sdn_crypto_addresses: sdn.addresses.length, rubric, raw_bodies: { located: hit.source, sdn: sdn.body }, checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, hit.source, evidence, `Single source read on ${hit.chain} (${hit.source}) plus the OFAC SDN address corpus`);
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); }
   catch { receiptStatus = "persist_failed"; }
   return withAnswerClass(envelope(INTENT, {
-    risk_level: level, risk_score, signals, summary,
-    assessment_mode: "hash_lookup", found: false, subject: txHash, subject_type: "transaction",
+    risk_level: level, risk_score, signals, summary, assessment_mode: "hash_lookup", found: true,
+    chain: hit.chain, subject, subject_type: "transaction",
+    // H3: a match proves a screening happened, so screened can never be false beside a true match.
+    sanctions_screened: sanctioned.length > 0 || screenedFamily,
+    sanctions_match: sanctioned.length > 0 ? true : screenedFamily ? false : null,
+    located_by: hit.source, transaction_facts: hit.facts, addresses_touched: hit.addresses.length, rubric,
     receipt_status: receiptStatus,
-  }, receipt, { answer: summary, verdict: "low_risk", confidence: receiptStatus === "stored" ? 0.7 : 0.6,
-    source: `Single-probe scan over ${PROBED}; one RPC per chain, sequential; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
+  }, receipt, { answer: summary, verdict: sanctioned.length ? "risk_flagged" : level === "LOW" ? "low_risk" : "risk_flagged",
+    confidence: receiptStatus === "stored" ? 0.8 : 0.7,
+    source: `${hit.source} on ${hit.chain}, single source, plus the OFAC SDN address corpus; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: level, signal_count: signalBucket(signals.length), found_chain: hit.chain });
+}
+
+/**
+ * A clean all-null scan is NOT a risk assessment. The hash was not located, so no value, logs, counterparty or
+ * sanctions signal could be read: emitting a LOW grade with a score would assert a verdict on a transaction we never
+ * found, which is a fabricated assessment and scores worse than an honest refusal. The answer names TX_NOT_FOUND and
+ * leaves every graded field null.
+ */
+async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string, scope: string = FULL_SCOPE): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const signals = [`NOT_FOUND_ON_PROBED_CHAINS: the hash was not returned by any probed chain (${scope})`];
+  const summary = `No value was measured: the hash was not found on any probed chain (${scope}), every probe answered cleanly, so no risk level and no risk score are issued. ` +
+    `No value, logs, counterparty or sanctions signal could be read for it, and a hash absent from these chains is not proof it does not exist on another chain, so this is not a claim that the transaction is safe.`;
+  const evidence = JSON.stringify({ transaction: txHash, found: false, measured: false, reason_code: "TX_NOT_FOUND", risk_level: null, risk_score: null,
+    narrowing: `sequential single-probe scan over ${scope}; every probe answered null`,
+    probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC,
+    heuristic_notice: "no risk level is issued for a transaction that was not located: an unassessed transaction is not a low-risk one",
+    checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-not-found over ${scope}`, evidence, `Single-probe scan over ${scope}; no quorum read because no chain returned the hash`);
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); }
+  catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals, summary,
+    assessment_mode: "hash_lookup", found: false, measured: false, reason_code: "TX_NOT_FOUND",
+    subject: txHash, subject_type: "transaction",
+    receipt_status: receiptStatus,
+  }, receipt, { answer: summary, verdict: "unverified", confidence: 0,
+    source: `Single-probe scan over ${scope}; sequential; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: "none", signal_count: signalBucket(1), found_chain: "none", probe_errors_bucket: "0" });
 }
 
 /**
@@ -541,20 +893,20 @@ async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt:
  * scan cannot claim the hash is absent either. So this answers with the limitation named once, null in every field
  * that would assert a grade, and found null - "could not look", never "looked and did not find".
  */
-async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string): Promise<Record<string, unknown>> {
+async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string, total: number = PROBE_CHAINS.length): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const failedChains = probe.failed ?? [];
   const answered = PROBE_CHAINS.filter((c) => !failedChains.includes(c));
   const failing = failedChains.join(", ");
-  const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
+  const answer = `Transaction risk was not assessed: the chain probe did not return a readable answer on ${probe.errors} of ${total} chains (${failing}), so this hash's absence from the probed chains is not established. ` +
     (answered.length ? `The chains that answered cleanly returned no such transaction: ${answered.join(", ")}. ` : `No chain answered. `) +
     `risk_level and risk_score are null, not low: a partial scan cannot tell a hash that exists nowhere from one that exists on a chain that could not be read. This is not an assessment of this transaction.`;
   const evidence = JSON.stringify({ transaction: txHash, found: null, verdict: "unverified", risk_level: null, risk_score: null,
-    narrowing: `sequential single-probe scan over ${PROBED}, one RPC per chain; ${probe.errors} of ${PROBE_CHAINS.length} chains did not answer`,
+    narrowing: `sequential single-probe scan; ${probe.errors} of ${total} chains did not answer`,
     probe_errors: probe.errors, probe_failed_chains: probe.failed, probe_answered_chains: answered, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {},
     rubric: RUBRIC, limitation: "a chain that could not be read is unknown, never absence, so no grade and no absence claim is served",
     checked_at: now, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe over ${PROBED}`, evidence, `Single-probe scan over ${PROBED}; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
+  const receipt = makeReceipt(INTENT, `local:transaction-risk-incomplete-probe`, evidence, `Single-probe scan; ${probe.errors} chain(s) unreadable, so the scan is incomplete and no grade is served`);
   receipt.fetched_at = fetchedAt;
   let receiptStatus = "stored";
   try { await saveReceipt(receipt, evidence); }
@@ -562,10 +914,10 @@ async function incompleteProbeAssessment(txHash: string, probe: ProbeRecord, fet
   return withAnswerClass(envelope(INTENT, {
     risk_level: null, risk_score: null, signals: [], summary: answer,
     assessment_mode: "hash_lookup", found: null, subject: txHash, subject_type: "transaction",
-    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not return a readable answer on ${probe.errors} of ${PROBE_CHAINS.length} chains (${failing})`,
+    measured: false, reason_code: "RPC_PROBE_INCOMPLETE", reason: `the chain probe did not return a readable answer on ${probe.errors} of ${total} chains (${failing})`,
     probe_errors: probe.errors, probe_chains_failed: probe.failed, chains_answered: answered, receipt_status: receiptStatus,
   }, receipt, { answer, verdict: "unverified", confidence: 0,
-    source: `Sequential single-probe scan over ${PROBED}; ${probe.errors} of ${PROBE_CHAINS.length} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
+    source: `Sequential single-probe scan; ${probe.errors} of ${total} chains unreadable, so nothing is asserted about this hash; fetched ${fetchedAt}${receiptStatus === "stored" ? "" : "; the receipt could not be persisted, so the evidence digest travels in the body only"}` }),
     INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), probe_errors_bucket: "1+" });
 }
 
@@ -658,7 +1010,33 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
-async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses: string[]; body: string }, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
+/** The same rule the non-EVM legs follow, applied to the shared screen: when the corpus cannot hold an address of this
+ * chain's family, the screen cannot answer and the answer must say so instead of reporting a clean negative. */
+async function unscreenedFamilyAnswer(chain: string, txHash: string, sdn: SdnCorpus, fetchedAt: string, hit?: NonEvmHit): Promise<Record<string, unknown>> {
+  const now = new Date().toISOString();
+  const families = sdn.families.length ? sdn.families.join(", ") : "no recognisable address family";
+  const where = hit ? `the hash was located on ${chain} by ${hit.source}, but` : `this ${chain} transaction was located, but`;
+  const answer = `No risk level was issued for this ${chain} transaction: ${where} the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families}, so it cannot contain a ${chain} address and nothing about this transaction could be screened. ` +
+    `sanctions_screened is false and sanctions_match is null, not false: this is an unscreened transaction, not a cleared one, and a grade without the sanctions leg would read as one.`;
+  const evidence = JSON.stringify({ transaction: txHash, chain, found: true, measured: false, reason_code: "SANCTIONS_FAMILY_UNSCREENED",
+    sdn_address_count: sdn.addresses.length, sdn_families: sdn.families, raw_bodies: { sdn: sdn.body }, checked_at: now, fetched_at: fetchedAt });
+  const receipt = makeReceipt(INTENT, SDN_URL, evidence, "the SDN corpus could not hold this chain's address family, so no grade was issued");
+  receipt.fetched_at = fetchedAt;
+  let receiptStatus = "stored";
+  try { await saveReceipt(receipt, evidence); } catch { receiptStatus = "persist_failed"; }
+  return withAnswerClass(envelope(INTENT, {
+    risk_level: null, risk_score: null, signals: [], summary: answer, assessment_mode: "hash_lookup", found: true,
+    subject: txHash, subject_type: "transaction", chain, measured: false, reason_code: "SANCTIONS_FAMILY_UNSCREENED",
+    sanctions_screened: false, sanctions_match: null, sdn_families: sdn.families, receipt_status: receiptStatus,
+  }, receipt, { answer, verdict: "unverified", confidence: 0,
+    source: `${SDN_URL}; the corpus covers ${families} and cannot screen an EVM address; fetched ${fetchedAt}` }),
+    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: "none" });
+}
+
+async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
+  // Before any RPC read: a screen the corpus cannot perform is not a screen, so the answer abstains here rather than
+  // spending the budget to grade a transaction whose sanctions leg was structurally empty.
+  if (!sdn.families.includes("evm")) return unscreenedFamilyAnswer(chain, txHash, sdn, fetchedAt);
   const rpcs = CHAIN_RPCS[chain];
   const unit = NATIVE_UNIT[chain] ?? "native units";
   let tx: Awaited<ReturnType<typeof transactionQuorum>>;
@@ -699,6 +1077,11 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   const sanctionedFrom = listed.has(from);
   const sanctionedTo = to !== null && listed.has(to);
   const signals: { signal: string; evidence: string; weight: number; ground_truth: boolean }[] = [];
+  // A leg that errored while another leg located the transaction means the graded value came from a partial scan. The
+  // answer names it: silence here would read as a clean sweep of every chain.
+  for (const leg of probe.failed ?? []) {
+    signals.push({ signal: "PROBE_LEG_ERROR", evidence: `${leg} did not return a readable answer, so the scan that located this transaction was partial and its absence there is an error, not a clean negative`, weight: 0, ground_truth: false });
+  }
   let score = 0;
   if (sanctionedFrom || sanctionedTo) {
     signals.push({ signal: "SANCTIONED_COUNTERPARTY",
@@ -774,6 +1157,10 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
     value_wei: valueWei.toString(),
     log_count: logs.length,
     sanctioned_counterparty: sanctionedFrom ? "from" : sanctionedTo ? "to" : null,
+    // K3: the same two fields the other screening sites serve. Reaching here means the corpus held the evm family
+    // (gradeHashOnChain abstains before any RPC read otherwise), so screened is true and the match is the finding.
+    sanctions_screened: true,
+    sanctions_match: sanctionedFrom || sanctionedTo,
     summary,
     // Present only on the degraded path: the clean answer keeps the field set it has always served.
     ...(receiptStatus === "stored" ? {} : { receipt_status: receiptStatus }),
