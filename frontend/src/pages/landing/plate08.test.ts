@@ -65,7 +65,7 @@ describe("plate 08 matches the backend timeouts", () => {
     const ingest = constMs("jobs/gridIngester.ts", "FETCH_TIMEOUT_MS");
     expect(plate.desc).toContain(`${s(ingest)} per ingester fetch`);
     const fallback = src("jobs/gridIngester.ts").match(
-      /export async function fetchCaisoDamLmp\([^)]*timeoutMs: number = ([0-9_]+)/,
+      /export function fetchCaisoDamLmp\([^)]*timeoutMs: number = ([0-9_]+)/,
     );
     expect(fallback).not.toBeNull();
     expect(plate.desc).toContain(`capped at ${s(Number(fallback![1].replace(/_/g, "")))}`);
