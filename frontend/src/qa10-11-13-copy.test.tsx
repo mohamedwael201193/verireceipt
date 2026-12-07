@@ -94,10 +94,11 @@ describe("QA-13 contract copy", () => {
     expect(docs).toContain("64 lowercase hex characters, no");
     expect(docs).not.toMatch(/SHA-256 \(<span className="vr-mono">0x<\/span> \+ 64 hex\)/);
   });
-  it("route scope and UNKNOWN_PARAM row describe the real behaviour", () => {
-    expect(docs).toContain("the quote size is always exactly 1 ETH");
-    expect(docs).toContain("Enforced on /v1/validator, /v1/filings and /v1/route");
+  it("route scope and amount handling describe the real behaviour", () => {
+    expect(docs).toContain("it honours an amount parameter");
+    expect(docs).toContain("pair=ETH%2FUSDC&amount=2 comes back as a 2 ETH quote");
     expect(docs).not.toContain("amount= is not honoured");
+    expect(docs).not.toContain("the quote size is always exactly 1 ETH");
   });
   it("hosting copy on the dashboard is qualified, not asserted", () => {
     const sd = readFileSync("src/pages/dashboard/StatusDocs.tsx", "utf8");
