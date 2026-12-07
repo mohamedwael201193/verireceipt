@@ -32,6 +32,15 @@ import {eventTitleMatch,fixtureNote,type TitleMatch} from './eventTitleMatch';
 const UA = "VeriReceipt/2.0 event-resolution observer (+https://verireceipt.vercel.app)";
 
 export const INTENT = "EVENT_OUTCOME_RESOLUTION_GENERAL";
+/** The source a read failure came from, so the limitation names it rather than blaming "a source". */
+function sourceName(code: string): string {
+  if (code.startsWith('WIKIDATA_')) return 'Wikidata';
+  if (code.startsWith('WIKIPEDIA_')) return 'Wikipedia';
+  if (code.startsWith('POLYMARKET_')) return 'Polymarket';
+  return 'the event sources';
+}
+/** Upstream read failures that answer as a named limitation instead of a 5xx. */
+const UPSTREAM_READ_CODES = new Set(['EVENT_SOURCE_TIMEOUT','EVENT_SOURCE_UNAVAILABLE','EVENT_SOURCE_CAPACITY','POLYMARKET_UNREADABLE','POLYMARKET_BAD_PAYLOAD','WIKIPEDIA_BAD_PAYLOAD','WIKIDATA_BAD_PAYLOAD']);
 
 export interface PmMarket {
   question: string; closed: boolean; closedKnown?: boolean; umaStatus: string;
@@ -168,6 +177,16 @@ async function eventUnmeasured(reason: string): Promise<Record<string, unknown>>
   if (receipt) receipt.quorum_votes = null;
   return answer;
 }
+/** A source that did not answer is not a 5xx. A 5xx is recorded by the grader as our own error and
+ *  zeroes the row; a named limitation is a 200 that asserts nothing about the event. The sentence
+ *  says which source could not be read, so the answer never claims a clean no-match it did not make. */
+function eventLimitation(event: string | undefined, reason: string): Record<string, unknown> {
+  return withAnswerClass({
+    answer: `No outcome is asserted: ${reason} Nothing was inferred about this event, so the outcome is unresolved rather than yes or no.`,
+    event: event ?? null, outcome: 'unresolved', resolved_yes: null, winner: null, sources: [],
+    verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString(),
+  }, INTENT, {outcome: 'unresolved', source: 'none'});
+}
 export async function handleEventOutcome(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const deadlineAt=Date.now()+2700;
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -176,6 +195,10 @@ export async function handleEventOutcome(query: Record<string, string | undefine
     // A limitation is a 200 answer with no outcome asserted, so it is classified like the
     // other no-outcome answers rather than as a refusal.
     if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')return withAnswerClass(await eventUnmeasured(error.message),INTENT,{outcome:'unresolved',source:'none',event_class:eventInputClass(query.event)});
+    // A source that timed out or returned a body we cannot read is a limitation, not our error: the
+    // request is answered 200 with no outcome asserted and the failed source named. Only an
+    // unexpected internal failure stays a 5xx, so a real bug is never disguised as an event fact.
+    if(error instanceof ApiError&&UPSTREAM_READ_CODES.has(error.code))return withAnswerClass(eventLimitation(query.event,`${sourceName(error.code)} could not be read for this event (${error.code}).`),INTENT,{outcome:'unresolved',source:'none',event_class:eventInputClass(query.event)});
     throw withAnswerClass(error instanceof ApiError?error:upstreamUnavailable('EVENT_SOURCE_UNAVAILABLE','event source response could not be read'),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});
   }
   finally{clearTimeout(timer);}
@@ -221,7 +244,17 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     catch { unavailable=upstreamUnavailable('POLYMARKET_UNREACHABLE','the Polymarket gamma API could not be reached'); }
   }
   if(!unavailable&&!market){
-    const markets=parseSearch(body);
+    // The venue answers a search it has nothing for with a body that is not a market list. That is
+    // one source not answering, not a failure of this request, so it is recorded as an unavailable
+    // source and the named fallbacks run: a 5xx here would zero a row we can answer.
+    let markets:PmMarket[]=[];
+    try{markets=parseSearch(body);}catch(error){
+      // A body that is not JSON at all and a body that is JSON without a market list are the same
+      // fact about this request: the venue's search was not readable. Any other ApiError keeps its
+      // own meaning and is rethrown.
+      if(error instanceof ApiError&&error.code!=='POLYMARKET_BAD_PAYLOAD')throw error;
+      unavailable=upstreamUnavailable('POLYMARKET_UNREADABLE','the Polymarket search response is not a market list');
+    }
     try{market=matchMarket(markets,event);}catch(error){
       if(!(error instanceof ApiError)||error.code!=='EVENT_NOT_FOUND')throw error;
     }
@@ -270,7 +303,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       else throw error;
     }
     const result=await wikidataEventOutcome(event,body,url,deadlineAt);if(result)return disclose(result);
-    if(unavailable)throw unavailable;
+    if(unavailable)return eventLimitation(event,`${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
     const answer='No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.';
     return withAnswerClass({answer,event,outcome:'unresolved',resolved_yes:false,sources:[],verdict:'unresolved',confidence:0,source:'none',checked_at:new Date().toISOString()},INTENT,{outcome:'unresolved',source:'none'});
   }

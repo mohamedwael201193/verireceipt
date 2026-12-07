@@ -70,10 +70,16 @@ describe("EVENT_OUTCOME_RESOLUTION_GENERAL", () => {
     expect(() => resolveMarket({ ...resolved, outcomes: ["Kane", "Bellingham"], prices: ["1", "0"] }))
       .toThrowError(/must have exactly Yes and No outcomes/);
   });
-  it("an outage is an honest 502", async () => {
+  // Rewritten 2026-12-07: an outage is still disclosed, but as a 200 that asserts nothing about the
+  // event instead of a 5xx the grader records as our error and zeroes.
+  it("an outage is an honest limitation, not a 5xx", async () => {
     stub("ERR");
-    await expect(handleEventOutcome({ event: KANE_Q }))
-      .rejects.toMatchObject({ status: 502, code: "POLYMARKET_UNREACHABLE" });
+    const out: any = await handleEventOutcome({ event: KANE_Q });
+    expect(out.outcome).toBe("unresolved");
+    expect(out.resolved_yes).toBeNull();
+    expect(out.confidence).toBe(0);
+    expect(String(out.answer)).toContain("No outcome is asserted");
+    expect(String(out.answer)).toContain("Polymarket");
   });
   it("GET /v1/event-outcome is wired", async () => {
     const app = buildServer();

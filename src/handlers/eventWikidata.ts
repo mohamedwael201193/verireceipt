@@ -11,6 +11,11 @@ export function wikidataTitle(event:string):string|null{
  const title=event.replace(/^(?:who (?:won|wins)|won|winner of)\s+(?:the\s+)?/i,'').replace(/\?$/,'').trim();
  return title&&title.length<=120&&(/\b\d{4}\b/.test(title)||/\b[IVXLCDM]+\b/.test(title))?title:null;
 }
+/** A body that is not JSON is the source not answering, and it carries its own code so the caller can
+ * answer a named limitation instead of a 5xx. */
+function parseSource(raw:string):any{
+ try{return JSON.parse(raw);}catch{throw upstreamUnavailable('WIKIDATA_BAD_PAYLOAD','source body is not JSON');}
+}
 function values(entity:any,property:string):any[]{
  const claims=entity?.claims?.[property];
  return Array.isArray(claims)?claims.filter(c=>c?.rank!=='deprecated'&&c?.mainsnak?.snaktype==='value').map(c=>c.mainsnak.datavalue?.value):[];
@@ -28,7 +33,7 @@ function completedAt(entity:any):string|null{
 export async function wikidataEventOutcome(event:string,primaryBody:string,primaryUrl:string,deadlineAt:number):Promise<Record<string,unknown>|null>{
  const title=wikidataTitle(event);if(!title)return null;
  const searchUrl='https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=5&search='+encodeURIComponent(title);
- const search=await eventBody(searchUrl,deadlineAt),found=JSON.parse(search.raw);
+ const search=await eventBody(searchUrl,deadlineAt),found=parseSource(search.raw);
  if(!Array.isArray(found.search))throw upstreamUnavailable('WIKIDATA_BAD_PAYLOAD','structured search response is invalid');
  const hits=found.search.filter((h:any)=>typeof h.label==='string'&&norm(h.label)===norm(title));
  // Even identical winner claims do not disambiguate two exact event identities.
@@ -37,7 +42,7 @@ export async function wikidataEventOutcome(event:string,primaryBody:string,prima
  if(!/^Q[1-9]\d*$/.test(hits[0].id))throw upstreamUnavailable('WIKIDATA_BAD_PAYLOAD','matched event identifier is invalid');
  const id=hits[0].id,entityUrl='https://www.wikidata.org/wiki/'+id;
  const dataUrl='https://www.wikidata.org/wiki/Special:EntityData/'+id+'.json';
- const data=await eventBody(dataUrl,deadlineAt),entity=JSON.parse(data.raw).entities?.[id];
+ const data=await eventBody(dataUrl,deadlineAt),entity=parseSource(data.raw).entities?.[id];
  if(!entity||entity.id!==id||entity.type!=='item'||norm(entity.labels?.en?.value??'')!==norm(title))throw unprocessable('EVENT_RECORD_INCOMPLETE','matched structured event identity is incomplete');
  const resolvedAt=completedAt(entity);if(!resolvedAt)throw unprocessable('EVENT_NOT_RESOLVED','matched event has no completed past date or end date');
  const winners=[...new Set(values(entity,'P1346').map(v=>v?.id).filter(v=>typeof v==='string'&&/^Q[1-9]\d*$/.test(v)))];
@@ -45,7 +50,7 @@ export async function wikidataEventOutcome(event:string,primaryBody:string,prima
  if(winners.length>1)throw unprocessable('MULTIPLE_EVENT_WINNERS','matched event names several distinct winners');
  const winnerId=winners[0];
  const winnerUrl='https://www.wikidata.org/wiki/Special:EntityData/'+winnerId+'.json';
- const winnerBody=await eventBody(winnerUrl,deadlineAt),winnerEntity=JSON.parse(winnerBody.raw).entities?.[winnerId];
+ const winnerBody=await eventBody(winnerUrl,deadlineAt),winnerEntity=parseSource(winnerBody.raw).entities?.[winnerId];
  const winner=winnerEntity?.labels?.en?.value;
  if(winnerEntity?.id!==winnerId||winnerEntity?.type!=='item'||typeof winner!=='string'||!winner.trim()||winner.length>200)throw unprocessable('EVENT_RECORD_INCOMPLETE','matched event winner has no usable English label');
  const sitelink=entity.sitelinks?.enwiki;
@@ -53,7 +58,7 @@ export async function wikidataEventOutcome(event:string,primaryBody:string,prima
  let page:URL;try{page=new URL(sitelink.url);}catch{throw unprocessable('EVENT_RECORD_INCOMPLETE','matched event reference link is invalid');}
  if(page.origin!=='https://en.wikipedia.org'||!page.pathname.startsWith('/wiki/')||page.username||page.password)throw unprocessable('EVENT_RECORD_INCOMPLETE','matched event reference link is invalid');
  const summaryUrl='https://en.wikipedia.org/api/rest_v1/page/summary/'+encodeURIComponent(sitelink.title.replace(/ /g,'_'));
- const summaryBody=await eventBody(summaryUrl,deadlineAt),summary=JSON.parse(summaryBody.raw);
+ const summaryBody=await eventBody(summaryUrl,deadlineAt),summary=parseSource(summaryBody.raw);
  const disclosure='single structured-data source (Wikidata), not independently corroborated';
  const evidence=JSON.stringify({event,winner,resolved_at:resolvedAt,sources:[entityUrl,page.href],source_policy:disclosure,
   raw_bodies:{primary:primaryBody,search:search.raw,entity:data.raw,winner:winnerBody.raw,summary:summaryBody.raw},

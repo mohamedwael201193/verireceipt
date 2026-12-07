@@ -4,6 +4,12 @@ import {eventBody} from './eventSource';
 import {envelope, makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 
+/** A body that is not JSON is the source not answering, and it carries its own code so the caller can
+ *  answer a named limitation instead of a 5xx. */
+function parseSource(raw: string, code: string): any {
+    try { return JSON.parse(raw); }
+    catch { throw upstreamUnavailable(code, 'source body is not JSON'); }
+}
 const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\bus\b/g, 'united states').replace(/[^a-z0-9]+/g, ' ').trim();
 /** Only a named event or a who-won question is supported, never an arbitrary proposition. */
 export function namedEvent(event: string): string {
@@ -29,14 +35,14 @@ export async function wikipediaEventOutcome(event: string, primaryBody: string, 
     const title = namedEvent(event);
     const searchUrl = 'https://en.wikipedia.org/w/rest.php/v1/search/page?q=' + encodeURIComponent(title) + '&limit=3';
     const search = await eventBody(searchUrl, deadlineAt);
-    const pages = JSON.parse(search.raw).pages;
+    const pages = parseSource(search.raw, 'WIKIPEDIA_BAD_PAYLOAD').pages;
     if(!Array.isArray(pages))throw upstreamUnavailable('WIKIPEDIA_BAD_PAYLOAD','encyclopedia search response is invalid');
     const matches = Array.isArray(pages) ? pages.filter((p: any) => typeof p.title === 'string' && normalize(p.title) === normalize(title)) : [];
     if (matches.length !== 1 || typeof matches[0].key !== 'string')
         throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia search has no unique exact event-title match');
     const summaryUrl = 'https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(matches[0].key);
     const body = await eventBody(summaryUrl, deadlineAt);
-    const summary = JSON.parse(body.raw);
+    const summary = parseSource(body.raw, 'WIKIPEDIA_BAD_PAYLOAD');
     const result = electionWinner(summary, title);
     const evidence = JSON.stringify({event, title: summary.title, winner: result.winner, source_url: result.sourceUrl,
         evidence_sentence: result.sentence, source_policy: 'Single-source Wikipedia summary; exact event title and explicit defeated sentence plus election-winner description; no independent corroboration. outcome yes means the named event completed with the cited winner, not an arbitrary proposition.',
