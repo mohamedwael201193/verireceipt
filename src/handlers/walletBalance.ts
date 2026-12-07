@@ -199,7 +199,8 @@ async function handleBitcoinBalance(addressRaw: string, tokenRaw: string, deps: 
     const diff = lost.filter((r) => r.confirmed_sats !== read.sats.toString());
     const listed = (rs: typeof lost) => rs.map((r) => `${host(r.url)} ${r.confirmed_sats} sats`).join(", ");
     const parts: string[] = [];
-    if (same.length) parts.push(`${listed(same)} had answered the same figure on the first poll and did not answer on the repoll`);
+    // The sentence already opens "on the first poll", so the same-figure clause must not say it a second time.
+    if (same.length) parts.push(`${listed(same)} had answered the same figure and did not answer on the repoll`);
     if (diff.length) parts.push(`${listed(diff)} had answered and disagreed with this figure, and did not answer on the repoll`);
     // "one of the numbers that had disagreed" only when the served figure really was one of the earlier readings.
     const servedWasPrior = read.prior_readings.some((r) => r.confirmed_sats === read.sats.toString());
