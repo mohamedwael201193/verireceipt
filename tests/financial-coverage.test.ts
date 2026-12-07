@@ -55,7 +55,7 @@ it('closed asset telemetry only with real HTTP no-data, never raw asset',async()
 
 it('ambiguous exact equity candidates remain unchosen with closed telemetry',async()=>{
  replay();const d=JSON.parse(raw('search-vod'));d.quotes.push({...d.quotes[0],symbol:'VOD.X'});vi.stubGlobal('fetch',async(u:unknown)=>new Response(String(u).includes('company_tickers')?index:JSON.stringify(d)));
- const err=await handleFinancialData({asset:'Vodafone Group Public Limited Company'}).catch(e=>e);expect(err.code).toBe('AMBIGUOUS_ASSET');expect(answerDiagnostics('FINANCIAL_DATA_GENERAL',err).answerClass).toEqual({asset_resolution:'ambiguous_asset',asset_shape:'name'});expect(saveReceipt).not.toHaveBeenCalled();
+ const out=await handleFinancialData({asset:'Vodafone Group Public Limited Company'});expect(out.reason_code).toBe('ambiguous_asset');expect(out.market_cap_usd).toBeNull();expect(answerDiagnostics('FINANCIAL_DATA_GENERAL',out).answerClass).toEqual({asset_resolution:'ambiguous_asset',asset_shape:'name'});expect(saveReceipt).toHaveBeenCalledTimes(1);
 });
 it.each(['wrong-id','future','stale','cap','volume'])('expanded crypto refuses %s control',async kind=>{
  replay();const d=JSON.parse(raw('doge-dogecoin'));if(kind==='wrong-id')d.id='eth-ethereum';if(kind==='future')d.last_updated='2099-01-01T00:00:00Z';if(kind==='stale')d.last_updated='2020-01-01T00:00:00Z';if(kind==='cap')d.quotes.USD.market_cap=1e15+1;if(kind==='volume')d.quotes.USD.volume_24h=-1;vi.stubGlobal('fetch',async()=>new Response(JSON.stringify(d)));await expect(handleFinancialData({asset:'DOGE'})).rejects.toMatchObject({code:'BAD_MARKET_DATA'});expect(saveReceipt).not.toHaveBeenCalled();
