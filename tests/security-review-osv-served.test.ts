@@ -59,5 +59,19 @@ describe('served vulnerability_count over the open OSV id space', () => {
     await expect(handlePackageSecurity({ target: 'pkg:cargo/tokio@1.54.0' })).rejects.toMatchObject({
       message: expect.not.stringContaining('does not publish'),
     });
+    // The distinct code, and the check runs before the registry is asked anything: if the registry were consulted first a
+    // published version would reach secureReview with an empty list and serve Secure over records we skipped.
+    await expect(handlePackageSecurity({ target: 'pkg:cargo/tokio@1.54.0' })).rejects.toMatchObject({ code: 'UNCLASSIFIED_ADVISORY_IDS' });
+    let calls = 0;
+    vi.stubGlobal('fetch', async (u: unknown) => {
+      calls += 1;
+      const s = String(u);
+      if (s.includes('api.osv.dev')) return new Response(JSON.stringify({ vulns: [rec('RHSA-2024:1234')] }), { status: 200 });
+      throw new Error('the registry must not be asked when every record was unclassified: ' + s);
+    });
+    await expect(handlePackageSecurity({ target: 'pkg:cargo/tokio@1.54.0' })).rejects.toMatchObject({ code: 'UNCLASSIFIED_ADVISORY_IDS' });
+    // Zero: the OSV answer is cached from this test's earlier calls and, more to the point, no registry request was made
+    // at all. A registry read here is what used to turn an all-unclassified answer into a served Secure.
+    expect(calls).toBe(0);
   });
 });

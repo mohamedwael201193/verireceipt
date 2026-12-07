@@ -740,6 +740,13 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     if (advisories.length) { eco = candidate; break; }
   }
   if (!advisories.length || !eco || !observation) {
+    // This check runs FIRST, before the registry is asked anything. Otherwise a version the registry confirms is
+    // published reaches secureReview with an empty list and serves "Secure" while every record OSV returned was skipped
+    // as an unclassified family - the one outcome this intent must never produce. A distinct code, because
+    // NO_ADVISORY_COVERAGE reads as "this ecosystem is not covered", which is the opposite of what happened.
+    if (unclassified.unclassified > 0) {
+      throw unprocessable('UNCLASSIFIED_ADVISORY_IDS', `OSV returned ${unclassified.unclassified} record(s) for ${t2.name}@${t2.version} in families this intent does not classify, so none was counted and no Secure verdict is issued; this is a gap in our id coverage, not evidence that no advisory exists and not a statement about whether the release is published`);
+    }
     // A zero from OSV is only a measurement when the key is real: OSV answers an empty list for a package version it
     // has never seen too. So the registry is asked whether it publishes this exact version, and only its yes turns the
     // zero into a verdict. Its no, or a registry that cannot be reached, keeps the refusal: there is no key to answer
@@ -751,12 +758,6 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
       const published = await publishedExactVersion(candidate, t2.name, t2.version);
       if (published === true) return secureReview(candidate, t2.name, t2.version, answered, versionResolution, t2.product);
       if (published === false) notPublished = candidate;
-    }
-    if (unclassified.unclassified > 0) {
-      // Every record OSV returned was in a family this intent does not classify, so the empty list is a skip and not an
-      // absence. The registry may well publish this release; claiming otherwise would be a false fact about a real
-      // release, and that is worse than the refusal it replaced.
-      throw unprocessable('NO_ADVISORY_COVERAGE', `OSV returned ${unclassified.unclassified} record(s) for ${t2.name}@${t2.version} in families this intent does not classify, so none was counted; this is a gap in our id coverage, not evidence that no advisory exists and not a statement about whether the release is published. No vulnerability count and no verdict is issued`);
     }
     if (notPublished) {
       // The registry answered, and its answer was no: the version is not a released one, so an empty OSV list is not a
