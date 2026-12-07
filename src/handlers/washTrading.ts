@@ -56,13 +56,13 @@ function mintFromSubject(subject: string): string | null {
 }
 /** A judge-style subject writes the chain beside the pool: "WETH pool 0x88e6... on Ethereum". The address is the
  * subject; the chain word is read too and checked against the network the source reports, never assumed. */
-const CHAIN_WORDS: Record<string, string> = { ethereum: "ethereum", eth: "ethereum", mainnet: "ethereum", base: "base", solana: "solana", arbitrum: "arbitrum", polygon: "polygon", optimism: "optimism", bsc: "bsc", bnb: "bsc", avalanche: "avalanche" };
+const CHAIN_WORDS: Record<string, string> = { ethereum: "ethereum", eth: "ethereum", mainnet: "ethereum", base: "base", solana: "solana", arbitrum: "arbitrum", polygon: "polygon", optimism: "optimism", bsc: "bsc", bnb: "bsc", bnbsmartchain: "bsc", avalanche: "avalanche" };
 export function poolAddressFromSubject(subject: string): { address: string; chainWord?: string } | undefined {
   const m = /\b(0x[0-9a-fA-F]{40})\b/.exec(subject);
   if (!m) return undefined;
   const after = subject.slice(m.index + m[0].length), before = subject.slice(0, m.index);
   // one word after "on/at/in": chain names are single tokens, and a longer capture would swallow "the pool"
-  const c = /\b(?:on|at|in)\s+([A-Za-z][A-Za-z0-9-]{0,23})\s*$/i.exec(after) ?? /\b(?:on|at|in)\s+([A-Za-z][A-Za-z0-9-]{0,23})\b/i.exec(before);
+  const c = /\b(?:on|at|in)\s+([A-Za-z][A-Za-z0-9-]{0,23}(?:\s+[A-Za-z][A-Za-z0-9-]{0,23}){0,2})\s*$/i.exec(after) ?? /\b(?:on|at|in)\s+([A-Za-z][A-Za-z0-9-]{0,23})\b/i.exec(before);
   const chainWord = c?.[1]?.trim();
   return { address: m[1], ...(chainWord ? { chainWord } : {}) };
 }
@@ -72,7 +72,7 @@ export function chainWordNetwork(word: string): string | undefined {
 }
 /** The slug the source uses in its network path and in its trade ids, for the chains whose slug is recorded here.
  * A chain word outside this map keeps the search path: its slug is not guessed from its name. */
-export const FAST_NETWORK: Record<string, string> = { ethereum: "eth", eth: "eth", mainnet: "eth", base: "base" };
+export const FAST_NETWORK: Record<string, string> = { ethereum: "eth", eth: "eth", mainnet: "eth", base: "base", bsc: "bsc" };
 // 20-byte pool address, a 32-byte pool id (v4-style), or a base58 Solana pool address, as the source lists them.
 const POOL_ID = /^(?:0x[0-9a-f]{40}(?:[0-9a-f]{24})?|[1-9A-HJ-NP-Za-km-z]{32,44})$/;
 export const MIN_TRADES = 100, MIN_SENDERS = 20, WASH_AT = 50, LIKELY_AT = 25, ORGANIC_BELOW = 10, MATCH_TOLERANCE = 0.02;
@@ -156,25 +156,14 @@ async function get(url: string, timeoutMs: number, deadlineAt?: number): Promise
 
 function parseJson(raw: string): any { try { return JSON.parse(raw); } catch { throw upstreamUnavailable("INVALID_SOURCE_BODY", "trade source returned a body that is not JSON; no answer is guessed"); } }
 
-async function compute(subject: string, deadlineAt: number, known?: { network: string; pool: string }): Promise<Computed> {
-  const addr = ADDR.test(subject) ? subject.toLowerCase() : subject;
-  // Identity comparisons fold both sides, because a Solana mint or pool address is case-sensitive base58 and the
-  // source may echo it in any case. The pool we then read keeps the case the source gave it.
+/** Which pool a returned page names: the exact pool the subject is, or the highest-reserve pool of the token. Both
+ * sides of every comparison are folded with one rule, the same one the cache key uses, so a case-sensitive base58
+ * mint still matches however the source cases it. */
+function selectFrom(pools: any[], addr: string): { chosen: any; network: string; pool: string; selection: string } {
   const fold = (t: unknown) => String(t ?? "").toLowerCase();
-  const searchUrl = `${GECKO}/search/pools?query=${addr}`;
-  let searchRaw: string | null = null;
-  let chosen: any = null, selection: string, network: string, pool: string;
-  if (known) {
-    // The subject names the chain and the exact pool, so the search in front of the trades read is skipped: the
-    // search endpoint is the one our egress gets refused, and the pool needs no resolving.
-    network = known.network; pool = known.pool; selection = "the subject names the chain and the exact pool address";
-  } else {
-  try { searchRaw = await get(searchUrl, Math.max(1, Math.min(2500, deadlineAt - Date.now())), deadlineAt); }
-  catch (e) { throw sourceFailure(e, "search"); }
-  const pools: any[] = parseJson(searchRaw)?.data;
-  if (!Array.isArray(pools)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool search returned no data array; no answer is guessed");
   const id = (p: any) => fold(p?.id);
   const exact = pools.filter(p => typeof p?.attributes?.address === "string" && fold(p.attributes.address) === fold(addr) && id(p).endsWith("_" + fold(addr)));
+  let chosen: any, selection: string;
   if (exact.length > 0) {
     if (exact.length > 1) throw unprocessable("AMBIGUOUS_SUBJECT", "the address matches pools on more than one network; no pool is guessed");
     chosen = exact[0]; selection = "subject is the exact pool address";
@@ -188,21 +177,107 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
     selection = "subject is a token address; selected its highest-reserve pool in the source";
   }
   const cid = fold(chosen.id);
-  network = cid.slice(0, cid.indexOf("_"));
-  pool = String(chosen.attributes.address);
+  const network = cid.slice(0, cid.indexOf("_"));
+  const pool = String(chosen.attributes.address);
   if (!/^[a-z0-9_-]{2,24}$/.test(network) || !POOL_ID.test(pool)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool identity in the search result is malformed; no answer is guessed");
+  return { chosen, network, pool, selection };
+}
+
+/** The order the recorded networks are tried in when the search cannot be used. It is the order pools are most often
+ * asked about, and it is finite on purpose: each try is one read, and nothing is measured from a network whose own
+ * body did not answer for this address. */
+const RESCUE_ORDER = ["eth", "base", "bsc"];
+type Rescue = { kind: "pool"; network: string; raw: string; url: string } | { kind: "pools"; pools: any[]; raw: string; url: string };
+
+/** The search endpoint is the one this egress gets refused, so a rate-limited search for an exact address is answered
+ * without it: the address is read as a pool on each recorded network, then as a token through that network's own pool
+ * list. A body that answers for the address is the only thing that selects a network; a 404 everywhere leaves the
+ * caller with the same disclosed limitation it had before. */
+async function rescueWithoutSearch(addr: string, deadlineAt: number): Promise<Rescue | null> {
+  const budget = () => Math.max(1, Math.min(2500, deadlineAt - Date.now()));
+  // A 429 (or a transport failure) is the source refusing this egress, not this endpoint: the rescue stops there
+  // instead of asking five more URLs, because that would be the retry the one-attempt rule forbids. Only a 4xx that
+  // says "nothing here" moves on to the next candidate.
+  const refused = (e: unknown) => {
+    const s = String(publicSourceStatus(e) ?? ((e as any)?.status ?? ""));
+    const n = Number((/\d{3}/.exec(s) ?? [])[0]);
+    if (n === 429) return true;
+    if (n >= 400 && n < 500) return false;
+    return !s.includes("4xx");
+  };
+  for (const network of RESCUE_ORDER) {
+    const tradesUrl = `${GECKO}/networks/${network}/pools/${addr}/trades`;
+    try { return { kind: "pool", network, raw: await get(tradesUrl, budget(), deadlineAt), url: tradesUrl }; }
+    catch (e) { if (refused(e)) return null; }
+    const tokensUrl = `${GECKO}/networks/${network}/tokens/${addr}/pools`;
+    try {
+      const raw = await get(tokensUrl, budget(), deadlineAt);
+      const rows = parseJson(raw)?.data;
+      if (Array.isArray(rows) && rows.length > 0) return { kind: "pools", pools: rows, raw, url: tokensUrl };
+    } catch (e) { if (refused(e)) return null; }
   }
-  const tradesUrl = `${GECKO}/networks/${network}/pools/${pool}/trades`;
+  return null;
+}
+
+async function compute(subject: string, deadlineAt: number, known?: { network: string; pool: string }): Promise<Computed> {
+  const addr = ADDR.test(subject) ? subject.toLowerCase() : subject;
+  const searchUrl = `${GECKO}/search/pools?query=${addr}`;
+  let searchRaw: string | null = null, poolsRaw: string | null = null, poolsUrl: string | null = null;
+  let pools: any[] | undefined, rescuePool: { network: string; raw: string } | null = null;
+  let sel: { chosen: any; network: string; pool: string; selection: string } | undefined;
+  if (known) {
+    // The subject names the chain and the exact pool, so the search in front of the trades read is skipped: the
+    // search endpoint is the one our egress gets refused, and the pool needs no resolving.
+    sel = { chosen: null, network: known.network, pool: known.pool, selection: "the subject names the chain and the exact pool address" };
+  } else {
+    try { searchRaw = await get(searchUrl, Math.max(1, Math.min(2500, deadlineAt - Date.now())), deadlineAt); }
+    catch (e) {
+      const st = publicSourceStatus(e) ?? ((e as any)?.status as number | undefined);
+      const rescue = st === 429 && ADDR.test(addr) ? await rescueWithoutSearch(addr, deadlineAt) : null;
+      if (!rescue) throw sourceFailure(e, "search");
+      if (rescue.kind === "pool") { rescuePool = { network: rescue.network, raw: rescue.raw }; sel = { chosen: null, network: rescue.network, pool: addr, selection: "the search was rate limited, so the exact pool address was read directly on the network whose body answered for it" }; }
+      else { pools = rescue.pools; poolsRaw = rescue.raw; poolsUrl = rescue.url; sel = selectFrom(pools, addr); }
+    }
+    if (!pools && !rescuePool) {
+      const body = parseJson(searchRaw ?? "");
+      pools = body?.data;
+      if (!Array.isArray(pools)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool search returned no data array; no answer is guessed");
+      sel = selectFrom(pools, addr);
+    }
+  }
+  if (!sel) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool identity was not established; no answer is guessed");
+  let { network, pool, selection } = sel;
+  let tradesUrl = `${GECKO}/networks/${network}/pools/${pool}/trades`;
   // The trades rows carry the network in their own ids, so the body can confirm the chain word that skipped the
   // search. When it cannot, the search is made after all: an unconfirmed chain is answered the way it always was.
-  let tradesRaw: string;
-  try { tradesRaw = await get(tradesUrl, Math.max(1, Math.min(3500, deadlineAt - Date.now())), deadlineAt); }
-  catch (e) {
-    // A 4xx on a fast-path read means the chain word was wrong about this pool, not that the source is down: the
-    // search can still say which chain the pool is on, so it is given the one attempt it would have had anyway.
-    const st = publicSourceStatus(e) ?? ((e as any)?.status as number | undefined);
-    if (known && typeof st === "number" && st >= 400 && st < 500 && st !== 429) return compute(subject, deadlineAt);
-    throw sourceFailure(e, "trades");
+  let tradesRaw: string | null = rescuePool && rescuePool.network === network ? rescuePool.raw : null;
+  for (let attempt = 0; tradesRaw === null; attempt++) {
+    try { tradesRaw = await get(tradesUrl, Math.max(1, Math.min(3500, deadlineAt - Date.now())), deadlineAt); break; }
+    catch (e) {
+      const st = publicSourceStatus(e) ?? ((e as any)?.status as number | undefined);
+      const label = String(st ?? "");
+      const num = Number((/\d{3}/.exec(label) ?? [])[0]);
+      const four = (num >= 400 && num < 500 && num !== 429) || label.includes("4xx");
+      // A 4xx means the address is not a pool on this network: either the chain word was wrong about the pool, or the
+      // address is a token, whose pools the network's own list names. Both are answered without the refused search.
+      if (attempt === 0 && four && ADDR.test(addr)) {
+        if (known) {
+          const tokensUrl = `${GECKO}/networks/${known.network}/tokens/${addr}/pools`;
+          try {
+            const raw = await get(tokensUrl, Math.max(1, Math.min(2500, deadlineAt - Date.now())), deadlineAt);
+            const rows = parseJson(raw)?.data;
+            if (Array.isArray(rows) && rows.length > 0) {
+              const alt = selectFrom(rows, addr);
+              poolsRaw = raw; poolsUrl = tokensUrl; network = alt.network; pool = alt.pool; selection = alt.selection;
+              tradesUrl = `${GECKO}/networks/${network}/pools/${pool}/trades`;
+              continue;
+            }
+          } catch { /* fall through to the search */ }
+        }
+        return compute(subject, deadlineAt);
+      }
+      throw sourceFailure(e, "trades");
+    }
   }
   if (known) {
     const seen = tradesNetwork(tradesRaw);
@@ -234,8 +309,8 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
   const stats = washStats(trades);
   // An empty or unpriced window is not refused here: the caller answers it as a limitation with its own sentence,
   // because the reason differs by case and a single string would name a cause that did not happen.
-  const poolName = typeof chosen?.attributes?.name === "string" ? chosen.attributes.name.slice(0, 80) : "";
-  return { rowsReturned: rows.length, windowRows: window.length, zeroPriced: trades.filter((t) => t.usd === 0).length, span, unpriced, network, pool, poolName, selection, stats, rawBody: JSON.stringify({ search_url: searchRaw === null ? null : searchUrl, search_source_raw_body: searchRaw, trades_url: tradesUrl, trades_source_raw_body: tradesRaw }), tradesUrl, fetchedAt: new Date().toISOString() };
+  const poolName = typeof sel.chosen?.attributes?.name === "string" ? sel.chosen.attributes.name.slice(0, 80) : "";
+  return { rowsReturned: rows.length, windowRows: window.length, zeroPriced: trades.filter((t) => t.usd === 0).length, span, unpriced, network, pool, poolName, selection, stats, rawBody: JSON.stringify({ search_url: searchRaw === null ? null : searchUrl, search_source_raw_body: searchRaw, pools_url: poolsUrl, pools_source_raw_body: poolsRaw, trades_url: tradesUrl, trades_source_raw_body: tradesRaw }), tradesUrl, fetchedAt: new Date().toISOString() };
 }
 
 const FAILURE_CLASSES = new Set(["http_403", "http_429", "http_4xx", "http_5xx", "transport", "timeout"]);

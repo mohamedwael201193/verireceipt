@@ -158,7 +158,9 @@ describe("handleWashTrading", () => {
     setWashFetchForTests(async () => { calls++; throw Object.assign(new Error("x"), { status: 429 }); });
     const first = await handleWashTrading({ subject: POOL }) as any;
     expect(first.reason_code).toBe("UPSTREAM_RATE_LIMITED");
-    expect(calls).toBe(1); // a 429 is one attempt, no retry: the source already refused this egress
+    // The refused endpoint is read once. The one probe that follows is a different endpoint (the exact pool's trades
+    // read, which is what the search was in front of), and it stops the rescue at its own 429 rather than fanning out.
+    expect(calls).toBe(2);
     const spent = calls;
     const second = await handleWashTrading({ subject: POOL }) as any;
     expect(calls).toBe(spent); // no source call at all while the pool's backoff runs
@@ -419,12 +421,13 @@ describe("a pool source that gives us no trades is a limitation of the answer, n
 });
 
 describe("GeckoTerminal egress discipline", () => {
-  it("does not retry a 429: one attempt per step", async () => {
-    let calls = 0;
-    setWashFetchForTests(async () => { calls++; throw Object.assign(new Error("x"), { status: 429 }); });
+  it("does not retry a 429: the refused endpoint is read once", async () => {
+    const urls: string[] = [];
+    setWashFetchForTests(async (url) => { urls.push(url); throw Object.assign(new Error("x"), { status: 429 }); });
     const out = await handleWashTrading({ subject: POOL }) as any;
     expect(out.reason_code).toBe("UPSTREAM_RATE_LIMITED");
-    expect(calls).toBe(1);
+    expect(urls.filter(u => u.includes("/search/pools"))).toHaveLength(1);
+    expect(urls).toHaveLength(2); // the search once, then the one rescue probe, which stops at its 429
     resetUpstreamsForTests();
     setWashFetchForTests(null);
   });
