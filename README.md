@@ -24,7 +24,7 @@ compare.
 | Epoch 136 (newest closed at the time of writing; epoch 137 was still filling at 08:55 UTC on 2026-12-07) | 47 intents scored, all 47 ranked, of the 133 intents the node graded: 1st on 4, 2nd or 3rd on 9 more, 20 of the 47 at or above 0.5 |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
 | Bond | 5,300,000 Test USDC base units ($5.30): `minerBond(6220)` = `quoteMinerBond(59)`, read by `eth_call` on Sepolia at block 12,284,652, and again at head block 12,287,781 on 2026-12-07, both returning 5,300,000 |
-| Demo film | Two films. [VeriReceipt - zero-LLM miner, receipt-first (Telegraph Season II, Miners track)](https://www.youtube.com/watch?v=ktaVWpWj5Y0) (2:51) is the Miners-track film: what the miner is, then a stored receipt opened in place, with its intent, upstream URL, raw digest, 2-of-3 quorum votes and fetch time. [VeriReceipt - zero-LLM verification miner on Telegraph (Season II demo)](https://www.youtube.com/watch?v=5O77YASBndE) (2:44) is an earlier film on the same channel: one paid request from quote to receipt, miner 6220, epoch 120, 22 s end to end. |
+| Demo film | Two films on the project's channel; each page states its own runtime, which a re-cut can change. [VeriReceipt - zero-LLM miner, receipt-first (Telegraph Season II, Miners track)](https://www.youtube.com/watch?v=ktaVWpWj5Y0) is the Miners-track film: what the miner is, then a stored receipt opened in place, with its intent, upstream URL, raw digest, 2-of-3 quorum votes and fetch time. [VeriReceipt - zero-LLM verification miner on Telegraph (Season II demo)](https://www.youtube.com/watch?v=5O77YASBndE) is an earlier walkthrough on the same channel: one paid request from quote to receipt. |
 | Uptime check | `GET https://verireceipt.onrender.com/health` returns 200 with per-upstream status |
 
 Source: `GET https://devnode.telegraphprotocol.com/api/miners/6220` for the registration,
@@ -170,6 +170,7 @@ balance, cross-chain state) and null on single-source intents.
 | Malformed transaction hash | 200 with nothing measured: every transaction field null, verdict `unverified`, `reason_code` `INVALID_TX_HASH`, no receipt stored |
 | A pair the build cannot bind to an on-chain quote | No `amount_out`; the body names the pair and lists the pairs it can quote (HTTP 400 today) |
 | Grid interval that has not finished | 200 with the nearest finished interval, `interval_substitution` `latest_finished`, and the requested interval in `requested_interval_start` |
+| Grid interval that does not start on the market's settlement boundary | 200 from the window that contains it, `interval_substitution` `containing_window`, and the requested instant in `requested_interval_start` |
 | Validator index written non-canonically (`01`) | 400 `INVALID_VALIDATOR_INDEX` |
 | Required upstream down, slow or unparseable | 502, naming the failed upstream |
 | Upstream slower than the request budget | 504 for that request, never a stale value presented as fresh |
@@ -268,14 +269,14 @@ The pieces:
 | Path | What lives there |
 | --- | --- |
 | `src/server.ts` | Fastify app, route table, health, receipt read endpoints |
-| `src/handlers/` | One handler per intent, 149 files: fetch, parse, refuse, receipt |
+| `src/handlers/` | One handler per intent, a file each: fetch, parse, refuse, receipt |
 | `src/core/` | Receipt store, evidence pins and restore, RPC helpers, deadlines, errors |
 | `src/data/` | Reference data: chains, sources, category maps |
 | `src/buyer/`, `src/visitor/` | The in-app buyer and the browser probe path |
 | `desk/` | The autonomous Desk agent: escrow, policy, verification, ledger |
 | `frontend/` | The Vercel app: landing, dashboard, receipts, benchmarks, status, docs, try, research |
 | `docs/` | Design notes and committed proof bytes, one file per hard decision |
-| `tests/` | 464 Vitest files |
+| `tests/` | the Vitest suite, over 500 files |
 
 Deploy: the miner runs on Render from `render.yaml` (build `npm ci && npm run build`,
 start `node dist/server.js`, health check `/health`, 1 GB disk at `/var/data`). The
@@ -381,7 +382,7 @@ together, not the rank alone.
 npm ci
 npm run build
 npm start          # Fastify on PORT, default 10000
-npm test           # 464 Vitest files
+npm test           # the Vitest suite, over 500 files
 npm run typecheck
 ```
 

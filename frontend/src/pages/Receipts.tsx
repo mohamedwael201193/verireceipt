@@ -1113,7 +1113,7 @@ export default function Receipts() {
     ],
     grid: [
       { name: 'node_or_zone', label: 'node_or_zone — pricing node or bidding zone', placeholder: 'TH_NP15_GEN-APND' },
-      { name: 'interval_start', label: 'interval_start — ISO-8601 UTC, past interval on a settlement boundary', placeholder: '2026-11-20T06:00:00Z' },
+      { name: 'interval_start', label: 'interval_start — ISO-8601 UTC, e.g. the start of a finished settlement window (an instant inside a window is answered from that window)', placeholder: '2026-11-20T06:00:00Z' },
     ],
     validator: [
       { name: 'validator_index', label: 'validator_index — canonical non-negative integer as a decimal string', placeholder: '1' },
