@@ -35,6 +35,6 @@ export async function handleCexDepth(q:Record<string,string|undefined>):Promise<
  const evidence=JSON.stringify({venue,pair:canonical,...depth,scope,raw_body:raw!,fetched_at:fetched!});
  const receipt=makeReceipt('LIQUIDITY_DEPTH_VERIFY_GENERAL',url,evidence,'single public CEX book; exact fixed-decimal band sum; no book cache');receipt.fetched_at=fetched!;
  try{await saveReceipt(receipt,evidence)}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable')}
- const answer=`${venue} ${canonical}: ${depth!.liquidity_usd} USD CEX spot depth (${depth!.bid_depth_usd} bids + ${depth!.ask_depth_usd} asks), within +/-2% of midpoint ${depth!.midpoint_usd} USD. ${scope}.`;
+ const answer=`${depth!.liquidity_usd} USD within +/-2% of the ${venue} ${canonical} midpoint ${depth!.midpoint_usd} USD (${depth!.bid_depth_usd} bids + ${depth!.ask_depth_usd} asks). Observed ${depth!.observed_at}.`;
  return envelope('LIQUIDITY_DEPTH_VERIFY_GENERAL',{pool:canonical,chain:venue,...depth!,summary:answer},receipt,{answer,verdict:'verified',confidence:0.9,source:`${venue} public order book ${url}; observed ${depth!.observed_at}`});
 }

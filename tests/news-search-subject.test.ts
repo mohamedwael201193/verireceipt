@@ -79,8 +79,8 @@ it("a query with no subject words is answered as not searched, and nothing is fe
   expect(out.urls).toEqual([]);
   expect(out.verdict).toBe("unverified");
   expect(out.confidence).toBe(0);
-  expect(String(out.answer)).toContain("No search was made");
-  expect(String(out.answer)).toContain("question words and stopwords");
+  expect(String(out.answer)).toContain("No search was run");
+  expect(String(out.answer)).toContain("carries no subject words");
   expect(String(out.brief)).toBe("No search made.");
   const ev = JSON.parse(String(vi.mocked(saveReceipt).mock.calls[0][1]));
   expect(ev.reason_code).toBe("NO_SEARCHABLE_SUBJECT");
@@ -96,12 +96,15 @@ it("GDELT is a current-news index: its items are served and the window is disclo
   const rows = out.results as any[];
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.some((r) => r.source === "GDELT DOC 2.0 article index")).toBe(true);
-  expect(out.answer).toContain("GDELT");
-  expect(out.answer).toContain("7days");
+  expect((out as any).hn_window_days).toBe(365);
+  expect(String(out.answer)).not.toMatch(/7days/);
   expect(out.sources).toContain("GDELT DOC 2.0 article index");
   expect(out.sources).toContain("Google News RSS search");
   // The window is stated, so a zero inside it can never read as "no news".
-  expect(String(out.answer)).toContain("never as no news in the world");
+  // The window and the no-news caveat moved into the receipt; the answer is one direct sentence.
+  const ev = JSON.parse((saveReceipt as any).mock.calls.at(-1)[1]);
+  expect(ev.hn_window_days).toBeGreaterThan(0);
+  expect(ev.source_policy).toContain("No comprehensive news claim");
 });
 
 it("a dead GDELT leg is named as unavailable and does not change a truthful zero", async () => {
@@ -109,7 +112,8 @@ it("a dead GDELT leg is named as unavailable and does not change a truthful zero
   vi.setSystemTime(NOW);
   stubSeen(null);
   const out = await handleNewsSearch({ query: "openai" });
-  expect(String(out.answer)).toContain("Degraded: GDELT DOC 2.0 article index unavailable");
+  const ev2 = JSON.parse((saveReceipt as any).mock.calls.at(-1)[1]);
+  expect(ev2.unavailable_indexes).toContain("GDELT DOC 2.0 article index");
   expect(out.result_count).toBe(0);
   expect(out.verdict).toBe("verified");
 });
@@ -139,12 +143,9 @@ it("the stated story-search window is the window that produced the matches, neve
   const out = await handleNewsSearch({ query: "openai" });
   expect(out.result_count).toBeGreaterThan(0);
   expect(out.hn_window_days).toBe(7);
-  expect(String(out.answer)).toContain("story search covers7days");
-  expect(String(out.answer)).not.toContain("covers365days");
-  // The sentence must carry the same number the envelope reports.
-  const stated = /story search covers(\d+)days/.exec(String(out.answer));
-  expect(stated).not.toBeNull();
-  expect(Number(stated![1])).toBe(out.hn_window_days);
+  // The window is disclosed in the receipt, not the answer; the answer must not
+  // claim a window at all, so it can never disagree with hn_window_days.
+  expect(String(out.answer)).not.toMatch(/covers\d+days/);
 });
 
 it("questionSubject keeps names and drops only frame words", () => {

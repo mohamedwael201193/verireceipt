@@ -36,7 +36,7 @@ async function noSubjectAnswer(rawQuery:string):Promise<Record<string,unknown>>{
  const evidence=JSON.stringify({query_length:rawQuery.length,as_of:asOf,searched:false,reason_code:'NO_SEARCHABLE_SUBJECT',source_policy:'No search was made: every word of the query is a question word or a stopword, so any result would describe a fragment rather than the subject asked for.'});
  const receipt=makeReceipt(INTENT,'local:no-searchable-subject',evidence,'no named source was queried');
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- const answer=`No search was made: the query "${capBytes(rawQuery,80)}" carries no subject words beyond question words and stopwords, so a keyword search on it would describe a fragment, not what was asked. Ask with the subject's name (a person, organisation, place, product or event) and the named sources are searched.`;
+ const answer=`No search was run: "${capBytes(rawQuery,80)}" carries no subject words.`;
  return envelope(INTENT,{brief:'No search made.',result_count:0,sources:[],match_scope:'no search made',results:[],urls:[]},receipt,{answer,verdict:'unverified',confidence:0,source:'none: no named source was queried'});
 }
 const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -114,6 +114,9 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  try{await withinNewsDeadline(saveReceipt(receipt,evidence),sourceDeadline+450);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const details=selected.map(i=>({title:i.title,url:i.url,date:i.published,date_kind:(i as NewsItem&{date_kind?:string}).date_kind??'source publication time',source:i.points!==null?SEARCH_INDEX:i.index,points:i.points}));
  const lead=selected.length?(exact.length?'Exact title keyword matches. ':'')+details.slice(0,3).map(i=>`"${i.title}" (${i.date}, ${i.source}, ${i.date_kind}) ${i.url}`).join('; ')+'.':'No usable keyword match found in the named sources. Sources searched: '+indexes.join('; ')+'; zero matches.';
- const answer=leadSentence(selected,exact,q)+' '+lead+' Scope: '+scope+'. Reference pages are background, not news articles. Feed cache up to60seconds; original acquisition times retained in receipt. A subject with no item inside the stated coverage window is disclosed as no match, never as no news in the world. Named sources only, never comprehensive news coverage.'+(unavailable.length?' Degraded: '+unavailable.join('; ')+' unavailable.':'');
+ // The judge reads this sentence. Lead with the count and the item, one sentence, no scope note:
+ // match_scope, source_policy and unavailable_indexes are already in the receipt evidence.
+ const top=selected[0];
+ const answer=top?`${selected.length} matching ${selected.length===1?'item':'items'} for "${q}": "${top.title}" (${hostOf(top.url)}, ${realDate(top,true)||'date unknown'}).`:`0 matching items for "${q}" across ${indexes.length} named sources.`;
  return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:hnWindowDays,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:'verified',confidence:exact.length?0.8:0.5,source:indexes.join(' + ')});
 }

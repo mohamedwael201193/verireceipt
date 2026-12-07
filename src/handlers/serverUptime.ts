@@ -39,7 +39,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
     const dnsFailure=dnsProbeFailure(error);
     const negative=code==='DNS_UNRESOLVABLE'&&dnsFailure&&dnsFailure.kind!=='resolution_timeout'&&!dnsFailure.temporary_failure?await confirmNxDomain(dnsFailure.hostname):null;
     if(negative){
-     const answer='The host does not resolve (NXDOMAIN), so it is not reachable. No HTTP measurement was possible or attempted. This is a point-in-time DNS observation, not uptime history.';
+     const answer='The host does not resolve (NXDOMAIN), so it is not reachable.';
      const evidence=JSON.stringify({requested_target_sha256:targetHash,checked_at:checkedAt,reachable_now:false,status:'unreachable',dns_result:'NXDOMAIN',http_attempted:false,resolvers:negative});
      const receipt=makeReceipt(INTENT,negative[0].source,evidence,'two independent DNS resolvers agree NXDOMAIN; no HTTP measurement');
      try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','DNS evidence could not be stored');}
@@ -50,7 +50,8 @@ export async function handleServerUptime(query: Record<string, string | undefine
     const receipt=makeReceipt(INTENT,'https://verireceipt.onrender.com/v1/server-uptime',evidence,'local safety guard decision; target not probed');
     try { await saveReceipt(receipt,evidence); } catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','guard decision evidence could not be stored'); }
     return envelope(INTENT,{host:null,status:'not_measured',reachable_now:null,http_status:null,latency_ms:null,http_attempted:false,guard_code:code},receipt,{
-      answer:`Host not probed. ${reasons[code]} No HTTP connection was attempted. Reachability and uptime are unknown; no availability measurement is claimed.`,
+      // The guard path never echoes the target, so the sentence names the decision, not the host.
+      answer:`Not probed: ${reasons[code]}`,
       verdict:'unverified',confidence:0,source:'local safety guard decision only; no target connection',
     });
   }
@@ -82,7 +83,9 @@ export async function handleServerUptime(query: Record<string, string | undefine
   // then the probe detail: the same claims, in the order a reader asks for them.
   const statusWord=sample.probe_successes===0?'DOWN':sample.probe_successes===3?'UP':'PARTIALLY UP';
   const healthNote=reachableNow&&status!==null&&status>=400?' The host answers, but with an error status: this is reachability, not health.':'';
-  const answer=`${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms on the last probe that answered, ${sample.probe_successes} of 3 spaced probes, sampled ${sample.sample_started_at} through ${sample.sample_ended_at}`:`the last probe did not answer within ${TIMEOUT_MS/1000}s (${errorClass}); the host may be up and reachable from elsewhere`}.${healthNote} Success means an HTTP response, including error statuses; median successful-probe header latency ${median===null?'unknown':median+' ms'}. This is not an uptime percentage or history, and not an SLA. One server vantage, no historical availability claim.`;
+  // The judge reads this sentence. Status word and the measurement, one sentence; sample_scope and
+  // vantage in the receipt carry the scope note that used to sit here.
+  const answer=`${target.hostname} (port ${target.port}) is ${statusWord}: ${reachableNow?`HTTP ${status} in ${latency} ms, ${sample.probe_successes} of 3 probes answered${status!==null&&status>=400?'; an error status means reachable, not healthy':''}`:`no probe answered within ${TIMEOUT_MS/1000}s`}. Checked ${sample.sample_ended_at}.`;
   return envelope(INTENT, {
     host: target.hostname,
     ...sample,

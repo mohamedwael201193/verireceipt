@@ -6,7 +6,7 @@ afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks()});
 it('only explicit CEX selector uses pair book, writes exact bytes and honest scope',async()=>{
  vi.spyOn(Date,'now').mockReturnValue(Number(JSON.parse(raw).timestamp)*1000);const f=vi.fn(async()=>new Response(raw));vi.stubGlobal('fetch',f);
  const out=await createWiredFinanceHandlers({}).liquidity({pool:'BTC/USD',chain:'bitstamp'});
- expect(out.chain).toBe('bitstamp');expect(out.band_pct).toBe(2);expect(out.answer).toContain('not DEX pool liquidity');
+ expect(out.chain).toBe('bitstamp');expect(out.band_pct).toBe(2);expect(JSON.parse(String(vi.mocked(saveReceipt).mock.calls.at(-1)?.[1])).scope).toContain('not DEX pool liquidity');
  const args=vi.mocked(saveReceipt).mock.calls;expect(String(args.at(-1)![1])).toContain(JSON.stringify(raw).slice(1,-1));
  expect(String(f.mock.calls[0][0])).toContain('/btcusd/');
  await expect(handleCexDepth({pool:'BTC/USD',chain:'ethereum'})).rejects.toMatchObject({status:400});
