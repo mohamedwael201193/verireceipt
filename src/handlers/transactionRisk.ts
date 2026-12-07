@@ -163,7 +163,7 @@ async function rpcCall(url: string, method: string, params: unknown[], timeoutMs
   }
 }
 
-export type SdnFamily = "evm" | "bitcoin" | "solana" | "tron" | "other";
+export type SdnFamily = string;
 export interface SdnEntry { address: string; family: SdnFamily }
 export interface SdnCorpus { addresses: string[]; families: string[]; body: string }
 
@@ -184,6 +184,21 @@ export function familyFromTag(tag: string): SdnFamily | null {
     case "XBT": case "BTC": return "bitcoin";
     case "SOL": return "solana";
     case "TRX": case "TRON": return "tron";
+    case "LTC": return "litecoin";
+    case "XRP": return "xrp";
+    case "BCH": return "bitcoin-cash";
+    case "BSV": return "bitcoin-sv";
+    case "ZEC": return "zcash";
+    case "DASH": return "dash";
+    case "XMR": return "monero";
+    case "ETC": return "ethereum-classic";
+    case "ADA": return "cardano";
+    case "DOGE": return "dogecoin";
+    case "XVG": return "verge";
+    case "BTG": return "bitcoin-gold";
+    case "NXT": return "nxt";
+    case "ARB": return "arbitrum";
+    case "BSC": return "bnb-chain";
     default: return null;
   }
 }
@@ -200,12 +215,22 @@ export function familyFromShape(a: string): SdnFamily | null {
 }
 
 export function classifySdnAddress(a: string, tag?: string): SdnFamily | null {
-  const byTag = tag ? familyFromTag(tag) : null;
-  const byShape = familyFromShape(a);
-  // A tag that disagrees with the address shape is a token ticker, not a chain: USDT and USDC are issued on both EVM
-  // chains and on Tron, so a "USDT" row can hold either. The shape is what a comparison can actually use there.
-  if (byTag && byShape && byTag !== byShape) return byShape;
-  return byTag ?? byShape;
+  if (tag) {
+    const byTag = familyFromTag(tag);
+    // A tag this reader does not know is its own family, not an invitation to guess from the string: an LTC address is
+    // 32-44 characters of base58 like a Solana account, so a shape guess files Litecoin rows as Solana and then reports
+    // a Solana transaction as screened against a corpus that holds no Solana address.
+    if (byTag) {
+      const byShape = familyFromShape(a);
+      // A stablecoin ticker is not a chain: the same ticker is issued on EVM chains and on Tron, so those rows are
+      // classified by shape. Every real chain tag above wins over shape.
+      if (byTag && byShape && byTag !== byShape && ["evm", "tron"].includes(byTag) === false) return byTag;
+      if (["evm", "tron"].includes(byTag) && byShape && byShape !== byTag) return byShape;
+      return byTag;
+    }
+    return tag.toLowerCase();
+  }
+  return familyFromShape(a);
 }
 
 /** Every listed crypto address with the family the file states for it. */
@@ -730,6 +755,10 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: SdnCorpus,
   const sanctioned = hit.addresses.filter((a) => listed.has(a));
   const corpusFamilies = sdn.families;
   const screenedFamily = corpusFamilies.includes(hit.chain);
+  // H1, one policy at all three sites: a family the corpus cannot hold was not screened, and an unscreened transaction
+  // gets no grade. A LOW with a note that nothing was screened is the same fabricated verdict as LOW on a transaction
+  // we never located, because a reader takes the number and drops the note.
+  if (!screenedFamily) return unscreenedFamilyAnswer(hit.chain, subject, sdn, fetchedAt, hit);
   const signals: string[] = [];
   let score = 0;
   if (sanctioned.length) {
@@ -776,7 +805,8 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: SdnCorpus,
   return withAnswerClass(envelope(INTENT, {
     risk_level: level, risk_score, signals, summary, assessment_mode: "hash_lookup", found: true,
     chain: hit.chain, subject, subject_type: "transaction",
-    sanctions_screened: screenedFamily,
+    // H3: a match proves a screening happened, so screened can never be false beside a true match.
+    sanctions_screened: sanctioned.length > 0 || screenedFamily,
     sanctions_match: sanctioned.length > 0 ? true : screenedFamily ? false : null,
     located_by: hit.source, transaction_facts: hit.facts, addresses_touched: hit.addresses.length, rubric,
     receipt_status: receiptStatus,
@@ -942,10 +972,11 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
 /** The same rule the non-EVM legs follow, applied to the shared screen: when the corpus cannot hold an address of this
  * chain's family, the screen cannot answer and the answer must say so instead of reporting a clean negative. */
-async function unscreenedFamilyAnswer(chain: string, txHash: string, sdn: SdnCorpus, fetchedAt: string): Promise<Record<string, unknown>> {
+async function unscreenedFamilyAnswer(chain: string, txHash: string, sdn: SdnCorpus, fetchedAt: string, hit?: NonEvmHit): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const families = sdn.families.length ? sdn.families.join(", ") : "no recognisable address family";
-  const answer = `No risk level was issued for this ${chain} transaction: the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families}, so it cannot contain an EVM address and neither party could be screened. ` +
+  const where = hit ? `the hash was located on ${chain} by ${hit.source}, but` : `this ${chain} transaction was located, but`;
+  const answer = `No risk level was issued for this ${chain} transaction: ${where} the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families}, so it cannot contain a ${chain} address and nothing about this transaction could be screened. ` +
     `sanctions_screened is false and sanctions_match is null, not false: this is an unscreened transaction, not a cleared one, and a grade without the sanctions leg would read as one.`;
   const evidence = JSON.stringify({ transaction: txHash, chain, found: true, measured: false, reason_code: "SANCTIONS_FAMILY_UNSCREENED",
     sdn_address_count: sdn.addresses.length, sdn_families: sdn.families, raw_bodies: { sdn: sdn.body }, checked_at: now, fetched_at: fetchedAt });

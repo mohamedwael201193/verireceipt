@@ -257,14 +257,49 @@ describe("the sanctions corpus holds every address family the SDN file carries, 
     expect(out.risk_level).toBe("CRITICAL");
   });
 
-  it("a corpus that cannot hold the chain's family reports not screened, never a false negative", async () => {
-    stub({ btc: "confirmed", sdn: sdnWithout }); // ETH-only corpus, as the old extractor produced
+  it("a corpus that cannot hold the chain's family issues no grade at all, on every chain", async () => {
+    // H1, one policy at all three sites: no risk_level, no risk_score, measured false, sanctions_screened false,
+    // sanctions_match null and a named reason. A LOW beside a note that nothing was screened is a fabricated verdict.
+    stub({ btc: "confirmed", sdn: sdnWithout }); // ETH-only corpus
     const out = (await handleTransactionRisk({ transaction: BTC_ID })) as Record<string, any>;
     expect(out.found).toBe(true);
+    expect(out.risk_level).toBeNull();
+    expect(out.risk_score).toBeNull();
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("SANCTIONS_FAMILY_UNSCREENED");
     expect(out.sanctions_screened).toBe(false);
     expect(out.sanctions_match).toBeNull();
-    expect(out.signals.join(" ")).toContain("SANCTIONS_NOT_SCREENED");
-    expect(String(out.summary)).toContain("was not screened for sanctions");
+    expect(out.verdict).toBe("unverified");
+    expect(String(out.summary)).toContain("No risk level was issued");
+  });
+
+  it("a tag the reader does not enumerate is its own family, never a shape guess", async () => {
+    const { extractSdnEntries } = await import("../src/handlers/transactionRisk");
+    const ltc = `"30001","Test Entity L","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - LTC LdP8Qox1VAhCzLJNqrr74YovaWYyNBUWvL"`;
+    const [entry] = extractSdnEntries(ltc);
+    // The value is 32-44 characters of base58, which shape alone reads as solana. The tag says Litecoin.
+    expect(entry.family).toBe("litecoin");
+    const unknown = `"30002","Test Entity U","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - QQQ 8fMZ1n5ZkPSkQYV8bN1F3jVt4qgWz7LbYh2"`;
+    expect(extractSdnEntries(unknown)[0].family).toBe("qqq");
+  });
+
+  it("a sanctions match always reports screened true", async () => {
+    // A SOL-tagged row whose value starts with 1 would shape-read as bitcoin; the tag decides, and the match proves a
+    // screening happened, so screened can never be false beside a true match.
+    const solListed = "1" + "2".repeat(31);
+    const corpus = `"40001","Test Entity S","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - SOL ${solListed}"`;
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(corpus, { status: 200 });
+      if (u.includes("api.mainnet-beta.solana.com")) return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
+        slot: 7, blockTime: 1700000000, meta: { err: null, fee: 5000 },
+        transaction: { signatures: [SOL_SIG], message: { accountKeys: [solListed] } } } }), { status: 200 });
+      return new Response(rpcBody(null));
+    });
+    const out = (await handleTransactionRisk({ transaction: SOL_SIG })) as Record<string, any>;
+    expect(out.sanctions_match).toBe(true);
+    expect(out.sanctions_screened).toBe(true);
+    expect(out.risk_level).toBe("CRITICAL");
   });
 });
 
