@@ -490,7 +490,19 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     verdict:'no_data',confidence:0,source:'no VAT number supplied; no registry lookup',
   };
   if (!VIES_STATES.has(parsed.cc)) {
-    throw unprocessable("VIES_SCOPE", `${parsed.cc} is not a VIES member-state code; only VIES-supported VAT numbers are served; GB HMRC lookup required authentication in the live probe, so no result is guessed`);
+    // A number from a country VIES does not serve - GB after Brexit, and every non-EU state - is a recognised input this
+    // service cannot settle. It is answered with a named limitation and valid:null, never false and never a 422 that the
+    // node counts as no answer at all, and no lookup is claimed for it.
+    const cc = parsed.cc, num = parsed.num;
+    const why = cc === "GB"
+      ? "the UK left the EU VIES service and the HMRC check requires credentials this service does not hold"
+      : `VIES covers EU member states only, and ${cc} is not one of them`;
+    return withAnswerClass({
+      intent: INTENT, vendor: vendor || null, vat_number: `${cc}${num}`, valid: null,
+      vat_status: "outside_vies_scope", reason_code: "VIES_SCOPE", measured: false, receipt: null, receipt_stored: false,
+      answer: `${cc}${num} is a VAT number from a country the EU VIES service does not cover, so VIES can neither confirm nor deny it: ${why}. valid is null (not false), no registry lookup was made for this number, and no validity verdict is issued. Being outside VIES scope is not evidence that the registration does not exist, and this answer says nothing about "${vendor ?? "unspecified vendor"}" as a business.`,
+      verdict: "no_data", confidence: 0, source: "no lookup: the country code is outside VIES scope",
+    }, INTENT, { ...inputClass, vies_outcome: "out_of_scope" });
   }
   let lookup: ViesLookup;
   try {

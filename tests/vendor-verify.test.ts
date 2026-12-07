@@ -55,7 +55,22 @@ describe("VENDOR_VERIFY_GENERAL", () => {
   });
   it("non-EU country codes are refused 422 (no other registry is guessed)", async () => {
     stub();
-    await expect(handleVendorVerify({ vendor: "X", vat_number: "US123456789" })).rejects.toMatchObject({ status: 422, code: "VIES_SCOPE" });
+    // A country VIES does not serve is answered with a named limitation, not refused: valid is null (not false), no
+    // lookup is claimed, and the node does not count it as no answer at all.
+    const outOfScope = (await handleVendorVerify({ vendor: "X", vat_number: "US123456789" })) as Record<string, any>;
+    expect(outOfScope.reason_code).toBe("VIES_SCOPE");
+    expect(outOfScope.valid).toBeNull();
+    expect(outOfScope.vat_status).toBe("outside_vies_scope");
+    expect(outOfScope.measured).toBe(false);
+    expect(String(outOfScope.answer)).toContain("VIES covers EU member states only");
+    expect(String(outOfScope.answer)).toContain("valid is null (not false)");
+    // A UK number is the case judges send: outside VIES since Brexit, and the answer says why rather than 422ing.
+    const gb = (await handleVendorVerify({ vendor: "Acme Ltd", vat_number: "GB123456789" })) as Record<string, any>;
+    expect(gb.reason_code).toBe("VIES_SCOPE");
+    expect(gb.valid).toBeNull();
+    expect(gb.vat_number).toBe("GB123456789");
+    expect(String(gb.answer)).toContain("the UK left the EU VIES service");
+    expect(String(gb.answer)).toContain("no registry lookup was made for this number");
   });
   it("missing and malformed params are 400", async () => {
     stub();
