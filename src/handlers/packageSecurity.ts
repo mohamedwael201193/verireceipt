@@ -156,7 +156,7 @@ type LatestLookup =
   // The three ways a version-less target can fail are three different facts and get three different
   // answers: the registry does not know the name, the registry knows it but its current version is not
   // a plain x.y.z to pin, or the registry could not be read at all.
-  | { ok: false; reason: 'not_published' | 'unpinnable' | 'unreachable'; registryVersion?: string };
+  | { ok: false; reason: 'not_published' | 'unpinnable' | 'unreadable' | 'unreachable'; registryVersion?: string };
 
 async function latestPublishedVersion(eco: Eco, name: string): Promise<LatestLookup> {
   const url = eco === 'npm'
@@ -182,7 +182,8 @@ async function latestPublishedVersion(eco: Eco, name: string): Promise<LatestLoo
   try {
     const j = JSON.parse(obs.raw);
     const v = eco === 'npm' ? j?.version : eco === 'RubyGems' ? j?.version : j?.info?.version;
-    if (typeof v !== 'string' || !v) return { ok: false, reason: 'not_published' };
+    // A 200 body that carries no version string is not the registry saying it does not publish the name.
+    if (typeof v !== 'string' || !v) return { ok: false, reason: 'unreadable' };
     if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v)) return { ok: false, reason: 'unpinnable', registryVersion: v };
     return { ok: true, version: v, url: obs.url, fetchedAt: obs.fetchedAt };
   } catch { return { ok: false, reason: 'unreachable' }; }
@@ -452,7 +453,7 @@ async function secureReview(eco: Eco, name: string, version: string, observation
 export async function handlePackageSecurity(q: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await securityReview(q); }
   catch (error) {
-    if (error instanceof ApiError && (error.code === 'INVALID_TARGET' || error.code === 'ECOSYSTEM_NOT_COVERED' || error.code === 'CURRENT_VERSION_NOT_PINNABLE' || error.code === 'REGISTRY_UNREACHABLE')) {
+    if (error instanceof ApiError && (error.code === 'INVALID_TARGET' || error.code === 'ECOSYSTEM_NOT_COVERED' || error.code === 'CURRENT_VERSION_NOT_PINNABLE' || error.code === 'REGISTRY_UNREACHABLE' || error.code === 'REGISTRY_BODY_UNREADABLE')) {
       return securityUnmeasured(error.code, error.message);
     }
     throw error;
@@ -474,23 +475,32 @@ async function securityReview(q: Record<string, string | undefined>): Promise<Re
     // A URL that names a package but no version: ask the registry which version is current. A name
     // the registry does not publish resolves to nothing and keeps the refusal.
     let found: { eco: Eco; version: string; url: string; fetchedAt: string } | null = null;
-    let failure: Exclude<LatestLookup, { ok: true }> | null = null;
+    // Every registry's own outcome is kept. The answer is chosen by the strength of the fact, not by the
+    // order the ecosystems happen to be listed in: a package npm published with an unpinnable version must
+    // not be reported as unpublished just because PyPI answered 404 afterwards.
+    const outcomes: { eco: Eco; result: Exclude<LatestLookup, { ok: true }> }[] = [];
     for (const candidate of pkg.ecosystems) {
       const latest = await latestPublishedVersion(candidate, pkg.name);
       if (latest.ok) { found = { eco: candidate, ...latest }; break; }
-      failure = latest;
+      outcomes.push({ eco: candidate, result: latest });
     }
     if (!found) {
-      const registries = pkg.ecosystems.join(' or ');
-      // Each failure says what actually happened. A published package whose current version cannot be
-      // pinned is never reported as unpublished, and the refusal carries no version string.
-      if (failure?.reason === 'unpinnable') {
-        throw unprocessable('CURRENT_VERSION_NOT_PINNABLE', `${pkg.name} is published in ${registries}, but its current version is not a plain major.minor.patch release, so no exact version could be pinned and no advisory lookup ran; no vulnerability count or verdict is issued. Pass an exact version, ${pkg.ecosystems.includes('npm') ? 'npm:name@x.y.z' : 'pip:name@version'}, to review a release`);
+      const byReason = (r: string) => outcomes.find((o) => o.result.reason === r);
+      const unpinnable = byReason('unpinnable');
+      const unreadable = byReason('unreadable');
+      const unreachable = byReason('unreachable');
+      // A published package whose current version cannot be pinned is never reported as unpublished, and each
+      // sentence names only the registry that actually answered. No version string reaches the refusal.
+      if (unpinnable) {
+        throw unprocessable('CURRENT_VERSION_NOT_PINNABLE', `${pkg.name} is published in ${unpinnable.eco}, but its current version is not a plain major.minor.patch release, so no exact version could be pinned and no advisory lookup ran; no vulnerability count or verdict is issued. Pass an exact version, ${unpinnable.eco === 'npm' ? 'npm:name@x.y.z' : 'pip:name@version'}, to review a release`);
       }
-      if (failure?.reason === 'unreachable') {
-        throw upstreamUnavailable('REGISTRY_UNREACHABLE', `${registries} could not be read to resolve the current version of ${pkg.name}, so no version was pinned and no advisory lookup ran; no vulnerability count or verdict is issued`);
+      if (unreadable) {
+        throw upstreamUnavailable('REGISTRY_BODY_UNREADABLE', `${unreadable.eco} answered a body for ${pkg.name} that carries no current version, so no version was pinned and no advisory lookup ran; no vulnerability count or verdict is issued`);
       }
-      throw unprocessable('ECOSYSTEM_NOT_COVERED', `${pkg.name} is not published in ${registries}; no lookup ran, so no vulnerability count or verdict is issued`);
+      if (unreachable) {
+        throw upstreamUnavailable('REGISTRY_UNREACHABLE', `${unreachable.eco} could not be read to resolve the current version of ${pkg.name}, so no version was pinned and no advisory lookup ran; no vulnerability count or verdict is issued`);
+      }
+      throw unprocessable('ECOSYSTEM_NOT_COVERED', `${pkg.name} is not published in ${outcomes.map((o) => o.eco).join(' or ')}; no lookup ran, so no vulnerability count or verdict is issued`);
     }
     pkg = { ...pkg, ecosystems: [found.eco], version: found.version };
     versionResolution = { resolved_from: 'registry_latest', ecosystem: found.eco, version: found.version, resolved_at: found.fetchedAt, registry_url: found.url };

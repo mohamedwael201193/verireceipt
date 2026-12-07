@@ -108,3 +108,34 @@ describe("bare shapes", () => {
     expect(parseSecurityTarget("https://example.com")).toMatchObject({ kind: "unsupported", shape: "url" });
   });
 });
+
+it("a bare name where one registry published it unpinnable and another answered 404 is not called unpublished", async () => {
+  // npm publishes 1.2.3-beta.4 as its current version; PyPI answers 404. The failure kept by position used to be
+  // the last one, so this read answered "is not published in npm or PyPI", which is false. The answer now comes
+  // from the strongest fact, not the last registry asked.
+  vi.stubGlobal("fetch", async (u: unknown) => {
+    const url = String(u);
+    if (url.includes("registry.npmjs.org")) return new Response(JSON.stringify({ name: "beta-pkg", version: "1.2.3-beta.4" }), { status: 200 });
+    if (url.includes("pypi.org")) return new Response("{}", { status: 404 });
+    if (url.includes("api.osv.dev")) throw new Error("no OSV call may run here");
+    throw new Error("unexpected host " + url);
+  });
+  const out = (await handlePackageSecurity({ target: "beta-pkg" })) as Record<string, any>;
+  expect(out.reason_code).toBe("CURRENT_VERSION_NOT_PINNABLE");
+  expect(String(out.answer)).toContain("is published in npm");
+  expect(String(out.answer)).not.toContain("PyPI");
+  expect(String(out.answer)).not.toContain("1.2.3-beta.4");
+  expect(String(out.answer)).not.toContain("is not published");
+});
+it("a 200 body with no version string is an unreadable body, not an unpublished name", async () => {
+  vi.stubGlobal("fetch", async (u: unknown) => {
+    const url = String(u);
+    if (url.includes("registry.npmjs.org")) return new Response(JSON.stringify({ name: "odd-pkg" }), { status: 200 });
+    if (url.includes("api.osv.dev")) throw new Error("no OSV call may run here");
+    throw new Error("unexpected host " + url);
+  });
+  const out = (await handlePackageSecurity({ target: "odd-pkg" })) as Record<string, any>;
+  expect(out.reason_code).toBe("REGISTRY_BODY_UNREADABLE");
+  expect(String(out.answer)).toContain("carries no current version");
+  expect(String(out.answer)).not.toContain("is not published");
+});
