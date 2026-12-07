@@ -717,6 +717,10 @@ export async function handleBalance(
 
   const total = rpcs.length;
   let pin:Awaited<ReturnType<typeof pinWalletBlock>>;
+  // A pin built from ONE observed finalized head. The pin stage needs two heads to certify a block, but a
+  // single source that answers a real balance at a block it named itself is worth serving as single_source
+  // rather than answering a null balance and a 502: a 502 is a guaranteed zero, a named single source is not.
+  let singlePin = false;
   const startedAtMs = Date.now();
   const chainClass = SUPPORTED_CHAINS.includes(chain) ? chain : "other";
   const budgetLeft=(floor:number):number=>Math.max(floor,REQUEST_DEADLINE_MS-(Date.now()-startedAtMs));
@@ -732,6 +736,13 @@ export async function handleBalance(
       classes: classes !== null && classes.length > 0 ? classes : null,
       pinFailure: pm === "finalized heads unavailable" ? "heads_unavailable" : pm === "finalized head too low" ? "head_too_low" : "other",
       startedAtMs, isNative: contract === null });
+    const legValues = (pinErr as { values?: Array<{ url: string; number: bigint; raw: string }> } | null)?.values;
+    if (legAnswered === 1 && Array.isArray(legValues) && legValues.length === 1 && legValues[0].number >= 5n) {
+      // One leg answered a usable finalized head and every other leg refused: pin from it and read the
+      // balance from that leg alone, disclosed as single_source below.
+      singlePin = true;
+      pin = { number: legValues[0].number - 3n, heads: [{ url: legValues[0].url, number: (legValues[0].number - 3n).toString(), raw: legValues[0].raw }], scope: "fixed block 3 below the one observed finalized head; single source, no head quorum" };
+    } else
     return quorumUnresolvedAnswer(
       "PIN_HEADS_UNAVAILABLE",
       `no source block could be pinned: at least two legs must answer a finalized head below which the balance can be read, and the pin stage got ${pm === "finalized heads unavailable" ? "finalized heads from fewer than two legs" : pm === "finalized head too low" ? "a finalized head too low to read at" : "no usable finalized head"}`,
@@ -745,7 +756,7 @@ export async function handleBalance(
   // Round 1's own answer count, kept because the re-poll overwrites `round`: a split that degrades to
   // too-few-legs at block-2 is still a split, and its code must not collapse into the unreachable one.
   const round1Answers = round.successes.length;
-  if (pair === null) {
+  if (pair === null && !singlePin) {
     // The repoll only runs when the request budget can still pay for it; a
     // nearly spent budget answers with what round 1 saw instead of sleeping.
     if (budgetLeft(0) > REPOLL_DELAY_MS + STAGE_FLOOR_MS) {
@@ -769,6 +780,40 @@ export async function handleBalance(
           legs_failed: total - round.successes.length, round1_legs_answered: round1Answers },
       );
     }
+    if (round.successes.length === 1) {
+      // One source answered a real balance and no second source answered at all. Serve it, named, with no
+      // agreement claimed: the same floor the bitcoin path already answers with.
+      const solo = round.successes[0];
+      const soloDecimals = contract === null ? 18 : solo.decimals!;
+      const soloSymbol = contract === null ? NATIVE_SYMBOL[chain] : (solo.symbol ?? "UNKNOWN");
+      const soloBalance = toWholeUnits(solo.balance, soloDecimals);
+      const soloHost = (() => { try { return new URL(solo.rpcUrl).hostname.replace(/^www\./, ""); } catch { return "a source"; } })();
+      const unanswered = total - 1;
+      const asOfSolo = new Date().toISOString();
+      const soloVotes = `1/${total} sources answered (${soloHost}); a single source is not a quorum`;
+      const soloEvidence = stableStringify({
+        address, as_of: asOfSolo, balance_base_units_hex: solo.balanceHex, block_tag: blockTag, block_number: Number(blockNumber),
+        block_selection: pin, chain, decimals: soloDecimals, ens: ens ? { name: ens.name, resolved_address: ens.address, sources: ens.sources } : null,
+        method: contract === null ? "eth_getBalance" : "eth_call balanceOf+decimals+symbol", rpc_url: solo.rpcUrl, token_contract: contract, token_symbol: soloSymbol,
+        single_source: true, sources_answered: 1, sources_unanswered: unanswered, round1_legs_answered: round1Answers,
+        scope: "one source answered a confirmed balance at a fixed block; no second source answered, so no two sources agreed and nothing is claimed about the others",
+      });
+      const soloReceipt = makeReceipt(INTENT, solo.rpcUrl, soloEvidence, soloVotes);
+      try { await saveReceipt(soloReceipt, soloEvidence); }
+      catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
+      const soloContext = await walletContext(rpcs, address, blockTag, Math.max(500, Math.min(2000, REQUEST_DEADLINE_MS - (Date.now() - startedAtMs))));
+      const { context_evidence: soloContextEvidence, block_number: soloContextBlock, ...soloAccountContext } = soloContext;
+      return envelope(INTENT, {
+        ...soloAccountContext, account_context_block_number: soloContextBlock,
+        balance_wei: contract === null ? solo.balance.toString() : null,
+        balance_base_units: solo.balance.toString(), block_number: Number(blockNumber), funded: solo.balance > 0n,
+        funding_status: solo.balance > 0n ? "funded" : "zero_balance", address, chain, balance: soloBalance, token_symbol: soloSymbol, as_of: asOfSolo,
+      }, soloReceipt, {
+        answer: `${address} holds ${soloBalance} ${soloSymbol} on ${chain} (fixed block ${blockNumber}, ${pin.scope}; ${soloVotes}). ${solo.balance > 0n ? "Funded" : "Zero balance"}; ${soloContext.account_type}; outgoing transaction count ${soloContext.transaction_count ?? "unavailable"}. ${soloContext.context_scope}.`,
+        verdict: "single_source", confidence: 0.6,
+        source: `EVM RPC single source (${soloHost}), fixed block ${blockNumber}; ${unanswered} other source(s) answered nothing; no quorum claimed`,
+      });
+    }
     return quorumUnresolvedAnswer(
       "QUORUM_UNREACHABLE",
       `quorum unreachable: only ${round.successes.length} of ${total} sources answered on ${chain}`,
@@ -776,7 +821,7 @@ export async function handleBalance(
     );
   }
 
-  const winner = pair.leg;
+  const winner = pair!.leg;
   const decimals = contract === null ? 18 : winner.decimals!;
   const symbol =
     contract === null ? NATIVE_SYMBOL[chain] : (winner.symbol ?? "UNKNOWN");

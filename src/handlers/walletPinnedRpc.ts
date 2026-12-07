@@ -127,7 +127,9 @@ export async function pinWalletBlock(rpcs:string[],chain='ethereum',deadlineMs=L
  catch(error){const e=error as {legErrors?:unknown[];legAnswered?:number;legCount?:number};
   // Per-leg failures travel with the refusal so the quorum log can name what each leg did, not just that none answered.
   const msg=error instanceof Error&&error.message==='quorum deadline'?'finalized heads unavailable':'finalized heads unavailable';
-  throw Object.assign(Error(msg),{legErrors:e.legErrors??[],legAnswered:typeof e.legAnswered==='number'?e.legAnswered:0,legCount:typeof e.legCount==='number'?e.legCount:candidates.length});}
+  // The heads that DID answer travel with the refusal: one observed finalized head is enough to pin a
+  // single-source read at a fixed block, which is what the EVM single_source floor needs.
+  throw Object.assign(Error(msg),{legErrors:e.legErrors??[],values:Array.isArray((e as {values?:unknown}).values)?(e as {values:unknown[]}).values:[],legAnswered:typeof e.legAnswered==='number'?e.legAnswered:0,legCount:typeof e.legCount==='number'?e.legCount:candidates.length});}
  const good=picked.values;
  if(good.length<2)throw Object.assign(Error('finalized heads unavailable'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
  const low=good.reduce((a,b)=>a.number<b.number?a:b).number;if(low<5n)throw Object.assign(Error('finalized head too low'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
