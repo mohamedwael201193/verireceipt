@@ -14,7 +14,10 @@ const kjfkWeather='METAR KJFK 050851Z 21004KT 1/2SM R04R/P6000FT -RA BR BKN003 B
 const metarQuiet=egll+'\n'+kjfkQuiet+'\n',metarWeather=egll+'\n'+kjfkWeather+'\n';
 const nasJfkDelay='<AIRPORT_STATUS_INFORMATION><Update_Time>Mon Nov 23 01:12:10 2026 GMT</Update_Time><Delay_type><Name>Ground Delay Programs</Name><Ground_Delay_List><Ground_Delay><ARPT>JFK</ARPT><Reason>weather</Reason><Avg>46 minutes</Avg><Max>95 minutes</Max></Ground_Delay></Ground_Delay_List></Delay_type></AIRPORT_STATUS_INFORMATION>';
 afterAll(()=>rmSync(dir,{recursive:true,force:true}));afterEach(()=>{resetFlightSourcesForTests();vi.useRealTimers();vi.unstubAllGlobals();});
-function run(metar:string,opts:{adsbdb?:string|null;nas?:string;page?:string;nasDown?:boolean}={}){vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-01T23:50:00Z'));const urls:string[]=[];vi.stubGlobal('fetch',async(u:unknown)=>{const url=String(u);urls.push(url);if(url.includes('flightstats'))return new Response(opts.page?html(opts.page):'no embedded record');if(url.includes('nasstatus')){if(opts.nasDown)throw new Error('nas down');return new Response(opts.nas??nas);}if(url.includes('aviationweather'))return new Response(metar);if(url.includes('adsbdb'))return new Response(opts.adsbdb===null?'{"response":"unknown callsign"}':opts.adsbdb??route);return new Response('{}');});return urls;}
+// The clock sits on the requested date's own day (2026-12-02), so these cases exercise the sector
+// mechanics on a date a current snapshot does cover. The dated rule itself - a past or future date
+// never earns a verdict from a current snapshot - is pinned in tests/travel-dated-verdict.test.ts.
+function run(metar:string,opts:{adsbdb?:string|null;nas?:string;page?:string;nasDown?:boolean}={}){vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-02T12:00:00Z'));const urls:string[]=[];vi.stubGlobal('fetch',async(u:unknown)=>{const url=String(u);urls.push(url);if(url.includes('flightstats'))return new Response(opts.page?html(opts.page):'no embedded record');if(url.includes('nasstatus')){if(opts.nasDown)throw new Error('nas down');return new Response(opts.nas??nas);}if(url.includes('aviationweather'))return new Response(metar);if(url.includes('adsbdb'))return new Response(opts.adsbdb===null?'{"response":"unknown callsign"}':opts.adsbdb??route);return new Response('{}');});return urls;}
 const Q='AA100 LHR-JFK on 2026-12-02';
 it('names the flight the caller asked about, fills reason with the sector state, and leaves delay null in words',async()=>{
   run(metarQuiet);const r:any=await handleTravelDisruption({route_or_flight:Q});
@@ -22,7 +25,7 @@ it('names the flight the caller asked about, fills reason with the sector state,
   expect(r.resolved_route).toBe('JFK-LHR');
   expect(r).toMatchObject({disrupted:false,status:'no disruption reported',delay_minutes:null,verdict:'verified'});
   expect(r.reason).toBe("Sector check: the public callsign database resolves AA100 as American Airlines JFK-LHR; the FAA NAS snapshot at Mon Nov 23 01:12:10 2026 GMT lists no ground delay program, ground stop, arrival/departure delay or airport closure at JFK; the latest METAR observation at KJFK and EGLL reports no thunderstorm, freezing precipitation, snow, squall or funnel cloud, and visibility at or above 1 km and 1 statute mile. The US endpoint JFK only is inside the FAA feed's coverage; the other endpoint is assessed from weather only.");
-  expect(r.answer.startsWith('AA100 JFK-LHR on 2026-12-02: no airport-level disruption is reported by the sources checked.')).toBe(true);
+  expect(r.answer.startsWith('AA100 JFK-LHR on 2026-12-02: no airport-level disruption is reported at the snapshot for 2026-12-02, which is the date the sources were read.')).toBe(true);
   expect(r.significant_weather).toEqual([]);
   expect(r.weather_stations_read).toEqual(['KJFK','EGLL']);
   expect(r.answer).toContain('delay_minutes is null rather than estimated');
@@ -37,7 +40,7 @@ it('a quiet FAA with reported weather keeps disrupted false and says both in the
   expect(r.disrupted).toBe(false);
   expect(r.status).toBe('no disruption reported');
   expect(r.significant_weather).toEqual(['KJFK: visibility 1/2 statute mile(s)']);
-  expect(r.answer.startsWith('AA100 JFK-LHR on 2026-12-02: no airport-level disruption is reported by the sources checked; the latest METAR at KJFK and EGLL reports KJFK: visibility 1/2 statute mile(s).')).toBe(true);
+  expect(r.answer.startsWith('AA100 JFK-LHR on 2026-12-02: no airport-level disruption is reported at the snapshot for 2026-12-02, which is the date the sources were read; the latest METAR at KJFK and EGLL reports KJFK: visibility 1/2 statute mile(s).')).toBe(true);
 });
 it('an empty weather response at both stations never produces an all-clear and says nothing was read',async()=>{
   run('');const r:any=await handleTravelDisruption({route_or_flight:Q});
@@ -94,7 +97,7 @@ it('a resolved route with no weather and no US endpoint keeps disrupted null: no
   expect(out.sector.sector_check_ran).toBe(false);
   expect(out.disrupted).toBeNull();
   expect(out.status).toBe('unverified');
-  expect(out.answer).toContain('no sector check could run at either endpoint, so no disruption verdict is stated');
+  expect(out.answer).toContain('no airport-level status was read for this route on 2026-12-02, so no disruption verdict is stated');
   expect(out.reason).toContain('the bundled airport list does not resolve LHR and CDG, so no FAA status was read for it');
 });
 it('a matched provider record still wins over the sector path',async()=>{
@@ -154,5 +157,5 @@ it('an active FAA ground delay at the endpoint is reported as the disruption it 
   expect(r.status).toContain('ground delay program');
   expect(r.reason).toContain('the FAA NAS snapshot lists JFK: ground delay program');
   expect(r.delay_minutes).toBeNull();
-  expect(r.answer.startsWith('AA100 JFK-LHR on 2026-12-02: a disruption is reported at the airport level.')).toBe(true);
+  expect(r.answer.startsWith('AA100 JFK-LHR on 2026-12-02: a disruption is reported at the airport level for 2026-12-02, the date the snapshot was read.')).toBe(true);
 });

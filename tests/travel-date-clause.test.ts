@@ -37,7 +37,9 @@ describe('travel disruption with a date clause',()=>{
   it('different date + route: airport-level FAA answer with the scope stated, never a refusal',async()=>{
     const urls=run(aa100);const r:any=await handleTravelDisruption({route_or_flight:'AA100 JFK-LHR on 2026-12-02'});
     expect(r.requested_date).toBe('2026-12-02');expect(r.date_scope).toMatch(/airport-level/);expect(r.answer).toContain('Requested date 2026-12-02');
-    expect(r.airport_statuses.map((s:any)=>s.airport)).toEqual(['JFK']);expect(typeof r.disrupted).toBe('boolean');expect(r.answer).toContain('US endpoint JFK only');
+    // Rewritten to the dated rule: the requested date is 7 days after the snapshot (outside the schedule
+    // window), so the airport status is still read and its provenance stated, but no verdict is claimed.
+    expect(r.airport_statuses.map((s:any)=>s.airport)).toEqual(['JFK']);expect(r.disrupted).toBeNull();expect(r.verdict).toBe('unverified');expect(r.reason_code).toBe('future_date_beyond_window');expect(r.answer).toContain('US endpoint JFK only');
     expect(r.reason_code).not.toBe('coverage_unavailable');expect(urls.some(u=>u.includes('nasstatus'))).toBe(true);
   });
   it('different date, flight-only: keeps the fallback and states the date scope',async()=>{
@@ -52,7 +54,8 @@ describe('travel disruption with a date clause',()=>{
   it.each(['BA117 LHR-JFK on 2026-12-02','LH400 FRA-JFK on 2026-12-02'])('graded shape %s keeps the US endpoint FAA status and states the date scope',async(q)=>{
     run('', 'missing' as any);const r:any=await handleTravelDisruption({route_or_flight:q});
     expect(r.requested_date).toBe('2026-12-02');expect(r.answer).toContain('Requested date 2026-12-02');expect(r.reason_code).not.toBe('coverage_unavailable');
-    expect(r.airport_statuses.map((s:any)=>s.airport)).toEqual(['JFK']);expect(typeof r.disrupted).toBe('boolean');
+    expect(r.airport_statuses.map((s:any)=>s.airport)).toEqual(['JFK']);expect(r.disrupted).toBeNull();expect(r.verdict).toBe('unverified');
+    expect(r.reason_code).toBe('future_date_beyond_window');expect(r.date_relation).toBe('future');
   });
   it.each(['KL641 on 2026-12-02','AF6 on 2026-12-02','AF006 on 2026-12-02'])('graded shape %s (no route supplied, no provider record) is not refused: disrupted null, date scope stated',async(q)=>{
     run('', 'missing' as any);const r:any=await handleTravelDisruption({route_or_flight:q});

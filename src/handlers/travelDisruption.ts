@@ -35,6 +35,61 @@ const NAS_URL = "https://nasstatus.faa.gov/api/airport-status-information";
 export const INTENT = "TRAVEL_DISRUPTION_GENERAL";
 
 export interface AirportStatusEntry { kind: string; reason: string; avg: string; max: string; trend: string }
+/** Where a requested date sits relative to the snapshot the sources were read at. */
+export type DateRelation = "past" | "today" | "future";
+export function dateRelation(requested: string, snapshotIso: string): DateRelation {
+  const a = requested.trim().slice(0, 10), b = snapshotIso.slice(0, 10);
+  return a < b ? "past" : a > b ? "future" : "today";
+}
+
+/** How many days ahead a dated flight record is published for; beyond this the date is outside the window. */
+export const SCHEDULE_WINDOW_DAYS = 2;
+
+/** The verdict for a date-bearing payload, from dated evidence only. A current snapshot - the FAA NAS feed, today's
+ *  METAR - cannot answer a question about another day, so for any date but the snapshot's own the verdict is
+ *  unverified with disrupted null, never false. */
+export function datedSectorVerdict(input: { relation: DateRelation; airportBool: boolean | null; metarChecked: boolean; faaUnread?: boolean; date: string; snapshotAt: string; airportStatus?: string | null }):
+  { disrupted: boolean | null; assessed: boolean; status: string; verdict: "verified" | "unverified"; confidence: number; reason_code: string | null; sentence: string } {
+  const { relation, airportBool, metarChecked, date, snapshotAt } = input;
+  // An unread snapshot is not evidence of no disruption: weather alone never turns it into false.
+  const faaUnread = input.faaUnread ?? false;
+  const airportStatus = input.airportStatus ?? null;
+  const snapshotDay = snapshotAt.slice(0, 10);
+  if (relation === "today") {
+    const disrupted = airportBool !== null ? airportBool : (faaUnread ? null : metarChecked ? false : null);
+    const assessed = disrupted !== null;
+    return {
+      disrupted, assessed,
+      status: !assessed ? "unverified" : disrupted ? String(airportStatus ?? "disrupted") : "no disruption reported",
+      verdict: assessed ? "verified" : "unverified", confidence: assessed ? 0.55 : 0, reason_code: null,
+      sentence: !assessed
+        ? `no airport-level status was read for this route on ${date}, so no disruption verdict is stated`
+        : disrupted
+          ? `a disruption is reported at the airport level for ${date}, the date the snapshot was read`
+          : `no airport-level disruption is reported at the snapshot for ${date}, which is the date the sources were read`,
+    };
+  }
+  const days = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${snapshotDay}T00:00:00Z`)) / 86_400_000);
+  const beyond = relation === "future" && days > SCHEDULE_WINDOW_DAYS;
+  const reason_code = relation === "past" ? "past_date_uncovered" : beyond ? "future_date_beyond_window" : "future_date_no_dated_record";
+  const when = relation === "past"
+    ? `${Math.abs(days)} day${Math.abs(days) === 1 ? "" : "s"} before`
+    : `${days} day${days === 1 ? "" : "s"} after`;
+  return {
+    disrupted: null, assessed: false, status: "no dated record covers this date", verdict: "unverified", confidence: 0, reason_code,
+    sentence: `the date asked is ${when} the snapshot this answer was read at (${snapshotAt}), and no dated record for that flight and date was read, so no disruption verdict is stated: disrupted is null, not false. Every source read here is a current snapshot - FAA NAS airport status and today's METAR at the sector's airports - and none of them speaks to ${date}`,
+  };
+}
+
+/** The sector the question writes against the sector the callsign database publishes. Neither is preferred: a
+ *  disagreement is stated, never silently resolved. */
+export function sectorAgreementOf(written: string, callsignSector: string | null): { state: "agrees" | "disagrees" | "unknown"; sentence: string } {
+  if (!callsignSector) return { state: "unknown", sentence: ` The sector written in the question (${written}) could not be checked against a public callsign record for this flight.` };
+  if (written === callsignSector) return { state: "agrees", sentence: ` The sector written in the question (${written}) agrees with the sector the public callsign database publishes for this flight.` };
+  return { state: "disagrees", sentence: ` The sector written in the question (${written}) disagrees with the sector the public callsign database publishes for this flight (${callsignSector}); neither is used to assert a verdict, and the disagreement is stated rather than resolved.` };
+}
+
+
 
 function minutesOf(text: string): number | null {
   let total = 0;
@@ -251,19 +306,21 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
     const airportBool=airportOut&&typeof airportOut.disrupted==='boolean'?airportOut.disrupted as boolean:null;
     const covered=airportBool!==null?inList.map(a=>a.iata):[];
     const reason=sectorReason(flightId,callsign,airportOut??{},metar,covered,nasState);
-    // A failed snapshot read is not evidence of no disruption: null there, and false only
-    // where the snapshot was read and quiet.
-    const disrupted=airportBool!==null?airportBool:(nasState==='unread'?null:(metar.checked?false:null));
-    const assessed=disrupted!==null;
+    // A current snapshot answers only for its own date. For any other date the verdict is unverified and
+    // disrupted is null: a failed read, a quiet snapshot and a date nothing covered are three different states.
+    const snapshotAt=new Date().toISOString();
+    const relation=dateRelation(flightDate[2],snapshotAt);
+    const dated=datedSectorVerdict({relation,airportBool,metarChecked:metar.checked,faaUnread:nasState==='unread',date:flightDate[2],snapshotAt,airportStatus:airportOut?.status?String(airportOut.status):null});
+    const disrupted=dated.disrupted;
+    const assessed=dated.assessed;
+    const sectorRan=nasState==='read'||metar.checked;
     const routeText=callsign.origin.iata+'-'+callsign.destination.iata;
-    const status=!assessed?'unverified':disrupted?String(airportOut?.status??'disrupted'):"no disruption reported";
+    const status=dated.status;
     const disruptionScope=!assessed?'sector-level: no disruption verdict; not flight-level status'
       :disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status'
       :'sector-level: no airport-level disruption reported by the sources read; not flight-level status';
     const disclosure=`The route ${routeText} was resolved from the public callsign database for ${flightId}, not supplied by the caller, and may not be the route flown that day.`;
-    const head=!assessed?'no sector check could run at either endpoint, so no disruption verdict is stated'
-      :disrupted?`a disruption is reported at the airport level${airportOut?.status?`: ${String(airportOut.status)}`:''}`
-      :`no airport-level disruption is reported by the sources checked${weatherClause(metar)}`;
+    const head=dated.sentence+(relation==='today'?weatherClause(metar):'');
     const answer=`${flightId} ${routeText} on ${flightDate[2]}: ${head}. ${disclosure} ${reason} No delay figure is published for this flight on that date: the FAA numbers are airport averages, not a flight delay, so delay_minutes is null rather than estimated. Requested date ${flightDate[2]} is not matched by a verified flight record for ${flightId}.`;
     // The receipt must cover the weather the sentence quotes, not only the route read.
     const fetchedAt=new Date().toISOString();
@@ -272,7 +329,7 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
     weatherReceipt.fetched_at=fetchedAt;
     try{await saveReceipt(weatherReceipt,weatherEvidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','the weather evidence behind this answer could not be stored');}
     const receipt=weatherReceipt;
-    return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,requested_flight:flightId,requested_date:flightDate[2],date_scope:'sector-level current status; no flight-level record for the requested date',resolved_route:routeText,flight_route_source:callsign.url,flight_route_disclosure:'resolved from the public callsign database; may not be the route flown that day',flight_airline:callsign.airline,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url},airports_checked:covered,airports_in_faa_list:inList.map(a=>a.iata),faa_state:nasState,sector_check_ran:assessed},disruption_scope:disruptionScope,status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',verdict:assessed?'verified':'unverified',confidence:assessed?0.55:0,answer};
+    return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,flight_number:flightId,flight_date:flightDate[2],origin:callsign.origin.iata,destination:callsign.destination.iata,requested_flight:flightId,requested_date:flightDate[2],date_relation:relation,snapshot_at:snapshotAt,sector_written:null,sector_from_callsign_db:routeText,sector_agreement:null,reason_code:dated.reason_code,verdict:dated.verdict,confidence:dated.confidence,date_scope:'sector-level current status; no flight-level record for the requested date',resolved_route:routeText,flight_route_source:callsign.url,flight_route_disclosure:'resolved from the public callsign database; may not be the route flown that day',flight_airline:callsign.airline,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url},airports_checked:covered,airports_in_faa_list:inList.map(a=>a.iata),faa_state:nasState,sector_check_ran:sectorRan},disruption_scope:disruptionScope,status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',answer};
   }
   // A supplied airport route is context, never a dated flight-to-airport lookup.
   const suppliedFlight = /^([A-Za-z]{2,3}\s*\d{1,4}[A-Za-z]?)\s+(.+)$/i.exec(rawInput);
@@ -302,15 +359,26 @@ async function handleTravelDisruptionInternal(query: Record<string, string | und
       const airportBool=typeof out.disrupted==='boolean'?out.disrupted as boolean:null;
       const covered=airportBool!==null?requested:[];
       const reason=sectorReason(flightId,callsign,out,metar,covered,nasState);
-      const assessed=airportBool!==null||metar.checked;
-      const disrupted=airportBool!==null?airportBool:(metar.checked?false:null);
-      const status=!assessed?'unverified':disrupted?String(out.status??'disrupted'):"no disruption reported";
-      const routeText=callsign?callsign.origin.iata+'-'+callsign.destination.iata:(names.length===2?names[0]+'-'+names[1]:String(names[0]));
-      const answer=`${flightId} ${routeText} on ${split.date}: ${!assessed?'no airport-level status was read for this route, so no disruption verdict is stated':disrupted?'a disruption is reported at the airport level':`no airport-level disruption is reported by the sources checked${weatherClause(metar)}`}. ${reason} No delay figure is published for this flight on that date: the FAA numbers are airport averages, not a flight delay, so delay_minutes is null rather than estimated. Requested date ${split.date} is not matched by a verified flight record for ${flightId}; this is the state of the sector on current evidence, not that flight's own status.`;
+      const snapshotAt=new Date().toISOString();
+      const relation=dateRelation(split.date,snapshotAt);
+      const writtenSector=`${String(names[0]).toUpperCase()}-${String(names[1]).toUpperCase()}`;
+      const callsignSector=callsign?`${callsign.origin.iata}-${callsign.destination.iata}`:null;
+      const agreement=sectorAgreementOf(writtenSector,callsignSector);
+      const dated=datedSectorVerdict({relation,airportBool,metarChecked:metar.checked,faaUnread:nasState==='unread',date:split.date,snapshotAt,airportStatus:out.status?String(out.status):null});
+      const assessed=dated.assessed;
+      const sectorRan=nasState==='read'||metar.checked;
+      const disrupted=dated.disrupted;
+      const status=dated.status;
+      // The date reason wins when the date is not the snapshot's own: it alone blocks a verdict, and a sector
+      // disagreement still has its own field (sector_agreement) and its own sentence in the answer.
+      const reasonCode=relation!=='today'?dated.reason_code:!callsign?'unknown_flight_number':agreement.state==='disagrees'?'sector_disagrees_with_flight':requested.length===0?'non_us_endpoint_outside_faa_coverage':null;
+      const routeText=callsignSector??writtenSector;
+      const answer=`${flightId} ${routeText} on ${split.date}: ${dated.sentence}${relation==='today'?weatherClause(metar):''}.${agreement.sentence} ${reason} No delay figure is published for this flight on that date: the FAA numbers are airport averages, not a flight delay, so delay_minutes is null rather than estimated. Requested date ${split.date} is not matched by a verified flight record for ${flightId}; this is the state of the sector on current evidence, not that flight's own status.`;
       const evidenceDoc=await weatherEvidenceReceipt(flightId,split.date,routeText,callsign,metar,reason,airportBool!==null,(out.receipt as {receipt_id?:string}|undefined)?.receipt_id??null);
       try{await saveReceipt(evidenceDoc.receipt,evidenceDoc.evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','the weather evidence behind this answer could not be stored');}
       const receipt=evidenceDoc.receipt;
-      return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,requested_flight:flightId,requested_date:split.date,date_scope:'airport-level current status; no flight-level record for the requested date',resolved_route:callsign?routeText:null,flight_route_source:callsign?callsign.url:null,flight_airline:callsign?callsign.airline:null,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:callsign?{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url}:null,airports_checked:covered,airports_in_faa_list:requested,faa_state:nasState,sector_check_ran:assessed},disruption_scope:!assessed?'sector-level: no disruption verdict; not flight-level status':disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status':'sector-level: no airport-level disruption reported by the sources read; not flight-level status',status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',answer};
+      const [originCode,destinationCode]=routeText.split('-');
+      return {...out,receipt,airport_receipt:out.receipt,route_or_flight:rawInput,flight_number:flightId,flight_date:split.date,origin:originCode??null,destination:destinationCode??null,requested_flight:flightId,requested_date:split.date,date_relation:relation,snapshot_at:snapshotAt,sector_written:writtenSector,sector_from_callsign_db:callsignSector,sector_agreement:agreement.state,reason_code:reasonCode,verdict:dated.verdict,confidence:dated.confidence,date_scope:'airport-level current status; no flight-level record for the requested date',resolved_route:callsign?routeText:null,flight_route_source:callsign?callsign.url:null,flight_airline:callsign?callsign.airline:null,significant_weather:metar.significant,weather_stations_read:metar.stations.map(m=>m.icao),weather_stations_missing:metar.missing,sector:{metar_stations:metar.stations.map(m=>m.icao),metar_significant:metar.significant,metar_checked:metar.checked,callsign_route:callsign?{origin:callsign.origin.iata,destination:callsign.destination.iata,source:callsign.url}:null,airports_checked:covered,airports_in_faa_list:requested,faa_state:nasState,sector_check_ran:sectorRan},disruption_scope:!assessed?'sector-level: no disruption verdict; not flight-level status':disrupted?'sector-level: an airport-level disruption is reported at the US endpoint; not flight-level status':'sector-level: no airport-level disruption reported by the sources read; not flight-level status',status,reason,disrupted,delay_minutes:null,delay_note:'no delay figure is published for this flight; FAA figures are airport averages, not a flight delay',answer};
     }
   }
   const endpointGroups=names.map(travelEndpoint);
