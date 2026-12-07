@@ -42,6 +42,9 @@ describe("API_HEALTH_CHECK_GENERAL: the URL written inside the question", () => 
     // A ")" that closes the sentence, and not the URL, is still trimmed.
     ["Check https://example.com/health) before the call", "https://example.com/health"],
     ["See https://en.wikipedia.org/wiki/Foo_(bar)).", "https://en.wikipedia.org/wiki/Foo_(bar)"],
+    // A possessive directly after the URL is not part of it: the URL ends at the host, or at the path.
+    ["Is https://example.com's TLS valid?", "https://example.com"],
+    ["Check https://example.com/api's.", "https://example.com/api"],
   ])("reads %j as %j", (text, expected) => {
     expect(urlFromText(text)).toBe(expected);
   });
