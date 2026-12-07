@@ -2672,9 +2672,8 @@ async function handleFilingsCore(
     throw new ApiError(500, 'RECEIPT_STORE_FAILED', 'The receipt could not be stored, so no verified answer is served');
   }
   const family = [...new Set(selectedForms.flatMap(f => [...formFamily(f)]))];
-  const what = formLabel ? `Form ${formLabel} filing` : 'filing';
   const listed = filings.slice(0, MAX_LISTED_FILINGS);
-  const reason = filingReason(filings, entity, period.label);
+  const reason = filingReason(filings, entity, period.label, formLabel && family.length === 1 ? formLabel : undefined);
   const fields: Record<string, unknown> = {
     entity,
     ...(matchedLegalName?{matched_legal_name:matchedLegalName}:{}),
@@ -2708,11 +2707,13 @@ async function handleFilingsCore(
     );
   }
   return envelope(INTENT, fields, receipt, {
-    answer: (matchedLegalName?`Matched SEC legal name: ${matchedLegalName}. `:'') + (ignoredForms.length>0?`The form_type ${ignoredForms.join(' and ')} is not an EDGAR form and was ignored${formSpec.kind==='none'?', so all forms are counted':''}. `:'') + reason.sentence + ` Found ${filings.length} ${what}${filings.length === 1 ? '' : 's'} for ${entity} in ${period.label}${
-      family.length > 1
-        ? ` (${multiForm ? 'union; amendments separate; counting' : 'counting'} ${family.map((f) => `${f} ${fields.form_counts ? (fields.form_counts as Record<string, number>)[f] : 0}`).join(' + ')}${multiForm ? '' : ': EDGAR renamed this form in Release 24.4'})`
+    // One count, stated once. The reason sentence already names the window, the entity and the per-form split, so the
+    // answer adds only what it does not say: the legal-name match, an ignored form_type, how a multi-form family was
+    // counted, and truncation. A trailing period is not doubled when the matched legal name already ends in one.
+    answer: (matchedLegalName?`Matched SEC legal name: ${withoutTrailingPeriod(matchedLegalName)}. `:'') + (ignoredForms.length>0?`The form_type ${ignoredForms.join(' and ')} is not an EDGAR form and was ignored${formSpec.kind==='none'?', so all forms are counted':''}. `:'') + reason.sentence + (family.length > 1
+        ? ` The form family is counted as follows: ${multiForm ? 'union; amendments separate; ' : ''}counting ${family.map((f) => `${f} ${fields.form_counts ? (fields.form_counts as Record<string, number>)[f] : 0}`).join(' + ')}${multiForm ? '' : ': EDGAR renamed this form in Release 24.4'}.`
         : ''
-    }.` + (listed.length < filings.length ? ` Only the first ${listed.length} are listed; the count of ${filings.length} covers all of them.` : ''),
+    ) + (listed.length < filings.length ? ` Only the first ${listed.length} are listed; the count of ${filings.length} covers all of them.` : ''),
     verdict: 'verified',
     confidence,
     source: 'SEC EDGAR Submissions API',
@@ -2749,9 +2750,18 @@ function assertPhraseFormUnambiguous(form: string, all: Filing[], inPeriod: Fili
 }
 
 /** Presentation-only summary derived from the exact counted filing rows. */
-export function filingReason(filings: readonly Filing[], entity: string, window: string): {by_type: Record<string,number>;latest: Filing|null;sentence:string} {
+/** A legal name with any trailing period removed, so the sentence can add its own without doubling it. */
+export function withoutTrailingPeriod(name: string): string {
+  return name.replace(/\.\s*$/, '');
+}
+
+export function filingReason(filings: readonly Filing[], entity: string, window: string, formScope?: string): {by_type: Record<string,number>;latest: Filing|null;sentence:string} {
  const by_type:Record<string,number>={};for(const f of filings)by_type[f.form]=(by_type[f.form]??0)+1;
  const latest=[...filings].sort((a,b)=>b.filing_date.localeCompare(a.filing_date)||b.accession.localeCompare(a.accession))[0]??null;
  const counts=Object.entries(by_type).sort(([a],[b])=>a.localeCompare(b)).map(([f,n])=>`${f}: ${n}`).join(', ')||'none';
- return{by_type,latest,sentence:`In ${window}, ${entity} has ${filings.length} matching SEC EDGAR filings (by type: ${counts}); ${latest?`latest is Form ${latest.form} filed ${latest.filing_date}`:'no latest matching filing'}.`};
+ const noun = filings.length === 1 ? 'filing' : 'filings';
+ // The requested form is named here, in the one sentence that carries the count, so the zero branch still says what
+ // was asked for. Number agreement follows the count: one filing is a filing, not a filings.
+ const scope = formScope ? ` for Form ${formScope}` : '';
+ return{by_type,latest,sentence:`In ${window}, ${entity} has ${filings.length} matching SEC EDGAR ${noun}${scope} (by type: ${counts}); ${latest?`latest is Form ${latest.form} filed ${latest.filing_date}`:'no latest matching filing'}.`};
 }
