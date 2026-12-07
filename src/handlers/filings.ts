@@ -235,6 +235,13 @@ export function normalizeCompactPeriod(raw: string): string {
   }
   const quarter = /^(?:calendar[ _-]*)?q([1-4])[ _-]*(\d{4})$/.exec(text);
   if (quarter) return `${compact.startsWith("calendar") ? "calendar " : ""}Q${quarter[1]} ${quarter[2]}`;
+  // Year-first and quarter-first spellings are the same period as "Q3 2026": 2026-Q3, 2026Q3, 2026-q3, 3Q2026. A trailing
+  // note in brackets ("2026-Q3 (2026-07-01 to 2026-09-30)") is a gloss on the quarter, not part of it.
+  const withoutNote = text.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const yearFirst = /^(\d{4})[ _-]*q([1-4])$/.exec(withoutNote);
+  if (yearFirst) return `Q${yearFirst[2]} ${yearFirst[1]}`;
+  const quarterFirst = /^([1-4])[ _-]*q[ _-]*(\d{4})$/.exec(withoutNote);
+  if (quarterFirst) return `Q${quarterFirst[1]} ${quarterFirst[2]}`;
   if (compact === "lastquarter") return "last quarter";
   const year = /^(?:calendar(?:[ _-]*year)?|cy)[ _-]*(\d{4})$/.exec(text);
   if (year) return `calendar year ${year[1]}`;
