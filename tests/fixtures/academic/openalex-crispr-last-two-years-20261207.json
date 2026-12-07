@@ -1,0 +1,944 @@
+{
+ "meta": {
+  "count": 51536
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/W4410823748",
+   "display_name": "Lipid Nanoparticles for Delivery of CRISPR Gene Editing Components",
+   "doi": "https://doi.org/10.1002/smtd.202401632",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.1002/smtd.202401632",
+    "doi": "https://doi.org/10.1002/smtd.202401632",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.1002/smtd.202401632",
+    "pdf_url": null,
+    "source": {
+     "id": "https://openalex.org/S4210232622",
+     "display_name": "Small Methods",
+     "issn_l": "2366-9608",
+     "issn": [
+      "2366-9608"
+     ],
+     "is_oa": false,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "cwts-core",
+      "dongbi-b",
+      "jufo-2",
+      "ki-jl-1",
+      "medline",
+      "norway-1",
+      "poland-100",
+      "russia-white-list-1",
+      "vabb-shw"
+     ],
+     "host_organization": "https://openalex.org/P4310320595",
+     "host_organization_name": "Wiley",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310320595"
+     ],
+     "host_organization_lineage_names": [
+      "Wiley"
+     ],
+     "type": "journal"
+    },
+    "license": "cc-by-nc-nd",
+    "license_id": "https://openalex.org/licenses/cc-by-nc-nd",
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Small Methods",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 76,
+   "publication_date": "2025-05-28",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": null,
+      "display_name": "Fan Wu",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I19820366",
+       "display_name": "Chinese Academy of Sciences",
+       "ror": "https://ror.org/034t30j35",
+       "country_code": "CN",
+       "type": "government",
+       "lineage": [
+        "https://openalex.org/I19820366"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4210121447",
+       "display_name": "Center for Excellence in Molecular Cell Science",
+       "ror": "https://ror.org/02rrdvm96",
+       "country_code": "CN",
+       "type": "facility",
+       "lineage": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210121447"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4210165038",
+       "display_name": "University of Chinese Academy of Sciences",
+       "ror": "https://ror.org/05qbk4x57",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210165038"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Fan Wu",
+     "raw_affiliation_strings": [
+      "Key Laboratory of RNA Innovation, Science and Engineering, Center for Excellence in Molecular Cell Science, Shanghai Institute of Biochemistry and Cell Biology, Chinese Academy of Sciences, University of Chinese Academy of Sciences, Shanghai, 200031 China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Key Laboratory of RNA Innovation, Science and Engineering, Center for Excellence in Molecular Cell Science, Shanghai Institute of Biochemistry and Cell Biology, Chinese Academy of Sciences, University of Chinese Academy of Sciences, Shanghai, 200031 China",
+       "institution_ids": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210121447",
+        "https://openalex.org/I4210165038"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5070705638",
+      "display_name": "Nei Li",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I19820366",
+       "display_name": "Chinese Academy of Sciences",
+       "ror": "https://ror.org/034t30j35",
+       "country_code": "CN",
+       "type": "government",
+       "lineage": [
+        "https://openalex.org/I19820366"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4210121447",
+       "display_name": "Center for Excellence in Molecular Cell Science",
+       "ror": "https://ror.org/02rrdvm96",
+       "country_code": "CN",
+       "type": "facility",
+       "lineage": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210121447"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4210165038",
+       "display_name": "University of Chinese Academy of Sciences",
+       "ror": "https://ror.org/05qbk4x57",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210165038"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Nei Li",
+     "raw_affiliation_strings": [
+      "Key Laboratory of RNA Innovation, Science and Engineering, Center for Excellence in Molecular Cell Science, Shanghai Institute of Biochemistry and Cell Biology, Chinese Academy of Sciences, University of Chinese Academy of Sciences, Shanghai, 200031 China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Key Laboratory of RNA Innovation, Science and Engineering, Center for Excellence in Molecular Cell Science, Shanghai Institute of Biochemistry and Cell Biology, Chinese Academy of Sciences, University of Chinese Academy of Sciences, Shanghai, 200031 China",
+       "institution_ids": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210121447",
+        "https://openalex.org/I4210165038"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5083120274",
+      "display_name": "Yi Xiao",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0001-7274-6774",
+      "observed_orcids": [
+       "https://orcid.org/0000-0001-7274-6774"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I19820366",
+       "display_name": "Chinese Academy of Sciences",
+       "ror": "https://ror.org/034t30j35",
+       "country_code": "CN",
+       "type": "government",
+       "lineage": [
+        "https://openalex.org/I19820366"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4210121447",
+       "display_name": "Center for Excellence in Molecular Cell Science",
+       "ror": "https://ror.org/02rrdvm96",
+       "country_code": "CN",
+       "type": "facility",
+       "lineage": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210121447"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4210165038",
+       "display_name": "University of Chinese Academy of Sciences",
+       "ror": "https://ror.org/05qbk4x57",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210165038"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Yudian Xiao",
+     "raw_affiliation_strings": [
+      "Key Laboratory of RNA Innovation, Science and Engineering, Center for Excellence in Molecular Cell Science, Shanghai Institute of Biochemistry and Cell Biology, Chinese Academy of Sciences, University of Chinese Academy of Sciences, Shanghai, 200031 China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Key Laboratory of RNA Innovation, Science and Engineering, Center for Excellence in Molecular Cell Science, Shanghai Institute of Biochemistry and Cell Biology, Chinese Academy of Sciences, University of Chinese Academy of Sciences, Shanghai, 200031 China",
+       "institution_ids": [
+        "https://openalex.org/I19820366",
+        "https://openalex.org/I4210121447",
+        "https://openalex.org/I4210165038"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4409775906",
+   "display_name": "Transforming Pharmacogenomics and CRISPR Gene Editing with the Power of Artificial Intelligence for Precision Medicine",
+   "doi": "https://doi.org/10.3390/pharmaceutics17050555",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.3390/pharmaceutics17050555",
+    "doi": "https://doi.org/10.3390/pharmaceutics17050555",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.3390/pharmaceutics17050555",
+    "pdf_url": "https://www.mdpi.com/1999-4923/17/5/555/pdf?version=1745478798",
+    "source": {
+     "id": "https://openalex.org/S30283931",
+     "display_name": "Pharmaceutics",
+     "issn_l": "1999-4923",
+     "issn": [
+      "1999-4923"
+     ],
+     "is_oa": true,
+     "is_in_doaj": true,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "cwts-core",
+      "doaj",
+      "norway-1",
+      "poland-100",
+      "russia-white-list-1",
+      "vabb-shw"
+     ],
+     "host_organization": "https://openalex.org/P4310310987",
+     "host_organization_name": "Multidisciplinary Digital Publishing Institute",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310310987"
+     ],
+     "host_organization_lineage_names": [
+      "Multidisciplinary Digital Publishing Institute"
+     ],
+     "type": "journal"
+    },
+    "license": "cc-by",
+    "license_id": "https://openalex.org/licenses/cc-by",
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Pharmaceutics",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 71,
+   "publication_date": "2025-04-24",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5034673958",
+      "display_name": "Amit Kumar Srivastav",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0002-6488-4197",
+      "observed_orcids": [
+       "https://orcid.org/0000-0002-6488-4197"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I6332465",
+       "display_name": "Morehouse School of Medicine",
+       "ror": "https://ror.org/01pbhra64",
+       "country_code": "US",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I6332465"
+       ]
+      }
+     ],
+     "countries": [
+      "US"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Amit Kumar Srivastav",
+     "raw_affiliation_strings": [
+      "Department of Microbiology, Biochemistry, and Immunology, Morehouse School of Medicine, 720 Westview Drive SW, Atlanta, GA 30310, USA"
+     ],
+     "raw_orcid": "https://orcid.org/0000-0002-6488-4197",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Microbiology, Biochemistry, and Immunology, Morehouse School of Medicine, 720 Westview Drive SW, Atlanta, GA 30310, USA",
+       "institution_ids": [
+        "https://openalex.org/I6332465"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5048931945",
+      "display_name": "Manoj Kumar Mishra",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0001-7563-6474",
+      "observed_orcids": [
+       "https://orcid.org/0000-0001-7563-6474"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I145611464",
+       "display_name": "Alabama State University",
+       "ror": "https://ror.org/01eedy375",
+       "country_code": "US",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I145611464"
+       ]
+      }
+     ],
+     "countries": [
+      "US"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Manoj Kumar Mishra",
+     "raw_affiliation_strings": [
+      "Department of Biological Sciences, Alabama State University, Montgomery, AL 36104, USA"
+     ],
+     "raw_orcid": "https://orcid.org/0000-0001-7563-6474",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Biological Sciences, Alabama State University, Montgomery, AL 36104, USA",
+       "institution_ids": [
+        "https://openalex.org/I145611464"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5111606894",
+      "display_name": "James W. Lillard",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I6332465",
+       "display_name": "Morehouse School of Medicine",
+       "ror": "https://ror.org/01pbhra64",
+       "country_code": "US",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I6332465"
+       ]
+      }
+     ],
+     "countries": [
+      "US"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "James W. Lillard Jr.",
+     "raw_affiliation_strings": [
+      "Cancer Health Equity Institute, Morehouse School of Medicine, 720 Westview Drive SW, Atlanta, GA 30310-1495, USA",
+      "Department of Microbiology, Biochemistry, and Immunology, Morehouse School of Medicine, 720 Westview Drive SW, Atlanta, GA 30310, USA"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Cancer Health Equity Institute, Morehouse School of Medicine, 720 Westview Drive SW, Atlanta, GA 30310-1495, USA",
+       "institution_ids": [
+        "https://openalex.org/I6332465"
+       ]
+      },
+      {
+       "raw_affiliation_string": "Department of Microbiology, Biochemistry, and Immunology, Morehouse School of Medicine, 720 Westview Drive SW, Atlanta, GA 30310, USA",
+       "institution_ids": [
+        "https://openalex.org/I6332465"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4407584444",
+   "display_name": "Vectors in CRISPR Gene Editing for Neurological Disorders: Challenges and Opportunities",
+   "doi": "https://doi.org/10.1002/adbi.202400374",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.1002/adbi.202400374",
+    "doi": "https://doi.org/10.1002/adbi.202400374",
+    "is_oa": false,
+    "landing_page_url": "https://doi.org/10.1002/adbi.202400374",
+    "pdf_url": null,
+    "source": {
+     "id": "https://openalex.org/S4210178898",
+     "display_name": "Advanced Biology",
+     "issn_l": "2701-0198",
+     "issn": [
+      "2701-0198"
+     ],
+     "is_oa": false,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "cwts-core",
+      "dongbi-c",
+      "jufo-1",
+      "ki-jl-1",
+      "medline",
+      "poland-20",
+      "russia-white-list-2"
+     ],
+     "host_organization": "https://openalex.org/P4310320595",
+     "host_organization_name": "Wiley",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310320595"
+     ],
+     "host_organization_lineage_names": [
+      "Wiley"
+     ],
+     "type": "journal"
+    },
+    "license": null,
+    "license_id": null,
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Advanced Biology",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 12,
+   "publication_date": "2025-02-14",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5109755324",
+      "display_name": "Kexin Xiong",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I38877650",
+       "display_name": "Zhengzhou University",
+       "ror": "https://ror.org/04ypx8c21",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I38877650"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Kexin Xiong",
+     "raw_affiliation_strings": [
+      "School of Pharmaceutical Sciences Zhengzhou University Henan Key Laboratory of Targeting Therapy and Diagnosis for Critical Diseases  Zhengzhou 450001 China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "School of Pharmaceutical Sciences Zhengzhou University Henan Key Laboratory of Targeting Therapy and Diagnosis for Critical Diseases  Zhengzhou 450001 China",
+       "institution_ids": [
+        "https://openalex.org/I38877650"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": null,
+      "display_name": "Xiaxia Wang",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I38877650",
+       "display_name": "Zhengzhou University",
+       "ror": "https://ror.org/04ypx8c21",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I38877650"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Xiaxia Wang",
+     "raw_affiliation_strings": [
+      "School of Pharmaceutical Sciences Zhengzhou University Henan Key Laboratory of Targeting Therapy and Diagnosis for Critical Diseases  Zhengzhou 450001 China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "School of Pharmaceutical Sciences Zhengzhou University Henan Key Laboratory of Targeting Therapy and Diagnosis for Critical Diseases  Zhengzhou 450001 China",
+       "institution_ids": [
+        "https://openalex.org/I38877650"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": null,
+      "display_name": "Caicai Feng",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I38877650",
+       "display_name": "Zhengzhou University",
+       "ror": "https://ror.org/04ypx8c21",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I38877650"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Caicai Feng",
+     "raw_affiliation_strings": [
+      "School of Pharmaceutical Sciences Zhengzhou University Henan Key Laboratory of Targeting Therapy and Diagnosis for Critical Diseases  Zhengzhou 450001 China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "School of Pharmaceutical Sciences Zhengzhou University Henan Key Laboratory of Targeting Therapy and Diagnosis for Critical Diseases  Zhengzhou 450001 China",
+       "institution_ids": [
+        "https://openalex.org/I38877650"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4417527107",
+   "display_name": "The potential and innovative applications of CRISPR gene editing technology in enzyme gene development",
+   "doi": "https://doi.org/10.1016/j.enzmictec.2025.110799",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.1016/j.enzmictec.2025.110799",
+    "doi": "https://doi.org/10.1016/j.enzmictec.2025.110799",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.1016/j.enzmictec.2025.110799",
+    "pdf_url": null,
+    "source": {
+     "id": "https://openalex.org/S4210230422",
+     "display_name": "Enzyme and Microbial Technology",
+     "issn_l": "0141-0229",
+     "issn": [
+      "0141-0229",
+      "1879-0909"
+     ],
+     "is_oa": false,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "anvur-scientific",
+      "cwts-core",
+      "dongbi-b",
+      "jufo-1",
+      "medline",
+      "norway-1",
+      "poland-70",
+      "russia-white-list-2"
+     ],
+     "host_organization": "https://openalex.org/P4310320990",
+     "host_organization_name": "Elsevier BV",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310320990"
+     ],
+     "host_organization_lineage_names": [
+      "Elsevier BV"
+     ],
+     "type": "journal"
+    },
+    "license": "cc-by-nc-nd",
+    "license_id": "https://openalex.org/licenses/cc-by-nc-nd",
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Enzyme and Microbial Technology",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 3,
+   "publication_date": "2025-12-20",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5048127102",
+      "display_name": "Youmin Zhu",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0001-8164-5713",
+      "observed_orcids": [
+       "https://orcid.org/0000-0001-8164-5713"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [],
+     "countries": [],
+     "is_corresponding": true,
+     "contributor_roles": [],
+     "raw_author_name": "Youmin Zhu",
+     "raw_affiliation_strings": [
+      "Shanghai AZ Science and Technology Co., Ltd., 58 Yuanmei Rd, Shanghai 201109, China. Electronic address: Jeremyisflying@163.com"
+     ],
+     "raw_orcid": "https://orcid.org/0000-0001-8164-5713",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Shanghai AZ Science and Technology Co., Ltd., 58 Yuanmei Rd, Shanghai 201109, China. Electronic address: Jeremyisflying@163.com",
+       "institution_ids": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W7164657616",
+   "display_name": "Lonvoguran Ziclumeran — In Vivo CRISPR Gene Editing in Hereditary Angioedema",
+   "doi": "https://doi.org/10.1056/nejmoa2600931",
+   "publication_year": 2026,
+   "primary_location": {
+    "id": "doi:10.1056/nejmoa2600931",
+    "doi": "https://doi.org/10.1056/nejmoa2600931",
+    "is_oa": false,
+    "landing_page_url": "https://doi.org/10.1056/nejmoa2600931",
+    "pdf_url": null,
+    "source": {
+     "id": "https://openalex.org/S62468778",
+     "display_name": "New England Journal of Medicine",
+     "issn_l": "0028-4793",
+     "issn": [
+      "0028-4793",
+      "0096-6762",
+      "1533-4406",
+      "2163-2928",
+      "2163-2952",
+      "2331-4710"
+     ],
+     "is_oa": false,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "anvur-class-a",
+      "anvur-scientific",
+      "cwts-core",
+      "dongbi-a",
+      "doyens",
+      "jufo-3",
+      "ki-jl-3",
+      "medline",
+      "norway-2",
+      "poland-200",
+      "russia-white-list-1",
+      "vabb-shw"
+     ],
+     "host_organization": "https://openalex.org/P4310320239",
+     "host_organization_name": "Massachusetts Medical Society",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310320239"
+     ],
+     "host_organization_lineage_names": [
+      "Massachusetts Medical Society"
+     ],
+     "type": "journal"
+    },
+    "license": null,
+    "license_id": null,
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "New England Journal of Medicine",
+    "raw_type": "journal-article"
+   },
+   "type": "article",
+   "cited_by_count": 17,
+   "publication_date": "2026-06-13",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5061828081",
+      "display_name": "Danny M. Cohn",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0002-9036-3723",
+      "observed_orcids": [
+       "https://orcid.org/0000-0002-9036-3723"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I4210151833",
+       "display_name": "Amsterdam UMC",
+       "ror": "https://ror.org/05grdyy37",
+       "country_code": "NL",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I4210151833"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I4405257531",
+       "display_name": "Amsterdam Cardiovascular Sciences",
+       "ror": "https://ror.org/05c9qnd49",
+       "country_code": "NL",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I4405257531"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I887064364",
+       "display_name": "University of Amsterdam",
+       "ror": "https://ror.org/04dkp9463",
+       "country_code": "NL",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I887064364"
+       ]
+      }
+     ],
+     "countries": [
+      "NL"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Danny M. Cohn",
+     "raw_affiliation_strings": [
+      "Department of Vascular Medicine, Amsterdam Cardiovascular Sciences, Amsterdam University Medical Centers, University of Amsterdam, Amsterdam"
+     ],
+     "raw_orcid": "https://orcid.org/0000-0002-9036-3723",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Vascular Medicine, Amsterdam Cardiovascular Sciences, Amsterdam University Medical Centers, University of Amsterdam, Amsterdam",
+       "institution_ids": [
+        "https://openalex.org/I4210151833",
+        "https://openalex.org/I4405257531",
+        "https://openalex.org/I887064364"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5034366522",
+      "display_name": "Padmalal Gurugama",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I2802466933",
+       "display_name": "Cambridge University Hospitals NHS Foundation Trust",
+       "ror": "https://ror.org/04v54gj93",
+       "country_code": "GB",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I2802466933"
+       ]
+      }
+     ],
+     "countries": [
+      "GB"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Padmalal Gurugama",
+     "raw_affiliation_strings": [
+      "Cambridge University Hospitals, NHS Foundation Trust, Cambridge, United Kingdom"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Cambridge University Hospitals, NHS Foundation Trust, Cambridge, United Kingdom",
+       "institution_ids": [
+        "https://openalex.org/I2802466933"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5089073407",
+      "display_name": "Hilary J Longhurst",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0003-2891-566X",
+      "observed_orcids": [
+       "https://orcid.org/0000-0003-2891-566X"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I154130895",
+       "display_name": "University of Auckland",
+       "ror": "https://ror.org/03b94tp07",
+       "country_code": "NZ",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I154130895"
+       ]
+      },
+      {
+       "id": "https://openalex.org/I2801418622",
+       "display_name": "Auckland City Hospital",
+       "ror": "https://ror.org/05e8jge82",
+       "country_code": "NZ",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I2801418622",
+        "https://openalex.org/I4405259026"
+       ]
+      }
+     ],
+     "countries": [
+      "NZ"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Hilary J. Longhurst",
+     "raw_affiliation_strings": [
+      "Department of Medicine, University of Auckland, Auckland, New Zealand",
+      "Te Toka Tumai, Department of Immunology, Auckland City Hospital, Auckland, New Zealand"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Medicine, University of Auckland, Auckland, New Zealand",
+       "institution_ids": [
+        "https://openalex.org/I154130895"
+       ]
+      },
+      {
+       "raw_affiliation_string": "Te Toka Tumai, Department of Immunology, Auckland City Hospital, Auckland, New Zealand",
+       "institution_ids": [
+        "https://openalex.org/I2801418622"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

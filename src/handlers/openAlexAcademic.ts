@@ -1,5 +1,5 @@
-import{academicDate,academicSortKey,academicDatePolicy}from'./academicDate';
-import {normalizeAcademicQuery} from './academicSourceCache';
+import{academicDate,academicDatePolicy}from'./academicDate';
+import{academicSearchTerms}from'./academicTerms';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {upstreamUnavailable} from '../core/errors';
@@ -17,7 +17,7 @@ export function parseOpenAlex(raw:string,year?:number,recent?:{minYear:number;ma
   const parts=typeof r.publication_date==='string'&&/^\d{4}(?:-\d{2}){0,2}$/.test(r.publication_date)?r.publication_date.split('-').map(Number):undefined;
   papers.push({...(recent?academicDate(parts,y):{}),title,doi,publication_year:y,venue,work_type:text(r.type),venue_type:text(r.primary_location?.source?.type),authors:Array.isArray(r.authorships)?r.authorships.flatMap((a:any)=>text(a?.author?.display_name)?[text(a.author.display_name)!]:[]):[],openalex_citation_count:Number.isSafeInteger(r.cited_by_count)&&r.cited_by_count>=0?r.cited_by_count:null});
  }
- if(recent){papers.sort((a,b)=>academicSortKey(b).localeCompare(academicSortKey(a))||(b.openalex_citation_count??0)-(a.openalex_citation_count??0));}else papers.sort((a,b)=>Number(!!b.publication_year&&!!b.venue&&(['journal','conference'].includes(b.venue_type??'')||b.work_type==='proceedings-article'))-Number(!!a.publication_year&&!!a.venue&&(['journal','conference'].includes(a.venue_type??'')||a.work_type==='proceedings-article')));
+ if(!recent)papers.sort((a,b)=>Number(!!b.publication_year&&!!b.venue&&(['journal','conference'].includes(b.venue_type??'')||b.work_type==='proceedings-article'))-Number(!!a.publication_year&&!!a.venue&&(['journal','conference'].includes(a.venue_type??'')||a.work_type==='proceedings-article')));
  return{total:Math.min(j.meta.count,1e8),papers:papers.slice(0,5)};
 }
 export type OpenAlexFailureClass='http_429'|'http_402'|'http_403'|'http_5xx'|'http_other'|'timeout'|'body_limit'|'parse'|'transport';
@@ -34,10 +34,8 @@ async function read(url:string){
  active.set(url,io);let timer:ReturnType<typeof setTimeout>|undefined;
  try{return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{abort.abort();reject(tagged('OpenAlex deadline','timeout'));},2500);})]);}finally{clearTimeout(timer);}
 }
-export function academicSearchTerms(q:string):string {
- const stripped=q.trim().replace(/^(?:(?:what|which) (?:are|is) (?:the )?(?:best |top |most cited |recent )?(?:papers|research|studies|articles)(?: (?:on|about|for))?|(?:can you |could you )?(?:find|show|list)(?: me)?(?: (?:the |some )?(?:papers|research|studies|articles))?(?: (?:on|about|for))?)\s+/i,'').replace(/\?$/,'').trim();
- return normalizeAcademicQuery(stripped||q);
-}
+/** Question scaffolding is not a search term; see academicTerms. */
+export {academicSearchTerms} from './academicTerms';
 export function academicLeadAuthor(authors:string[]):string {
  if(!authors.length)return 'authors unavailable';
  const first=authors[0];
@@ -45,16 +43,19 @@ export function academicLeadAuthor(authors:string[]):string {
  const surname=first.split(/\s+/).at(-1)!;
  return surname+(authors.length>1?' et al.':'');
 }
-export async function openAlexAnswer(q:string,year?:number,recent?:{minYear:number;maxYear:number},trunc?:QueryTruncation,quoted?:string):Promise<Record<string,unknown>>{
- const url=`https://api.openalex.org/works?search=${encodeURIComponent(academicSearchTerms(q))}&per-page=10&select=id,display_name,doi,publication_year,primary_location,type,authorships,cited_by_count${recent?',publication_date':''}${recent?`&filter=publication_year:${recent.minYear}-${recent.maxYear},cited_by_count:>0&sort=publication_date:desc,cited_by_count:desc`:year?`&filter=publication_year:${year}`:''}`;
+/** A window is a filter: the index keeps its own relevance order inside it, so the newest loose match cannot outrank the topic. */
+const windowFilter=(recent:{minYear:number;maxYear:number})=>`publication_year:${recent.minYear===recent.maxYear?recent.minYear:`${recent.minYear}-${recent.maxYear}`},cited_by_count:>0`;
+export async function openAlexAnswer(q:string,year?:number,recent?:{minYear:number;maxYear:number},trunc?:QueryTruncation,quoted?:string,askedQuestion?:string):Promise<Record<string,unknown>>{
+ const url=`https://api.openalex.org/works?search=${encodeURIComponent(academicSearchTerms(q))}&per-page=10&select=id,display_name,doi,publication_year,primary_location,type,authorships,cited_by_count${recent?',publication_date':''}${recent?`&filter=${windowFilter(recent)}`:year?`&filter=publication_year:${year}`:''}`;
  const observation=await read(url);let parsed:{total:number;papers:Paper[]};try{parsed=parseOpenAlex(observation.raw,year,recent);}catch(e){throw Object.assign(e as Error,{openalexClass:'parse'});}const {total,papers}=parsed;
- const evidence=JSON.stringify({query:q,...(quoted?{search_scope:'quoted_title',quoted_title:quoted}:{}),...(trunc?{query_truncated:true,...trunc}:{}),year_filter:year??null,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),papers,total_matches:total,raw_body:observation.raw,fetched_at:observation.at,source_policy:'OpenAlex keyless index; source citation counts, not quality or peer-review proof; records missing both year and venue omitted; '+(recent?'publication date order after citation floor; ':'journal/proceedings metadata preferred; ')+'DOI-bearing records only'});
+ const evidence=JSON.stringify({query:q,...(quoted?{search_scope:'quoted_title',quoted_title:quoted}:{}),...(trunc?{query_truncated:true,...trunc}:{}),year_filter:year??null,...(recent?{recent_window:recent,citation_floor:1,sort:'relevance order inside the window',date_policy:academicDatePolicy}:{}),papers,total_matches:total,raw_body:observation.raw,fetched_at:observation.at,source_policy:'OpenAlex keyless index; source citation counts, not quality or peer-review proof; records missing both year and venue omitted; '+(recent?'relevance order inside the publication window after citation floor; ':'journal/proceedings metadata preferred; ')+'DOI-bearing records only'});
  const receipt=makeReceipt('ACADEMIC_SEARCH_GENERAL',url,evidence,'OpenAlex index metadata, not a quality or peer-review verdict');receipt.fetched_at=observation.at;
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const details=(p:Paper,lead=false)=>`${p.title} (${lead?academicLeadAuthor(p.authors):(p.authors.slice(0,3).join(', ')||'authors unavailable')}, ${p.publication_year??'year unavailable'}, ${p.venue??'venue unavailable'}, ${p.openalex_citation_count??'unknown'} OpenAlex citations, DOI ${p.doi})`;
- const asked=Array.from(q).slice(0,80).join('');
- const lead=papers.length?`Top match for '${asked}': ${details(papers[0],true)}.`:`No eligible DOI-bearing records for '${asked}' in the returned sample.`;
+ // The answer names the question that was asked, not the search string the scaffolding was cut down to.
+ const asked=Array.from(askedQuestion??q).slice(0,80).join('');
+ const lead=papers.length?`Top match for '${asked}': ${details(papers[0],true)}.`:(recent?`No DOI-bearing record with at least one OpenAlex citation inside the ${recent.minYear}-${recent.maxYear} publication window for '${asked}'; absence inside this window is not proof no paper exists on the topic.`:`No eligible DOI-bearing records for '${asked}' in the returned sample.`);
  const also=papers.length>1?` Also relevant: ${papers.slice(1,5).map(p=>details(p)).join('; ')}.`:'';
- const answer=`${quoted?titleScopeSentence(quoted,papers.length?papers[0].title:null,trunc):trunc?truncationSentence(trunc):''}${recent?`Recent publication window ${recent.minYear}-${recent.maxYear}; at least 1 OpenAlex citation; newest publication first. ${academicDatePolicy} `:''}${lead}${also} Returned ${papers.length} eligible records from ${total} index matches${year?` in ${year}`:''}. Single named index: OpenAlex; citation counts are its own, not quality or peer-review proof; fetched ${observation.at}, cache up to15minutes.`;
- return envelope('ACADEMIC_SEARCH_GENERAL',{papers,paper_titles:papers.map(p=>p.title),dois:papers.map(p=>p.doi),total_matches:total,...(quoted?{search_scope:'quoted_title',quoted_title:quoted}:{}),...(trunc?{query_truncated:true,...trunc}:{}),brief:Array.from(`${papers.length} OpenAlex results: ${papers[0]?.title??'no eligible records'}`).slice(0,80).join(''),year_filter:year??null,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),as_of:observation.at,fetched_at:observation.at,age_seconds:Math.max(0,Math.floor((Date.now()-Date.parse(observation.at))/1000)),stale:false,metadata_scope:'OpenAlex indexed metadata and citation counts, not proof of peer review'},receipt,{answer,verdict:'verified',confidence:0.85,source:url});
+ const answer=`${quoted?titleScopeSentence(quoted,papers.length?papers[0].title:null,trunc):trunc?truncationSentence(trunc):''}${recent?`Publication window ${recent.minYear}-${recent.maxYear}; at least 1 OpenAlex citation; the index's own relevance order inside the window. ${academicDatePolicy} `:''}${lead}${also} Returned ${papers.length} eligible records from ${total} index matches${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}${year?` in ${year}`:''}. Single named index: OpenAlex; citation counts are its own, not quality or peer-review proof; fetched ${observation.at}, cache up to15minutes.`;
+ return envelope('ACADEMIC_SEARCH_GENERAL',{papers,paper_titles:papers.map(p=>p.title),dois:papers.map(p=>p.doi),total_matches:total,...(quoted?{search_scope:'quoted_title',quoted_title:quoted}:{}),...(trunc?{query_truncated:true,...trunc}:{}),brief:Array.from(`${papers.length} OpenAlex results${recent?` in ${recent.minYear}-${recent.maxYear}`:''}: ${papers[0]?.title??'no eligible records'}`).slice(0,80).join(''),year_filter:year??null,...(recent?{recent_window:recent,citation_floor:1,sort:'relevance order inside the window',date_policy:academicDatePolicy}:{}),as_of:observation.at,fetched_at:observation.at,age_seconds:Math.max(0,Math.floor((Date.now()-Date.parse(observation.at))/1000)),stale:false,metadata_scope:'OpenAlex indexed metadata and citation counts, not proof of peer review'},receipt,{answer,verdict:'verified',confidence:0.85,source:url});
 }

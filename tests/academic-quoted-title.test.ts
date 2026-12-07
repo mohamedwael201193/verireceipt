@@ -107,7 +107,7 @@ describe("ACADEMIC_SEARCH_GENERAL quoted titles", () => {
     stubCrossref();
     const out = await handleAcademicSearch({ query: `${question} Compare the latest follow-up work.` }) as Record<string, any>;
     expect(out.recent_window).toBeTruthy();
-    expect(String(out.answer)).toContain("Recent publication window");
+    expect(String(out.answer)).toContain("Publication window");
   });
   it("a quoted title longer than the search slot is cut, flagged and never claimed as a full-title search", async () => {
     // Synthetic title, labelled: long enough to exceed the 256-byte slot, built from ordinary words.

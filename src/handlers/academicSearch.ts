@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import{academicDate,academicSortKey,academicDatePolicy}from'./academicDate';
+import{academicDate,academicDatePolicy}from'./academicDate';
 import {openAlexAnswer} from './openAlexAcademic';
+import {academicSearchTerms} from './academicTerms';
 // Closed label for the openalex_failure log line only; the thrown error is tagged in openAlexAcademic.ts. Untagged is 'transport'.
 const OPENALEX_FAILURE_CLASSES=['http_429','http_402','http_403','http_5xx','http_other','timeout','body_limit','parse','transport'];
 const openAlexFailureClass=(error:unknown):string=>{const c=(error as any)?.openalexClass;return typeof c==='string'&&OPENALEX_FAILURE_CLASSES.includes(c)?c:'transport';};
@@ -14,11 +15,40 @@ import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { withAnswerClass, byteLenBucket, resultBucket } from "../core/answerClass";
 
-import {cachedAcademicBody,normalizeAcademicQuery} from './academicSourceCache';
+import {cachedAcademicBody} from './academicSourceCache';
 export const INTENT = "ACADEMIC_SEARCH_GENERAL";
 const ROWS = 5;
 /** Words that switch the search to the recent-publication window. Also read by the refusal log label. */
 export const ACADEMIC_RECENT_RE = /\b(?:recent|latest|new|current|this\s+year)\b/i;
+/**
+ * A publication window named in the question. The matched text is the date
+ * clause, not a search term: it filters the index, and it never reaches the
+ * search string. Only a preposition or a range names a window: a bare four-digit
+ * number is left alone, because a title can carry one ("2001: A Space Odyssey").
+ */
+export interface AcademicWindow { minYear: number; maxYear: number }
+const ACADEMIC_NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+export function academicDateWindow(text: string, currentYear: number = new Date().getUTCFullYear()): (AcademicWindow & { text: string }) | null {
+  const usable = (a: number, b: number) => a >= 1900 && a <= b && b <= currentYear;
+  const span = (re: RegExp) => text.match(re);
+  // "published in the last two years": the publication verb belongs to the date clause, not the topic.
+  let m = span(/\b(?:(?:published|posted|released|dated)\s+)?(?:(?:in|over|during|from|for|within)\s+)?(?:the\s+)?(?:last|past|previous)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+years?\b/i);
+  if (m) {
+    const n = /^\d+$/.test(m[1]) ? Number(m[1]) : ACADEMIC_NUMBER_WORDS[m[1].toLowerCase()];
+    if (Number.isInteger(n) && n >= 1 && n <= 99) return { minYear: currentYear - n + 1, maxYear: currentYear, text: m[0] };
+  }
+  m = span(/\b(?:(?:published|posted|released|dated)\s+)?(?:(?:in|over|during|from|for|within)\s+)?(?:the\s+)?(?:last|past|previous)\s+decade\b/i);
+  if (m) return { minYear: currentYear - 9, maxYear: currentYear, text: m[0] };
+  m = span(/\b(?:(?:published|posted|released|dated)\s+)?between\s+((?:19|20)\d{2})\s+and\s+((?:19|20)\d{2})\b/i);
+  if (m) { const a = Number(m[1]), b = Number(m[2]); if (usable(a, b)) return { minYear: a, maxYear: b, text: m[0] }; }
+  m = span(/\b((?:19|20)\d{2})\s*(?:-|–|to)\s*((?:19|20)\d{2})\b/i);
+  if (m) { const a = Number(m[1]), b = Number(m[2]); if (usable(a, b)) return { minYear: a, maxYear: b, text: m[0] }; }
+  m = span(/\b(?:(?:published|posted|released|dated)\s+)?(?:since|after|from)\s+((?:19|20)\d{2})\b/i);
+  if (m) { const a = Number(m[1]); if (usable(a, currentYear)) return { minYear: a, maxYear: currentYear, text: m[0] }; }
+  m = span(/\b(?:(?:published|posted|released|dated)\s+)?(?:in|during)\s+((?:19|20)\d{2})\b/i);
+  if (m) { const a = Number(m[1]); if (usable(a, a)) return { minYear: a, maxYear: a, text: m[0] }; }
+  return null;
+}
 /** Onchain request slot caps query at 256 bytes. */
 /** The onchain request slot is 256 bytes; the search provider is asked with at most this many. */
 const SEARCH_SLOT_BYTES = 256;
@@ -181,7 +211,11 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   // A quoted title is the search string; only a question without one is cut to the slot.
   const quoted = quotedTitle(cleaned);
   const quotedBytes = quoted ? Buffer.byteLength(quoted, "utf8") : 0;
-  const fitted = fitSearchQuery(quoted ?? cleaned);
+  // A window named in the question filters the index and is cut out of the search string.
+  const windowText = quoted ? cleaned.split(quoted).join(" ") : cleaned;
+  const win = academicDateWindow(windowText);
+  const searchSource = win ? cleanQuery(cleaned.split(win.text).join(" ")) : cleaned;
+  const fitted = fitSearchQuery(quoted ?? searchSource);
   // A quoted title longer than the slot is cut like a long question, and the answer says so.
   const trunc: QueryTruncation | undefined = quoted !== null
     ? (quotedBytes > SEARCH_SLOT_BYTES
@@ -198,10 +232,11 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   let year:number|undefined;
   if(query.year!==undefined){year=Number(query.year);if(!/^\d{4}$/.test(query.year)||!Number.isInteger(year)||year<1000||year>new Date().getUTCFullYear())throw badRequest('INVALID_YEAR','year must be a four-digit publication year, not in the future');}
   const currentYear=new Date().getUTCFullYear();
-  const recent=ACADEMIC_RECENT_RE.test(recentText)?{minYear:year??currentYear-3,maxYear:year??currentYear}:undefined;
+  // A named year or window wins over the recent default; the year parameter wins over both.
+  const recent=year!==undefined?{minYear:year,maxYear:year}:win?{minYear:win.minYear,maxYear:win.maxYear}:ACADEMIC_RECENT_RE.test(recentText)?{minYear:currentYear-3,maxYear:currentYear}:undefined;
   const lenClass=byteLenBucket(asked);
-  try{const answered=await openAlexAnswer(q,year,recent,trunc,quoted??undefined);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;console.warn(JSON.stringify({event:'openalex_failure',class:openAlexFailureClass(error),fell_back_to:'crossref'}));}
-  const url = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(normalizeAcademicQuery(q))}&rows=${recent?20:ROWS}${recent?`&filter=from-pub-date:${recent.minYear}-01-01,until-pub-date:${recent.maxYear}-12-31&sort=published&order=desc`:year?`&filter=from-pub-date:${year}-01-01,until-pub-date:${year}-12-31`:""}`;
+  try{const answered=await openAlexAnswer(q,year,recent,trunc,quoted??undefined,asked);const n=Array.isArray(answered.papers)?answered.papers.length:0;return withAnswerClass(answered,INTENT,{source:'openalex',result_bucket:resultBucket(n),query_len_bucket:lenClass});}catch(error){if((error as any)?.code==='RECEIPT_PERSIST_FAILED')throw error;console.warn(JSON.stringify({event:'openalex_failure',class:openAlexFailureClass(error),fell_back_to:'crossref'}));}
+  const url = `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(academicSearchTerms(q))}&rows=${recent?20:ROWS}${recent?`&filter=from-pub-date:${recent.minYear}-01-01,until-pub-date:${recent.maxYear}-12-31`:year?`&filter=from-pub-date:${year}-01-01,until-pub-date:${year}-12-31`:""}`;
   const observation = await cachedAcademicBody(recent?`${q} recent:${recent.minYear}-${recent.maxYear} citations:1`:year?`${q} year:${year}`:q,url,UA,body=>{parseCrossrefWorks(body);}).catch((err:unknown)=>{
     if(err&&typeof err==='object'&&'code' in err)throw err;
     throw upstreamUnavailable('CROSSREF_UNREACHABLE','Both scholarly sources unavailable');
@@ -210,7 +245,6 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   const ageSeconds=Math.floor((Date.now()-Date.parse(fetchedAt))/1000),stale=Boolean(staleReason);
   const parsedWorks=parseCrossrefWorks(raw,recent?20:ROWS,Boolean(recent));
   const total=parsedWorks.total,eligible=parsedWorks.papers.filter(p=>(p.publication_year!==null||p.venue!==null)&&(year===undefined||p.publication_year===year)&&(!recent||(p.publication_year!==null&&p.publication_year>=recent.minYear&&p.publication_year<=recent.maxYear&&p.crossref_citation_count!==null&&p.crossref_citation_count>=1)));
-  if(recent)eligible.sort((a,b)=>academicSortKey(b).localeCompare(academicSortKey(a))||(b.crossref_citation_count??0)-(a.crossref_citation_count??0));
   const papers=eligible.slice(0,ROWS),skipped=parsedWorks.skipped+parsedWorks.papers.length-eligible.length;
   const asOf = fetchedAt;
   const titles = papers.map((p) => p.title);
@@ -229,7 +263,7 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
     ? `${papers.length} of ${total} Crossref matches; top: ${papers[0].title}`
     : `No Crossref matches for this query`;
   const brief = Array.from((stale ? "STALE cached search; " : "")+briefRaw).slice(0, 80).join("");
-  const evidence = JSON.stringify({ query: q, ...(quoted ? { search_scope: 'quoted_title', quoted_title: quoted } : {}), ...(trunc ? { query_truncated: true, ...trunc } : {}), as_of: asOf, total_matches: total,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),
+  const evidence = JSON.stringify({ query: q, ...(quoted ? { search_scope: 'quoted_title', quoted_title: quoted } : {}), ...(trunc ? { query_truncated: true, ...trunc } : {}), as_of: asOf, total_matches: total,...(recent?{recent_window:recent,citation_floor:1,sort:'relevance order inside the window',date_policy:academicDatePolicy}:{}),
     papers, skipped_items: skipped, stale, stale_reason:staleReason, age_seconds:ageSeconds,
     source_policy: "Crossref REST API, keyless public pool (no mailto: maintainer decision 2026-11-23; project User-Agent instead); single source; sorting mode disclosed",
     raw_body: raw, fetched_at: fetchedAt });
@@ -244,7 +278,7 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
   // The contract's "answer" response field is the envelope's own
   // answer (meta below); the fields object carries the off-chain lists.
   const crossrefResult = envelope(INTENT, {
-    papers,...(recent?{recent_window:recent,citation_floor:1,sort:'publication date descending',date_policy:academicDatePolicy}:{}),
+    papers,...(recent?{recent_window:recent,citation_floor:1,sort:'relevance order inside the window',date_policy:academicDatePolicy}:{}),
     metadata_scope: "Crossref deposited metadata; work type is not proof of peer review; citation counts are Crossref-only",
     paper_titles: titles,
     dois,
@@ -253,14 +287,14 @@ export async function handleAcademicSearch(query: Record<string, string | undefi
     ...(trunc ? { query_truncated: true, ...trunc } : {}),
     brief, as_of:asOf, fetched_at:fetchedAt, age_seconds:ageSeconds, stale, ...(stale?{stale_reason:staleReason}:{}),
   }, receipt, {
-    answer: (quoted ? titleScopeSentence(quoted, papers.length ? papers[0].title : null, trunc) : trunc ? truncationSentence(trunc) : "") + (recent?`Recent publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; newest publication first. ${academicDatePolicy} `:'') + (stale ? `STALE CACHED SEARCH, not a current index query. ${staleReason}; exact result acquired ${fetchedAt}, age ${ageSeconds}s, no titles or counts updated. ` : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) + (papers.length
-      ? `Crossref index: ${total} works match "${q}". Top ${papers.length} by ${recent?'publication date':'Crossref relevance'}: ${listing}. ` +
+    answer: (quoted ? titleScopeSentence(quoted, papers.length ? papers[0].title : null, trunc) : trunc ? truncationSentence(trunc) : "") + (recent?`Publication window ${recent.minYear}-${recent.maxYear}; at least 1 Crossref citation; Crossref's own relevance order inside the window. ${academicDatePolicy} `:'') + (stale ? `STALE CACHED SEARCH, not a current index query. ${staleReason}; exact result acquired ${fetchedAt}, age ${ageSeconds}s, no titles or counts updated. ` : `Crossref observation acquired ${fetchedAt}, age ${ageSeconds}s; may be cached up to15minutes. `) + (papers.length
+      ? `Crossref index: ${total} works match "${asked}"${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}. Top ${papers.length} by Crossref relevance: ${listing}. ` +
         (skipped ? `${skipped} returned item(s) lacked title/DOI or both publication year and venue, or did not meet the year/citation filter, and were skipped. ` : "") +
-        (recent?"The ranking uses publication date after the citation floor, not a quality judgment;":"The ranking is Crossref's own relevance order, not a quality judgment;")+ " the count is Crossref's index match count, not all scholarly papers on the topic. Metadata is as deposited; work type is not proof of peer review, and citation counts are Crossref-only."
-      : `Crossref index: ${total} query matches, but no eligible DOI-bearing records in the returned sample${year?` for ${year}`:""}. Records missing both publication year and venue are omitted. Absence in this sample is not proof no paper exists.`),
+        (recent?"The window and the citation floor are filters; the order inside them is Crossref's own relevance, not a quality judgment;":"The ranking is Crossref's own relevance order, not a quality judgment;")+ " the count is Crossref's index match count for this window, not all scholarly papers on the topic. Metadata is as deposited; work type is not proof of peer review, and citation counts are Crossref-only."
+      : `Crossref index: ${total} query matches${recent?` inside the ${recent.minYear}-${recent.maxYear} publication window`:''}, but no eligible DOI-bearing records in the returned sample${year?` for ${year}`:""}. Records missing both publication year and venue are omitted. Absence in this sample or window is not proof no paper exists.`),
     verdict: stale ? "stale" : "verified",
     confidence: stale ? 0.5 : 0.9,
-    source: `${url}; Crossref REST API single source, ${recent?'publication date order with citation floor':'Crossref relevance order'}; fetched ${fetchedAt}; acquired ${asOf}`,
+    source: `${url}; Crossref REST API single source, ${recent?'relevance order inside the publication window with at least 1 citation':'Crossref relevance order'}; fetched ${fetchedAt}; acquired ${asOf}`,
   });
   return withAnswerClass(crossrefResult, INTENT, { source: 'crossref', result_bucket: resultBucket(papers.length), query_len_bucket: lenClass });
 }

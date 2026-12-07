@@ -128,6 +128,8 @@ describe("ACADEMIC_SEARCH_GENERAL long questions", () => {
     const out = await handleAcademicSearch({ query: q }) as Record<string, any>;
     expect(out.used_query).not.toContain("latest");
     expect(out.recent_window).toBeTruthy();
-    expect(seen[0]).toContain("sort=publication_date:desc");
+    // The window is a filter; the index keeps its own relevance order inside it.
+    expect(seen[0]).toMatch(/filter=publication_year:\d{4}-\d{4}/);
+    expect(seen[0]).not.toContain("sort=publication_date");
   });
 });

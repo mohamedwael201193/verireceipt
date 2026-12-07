@@ -12,4 +12,4 @@ export function academicDate(parts:unknown,year:number|null):{publication_date:s
 export function academicSortKey(p:{publication_date?:string|null;publication_year:number|null}):string{
  return p.publication_date??'';
 }
-export const academicDatePolicy='Publication dates retain source precision; partial dates sort by known year/month precision, without inventing a day. Invalid or conflicting dates are unknown and sort last.';
+export const academicDatePolicy='Publication dates keep the precision the source published; a partial date never gains an invented day. Invalid or conflicting dates are unknown.';

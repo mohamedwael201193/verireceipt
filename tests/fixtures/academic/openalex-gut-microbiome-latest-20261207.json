@@ -1,0 +1,828 @@
+{
+ "meta": {
+  "count": 27400
+ },
+ "results": [
+  {
+   "id": "https://openalex.org/W4406807646",
+   "display_name": "Role of Gut Microbiome in Depression",
+   "doi": "https://doi.org/10.1007/s11940-025-00825-x",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.1007/s11940-025-00825-x",
+    "doi": "https://doi.org/10.1007/s11940-025-00825-x",
+    "is_oa": false,
+    "landing_page_url": "https://doi.org/10.1007/s11940-025-00825-x",
+    "pdf_url": null,
+    "source": {
+     "id": "https://openalex.org/S73587531",
+     "display_name": "Current Treatment Options in Neurology",
+     "issn_l": "1092-8480",
+     "issn": [
+      "1092-8480",
+      "1534-3138"
+     ],
+     "is_oa": false,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "cwts-core",
+      "doyens",
+      "jufo-1",
+      "ki-jl-1",
+      "norway-1",
+      "poland-100",
+      "russia-white-list-1"
+     ],
+     "host_organization": "https://openalex.org/P4310319900",
+     "host_organization_name": "Springer Science+Business Media",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310319900",
+      "https://openalex.org/P4310319965"
+     ],
+     "host_organization_lineage_names": [
+      "Springer Science+Business Media",
+      "Springer Nature"
+     ],
+     "type": "journal"
+    },
+    "license": null,
+    "license_id": null,
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Current Treatment Options in Neurology",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 3,
+   "publication_date": "2025-01-24",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5059032012",
+      "display_name": "Leena Grace Beslin",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0002-7987-0572",
+      "observed_orcids": [
+       "https://orcid.org/0000-0002-7987-0572"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I182997119",
+       "display_name": "Manonmaniam Sundaranar University",
+       "ror": "https://ror.org/02qgw5c67",
+       "country_code": "IN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I182997119"
+       ]
+      }
+     ],
+     "countries": [
+      "IN"
+     ],
+     "is_corresponding": true,
+     "contributor_roles": [],
+     "raw_author_name": "Leena Grace Beslin",
+     "raw_affiliation_strings": [
+      "Department of Zoology, Nesamony Memorial Christian College (Affiliated to Manonmaniam Sundaranar University), Kanyakumari District, Marthandam, 629165, Tamil Nadu, India"
+     ],
+     "raw_orcid": "https://orcid.org/0000-0002-7987-0572",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Zoology, Nesamony Memorial Christian College (Affiliated to Manonmaniam Sundaranar University), Kanyakumari District, Marthandam, 629165, Tamil Nadu, India",
+       "institution_ids": [
+        "https://openalex.org/I182997119"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5116025758",
+      "display_name": "Fathima Humtha S",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I182997119",
+       "display_name": "Manonmaniam Sundaranar University",
+       "ror": "https://ror.org/02qgw5c67",
+       "country_code": "IN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I182997119"
+       ]
+      }
+     ],
+     "countries": [
+      "IN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Fathima Humtha S",
+     "raw_affiliation_strings": [
+      "Department of Zoology, Nesamony Memorial Christian College (Affiliated to Manonmaniam Sundaranar University), Kanyakumari District, Marthandam, 629165, Tamil Nadu, India"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Zoology, Nesamony Memorial Christian College (Affiliated to Manonmaniam Sundaranar University), Kanyakumari District, Marthandam, 629165, Tamil Nadu, India",
+       "institution_ids": [
+        "https://openalex.org/I182997119"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "last",
+     "author": {
+      "id": null,
+      "display_name": "Anju R.F",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I182997119",
+       "display_name": "Manonmaniam Sundaranar University",
+       "ror": "https://ror.org/02qgw5c67",
+       "country_code": "IN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I182997119"
+       ]
+      }
+     ],
+     "countries": [
+      "IN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Anju R.F",
+     "raw_affiliation_strings": [
+      "Department of Zoology, Nesamony Memorial Christian College (Affiliated to Manonmaniam Sundaranar University), Kanyakumari District, Marthandam, 629165, Tamil Nadu, India"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Zoology, Nesamony Memorial Christian College (Affiliated to Manonmaniam Sundaranar University), Kanyakumari District, Marthandam, 629165, Tamil Nadu, India",
+       "institution_ids": [
+        "https://openalex.org/I182997119"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4413762909",
+   "display_name": "The emerging role of the gut microbiome in depression: implications for precision medicine",
+   "doi": "https://doi.org/10.1038/s41380-025-03191-x",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.1038/s41380-025-03191-x",
+    "doi": "https://doi.org/10.1038/s41380-025-03191-x",
+    "is_oa": false,
+    "landing_page_url": "https://doi.org/10.1038/s41380-025-03191-x",
+    "pdf_url": null,
+    "source": {
+     "id": "https://openalex.org/S71149355",
+     "display_name": "Molecular Psychiatry",
+     "issn_l": "1359-4184",
+     "issn": [
+      "1359-4184",
+      "1476-5578"
+     ],
+     "is_oa": false,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "cwts-core",
+      "dongbi-a",
+      "doyens",
+      "jufo-3",
+      "ki-jl-3",
+      "medline",
+      "norway-2",
+      "poland-200",
+      "russia-white-list-1",
+      "vabb-shw"
+     ],
+     "host_organization": "https://openalex.org/P4310319965",
+     "host_organization_name": "Springer Nature",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310319965"
+     ],
+     "host_organization_lineage_names": [
+      "Springer Nature"
+     ],
+     "type": "journal"
+    },
+    "license": null,
+    "license_id": null,
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Molecular Psychiatry",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 23,
+   "publication_date": "2025-08-27",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5066178610",
+      "display_name": "Lanxiang Liu",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0002-7434-4434",
+      "observed_orcids": [
+       "https://orcid.org/0000-0002-7434-4434"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I4210129459",
+       "display_name": "The Affiliated Yongchuan Hospital of Chongqing Medical University",
+       "ror": "https://ror.org/033vnzz93",
+       "country_code": "CN",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I4210129459"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Lanxiang Liu",
+     "raw_affiliation_strings": [
+      "Department of Neurology, NHC Key Laboratory of Diagnosis and Treatment on Brain Functional Diseases, The First Affiliated Hospital of Chongqing Medical University, Chongqing, China",
+      "Department of Neurology, Yongchuan Hospital of Chongqing Medical University, Chongqing, China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Neurology, NHC Key Laboratory of Diagnosis and Treatment on Brain Functional Diseases, The First Affiliated Hospital of Chongqing Medical University, Chongqing, China",
+       "institution_ids": [
+        "https://openalex.org/I4210129459"
+       ]
+      },
+      {
+       "raw_affiliation_string": "Department of Neurology, Yongchuan Hospital of Chongqing Medical University, Chongqing, China",
+       "institution_ids": [
+        "https://openalex.org/I4210129459"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5100438272",
+      "display_name": "Haiyang Wang",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0001-6148-4924",
+      "observed_orcids": [
+       "https://orcid.org/0000-0001-6148-4924"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I4210129459",
+       "display_name": "The Affiliated Yongchuan Hospital of Chongqing Medical University",
+       "ror": "https://ror.org/033vnzz93",
+       "country_code": "CN",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I4210129459"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Haiyang Wang",
+     "raw_affiliation_strings": [
+      "Department of Neurology, NHC Key Laboratory of Diagnosis and Treatment on Brain Functional Diseases, The First Affiliated Hospital of Chongqing Medical University, Chongqing, China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Neurology, NHC Key Laboratory of Diagnosis and Treatment on Brain Functional Diseases, The First Affiliated Hospital of Chongqing Medical University, Chongqing, China",
+       "institution_ids": [
+        "https://openalex.org/I4210129459"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5018529753",
+      "display_name": "Siyi Guo",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0003-0032-7663",
+      "observed_orcids": [
+       "https://orcid.org/0000-0003-0032-7663"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I4210129459",
+       "display_name": "The Affiliated Yongchuan Hospital of Chongqing Medical University",
+       "ror": "https://ror.org/033vnzz93",
+       "country_code": "CN",
+       "type": "healthcare",
+       "lineage": [
+        "https://openalex.org/I4210129459"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Siyi Guo",
+     "raw_affiliation_strings": [
+      "Department of Neurology, NHC Key Laboratory of Diagnosis and Treatment on Brain Functional Diseases, The First Affiliated Hospital of Chongqing Medical University, Chongqing, China"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Department of Neurology, NHC Key Laboratory of Diagnosis and Treatment on Brain Functional Diseases, The First Affiliated Hospital of Chongqing Medical University, Chongqing, China",
+       "institution_ids": [
+        "https://openalex.org/I4210129459"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4403848257",
+   "display_name": "The Impact of Antidepressants on Gut Microbiome and Depression Management",
+   "doi": "https://doi.org/10.36877/pmmb.a0000446",
+   "publication_year": 2024,
+   "primary_location": {
+    "id": "doi:10.36877/pmmb.a0000446",
+    "doi": "https://doi.org/10.36877/pmmb.a0000446",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.36877/pmmb.a0000446",
+    "pdf_url": "https://journals.hh-publisher.com/index.php/pmmb/article/download/1040/552",
+    "source": {
+     "id": "https://openalex.org/S4210217703",
+     "display_name": "Progress In Microbes & Molecular Biology",
+     "issn_l": "2637-1049",
+     "issn": [
+      "2637-1049"
+     ],
+     "is_oa": true,
+     "is_in_doaj": true,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "cwts-core",
+      "doaj",
+      "poland-20"
+     ],
+     "host_organization": "https://openalex.org/P4404682889",
+     "host_organization_name": "HH Publisher",
+     "host_organization_lineage": [
+      "https://openalex.org/P4404682889"
+     ],
+     "host_organization_lineage_names": [
+      "HH Publisher"
+     ],
+     "type": "journal"
+    },
+    "license": "cc-by-nc",
+    "license_id": "https://openalex.org/licenses/cc-by-nc",
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "Progress In Microbes &amp; Molecular Biology",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 10,
+   "publication_date": "2024-07-22",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": null,
+      "display_name": "Ee-Kit Tang",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I11662577",
+       "display_name": "Monash University Malaysia",
+       "ror": "https://ror.org/00yncr324",
+       "country_code": "MY",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I11662577",
+        "https://openalex.org/I56590836"
+       ]
+      }
+     ],
+     "countries": [
+      "MY"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [
+      {
+       "id": "https://openalex.org/contributor-roles/formal-analysis",
+       "display_name": "Formal analysis"
+      },
+      {
+       "id": "https://openalex.org/contributor-roles/writing-original-draft",
+       "display_name": "Writing – original draft"
+      }
+     ],
+     "raw_author_name": "Ee-Kit Tang",
+     "raw_affiliation_strings": [
+      "Novel Bacteria and Drug Discovery Research Group (NBDD), Microbiome and Bioresource Research Strength (MBRS) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia;",
+      "Pathogen Resistome Virulome and Diagnostic Research Group (PathRiD) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Novel Bacteria and Drug Discovery Research Group (NBDD), Microbiome and Bioresource Research Strength (MBRS) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia;",
+       "institution_ids": [
+        "https://openalex.org/I11662577"
+       ]
+      },
+      {
+       "raw_affiliation_string": "Pathogen Resistome Virulome and Diagnostic Research Group (PathRiD) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia",
+       "institution_ids": [
+        "https://openalex.org/I11662577"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5049317871",
+      "display_name": "Ke-Yan Loo",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I11662577",
+       "display_name": "Monash University Malaysia",
+       "ror": "https://ror.org/00yncr324",
+       "country_code": "MY",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I11662577",
+        "https://openalex.org/I56590836"
+       ]
+      }
+     ],
+     "countries": [
+      "MY"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [
+      {
+       "id": "https://openalex.org/contributor-roles/writing-review-editing",
+       "display_name": "Writing – review & editing"
+      }
+     ],
+     "raw_author_name": "Ke-Yan Loo",
+     "raw_affiliation_strings": [
+      "Novel Bacteria and Drug Discovery Research Group (NBDD), Microbiome and Bioresource Research Strength (MBRS) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia;",
+      "Pathogen Resistome Virulome and Diagnostic Research Group (PathRiD) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia"
+     ],
+     "raw_orcid": null,
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Novel Bacteria and Drug Discovery Research Group (NBDD), Microbiome and Bioresource Research Strength (MBRS) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia;",
+       "institution_ids": [
+        "https://openalex.org/I11662577"
+       ]
+      },
+      {
+       "raw_affiliation_string": "Pathogen Resistome Virulome and Diagnostic Research Group (PathRiD) , Jeffrey Cheah School of Medicine and Health Sciences , Monash University Malaysia , Bandar Sunway 47500 , Selangor , Malaysia",
+       "institution_ids": [
+        "https://openalex.org/I11662577"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5024252516",
+      "display_name": "Angel Yun-Kuan Thye",
+      "type": null,
+      "orcid": null,
+      "observed_orcids": []
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [],
+     "countries": [],
+     "is_corresponding": false,
+     "contributor_roles": [
+      {
+       "id": "https://openalex.org/contributor-roles/writing-review-editing",
+       "display_name": "Writing – review & editing"
+      }
+     ],
+     "raw_author_name": "Angel Yun-Kuan Thye",
+     "raw_affiliation_strings": [],
+     "raw_orcid": null,
+     "affiliations": []
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4406304924",
+   "display_name": "Critical Review of the Cross-Links Between Dietary Components, the Gut Microbiome, and Depression",
+   "doi": "https://doi.org/10.3390/ijms26020614",
+   "publication_year": 2025,
+   "primary_location": {
+    "id": "doi:10.3390/ijms26020614",
+    "doi": "https://doi.org/10.3390/ijms26020614",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.3390/ijms26020614",
+    "pdf_url": "https://www.mdpi.com/1422-0067/26/2/614/pdf?version=1736766596",
+    "source": {
+     "id": "https://openalex.org/S10623703",
+     "display_name": "International Journal of Molecular Sciences",
+     "issn_l": "1422-0067",
+     "issn": [
+      "1422-0067",
+      "1661-6596"
+     ],
+     "is_oa": true,
+     "is_in_doaj": false,
+     "is_core": true,
+     "is_suspected_hijacked": false,
+     "listed_in": [
+      "anvur-scientific",
+      "cwts-core",
+      "medline",
+      "poland-140",
+      "russia-white-list-1",
+      "vabb-shw"
+     ],
+     "host_organization": "https://openalex.org/P4310310987",
+     "host_organization_name": "Multidisciplinary Digital Publishing Institute",
+     "host_organization_lineage": [
+      "https://openalex.org/P4310310987"
+     ],
+     "host_organization_lineage_names": [
+      "Multidisciplinary Digital Publishing Institute"
+     ],
+     "type": "journal"
+    },
+    "license": "cc-by",
+    "license_id": "https://openalex.org/licenses/cc-by",
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "International Journal of Molecular Sciences",
+    "raw_type": "journal-article"
+   },
+   "type": "review",
+   "cited_by_count": 46,
+   "publication_date": "2025-01-13",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5106900399",
+      "display_name": "Nidesha Randeni",
+      "type": null,
+      "orcid": "https://orcid.org/0009-0001-5389-8075",
+      "observed_orcids": [
+       "https://orcid.org/0009-0001-5389-8075"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I12615008",
+       "display_name": "Beijing Normal-Hong Kong Baptist University",
+       "ror": "https://ror.org/04snvc712",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I12615008"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": false,
+     "contributor_roles": [
+      {
+       "id": "https://openalex.org/contributor-roles/investigation",
+       "display_name": "Investigation"
+      },
+      {
+       "id": "https://openalex.org/contributor-roles/writing-original-draft",
+       "display_name": "Writing – original draft"
+      }
+     ],
+     "raw_author_name": "Nidesha Randeni",
+     "raw_affiliation_strings": [
+      "Food Science and Technology Program, Department of Life Sciences, BNU-HKBU United International College, Zhuhai 519087, China"
+     ],
+     "raw_orcid": "https://orcid.org/0009-0001-5389-8075",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Food Science and Technology Program, Department of Life Sciences, BNU-HKBU United International College, Zhuhai 519087, China",
+       "institution_ids": [
+        "https://openalex.org/I12615008"
+       ]
+      }
+     ]
+    },
+    {
+     "author_position": "last",
+     "author": {
+      "id": "https://openalex.org/A5042689812",
+      "display_name": "Baojun Xu",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0003-0739-3735",
+      "observed_orcids": [
+       "https://orcid.org/0000-0003-0739-3735"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [
+      {
+       "id": "https://openalex.org/I12615008",
+       "display_name": "Beijing Normal-Hong Kong Baptist University",
+       "ror": "https://ror.org/04snvc712",
+       "country_code": "CN",
+       "type": "education",
+       "lineage": [
+        "https://openalex.org/I12615008"
+       ]
+      }
+     ],
+     "countries": [
+      "CN"
+     ],
+     "is_corresponding": true,
+     "contributor_roles": [
+      {
+       "id": "https://openalex.org/contributor-roles/funding-acquisition",
+       "display_name": "Funding acquisition"
+      },
+      {
+       "id": "https://openalex.org/contributor-roles/resources",
+       "display_name": "Resources"
+      },
+      {
+       "id": "https://openalex.org/contributor-roles/supervision",
+       "display_name": "Supervision"
+      },
+      {
+       "id": "https://openalex.org/contributor-roles/writing-review-editing",
+       "display_name": "Writing – review & editing"
+      }
+     ],
+     "raw_author_name": "Baojun Xu",
+     "raw_affiliation_strings": [
+      "Food Science and Technology Program, Department of Life Sciences, BNU-HKBU United International College, Zhuhai 519087, China"
+     ],
+     "raw_orcid": "https://orcid.org/0000-0003-0739-3735",
+     "affiliations": [
+      {
+       "raw_affiliation_string": "Food Science and Technology Program, Department of Life Sciences, BNU-HKBU United International College, Zhuhai 519087, China",
+       "institution_ids": [
+        "https://openalex.org/I12615008"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "https://openalex.org/W4386433022",
+   "display_name": "Trusting My Gut Feeling: Exploring the Connection Between the Gut Microbiome and Depression",
+   "doi": "https://doi.org/10.54111/0001/jjj11",
+   "publication_year": 2023,
+   "primary_location": {
+    "id": "doi:10.54111/0001/jjj11",
+    "doi": "https://doi.org/10.54111/0001/jjj11",
+    "is_oa": true,
+    "landing_page_url": "http://dx.doi.org/10.54111/0001/jjj11",
+    "pdf_url": null,
+    "source": null,
+    "license": "cc-by",
+    "license_id": "https://openalex.org/licenses/cc-by",
+    "version": "publishedVersion",
+    "is_accepted": true,
+    "is_published": true,
+    "raw_source_name": "HPHR Journal",
+    "raw_type": "journal-article"
+   },
+   "type": "article",
+   "cited_by_count": 1,
+   "publication_date": "2023-01-01",
+   "authorships": [
+    {
+     "author_position": "first",
+     "author": {
+      "id": "https://openalex.org/A5061360326",
+      "display_name": "Peter Crichton Gordon",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0003-2095-4277",
+      "observed_orcids": [
+       "https://orcid.org/0000-0003-2095-4277"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [],
+     "countries": [],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Peter Gordon",
+     "raw_affiliation_strings": [],
+     "raw_orcid": null,
+     "affiliations": []
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5027140063",
+      "display_name": "James L. Maiden",
+      "type": null,
+      "orcid": "https://orcid.org/0009-0006-6886-5440",
+      "observed_orcids": [
+       "https://orcid.org/0009-0006-6886-5440"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [],
+     "countries": [],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "James Maiden",
+     "raw_affiliation_strings": [],
+     "raw_orcid": null,
+     "affiliations": []
+    },
+    {
+     "author_position": "middle",
+     "author": {
+      "id": "https://openalex.org/A5009724059",
+      "display_name": "Delarious O. Stewart",
+      "type": null,
+      "orcid": "https://orcid.org/0000-0003-2163-8727",
+      "observed_orcids": [
+       "https://orcid.org/0000-0003-2163-8727"
+      ]
+     },
+     "acted_on_behalf_of": [],
+     "institutions": [],
+     "countries": [],
+     "is_corresponding": false,
+     "contributor_roles": [],
+     "raw_author_name": "Delarious O. Stewart",
+     "raw_affiliation_strings": [],
+     "raw_orcid": null,
+     "affiliations": []
+    }
+   ]
+  }
+ ]
+}
