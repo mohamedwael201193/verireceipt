@@ -20,8 +20,15 @@ Every row here is `set: "built"` and one intent only.
 - The published 176-pair set covers eleven intents; `WEATHER_FORECAST_VERIFY_GENERAL` is
   not one of them, so its pair coverage there was zero. `WEATHER_FORECAST_GENERAL` is a
   different intent and is in that set at 7/15.
-- The track's per-intent score list reports this intent at 0 in epoch 136. That list is not
-  part of this directory, so the figure is quoted, not reproduced here.
+- The public score list (`GET https://devnode.telegraphprotocol.com/scores?epoch=136`) grades
+  18 miners on this intent in epoch 136. Our row is rank 17 of 18, score 0, `failure_reason`
+  `call miner "verireceipt": miner error 400 [INVALID_DATE]: date must be a real past
+  YYYY-MM-DD date`. That refusal was our own handler rejecting the date the node asked with:
+  that epoch's sample date was 2027-03-27, which is in the future, and the same epoch shows
+  pinpoint-weather failing on "2027-03-27 is in the future". The handler now answers a
+  today-or-future date with HTTP 200 and a `DATE_NOT_ARCHIVED` limitation instead of a 4xx
+  (`src/handlers/weatherSources.ts:140`, commit b955aa3, reasoning in 20ce677). Epoch 137
+  graded the same 18 miners on this intent with us at rank 6, score 0.0756, no failure.
 - The feed holds real answers for it: the rows below are what the node actually routed to
   this intent, not a request written for the occasion.
 
@@ -33,7 +40,9 @@ Every row here is `set: "built"` and one intent only.
   are not represented. Of the rows read, 258 carry `routing.intent =
   WEATHER_FORECAST_VERIFY_GENERAL`, 151 of those have `status: "success"` with a prose
   `execution.result.answer`, and those 151 collapse to 73 distinct (question, answer)
-  pairs. Rows span 1-7 December 2026.
+  pairs. The forty rows shipped were created between 27 November 2026 12:16 UTC and
+  7 December 2026 17:47 UTC; each row's `created_at` came back in the same feed response as
+  its answer, so that span covers all forty.
 - Sampled pages further down the feed (offsets 50,000, 100,000, 150,000, 200,000, 225,000,
   newest rows there dated 19 November 2026 and earlier) carry none of this intent, so the
   material for it sits in the recent window.
