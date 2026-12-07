@@ -450,3 +450,34 @@ describe("round five: one chain, one name", () => {
     expect(classifySdnAddress("0x198b7b6b6e4f89d0e2a622a378c2d5325e7b6013", "ETH")).toBe("evm");
   });
 });
+
+// The worst answer this service could give is a clean negative against a corpus that was empty or partial, and it
+// would be silent. These pin the guard at the source: a 200 whose body carries no address entry, or no entry of the
+// family being screened, must serve an unscreened answer with a named reason, never "screened, no match".
+describe("an empty or family-less corpus is never a clean negative", () => {
+  it("a 200 with zero address entries serves an unscreened blob answer with a named reason", async () => {
+    // Well formed CSV rows, none of them a Digital Currency Address entry: the export answered, with nothing in it.
+    const empty = sdnRaw.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]{40}/g, "DOB 01 Jan 1970");
+    stub({ holds: [], quietWallet: true, sdn: empty });
+    const out = (await handleTransactionRisk({ transaction: JSON.stringify({ vendor: "DataForge API", purpose: PAY, evidence: JSON.stringify({ chain: "base", to: TO, data: erc20 }) }) })) as Record<string, any>;
+    expect(out.sanctions_screened).toBe(false);
+    expect(out.sanctions_match).toBeNull(); // not false: an empty corpus is a limitation, not a clearance
+    expect(out.risk_basis).toBe("disclosed_rubric");
+    const ans = String(out.answer);
+    expect(ans).toContain("SCREEN_UNAVAILABLE");
+    expect(ans).not.toContain("SANCTIONS_SCREEN:");
+    expect(ans).not.toContain("no exact match");
+  });
+
+  it("a corpus with no entry of the screened family abstains by name instead of reporting no match", async () => {
+    const sdnNoEvm = sdnRaw
+      .replace(/Digital Currency Address - ETH 0xc917c3fa468f2c4b9c84c72caa46420eb9825249/g, "Digital Currency Address - XBT 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa")
+      .replace(/Digital Currency Address - ETH 0x8589427373D6D84E98730D7795D8f6f8731FDA16/g, "Digital Currency Address - SOL 9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM");
+    stub({ holds: [], quietWallet: true, sdn: sdnNoEvm });
+    const out = (await handleTransactionRisk({ transaction: JSON.stringify({ vendor: "DataForge API", purpose: PAY, evidence: JSON.stringify({ chain: "base", to: TO, data: erc20 }) }) })) as Record<string, any>;
+    expect(out.sanctions_screened).toBe(false);
+    expect(out.sanctions_match).toBeNull();
+    expect(String(out.answer)).toContain("SANCTIONS_NOT_SCREENED");
+    expect(String(out.answer)).toContain("cannot hold an EVM address");
+  });
+});
