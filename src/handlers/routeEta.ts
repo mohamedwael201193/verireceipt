@@ -441,6 +441,9 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
  // into a name, and a code-shaped token that is not in the table is unmeasured rather than geocoded.
  // A three-letter token that is not in the table is a real place more often than not (Ulm, Rye, Aix, Pau), so it is
  // read as a place name rather than refused; the answer says it could be an uncovered code and that side is never verified.
+ // The geocoder is a second chance here, never the answer: if it cannot be read, the answer is still an unmeasured answer
+ // that names the token as a code the table does not cover, rather than one that surfaces a geocoder outage. A refusal is
+ // a zero we chose; an error on a code-shaped question is not.
  const codeShapedMiss=isAirportCodeShape(trimmed)&&!airportByCode(trimmed);
  if(isAirportCodeShape(trimmed)&&!codeShapedMiss){
   const entry=airportByCode(trimmed)!;
@@ -449,7 +452,16 @@ async function resolveEndpoint(raw:string|undefined,which:'origin'|'destination'
   const selection=`read "${trimmed}" as the IATA code ${codeEvidence.code} and took the airport's own coordinate from the bundled ${AIRPORT_TABLE_SOURCE.name} table (${AIRPORT_TABLE_SOURCE.entries} entries, sha256 ${AIRPORT_TABLE_SOURCE.sha256.slice(0,12)}); the city geocoder was not used to place it`;
   return {lat:entry.lat,lon:entry.lon,label,selection,geocoders:[],candidates:[],count:1,provider:'bundled airport code table',head:trimmed,settledBy:'table_code',codeEvidence};
  }
- const {hit,candidates,captures}=await resolveRoutePlace(trimmed,undefined,which);
+ let place:Awaited<ReturnType<typeof resolveRoutePlace>>;
+ try{
+  place=await resolveRoutePlace(trimmed,undefined,which);
+ }catch(e){
+  // Only a code-shaped miss is re-labelled: an ordinary place name whose geocoder could not be read keeps reporting the
+  // geocoder, because that is what happened. For a three-letter token the durable fact is the token, not the outage.
+  if(!codeShapedMiss)throw e;
+  throw unprocessable('CODE_NOT_IN_TABLE',`the ${which} "${trimmed}" is three letters and not in the bundled airport code table (${AIRPORT_TABLE_SOURCE.name}, ${AIRPORT_TABLE_SOURCE.entries} entries), and the geocoder could not be read for it either, so no position was taken`);
+ }
+ const {hit,candidates,captures}=place;
  const label=hit.label+' ('+hit.latitude+', '+hit.longitude+')';
  return {head:trimmed,lat:hit.latitude,lon:hit.longitude,label,settledBy:codeShapedMiss?'uncovered_code':'single_name',...(codeShapedMiss?{uncoveredCode:true,codeFallbackNote:`"${trimmed}" is three letters and not in the bundled airport code table (${AIRPORT_TABLE_SOURCE.name}, ${AIRPORT_TABLE_SOURCE.entries} entries), so it was resolved as a place name; it could be an airport code the table does not cover, so this position is not settled`}:{}),selection:hit.qualified?'chose '+label+', row '+hit.qualified.providerRank+' of '+hit.count+' returned by '+hit.provider+' for "'+hit.qualified.head+'", the first populated place whose country, country code or region matches "'+hit.qualified.qualifier+'" (not confirmed unique)':'chose '+label+' of '+hit.count+' matches returned by '+hit.provider+' (rank 1, provider order; not confirmed unique)',geocoders:captures,candidates,count:hit.count,provider:hit.provider,...(hit.qualified?{qualNote:'; candidates limited to populated places whose country, country code or region matches "'+hit.qualified.qualifier+'" for "'+hit.qualified.head+'"'}:{})};
 }
@@ -493,7 +505,7 @@ function routeReason(code: string, which: "origin" | "destination" | null): [str
     case "MISSING_PARAM": return ["MISSING_PLACE", `the ${side} was not supplied, so no route was measured; send a place name or lat,lon for both`];
     case "BAD_LOCATION": return ["UNREADABLE_PLACE", `the ${side} could not be read as a place name or as latitude,longitude, so no route was measured`];
     case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", `neither geocoder returned a location for the ${side}, so no route was measured; a place name with its city, or lat,lon, may resolve`];
-    case "CODE_NOT_IN_TABLE": return ["CODE_NOT_IN_TABLE", `the ${side} is code-shaped and not in the bundled airport code table, so it is unmeasured; it is not geocoded as a place name, because that is what turned a code into a distant city`];
+    case "CODE_NOT_IN_TABLE": return ["CODE_NOT_IN_TABLE", `the ${side} is three letters, is not in the bundled airport code table, and could not be read as a place name either, so no position was taken and no route was measured`];
     case "PROSE_ENDPOINTS_AMBIGUOUS": return ["PROSE_ENDPOINTS_AMBIGUOUS", `the ${side} could not be read as exactly one origin-to-destination pair, so no route was measured`];
     case "GEOCODER_UNREACHABLE": case "GEOCODER_BUSY": return ["GEOCODER_UNAVAILABLE", `the geocoders could not be read for the ${side} within the time budget, so no route was measured`];
     case "NO_ROUTE": return ["NO_ROUTE", "the routing source found no driving route between the two places, so no duration was measured"];

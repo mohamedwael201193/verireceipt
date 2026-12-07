@@ -127,6 +127,28 @@ describe("a code-shaped endpoint is answered from the bundled table", () => {
   });
 });
 
+describe("a code-shaped miss is never reported as a geocoder failure", () => {
+  it("a token missing from the table that cannot be geocoded is a named refusal, not a geocoder error", async () => {
+    // The fallback must not make the answer worse: with the geocoder down, a three-letter token that misses the table used
+    // to surface GEOCODER_UNAVAILABLE, which reads as our failure. The durable fact is the token.
+    stub("down");
+    const r: any = await handleRouteEta({ origin: "ZZZ", destination: "LAX" });
+    expect(r.measured).toBe(false);
+    expect(r.reason_code).toBe("CODE_NOT_IN_TABLE");
+    expect(r.verdict).toBe("unverified");
+    const answer = String(r.answer_detail ?? r.answer);
+    expect(answer).toContain("not in the bundled airport code table");
+    expect(answer).toContain("could not be read as a place name either");
+  });
+
+  it("an ordinary place name with the geocoder down still reports the geocoder, not a code", async () => {
+    stub("down");
+    const r: any = await handleRouteEta({ origin: "Somewhereville", destination: "LAX" });
+    expect(r.measured).toBe(false);
+    expect(r.reason_code).toBe("GEOCODER_UNAVAILABLE");
+  });
+});
+
 describe("prose endpoints", () => {
   it("reads one span per side out of a sentence and discloses the derivation", async () => {
     stub([{ name: "Burbank", latitude: BUR.lat, longitude: BUR.lon, country: "United States", country_code: "US", admin1: "California", feature_code: "PPL", population: 105000 }]);
