@@ -1,0 +1,356 @@
+<?xml version="1.0" encoding="UTF-8"?><rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+    <channel>
+        <title><![CDATA[BBC News]]></title>
+        <description><![CDATA[BBC News - Science & Environment]]></description>
+        <link>https://www.bbc.co.uk/news/science_and_environment</link>
+        <image>
+            <url>https://news.bbcimg.co.uk/nol/shared/img/bbc_news_120x60.gif</url>
+            <title>BBC News</title>
+            <link>https://www.bbc.co.uk/news/science_and_environment</link>
+        </image>
+        <generator>RSS for Node</generator>
+        <lastBuildDate>Mon, 07 Dec 2026 12:45:39 GMT</lastBuildDate>
+        <atom:link href="https://feeds.bbci.co.uk/news/science_and_environment/rss.xml" rel="self" type="application/rss+xml"/>
+        <copyright><![CDATA[Copyright: (C) British Broadcasting Corporation, see https://www.bbc.co.uk/usingthebbc/terms-of-use/#15metadataandrssfeeds for terms and conditions of reuse.]]></copyright>
+        <language><![CDATA[en-gb]]></language>
+        <ttl>15</ttl>
+        <item>
+            <title><![CDATA[Otters returning to Welsh rivers after 50 years]]></title>
+            <description><![CDATA[Recovery is driven by legal protections, reduced pollution and wider conservation, an environmental body says.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cwx2e37m525lo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cwx2e37m525lo#0</guid>
+            <pubDate>Mon, 07 Dec 2026 10:51:08 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/2834/live/1dfae980-f229-11f1-9783-c7064e7ae82a.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Otters make 'remarkable' return to rivers after 50 years]]></title>
+            <description><![CDATA[Recovery is driven by legal protections, reduced pollution and wider conservation, an environmental body says.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cm5y1vzgd3gdo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cm5y1vzgd3gdo#0</guid>
+            <pubDate>Mon, 07 Dec 2026 06:30:24 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/3cd8/live/5cf90190-f20f-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Five celestial events to look out for this winter]]></title>
+            <description><![CDATA[Meteor showers, supermoons and a comet are amongst the celestial events to look out for this winter.]]></description>
+            <link>https://www.bbc.co.uk/weather/articles/cr15e70gwe20o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/weather/articles/cr15e70gwe20o#0</guid>
+            <pubDate>Sun, 06 Dec 2026 09:49:06 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/870c/live/c42ddfc0-eb39-11f1-b514-bbaea63b50f5.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Meet the goats soft-launching Scottish-grown cashmere ]]></title>
+            <description><![CDATA[A herd of goats on an Angus farm is helping bring Scottish-grown cashmere back to life.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cr4g1gx9d477o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cr4g1gx9d477o#0</guid>
+            <pubDate>Sun, 06 Dec 2026 08:02:46 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/92cf/live/21cd1f00-ed7a-11f1-b51d-fbf7c298adc7.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA['An extraordinary year' for UK weather ]]></title>
+            <description><![CDATA[While November was the first colder-than-average month since January, temperatures for most of the year have been much higher than normal.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cq1md7drlrz3o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cq1md7drlrz3o#0</guid>
+            <pubDate>Sun, 06 Dec 2026 06:25:01 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/adb7/live/fda7b270-f003-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[From floods to wildfires, how El Niño is driving severe weather around the world]]></title>
+            <description><![CDATA[The strongest El Niño on record is helping to drive extremes of weather around the world as Ben Rich explains.]]></description>
+            <link>https://www.bbc.co.uk/weather/articles/cvlyj1px1kggo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/weather/articles/cvlyj1px1kggo#0</guid>
+            <pubDate>Sat, 05 Dec 2026 10:09:33 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/a7a0/live/471393a0-ee6c-11f1-b90e-97940d1d4fba.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Two people and dog rescued from fast moving floodwaters in Arizona]]></title>
+            <description><![CDATA[Video shows firefighters extending a ladder over the rushing floodwaters as the occupants of the vehicle escape through the sunroof.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/c6lywzeeryxyo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/c6lywzeeryxyo#0</guid>
+            <pubDate>Fri, 04 Dec 2026 14:52:51 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/e7fe/live/f138ff70-eff0-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA['I can't go home', Nepal flood survivor recalls]]></title>
+            <description><![CDATA[Laxmi Pandey told BBC Verify she believed she would die as floodwaters swept around her family's home.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cj5y15zz9kp2o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cj5y15zz9kp2o#0</guid>
+            <pubDate>Fri, 04 Dec 2026 11:37:49 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/28f6/live/286950f0-efd1-11f1-99b6-a35a62fa4264.png"/>
+        </item>
+        <item>
+            <title><![CDATA[Dolphin sightings hit record levels off west coast of Scotland]]></title>
+            <description><![CDATA[Common dolphins are also now the most frequently recorded cetacean – the collective name for whales, dolphins and porpoise - for the first time in the Hebrides.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/c64gn3jd7gglo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/c64gn3jd7gglo#0</guid>
+            <pubDate>Fri, 04 Dec 2026 11:36:23 GMT</pubDate>
+            <media:thumbnail width="240" height="426" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/ba29/live/315c4880-efd5-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Refinery closing 'proves' Scotland needs carbon capture, says new boss ]]></title>
+            <description><![CDATA[The new owners of Scotland's Acorn carbon capture and storage project say it could re-industrialise areas.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/c933g8e8zpzro?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/c933g8e8zpzro#0</guid>
+            <pubDate>Fri, 04 Dec 2026 06:28:28 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/079d/live/b9c56fa0-eeed-11f1-943d-5d73e9e65b0c.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[The survivor who still can't go home 100 days after Nepal flood]]></title>
+            <description><![CDATA[Laxmi Pandey and her family were filmed huddled on their balcony during the flood that swept through the Nepal-Tibet border in August.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cm2d975e95wgo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cm2d975e95wgo#0</guid>
+            <pubDate>Fri, 04 Dec 2026 06:01:06 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/bd9c/live/cc90bb70-ef52-11f1-a094-5fdc692f3e33.png"/>
+        </item>
+        <item>
+            <title><![CDATA[Carney abandons 2030 climate target as his major projects bill advances]]></title>
+            <description><![CDATA[Carney says previous climate goals don't meet current challenges facing Canada, while Bill C-39, which speeds major projects approvals, clears a key House of Commons vote.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cmdx1jkl51wlo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cmdx1jkl51wlo#0</guid>
+            <pubDate>Fri, 04 Dec 2026 01:41:18 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/28e8/live/0562ea60-ef65-11f1-8d3a-df41663ad6e4.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[How 2026 became one of the most extraordinary weather years on record]]></title>
+            <description><![CDATA[From severe storms, drought, wildfires and extreme summer heatwaves, 2026 has seen some remarkable weather conditions, as Simon King explains]]></description>
+            <link>https://www.bbc.co.uk/weather/articles/ck4gn6504462o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/weather/articles/ck4gn6504462o#0</guid>
+            <pubDate>Fri, 04 Dec 2026 00:56:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/0a55/live/d8b92b60-ef1d-11f1-99a1-253766e7ad8b.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Otters returning to Welsh rivers after 50 years]]></title>
+            <description><![CDATA[Recovery is driven by legal protections, reduced pollution and wider conservation, an environmental body says.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cwx2e37m525lo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cwx2e37m525lo#1</guid>
+            <pubDate>Mon, 07 Dec 2026 10:51:08 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/2834/live/1dfae980-f229-11f1-9783-c7064e7ae82a.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Otters make 'remarkable' return to rivers after 50 years]]></title>
+            <description><![CDATA[Recovery is driven by legal protections, reduced pollution and wider conservation, an environmental body says.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cm5y1vzgd3gdo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cm5y1vzgd3gdo#1</guid>
+            <pubDate>Mon, 07 Dec 2026 06:30:24 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/3cd8/live/5cf90190-f20f-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Curlews have record year despite extreme weather]]></title>
+            <description><![CDATA[Numbers of curlew have declined due to decades of habitat loss and changes in farming practices.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/crjeq1wnwnj0o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/crjeq1wnwnj0o#1</guid>
+            <pubDate>Mon, 07 Dec 2026 06:16:18 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/192c/live/0b46f450-5c29-11f1-83df-7ff121e1b4a5.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Rare butterfly's future 'can't be taken for granted']]></title>
+            <description><![CDATA[Experts warn the survival of Britain's swallowtail butterfly is under threat.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cvkg5lpgwnwxo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cvkg5lpgwnwxo#1</guid>
+            <pubDate>Sun, 06 Dec 2026 06:30:24 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/04fc/live/e63e6d50-efc6-11f1-a716-1bf9cf1a0445.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Cheetah cubs born as part of zoo breeding programme]]></title>
+            <description><![CDATA[The as-yet unnamed brothers are welcomed by mum Jetts and dad Apollo.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cmgred8qwng4o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cmgred8qwng4o#1</guid>
+            <pubDate>Sun, 06 Dec 2026 06:29:25 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/b0ab/live/8ac88bd0-eff9-11f1-99b6-a35a62fa4264.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Elon Musk's Tesla and SpaceX call off talks over mega-merger]]></title>
+            <description><![CDATA[A combination of the two companies would have marked one of the largest mergers in history.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cmq5v9qpz638o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cmq5v9qpz638o#2</guid>
+            <pubDate>Mon, 07 Dec 2026 12:37:34 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/5a51/live/e18a2cb0-f23a-11f1-9612-abaec9679cc0.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Ex-Nasa contractor stole moon rover wheel to sell on Facebook]]></title>
+            <description><![CDATA[A former Nasa contractor could face ten years in prison for attempting to sell the wheel online for $2,000.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/c6rmgld3l4p1o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/c6rmgld3l4p1o#2</guid>
+            <pubDate>Fri, 04 Dec 2026 01:41:14 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/b09f/live/7f31cda0-efb7-11f1-99b6-a35a62fa4264.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Where to spot Geminid meteor shower in the West]]></title>
+            <description><![CDATA[This year's Geminid meteor shower will be visible from from Friday and will peak on 14 December.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/ckj051gz1pm7o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/ckj051gz1pm7o#2</guid>
+            <pubDate>Thu, 03 Dec 2026 12:07:15 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/ac83/live/1eadda50-eefe-11f1-a5b4-fff2d6983830.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Fireball steals the show during Thanksgiving drone display in Indiana]]></title>
+            <description><![CDATA[The glowing object was captured on video as holiday-themed drones illuminated the night sky.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/c6n4e3yypylxo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/c6n4e3yypylxo#2</guid>
+            <pubDate>Thu, 26 Nov 2026 16:18:30 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/cfc7/live/da987b80-e9b3-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Musk's plan to send a million SpaceX data satellites into space approved]]></title>
+            <description><![CDATA[The Starmind constellation aims to be the most cost and energy-efficient way to meet the growing demand for AI computing power.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cwp836l8n1jgo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cwp836l8n1jgo#2</guid>
+            <pubDate>Thu, 26 Nov 2026 09:27:44 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/5383/live/4c315c90-e968-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Dolphin sightings hit record levels off west coast of Scotland]]></title>
+            <description><![CDATA[Common dolphins are also now the most frequently recorded cetacean – the collective name for whales, dolphins and porpoise - for the first time in the Hebrides.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/c64gn3jd7gglo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/c64gn3jd7gglo#3</guid>
+            <pubDate>Fri, 04 Dec 2026 11:36:23 GMT</pubDate>
+            <media:thumbnail width="240" height="426" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/ba29/live/315c4880-efd5-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Refinery closing 'proves' Scotland needs carbon capture, says new boss ]]></title>
+            <description><![CDATA[The new owners of Scotland's Acorn carbon capture and storage project say it could re-industrialise areas.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/c933g8e8zpzro?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/c933g8e8zpzro#3</guid>
+            <pubDate>Fri, 04 Dec 2026 06:28:28 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/079d/live/b9c56fa0-eeed-11f1-943d-5d73e9e65b0c.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[The project mapping out NI's coastlines for future generations]]></title>
+            <description><![CDATA[The Coastal Monitoring and Adaptation Planning (CMAP) project aims to protect NI's coasts.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cqdj1nlvzwepo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cqdj1nlvzwepo#3</guid>
+            <pubDate>Thu, 03 Dec 2026 15:32:30 GMT</pubDate>
+            <media:thumbnail width="240" height="426" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/5547/live/8d6f4610-ef2e-11f1-99b6-a35a62fa4264.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Meet the people working to save NI's coastline from climate change]]></title>
+            <description><![CDATA[The €9.6m CMAP project aims to protect Northern Ireland's coasts as sea levels rise due to climate change.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cjg462661wxgo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cjg462661wxgo#3</guid>
+            <pubDate>Thu, 03 Dec 2026 11:26:27 GMT</pubDate>
+            <media:thumbnail width="240" height="134" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/b035/live/5acdaa70-ef0c-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Record-breaking El Niño pushes global temperatures to new heights]]></title>
+            <description><![CDATA[This year's El Niño is the strongest since records began in 1950, the UN's weather and climate agency says.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cklyexwdev96o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cklyexwdev96o#3</guid>
+            <pubDate>Thu, 03 Dec 2026 09:49:12 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/a3a1/live/9b0528b0-eef9-11f1-99b6-a35a62fa4264.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[BBC Inside Science]]></title>
+            <description><![CDATA[Europe’s Gaia space telescope delivers the greatest map of the milky way ever made.]]></description>
+            <link>https://www.bbc.co.uk/sounds/play/w3ct978p?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/sounds/play/w3ct978p#4</guid>
+            <pubDate>Thu, 03 Dec 2026 21:00:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/images/ic/240x135/p0m1ww2j.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[BBC Inside Science]]></title>
+            <description><![CDATA[One of the greatest problems in the history of mathematics has been solved by AI.]]></description>
+            <link>https://www.bbc.co.uk/sounds/play/w3ct978n?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/sounds/play/w3ct978n#4</guid>
+            <pubDate>Thu, 26 Nov 2026 21:00:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/images/ic/240x135/p0m1ww2j.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[BBC Inside Science]]></title>
+            <description><![CDATA[SpaceX is on the verge of making space affordable.]]></description>
+            <link>https://www.bbc.co.uk/sounds/play/w3ct978m?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/sounds/play/w3ct978m#4</guid>
+            <pubDate>Thu, 19 Nov 2026 21:00:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/images/ic/240x135/p0m1ww2j.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[BBC Inside Science]]></title>
+            <description><![CDATA[China: climate saviour or global villain?]]></description>
+            <link>https://www.bbc.co.uk/sounds/play/w3ct978l?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/sounds/play/w3ct978l#4</guid>
+            <pubDate>Thu, 12 Nov 2026 21:00:00 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/images/ic/240x135/p0m1ww2j.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Moment Nasa spacecraft hit asteroid - and what happened next]]></title>
+            <description><![CDATA[The crash was "like something out of a disaster movie", the BBC's science editor Rebecca Morelle says.]]></description>
+            <link>https://www.bbc.co.uk/news/videos/cwe9kxpgz2kpo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/videos/cwe9kxpgz2kpo#5</guid>
+            <pubDate>Wed, 25 Nov 2026 20:11:46 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/6dd3/live/34155b50-e901-11f1-99a1-253766e7ad8b.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Images of asteroid targeted to test Earth's defences reveal stadium-sized crater]]></title>
+            <description><![CDATA[The asteroid's surface was transformed after a spacecraft was deliberately crashed into it four years ago]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cw8dv112r5gmo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cw8dv112r5gmo#5</guid>
+            <pubDate>Wed, 25 Nov 2026 17:30:16 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/8562/live/1f8d5d00-e8ec-11f1-a094-5fdc692f3e33.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[Mysterious Mercury gets a visitor - after spacecraft's eight-year epic voyage ]]></title>
+            <description><![CDATA[The mission is set to give us our best ever view of Mercury - the closest planet to the Sun.
+]]></description>
+            <link>https://www.bbc.co.uk/news/articles/c39w9l4v1p9ro?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/c39w9l4v1p9ro#5</guid>
+            <pubDate>Sun, 22 Nov 2026 10:44:12 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/eca5/live/034a6cb0-e4c7-11f1-a094-5fdc692f3e33.png"/>
+        </item>
+        <item>
+            <title><![CDATA[SpaceX successfully catches top of huge Starship rocket for first time]]></title>
+            <description><![CDATA[The rocket stage was caught mid air using huge mechanical arms nicknamed "chopsticks".]]></description>
+            <link>https://www.bbc.co.uk/news/articles/ckregdgnl0xpo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/ckregdgnl0xpo#5</guid>
+            <pubDate>Sat, 14 Nov 2026 22:15:52 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/f7be/live/5c1b5060-e077-11f1-9ec0-713bf094c3d1.png"/>
+        </item>
+        <item>
+            <title><![CDATA[Part of Antarctica named after former BBC science correspondent]]></title>
+            <description><![CDATA[A stretch of water in the west of the continent is now called the Amos Channel after the ex-BBC journalist.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/ckvg7w919x09o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/ckvg7w919x09o#5</guid>
+            <pubDate>Mon, 26 Oct 2026 14:54:40 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/85dc/live/45574340-ce23-11f1-9f18-490cec60aa0f.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[The superpower battle over energy – and what it means for your bills]]></title>
+            <description><![CDATA[A tug-of-war between China and the US could have a big impact on energy costs, but who will win?]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cw62y2z53pg1o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cw62y2z53pg1o#6</guid>
+            <pubDate>Tue, 10 Nov 2026 00:08:28 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/9b1f/live/f53bf9d0-dc57-11f1-b441-2b33b063138f.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[A bust-up between mathematicians is fuelling fears that AI could undermine science]]></title>
+            <description><![CDATA[AI has made some awesome scientific discoveries. But now, questions are being raised about its accuracy]]></description>
+            <link>https://www.bbc.co.uk/news/articles/c6gelgxjwzdzo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/c6gelgxjwzdzo#6</guid>
+            <pubDate>Wed, 28 Oct 2026 01:01:02 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/e1f6/live/c49501d0-cdf4-11f1-a64c-550be9e3c66b.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[How cleaning up the air is speeding up global warming - and revealing a bigger problem]]></title>
+            <description><![CDATA[A curious online row over this summer's heatwaves points to a wider - and worrying - shift in climate science.]]></description>
+            <link>https://www.bbc.co.uk/news/articles/c20917w25n4o?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/c20917w25n4o#6</guid>
+            <pubDate>Tue, 08 Sep 2026 23:11:52 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/88c3/live/6d5a64f0-ac39-11f1-bc1f-3f186ca4140c.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[How the UK's extreme heat is shifting the conversation about air-con]]></title>
+            <description><![CDATA[Should we embrace air conditioning despite its costs and consequences?
+]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cy5dw4plzvlo?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cy5dw4plzvlo#6</guid>
+            <pubDate>Wed, 29 Jul 2026 23:33:01 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/555e/live/7e207690-8b4f-11f1-b8ee-9b3c26ad07bb.jpg"/>
+        </item>
+        <item>
+            <title><![CDATA[The hidden cost of the night shift and how to sleep it off]]></title>
+            <description><![CDATA[More than three million people in the UK work night shifts, which can greatly impact their health. What can be done to help them? ]]></description>
+            <link>https://www.bbc.co.uk/news/articles/cp9errxl97go?at_medium=RSS&amp;at_campaign=rss</link>
+            <guid isPermaLink="false">https://www.bbc.co.uk/news/articles/cp9errxl97go#6</guid>
+            <pubDate>Sun, 19 Jul 2026 00:01:55 GMT</pubDate>
+            <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/1b5c/live/1c3f9550-8064-11f1-926f-c90d1bcfbc84.jpg"/>
+        </item>
+    </channel>
+</rss>

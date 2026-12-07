@@ -507,23 +507,26 @@ it('a mapped word that names a subject is not treated as a broad category',async
  expect(String(out.answer).startsWith('Closest headlines for "mars", last 24h (no exact match in the window):')).toBe(true);
  expect(String(out.match_scope)).toContain('closest mapped category feed BBC science_and_environment');
 });
-it('the captured spaceflight run prints six attributed headlines and nothing else',async()=>{
+it('the captured spaceflight run prints exactly these six attributed headlines',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-12-07T12:50:00Z'));
- const gnewsSpace=readFileSync(join(__dirname,'fixtures/news-spaceflight/gnews.xml'),'utf8');
- const hnSpace=readFileSync(join(__dirname,'fixtures/news-spaceflight/hn.json'),'utf8');
- const emptyRss='<rss><channel></channel></rss>';
- vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);
-  if(url.includes('hn.algolia.com'))return new Response(hnSpace,{status:200});
-  if(url.includes('news.google.com'))return new Response(gnewsSpace,{status:200});
-  return new Response(emptyRss,{status:200});});
+ // Real captures, 2026-12-07T12:45Z: both search legs and all five BBC feeds the handler
+ // requests, replayed verbatim. See tests/fixtures/news-spaceflight/PROVENANCE.json.
+ const fx=(n:string)=>readFileSync(join(__dirname,'fixtures/news-spaceflight',n),'utf8');
+ vi.stubGlobal('fetch',async(u:any)=>{const url=new URL(String(u));
+  if(url.hostname==='hn.algolia.com')return new Response(fx('hn.json'),{status:200});
+  if(url.hostname==='news.google.com')return new Response(fx('gnews.xml'),{status:200});
+  return new Response(fx(url.pathname.split('/')[2]+'.xml'),{status:200});});
  const out=await handleNewsHeadlines({topic:'spaceflight',window_hours:'24'});
- const lines=String(out.answer).split('\n');
- expect(lines[0]).toBe('Top headlines for "spaceflight", last 24h:');
- expect(lines).toHaveLength(7);
- expect(lines[1]).toMatch(/^1\. Blue Origin sets new burn record .* \(starlust\.org\)$/);
- for(const [i,line] of lines.slice(1).entries())expect(line.startsWith(`${i+1}. `)).toBe(true);
- expect(String(out.answer)).not.toContain('Topic mapping');
- expect(String(out.answer)).not.toContain('Degraded');
+ // The whole string, not a pattern: this is the answer a caller receives, header, numbering,
+ // outlets and nothing else.
+ expect(String(out.answer)).toBe(`Top headlines for "spaceflight", last 24h:
+1. Blue Origin sets new burn record with test of BE-7 engine meant for New Glenn rocket's third stage (starlust.org)
+2. NASA astronaut gears up to run a marathon on the space station (Times West Virginian)
+3. Watch: SpaceX's Flight 17 Starship Booster begins its journey to Kennedy Space Center in Florida (Starlust.org)
+4. ESA-JAXA BepiColombo nearing huge milestone, will split into two separate spacecraft on December 9 (Starlust.org)
+5. 'Incredibly shortsighted': NASA Administrator Jared Isaacman defends SpaceX in response to critics (Starlust.org)
+6. Russia launches third batch of satellites for its Rassvet constellation—the rival to SpaceX’s Starlink (Starlust.org)`);
+ expect(out.top_headline).toBe("Blue Origin sets new burn record with test of BE-7 engine meant for New Glenn rocket's third stage - starlust.org");
 });
 it.each(['headlines'])('%s shared deadline survives abort-ignoring slow sources and opens both breakers',async mode=>{vi.useFakeTimers();vi.setSystemTime(FROZEN);const calls:string[]=[];vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);calls.push(url);if(url.includes('google')||url.includes('gdelt'))return new Promise<Response>(()=>{});return new Response(url.includes('algolia')?hn:bbc);});const start=Date.now();const run=()=>mode==='search'?handleNewsSearch({query:'openai'}):handleNewsHeadlines({topic:'openai',window:'24h'});const p=run();await vi.advanceTimersByTimeAsync(3300);const out=await p;expect(Date.now()-start).toBe(3300);expect((out.sources_unavailable as string[]).join(' ')).toContain('Google News RSS search');if(mode==='search')expect(out.answer).toContain('GDELT');const n=calls.filter(u=>u.includes('google')||u.includes('gdelt')).length;expect(n).toBe(2);await run();expect(calls.filter(u=>u.includes('google')||u.includes('gdelt'))).toHaveLength(n);});
 it('HN widening uses only remaining shared deadline, never a second full source budget',async()=>{vi.useFakeTimers();vi.setSystemTime(FROZEN);let hnCalls=0;vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('algolia')){hnCalls++;if(hnCalls===1){await new Promise(r=>setTimeout(r,2000));return new Response('{"hits":[]}');}return new Promise<Response>(()=>{});}return new Response(String(u).includes('google')?gnews:String(u).includes('gdelt')?gdelt:bbc);});const start=Date.now();const p=handleNewsSearch({query:'openai'});await vi.advanceTimersByTimeAsync(2500);expect((await p).verdict).toBe('verified');expect(Date.now()-start).toBe(2500);expect(hnCalls).toBe(3);});
