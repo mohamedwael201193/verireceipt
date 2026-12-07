@@ -108,7 +108,10 @@ describe('handleReturnPolicy with a bare domain',()=>{
     expect(urls).toEqual([REFUND,RETURN]);
   });
   it('the reviewed US bindings are untouched: a brand name never takes the domain path',async()=>{
-    const urls=stub({});await expect(handleReturnPolicy({retailer:'apple'})).rejects.toBeTruthy();
+    const urls=stub({});const out:any=await handleReturnPolicy({retailer:'apple'});
+    // Deliberate change: the binding path still owns this input, and a page it cannot confirm now answers an
+    // abstention that names the failure instead of a 502. The domain path is still never taken.
+    expect(out.return_window_days).toBeNull();expect(out.data_status).toBe('policy_unverified');expect(out.reason_code).toBeTruthy();
     expect(urls.every(u=>u.startsWith('https://www.apple.com/'))).toBe(true);
   });
   it('non-domain inputs (scheme, path, spaces, no dot, ip) never take the domain path',async()=>{
