@@ -163,11 +163,38 @@ async function rpcCall(url: string, method: string, params: unknown[], timeoutMs
   }
 }
 
-/** Exact 0x addresses listed as OFAC SDN Digital Currency Address features. */
+export type SdnFamily = "evm" | "bitcoin" | "solana" | "base58";
+
+/**
+ * Which address family a listed token belongs to. The SDN file labels each entry with its own tag (ETH, XBT, SOL, and
+ * token tickers for stablecoin addresses), but the shape is what decides how the value can be compared: an ETH entry
+ * is 0x + 40 hex, a Bitcoin entry is base58 or bech32, and a Solana entry is 32-44 characters of base58, which no
+ * 0x-only extractor could ever hold.
+ */
+export function classifySdnAddress(a: string): SdnFamily | null {
+  if (/^0x[0-9a-fA-F]{40}$/.test(a)) return "evm";
+  if (/^(bc1)[ac-hj-np-z02-9]{11,71}$/i.test(a)) return "bitcoin";
+  if (/^[13][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a)) return "bitcoin";
+  if (/^[1-9A-HJ-NP-Za-km-z]{64}$/.test(a)) return "bitcoin";
+  if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) return "base58";
+  return null;
+}
+
+/** The families a corpus can actually screen. A chain whose family is absent was never screened, and no answer may
+ * report it as screened. */
+export function sdnFamilies(addresses: string[]): string[] {
+  const fams = new Set<string>();
+  for (const a of addresses) { const f = classifySdnAddress(a); if (f) fams.add(f); }
+  return [...fams].sort();
+}
+
+/** Exact OFAC SDN Digital Currency Address features, every address family the file carries, not only 0x. */
 export function extractSdnCryptoAddresses(raw: string): string[] {
   const out = new Set<string>();
-  for (const m of raw.matchAll(/Digital Currency Address - [A-Z0-9]+ (0x[a-fA-F0-9]{40})/g)) {
-    out.add(m[1].toLowerCase());
+  for (const m of raw.matchAll(/Digital Currency Address - [A-Za-z0-9]+ ([A-Za-z0-9]{20,90})/g)) {
+    const token = m[1];
+    if (!classifySdnAddress(token)) continue;
+    out.add(/^0x/i.test(token) ? token.toLowerCase() : token);
   }
   return [...out];
 }
@@ -621,10 +648,22 @@ export async function locateSolana(signature: string, deadline: number): Promise
       return { hit: null, errors: 0, bodies };
     }
     if (status === 200 && body && body.result && typeof body.result === "object") {
-      const r = body.result as Record<string, unknown>, meta = (r.meta ?? {}) as Record<string, unknown>;
+      const r = body.result as Record<string, unknown>, meta = r.meta as Record<string, unknown> | null | undefined;
       const msg = (r.transaction ?? {}) as Record<string, unknown>;
       const message = (msg.message ?? {}) as Record<string, unknown>;
       const keys = Array.isArray(message.accountKeys) ? message.accountKeys : [];
+      const signatures = Array.isArray(msg.signatures) ? msg.signatures : [];
+      // A 200 carrying an empty object is not a located transaction: require the shape that says one was returned, and
+      // require it to be the transaction that was asked for. Without the second check a response about some other
+      // signature would be graded as this one, which is a served number about a different subject.
+      if (!meta || typeof meta !== "object" || !keys.length || !signatures.length) {
+        bodies.solana = "the public mainnet RPC answered 200 without a transaction body and meta, which is not a located transaction";
+        return { hit: null, errors: 1, bodies };
+      }
+      if (String(signatures[0]) !== signature) {
+        bodies.solana = "the public mainnet RPC answered 200 with a different signature than the one asked for, which is not an answer about this transaction";
+        return { hit: null, errors: 1, bodies };
+      }
       const addresses = keys.map((k) => (typeof k === "string" ? k : (k as Record<string, unknown>)?.pubkey)).filter((k): k is string => typeof k === "string");
       bodies.solana = `the public mainnet RPC returned this transaction in slot ${String(r.slot)}`;
       return { hit: { chain: "solana", source: SOLANA_RPC, addresses, facts: {
@@ -642,13 +681,22 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: { addresse
   const now = new Date().toISOString();
   const listed = new Set(sdn.addresses);
   const sanctioned = hit.addresses.filter((a) => listed.has(a));
+  const corpusFamilies = sdnFamilies(sdn.addresses);
+  const screenedFamily = hit.chain === "bitcoin" ? corpusFamilies.includes("bitcoin") : corpusFamilies.includes("solana") || corpusFamilies.includes("base58");
   const signals: string[] = [];
   let score = 0;
   if (sanctioned.length) {
     score = 1;
     signals.push(`SANCTIONS_MATCH: ${sanctioned.join(", ")} appears verbatim in the OFAC SDN Digital Currency Address entries (${sdn.addresses.length} addresses); exact list match, ground truth.`);
   } else {
-    signals.push(`SANCTIONS_SCREEN: none of the ${hit.addresses.length} addresses this transaction touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; list membership only, never a clearance.`);
+    const families = sdnFamilies(sdn.addresses);
+    const family = hit.chain === "bitcoin" ? "bitcoin" : "solana";
+    const covered = family === "bitcoin" ? families.includes("bitcoin") : families.includes("solana") || families.includes("base58");
+    if (!covered) {
+      signals.push(`SANCTIONS_NOT_SCREENED: the OFAC SDN corpus read here holds ${sdn.addresses.length} addresses covering only ${families.length ? families.join(", ") : "no recognisable address family"}, so it cannot contain a ${family} address and this transaction was not screened; sanctions_match is null, not false.`);
+    } else {
+      signals.push(`SANCTIONS_SCREEN: none of the ${hit.addresses.length} addresses this transaction touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries, whose families covered here are ${families.join(", ")}; list membership only, never a clearance.`);
+    }
   }
   if (hit.chain === "bitcoin") {
     if (hit.facts.confirmed !== true) { score += 0.3; signals.push("UNCONFIRMED: the transaction is not in a block yet."); }
@@ -665,7 +713,10 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: { addresse
     ? `${hit.facts.confirmed === true ? `confirmed in block ${String(hit.facts.block_height)}` : "unconfirmed and not in a block yet"}, moving ${(Number(hit.facts.value_sats ?? 0) / 1e8).toFixed(8)} BTC in ${String(hit.facts.output_count)} outputs`
     : `in slot ${String(hit.facts.slot)}${hit.facts.failed === true ? " and it failed on chain" : " with no error in its meta"}`;
   const summary = `Transaction risk ${level} (score ${risk_score.toFixed(2)} of 1.00): the hash was located on ${hit.chain} by ${hit.source} and is ${factsSentence}. ` +
-    `${sanctioned.length ? `One of its addresses appears verbatim in the OFAC SDN list, which alone carries this to CRITICAL.` : `No address it touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries; that is list membership only, never a clearance.`} ` +
+    `${sanctioned.length ? `One of its addresses appears verbatim in the OFAC SDN list, which alone carries this to CRITICAL.`
+      : screenedFamily
+        ? `No address it touches has an exact match in the ${sdn.addresses.length} OFAC SDN Digital Currency Address entries, whose families covered here are ${corpusFamilies.join(", ")}; that is list membership only, never a clearance.`
+        : `It was not screened for sanctions: the ${sdn.addresses.length}-address OFAC corpus read here covers only ${corpusFamilies.length ? corpusFamilies.join(", ") : "no recognisable address family"}, which cannot hold a ${hit.chain} address, so sanctions_match is null rather than false.`} ` +
     `The EVM rubric does not apply on ${hit.chain}, so only the signals listed here were priced, and a LOW grade means no listed signal fired, never that the transaction is safe.`;
   const evidence = JSON.stringify({ transaction: subject, chain: hit.chain, found: true, risk_level: level, risk_score, signals,
     located_by: hit.source, facts: hit.facts, addresses_touched: hit.addresses.length, sanctioned_addresses: sanctioned,
@@ -677,7 +728,9 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: { addresse
   catch { receiptStatus = "persist_failed"; }
   return withAnswerClass(envelope(INTENT, {
     risk_level: level, risk_score, signals, summary, assessment_mode: "hash_lookup", found: true,
-    chain: hit.chain, subject, subject_type: "transaction", sanctions_screened: true, sanctions_match: sanctioned.length > 0,
+    chain: hit.chain, subject, subject_type: "transaction",
+    sanctions_screened: sanctioned.length > 0 || (hit.chain === "bitcoin" ? sdnFamilies(sdn.addresses).includes("bitcoin") : sdnFamilies(sdn.addresses).some((f) => f === "solana" || f === "base58")),
+    sanctions_match: sanctioned.length > 0 ? true : (hit.chain === "bitcoin" ? (sdnFamilies(sdn.addresses).includes("bitcoin") ? false : null) : (sdnFamilies(sdn.addresses).some((f) => f === "solana" || f === "base58") ? false : null)),
     located_by: hit.source, transaction_facts: hit.facts, addresses_touched: hit.addresses.length, rubric,
     receipt_status: receiptStatus,
   }, receipt, { answer: summary, verdict: sanctioned.length ? "risk_flagged" : level === "LOW" ? "low_risk" : "risk_flagged",
@@ -881,6 +934,11 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: { addresses:
   const sanctionedFrom = listed.has(from);
   const sanctionedTo = to !== null && listed.has(to);
   const signals: { signal: string; evidence: string; weight: number; ground_truth: boolean }[] = [];
+  // A leg that errored while another leg located the transaction means the graded value came from a partial scan. The
+  // answer names it: silence here would read as a clean sweep of every chain.
+  for (const leg of probe.failed ?? []) {
+    signals.push({ signal: "PROBE_LEG_ERROR", evidence: `${leg} did not return a readable answer, so the scan that located this transaction was partial and its absence there is an error, not a clean negative`, weight: 0, ground_truth: false });
+  }
   let score = 0;
   if (sanctionedFrom || sanctionedTo) {
     signals.push({ signal: "SANCTIONED_COUNTERPARTY",

@@ -13,6 +13,16 @@ import { CHAIN_RPCS } from "../src/config/chains";
 const sdnRaw = readFileSync(join(__dirname, "fixtures/transaction-risk/sdn-excerpt.csv"), "utf8");
 const sdnWithout = sdnRaw.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]{40}/g, "Digital Currency Address - ETH 0x1111111111111111111111111111111111111111");
 
+// SYNTHETIC corpus entries: one listed address per family, shaped like the SDN file's own rows. These are test values,
+// not claims that any of these addresses is listed.
+const XBT_LISTED = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+const SOL_LISTED = "S" + "1".repeat(43);
+const sdnAllFamilies = [
+  `"20001","Test Entity A","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - ETH 0xc917c3fa468f2c4b9c84c72caa46420eb9825249"`,
+  `"20002","Test Entity B","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - XBT ${XBT_LISTED}"`,
+  `"20003","Test Entity C","Entity","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","-0- ","Digital Currency Address - SOL ${SOL_LISTED}"`,
+].join("\n");
+
 // SYNTHETIC identifiers: not a real Bitcoin transaction and not a real Solana signature.
 const BTC_ID = "a".repeat(64);
 const SOL_SIG = "S".repeat(88);
@@ -26,17 +36,18 @@ const btcBody = (o: { confirmed: boolean; valueSats: number }) => JSON.stringify
 const solBody = (failed: boolean) => JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
   slot: 250000000, blockTime: 1700000000,
   meta: { err: failed ? { InstructionError: [0, "Custom"] } : null, fee: 5000 },
-  transaction: { message: { accountKeys: ["SyntheticAccountNotOnAnyList111111111111111"] } } } });
+  transaction: { signatures: [SOL_SIG], message: { accountKeys: ["SyntheticAccountNotOnAnyList111111111111111"] } } } });
 
 type Plan = {
   btc?: "absent" | "confirmed" | "unconfirmed_large" | "one_mirror_error" | "both_mirrors_unreadable";
-  sol?: "absent" | "ok" | "failed" | "error";
+  sol?: "absent" | "ok" | "failed" | "error" | "empty_object" | "wrong_signature";
+  sdn?: string;
 };
 function stub(plan: Plan): string[] {
   const calls: string[] = [];
   vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
     const u = String(url);
-    if (u.includes("ofac.treas.gov")) return new Response(sdnWithout, { status: 200 });
+    if (u.includes("ofac.treas.gov")) return new Response(plan.sdn ?? sdnAllFamilies, { status: 200 });
     if (u.includes("blockstream.info") || u.includes("mempool.space")) {
       calls.push(u);
       const which = u.includes("blockstream.info") ? "primary" : "spare";
@@ -51,6 +62,10 @@ function stub(plan: Plan): string[] {
     }
     if (u.includes("api.mainnet-beta.solana.com")) {
       calls.push(u);
+      if (plan.sol === "empty_object") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }), { status: 200 });
+      if (plan.sol === "wrong_signature") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
+        slot: 1, blockTime: 1700000000, meta: { err: { InstructionError: [0, "Custom"] }, fee: 5000 },
+        transaction: { signatures: ["SomeOtherSignatureNotTheOneAskedFor1111111111111"], message: { accountKeys: ["SyntheticAccountNotOnAnyList111111111111111"] } } } }), { status: 200 });
       if (plan.sol === "error") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "synthetic" } }), { status: 500 });
       if (plan.sol === "ok") return new Response(solBody(false), { status: 200 });
       if (plan.sol === "failed") return new Response(solBody(true), { status: 200 });
@@ -188,5 +203,81 @@ describe("a 0x-prefixed hash is asked of Bitcoin bare, because a txid carries no
     expect(esplora[0]).not.toContain("0x");
     expect(out.found).toBe(true);
     expect(out.chain).toBe("bitcoin");
+  });
+});
+
+describe("the sanctions corpus holds every address family the SDN file carries, not only 0x", () => {
+
+  it("extracts all three families from one corpus", async () => {
+    const { extractSdnCryptoAddresses, sdnFamilies } = await import("../src/handlers/transactionRisk");
+    const addrs = extractSdnCryptoAddresses(sdnAllFamilies);
+    expect(addrs).toHaveLength(3);
+    expect(addrs).toContain(XBT_LISTED);
+    expect(addrs).toContain(SOL_LISTED);
+    expect(sdnFamilies(addrs)).toEqual(["base58", "bitcoin", "evm"]);
+  });
+
+  it("a listed Bitcoin output address reaches CRITICAL, which the 0x-only extractor could never do", async () => {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(sdnAllFamilies, { status: 200 });
+      if (u.includes("blockstream.info") || u.includes("mempool.space")) {
+        return new Response(JSON.stringify({ txid: BTC_ID, fee: 1, weight: 560, status: { confirmed: true, block_height: 800000 },
+          vout: [{ scriptpubkey_address: XBT_LISTED, value: 1000 }] }), { status: 200 });
+      }
+      return new Response(rpcBody(null));
+    });
+    const out = (await handleTransactionRisk({ transaction: BTC_ID })) as Record<string, any>;
+    expect(out.found).toBe(true);
+    expect(out.sanctions_screened).toBe(true);
+    expect(out.sanctions_match).toBe(true);
+    expect(out.risk_level).toBe("CRITICAL");
+    expect(out.risk_score).toBe(1);
+    expect(out.signals.join(" ")).toContain("SANCTIONS_MATCH");
+  });
+
+  it("a listed Solana account reaches CRITICAL", async () => {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("ofac.treas.gov")) return new Response(sdnAllFamilies, { status: 200 });
+      if (u.includes("api.mainnet-beta.solana.com")) return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {
+        slot: 250000000, blockTime: 1700000000, meta: { err: null, fee: 5000 },
+        transaction: { signatures: [SOL_SIG], message: { accountKeys: [SOL_LISTED, "OtherAccount1111111111111111111111111111111"] } } } }), { status: 200 });
+      return new Response(rpcBody(null));
+    });
+    const out = (await handleTransactionRisk({ transaction: SOL_SIG })) as Record<string, any>;
+    expect(out.chain).toBe("solana");
+    expect(out.sanctions_match).toBe(true);
+    expect(out.risk_level).toBe("CRITICAL");
+  });
+
+  it("a corpus that cannot hold the chain's family reports not screened, never a false negative", async () => {
+    stub({ btc: "confirmed", sdn: sdnWithout }); // ETH-only corpus, as the old extractor produced
+    const out = (await handleTransactionRisk({ transaction: BTC_ID })) as Record<string, any>;
+    expect(out.found).toBe(true);
+    expect(out.sanctions_screened).toBe(false);
+    expect(out.sanctions_match).toBeNull();
+    expect(out.signals.join(" ")).toContain("SANCTIONS_NOT_SCREENED");
+    expect(String(out.summary)).toContain("was not screened for sanctions");
+  });
+});
+
+describe("a located leg must echo the identifier it was asked for", () => {
+  it("a 200 with an empty result object is a refusal, not a located transaction", async () => {
+    stub({ sol: "empty_object" });
+    const out = (await handleTransactionRisk({ transaction: SOL_SIG })) as Record<string, any>;
+    expect(out.found).toBeNull();
+    expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(out.risk_level).toBeNull();
+    expect(out.chain).toBeUndefined();
+  });
+
+  it("a 200 about a different signature is a refusal, not a grade on this transaction", async () => {
+    stub({ sol: "wrong_signature" });
+    const out = (await handleTransactionRisk({ transaction: SOL_SIG })) as Record<string, any>;
+    expect(out.found).toBeNull();
+    expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
+    expect(out.risk_score).toBeNull();
+    expect(out.risk_level).toBeNull();
   });
 });
