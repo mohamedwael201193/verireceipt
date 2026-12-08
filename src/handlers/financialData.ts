@@ -326,7 +326,19 @@ async function financialData(query: Record<string, string | undefined>): Promise
       
         } catch (e) { throw Object.assign(new Error(e instanceof Error ? e.message : 'unreadable chart response'), { malformed: true }); }}), 'quote'),
     ]);
-    if (!sharesLeg.ok) throw upstreamUnavailable("SOURCE_UNREACHABLE", `an equity source could not be reached: ${sharesLeg.e instanceof Error ? sharesLeg.e.message : "unknown"}`);
+    if (!sharesLeg.ok) {
+      // A 4xx from the SEC is the source answering, not a fault: this filer has no
+      // dei:EntityCommonStockSharesOutstanding we can read (ETFs and trusts commonly do not), so the
+      // intent answers the disclosed limitation - no price, no cap, no volume - instead of a 5xx that
+      // disqualifies it at the node. A transport failure or an unreadable body keeps its 502: neither is
+      // a statement about the asset.
+      const sharesErr = sharesLeg.e as { status?: number; message?: string } | undefined;
+      const sharesStatus = typeof sharesErr?.status === 'number' ? sharesErr.status : null;
+      if (sharesStatus !== null && sharesStatus >= 400 && sharesStatus < 500) {
+        return sharesConceptUnavailable(asset, ticker, cik10, sharesStatus);
+      }
+      throw upstreamUnavailable("SOURCE_UNREACHABLE", `an equity source could not be reached: ${sharesLeg.e instanceof Error ? sharesLeg.e.message : "unknown"}`);
+    }
     if (!quoteLeg.ok) {
       // A price source we could not reach is not a statement about the asset: the ticker resolved, the
       // quote did not arrive. Same honesty as the search path: no value, measured false, a reason that
@@ -443,6 +455,21 @@ async function ambiguousAssetAnswer(asset:string,message:string):Promise<Record<
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  return envelope(INTENT,{asset,market_cap_usd:null,volume_24h_usd:null,measured:false,reason_code:'ambiguous_asset',as_of:fetchedAt},receipt,
   {answer:`Market cap and rolling 24h USD volume are unknown, not zero: "${asset}" matches more than one SEC listing, so no single asset was chosen (${message}). Send the exact ticker. No figure is estimated and no listing is guessed.`,verdict:'no_data',confidence:0,source:TICKERS_URL});
+}
+
+// The SEC answering 4xx for the shares concept is not a fault at the node: it is this filer having no
+// dei:EntityCommonStockSharesOutstanding we can read, which ETFs and trusts commonly do not. The intent
+// answers the disclosed limitation in its own shape with nothing claimed, because a 5xx disqualifies it
+// at the node while a stated limitation keeps it qualified and says exactly what was not measured.
+async function sharesConceptUnavailable(asset:string,ticker:string,cik10:string,status:number):Promise<Record<string,unknown>>{
+ const fetchedAt=new Date().toISOString();
+ const url=`https://data.sec.gov/api/xbrl/companyconcept/CIK${cik10}/dei/EntityCommonStockSharesOutstanding.json`;
+ const reason=`the SEC XBRL concept dei:EntityCommonStockSharesOutstanding is not served for ${ticker} (HTTP ${status}), so the shares outstanding this derivation needs were never read`;
+ const evidence=JSON.stringify({requested_asset:asset,ticker,reason_code:'shares_unavailable',sec_status:status,refusal:reason,scope:'nothing was measured: no shares outstanding, no price and no market cap are claimed',source_url:url,fetched_at:fetchedAt});
+ const receipt=makeReceipt(INTENT,url,evidence,'no shares outstanding served for this filer; no market cap or volume invented');
+ try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
+ return envelope(INTENT,{asset:ticker,market_cap_usd:null,volume_24h_usd:null,measured:false,reason_code:'shares_unavailable',as_of:fetchedAt},receipt,
+  {answer:`Market cap and rolling 24h USD volume are unknown, not zero: ${reason}. No price, no cap and no volume is estimated, no stale value is served, and this is not a claim that the asset is unsupported.`,verdict:'no_data',confidence:0,source:url});
 }
 
 export async function handleFinancialData(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{

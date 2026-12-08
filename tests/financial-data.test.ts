@@ -91,6 +91,28 @@ describe("FINANCIAL_DATA_GENERAL", () => {
     stub({ secDown: true });
     await expect(handleFinancialData({ asset: "AAPL" })).rejects.toMatchObject({ status: 502, code: "SEC_UNAVAILABLE" });
   });
+  // 2026-12-08: a live 502 at the node was this, reproduced with SPY. The SEC answering 4xx for the
+  // shares concept means the filer has no dei:EntityCommonStockSharesOutstanding, not that a source is
+  // down, so it is answered as the disclosed limitation with nothing claimed.
+  it("a filer with no shares concept answers the limitation, not a 502", async () => {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("sec.gov")) {
+        if (u.includes("companyconcept")) return new Response("not found", { status: 404 });
+        return new Response(tickers, { status: 200 });
+      }
+      if (u.includes("yahoo")) return new Response(chart, { status: 200 });
+      return new Response("{}", { status: 200 });
+    });
+    const out = await handleFinancialData({ asset: "AAPL" });
+    expect(out.measured).toBe(false);
+    expect(out.reason_code).toBe("shares_unavailable");
+    expect(out.market_cap_usd).toBeNull();
+    expect(out.volume_24h_usd).toBeNull();
+    expect(String(out.answer)).toContain("unknown, not zero");
+    expect(String(out.answer)).toContain("HTTP 404");
+    expect((out.receipt as { receipt_id: string }).receipt_id).toBeTruthy();
+  });
   it("a BTC source outage is a typed 502", async () => {
     stub({ btcDown: true });
     await expect(handleFinancialData({ asset: "BTC" })).rejects.toMatchObject({ status: 502, code: "SOURCE_UNREACHABLE" });
