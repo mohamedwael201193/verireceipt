@@ -12,9 +12,36 @@ import { withinNewsDeadline, logNewsPersistFailure, BBC_INDEX, GNEWS_INDEX, HN_I
 
 import {BBC_CATEGORIES,headlineFeed,headlineKeywords,anyHeadlineKeyword} from './newsHeadlineFeeds';
 import {capBytes} from './newsSearch';
+import { textAfterLeadIn } from "../core/deriveFromText";
 const BBC_URL = "https://feeds.bbci.co.uk/news/world/rss.xml";
 
 export const INTENT = "NEWS_HEADLINES_GENERAL";
+/** Framings a drawn question puts in front of the topic it is asking about. */
+const TOPIC_LEAD_INS = [
+  "latest headlines about","latest headlines on","latest headlines for",
+  "headlines about","headlines on","headlines for","headlines regarding",
+  "latest news about","latest news on","latest news for","latest news regarding",
+  "news about","news on","news for","news regarding",
+  "latest on","latest about","stories about","stories on","articles about","articles on",
+];
+/** A lead-in that is followed by nothing but a generic word names no topic. */
+const GENERIC_TOPICS = new Set(["headlines","news","the news","latest news","stories","articles","headlines today","the headlines"]);
+
+/** The topic a question names, or null when the supplied text is already a bare topic.
+ *
+ * A drawn question arrives with its wording intact ("What are the latest headlines about
+ * semiconductor export controls?"). Searching that sentence literally matches nothing, so the
+ * topic the sentence names is read out of it and searched instead. Only a lead-in phrase is
+ * trusted: text with no such phrase is left exactly as supplied, so a bare topic and an
+ * unfamiliar phrasing behave as they did before. */
+export function topicFromText(raw: string): string | null {
+  const after = textAfterLeadIn(raw, TOPIC_LEAD_INS);
+  if (!after) return null;
+  const candidate = after.replace(/^(?:the|a|an)\s+/i, "").trim();
+  if (!candidate || GENERIC_TOPICS.has(candidate.toLowerCase())) return null;
+  if (candidate.toLowerCase() === raw.trim().toLowerCase()) return null;
+  return candidate;
+}
 // The contract's on-chain response block declares top_headline max_bytes 256.
 export const TOP_HEADLINE_MAX_BYTES = 256;
 /** How many attributed headlines the graded sentence lists. Every line is a real title with its own outlet. */
@@ -75,12 +102,18 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // region is asking the same question, and a request with none of them gets the
   // same measured-nothing answer the other intents give rather than a 400: a 4xx
   // on a shape a caller plausibly sends counts as no answer at all.
-  const topic = param(query, "topic", "query", "q", "subject", "region")?.trim();
-  if (!topic) {
+  const supplied = param(query, "topic", "query", "q", "subject", "region")?.trim();
+  if (!supplied) {
     return missingParamAnswer(INTENT, "topic", ["topic", "query", "q", "subject", "region"],
       "send the topic or region to get headlines for, e.g. technology, business, world, health",
       { topic: null, top_headline: null, headlines: [] as string[], urls: [] as string[], window: null });
   }
+  // The topic the question names is searched instead of the sentence that carries it; the length
+  // limit applies to what is actually sent upstream, so a long question with a short topic is
+  // answered rather than refused.
+  const derivedTopic = topicFromText(supplied);
+  const topic = derivedTopic ?? supplied;
+  const topicSource: "parameter" | "question_text" = derivedTopic ? "question_text" : "parameter";
   if (topic.length > 120) throw badRequest("TOPIC_TOO_LONG", "topic must be at most 120 characters");
   let windowHours = 24;
   if (query.window_hours !== undefined && query.window_hours.trim() !== "") {
@@ -207,7 +240,10 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   ].join("; ");
   const headlines = [...exactTopic.slice(0,10),...hn.slice(0, 10), ...gnews.slice(0, 10), ...gdelt.slice(0, 10), ...bbc.slice(0, 10)];
   const asOf = new Date().toISOString();
-  const evidence = JSON.stringify({ topic, window_hours: windowHours, cutoff: cutoffIso, as_of: asOf,
+  const topicNote = topicSource === "question_text"
+    ? ` The topic "${topic}" was read from the supplied text; no other part of that text was used.`
+    : "";
+  const evidence = JSON.stringify({ topic, topic_source: topicSource, topic_supplied: topicSource === "question_text" ? supplied : undefined, window_hours: windowHours, cutoff: cutoffIso, as_of: asOf,
     indexes, unavailable_indexes: failed,topic_feed:feed,topic_feed_items:topicItems,topic_feed_available:topicParsed!==null,
     top_rule: "most recent item from explicitly mapped topical outlet feed, else highest-points HN story in window, else most recent match across Google News RSS search and BBC World current feed; then disclosed7dayHNanykeyword, BBCtitleoverlap, mappedcategory fallback; ties by source priority then title",
     hn_matches: hn, gnews_matches: gnews, gdelt_matches: gdelt, bbc_matches: bbc,
@@ -228,7 +264,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   if (!top) {
     const answer =
       `No headline matching "${topic}" found in the last ${windowHours}h. ` +
-      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it.`;
+      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it.` + topicNote;
     return withAnswerClass(envelope(INTENT, {
       topic, top_headline: null,
       headlines: [] as string[],
@@ -265,9 +301,9 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // say so, and keep the title as written in headline_details and the receipt.
   const topHeadlineField = capBytes(top.title, TOP_HEADLINE_MAX_BYTES);
   const topHeadlineClamped = topHeadlineField !== top.title;
-  const servedAnswer = topHeadlineClamped
+  const servedAnswer = (topHeadlineClamped
     ? `${answer} The top_headline field is shortened to the contract's ${TOP_HEADLINE_MAX_BYTES}-byte limit; the title as written is in headline_details, and the raw evidence behind the receipt's audit_url keeps the source body it came from.`
-    : answer;
+    : answer) + topicNote;
   return withAnswerClass(envelope(INTENT, {
     topic, top_headline: topHeadlineField,topic_feed:feed,
     // A broad word answered by its category feed is not an exact keyword match, and the
