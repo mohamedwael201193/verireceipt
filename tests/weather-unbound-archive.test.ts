@@ -44,7 +44,11 @@ it.each(CITIES)("%s (unbound) is served from the Open-Meteo archive at the geoco
   for (const k of ["temp_max_c", "temp_min_c"]) { expect(typeof out[k]).toBe("number"); expect(out[k]).toBeGreaterThanOrEqual(-90); expect(out[k]).toBeLessThanOrEqual(60); }
   expect(out.precipitation_mm).toBeGreaterThanOrEqual(0); expect(out.precipitation_mm).toBeLessThanOrEqual(2000); expect(out.temp_min_c).toBeLessThanOrEqual(out.temp_max_c);
   expect(String(out.answer)).toContain(": high ");
-  expect(String(out.answer)).toContain("From the Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days): a grid estimate at grid point");
+  expect(String(out.answer)).toContain("Source: Open-Meteo archive best-match series");
+  expect(String(out.answer)).toContain("a grid estimate at grid point");
+  expect(String(out.answer)).toContain("not a measured station record");
+  expect(String(out.answer)).toContain("for the place-local calendar day");
+  expect(String(out.answer)).toContain("Source time is retrieval freshness");
   expect(String(out.source)).toContain("Open-Meteo archive");
   // single source, never blended: one geocoder call then one archive call, no NOAA fetch for an unbound place
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);

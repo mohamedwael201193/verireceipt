@@ -41,10 +41,26 @@ it("asks the archive for the day's weather code alongside the extrema", async ()
   expect(decodeURIComponent(seen[0])).toContain("weather_code");
 });
 
-it("serves the source's own daily weather code as the condition", async () => {
+it("serves the source's own daily weather code as the condition, and says where it came from", async () => {
   stub(() => body(51));
   const out: any = await createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE });
   expect(out.condition).toBe("light drizzle");
+  expect(out.answer).toContain("Condition: light drizzle");
+  expect(out.answer).toContain("own daily weather code");
+});
+
+it("leads with the numbers, names the day convention, and stays a sentence", async () => {
+  stub(() => body(51));
+  const out: any = await createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE });
+  const answer: string = out.answer;
+  expect(answer.startsWith(`Tokyo, ${DATE}: high `)).toBe(true);
+  expect(answer).toContain("low ");
+  expect(answer).toContain("mm precipitation");
+  expect(answer).toContain("Source: Open-Meteo archive best-match series");
+  expect(answer).toContain("for the place-local calendar day");
+  expect(answer).toContain("not a measured station record");
+  expect(answer).toContain("Source time is retrieval freshness");
+  expect(answer.length).toBeLessThan(550);
 });
 
 it("keeps the disclosed not-reported text when the source sends no code, and invents none", async () => {

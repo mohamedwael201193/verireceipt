@@ -30,7 +30,10 @@ it('a coordinate location is read at that point instead of refusing', async () =
     expect(out.grid_latitude).toBeCloseTo(36.72, 2);
     expect(out.grid_longitude).toBeCloseTo(-120.06, 2);
     expect(String(out.answer)).toContain('36.7236,-120.0599, 2026-12-04: high ');
-    expect(String(out.answer)).toContain('Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days): a grid estimate at grid point');
+    expect(String(out.answer)).toContain('Source: Open-Meteo archive best-match series');
+    expect(String(out.answer)).toContain('a grid estimate at grid point 36.72,-120.06');
+    expect(String(out.answer)).toContain('not a measured station record');
+    expect(String(out.answer)).toContain('for the place-local calendar day');
     expect(f).toHaveBeenCalledTimes(1);
     expect(String(f.mock.calls[0][0])).not.toContain('geocoding-api');
     expect(String(f.mock.calls[0][0])).toContain('latitude=36.7236');
