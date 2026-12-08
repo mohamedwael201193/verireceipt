@@ -142,7 +142,10 @@ export async function handleCorporateRegistry(query: Record<string, string | und
   });
   const asOf = new Date().toISOString();
   const profile = parseSubmissions(subRaw, match.cik10, asOf);
-  const evidence = JSON.stringify({ company, jurisdiction: "US", resolved_cik: match.cik10, match_kind: match.matchKind,
+  // company_input is the caller's own text, present only when the name above was read out of it, so a
+  // reader can tell a derived name from a typed one. A typed request adds no key at all, which keeps
+  // its stored evidence byte-for-byte what it was before this field existed.
+  const evidence = JSON.stringify({ company, ...(derivedCompany ? { company_input: companyInput } : {}), jurisdiction: "US", resolved_cik: match.cik10, match_kind: match.matchKind,
     as_of: asOf, profile,
     active_criterion: `filed with the SEC within the last ${ACTIVE_WINDOW_DAYS} days (EDGAR carries no good-standing flag)`,
     source_policy: "SEC EDGAR single registry (company_tickers.json + submissions API); US filers only; CIK is the registration id; no incorporation date in EDGAR",
@@ -174,7 +177,7 @@ export async function handleCorporateRegistry(query: Record<string, string | und
     tickers: profile.tickers, exchanges: profile.exchanges,
     last_filing_date: profile.lastFilingDate,
   }, receipt, {
-    answer: `${profile.legalName} — SEC EDGAR registry (US). CIK ${Number(match.cik10)}${profile.ein ? `, EIN ${profile.ein}` : ""}` +
+    answer: (derivedCompany ? `The company parameter carried a question rather than a name, so "${company}" was read from the supplied text. ` : '') + `${profile.legalName} — SEC EDGAR registry (US). CIK ${Number(match.cik10)}${profile.ein ? `, EIN ${profile.ein}` : ""}` +
       `${profile.tickers.length ? `, tickers ${profile.tickers.join("/")} on ${profile.exchanges.join("/") || "unlisted exchange"}` : ""}. ` +
       `${profile.address ? `Business address on file: ${profile.address}. ` : ""}` +
       `${profile.stateOfIncorporation ? `State of incorporation: ${profile.stateOfIncorporation}. ` : ""}` +
