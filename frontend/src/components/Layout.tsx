@@ -120,10 +120,7 @@ function UtcClock() {
 function Wordmark() {
   return (
     <span className="wordmark">
-      <span className="wm-dim">/*</span>
-      <span className="wm-crisp">v</span>
-      <span className="wm-dim">*/</span>
-      <span className="wm-name">erireceipt</span>
+      <span className="wm-name">verireceipt</span>
     </span>
   );
 }

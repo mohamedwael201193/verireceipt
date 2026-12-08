@@ -29,7 +29,7 @@ describe("deploy contract (J2 M3 / J2 M5 / J2 M6, J1-4)", () => {
   it("index.html title is the decision-first title (rewritten: was the design-file A title, J1-4)", () => {
     const html = read("index.html");
     expect(html).toContain(
-      "<title>/*v*/erireceipt — check the claim before the money moves</title>",
+      "<title>verireceipt — check the claim before the money moves</title>",
     );
   });
 

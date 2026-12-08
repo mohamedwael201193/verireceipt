@@ -385,7 +385,7 @@ export function DeskStage() {
           )}
 
           <div className="mono" style={{ position: "relative", zIndex: 3, display: "flex", justifyContent: "space-between", fontSize: 11, color: "#6E6D69" }}>
-            <span>/*v*/erireceipt</span>
+            <span>verireceipt</span>
             <span>sepolia · live receipts, no wallet</span>
           </div>
         </div>

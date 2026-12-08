@@ -34,6 +34,31 @@ const ROWS: { k: string; head: string; body: string }[] = [
   },
 ];
 
+// Long intent names break at their underscores, not inside a word: the
+// underscore stays with the left part and a <wbr> gives the browser a place
+// to wrap. Nothing invisible goes into the text, so a copy of the name is
+// still the name.
+function withBreaks(text: string) {
+  return text.split(/(\s+)/).map((tok, i) => {
+    if (!tok.includes("_")) return <span key={i}>{tok}</span>;
+    const parts = tok.split("_");
+    return (
+      <span key={i}>
+        {parts.map((p, j) => (
+          <span key={j}>
+            {p}
+            {j < parts.length - 1 ? (
+              <>
+                _<wbr />
+              </>
+            ) : null}
+          </span>
+        ))}
+      </span>
+    );
+  });
+}
+
 export function Limits() {
   return (
     <section id="limits" className="limits-wrap" aria-labelledby="limits-title" style={{ padding: "56px 0" }}>
@@ -72,8 +97,8 @@ export function Limits() {
               <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)", paddingTop: 2 }}>
                 {r.k}
               </div>
-              <div style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--text)", overflowWrap: "anywhere" }}>
-                <span style={{ fontWeight: 600 }}>{r.head}</span> {r.body}
+              <div style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--text)", overflowWrap: "break-word" }}>
+                <span style={{ fontWeight: 600 }}>{r.head}</span> {withBreaks(r.body)}
               </div>
             </div>
           ))}
