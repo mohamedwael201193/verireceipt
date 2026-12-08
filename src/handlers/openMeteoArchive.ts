@@ -58,6 +58,16 @@ export function geocodeFailureOutcome(e:unknown,bodyRead:boolean):GeocodeOutcome
  if(e instanceof TypeError)return 'transport';
  return 'other';
 }
+/** Open-Meteo's daily weather_code is the most severe WMO 4677 code of that day. The archive reports it on the same
+ * daily read as the extrema, so the day's condition is a value the source states, never one inferred here. */
+const WMO_DAY:Record<number,string>={0:'clear sky',1:'mainly clear',2:'partly cloudy',3:'overcast',45:'fog',48:'depositing rime fog',51:'light drizzle',53:'moderate drizzle',55:'dense drizzle',56:'light freezing drizzle',57:'dense freezing drizzle',61:'slight rain',63:'moderate rain',65:'heavy rain',66:'light freezing rain',67:'heavy freezing rain',71:'slight snow',73:'moderate snow',75:'heavy snow',77:'snow grains',80:'slight rain showers',81:'moderate rain showers',82:'violent rain showers',85:'slight snow showers',86:'heavy snow showers',95:'thunderstorm',96:'thunderstorm with slight hail',99:'thunderstorm with heavy hail'};
+/** The archive's own daily weather_code for the requested day, when it reports one this reader knows. A missing,
+ * non-integer or unknown code yields no condition rather than a guess or a default. */
+export function dayCondition(d:any):string|undefined{
+ if(d?.daily_units?.weather_code!=='wmo code')return undefined;
+ const c=Array.isArray(d?.daily?.weather_code)?d.daily.weather_code[0]:undefined;
+ return typeof c==='number'&&Number.isInteger(c)?WMO_DAY[c]:undefined;
+}
 const countBucket=(n:number)=>n===0?'0':n===1?'1':n<=3?'2_3':'4_plus';
 const wordBucket=(city:string)=>{const n=city.split(/\s+/).filter(Boolean).length;return n<=1?'1':n===2?'2':n===3?'3':'4_plus';};
 function logGeocodeFailed(e:unknown,raw:string|undefined,city:string,hasQualifier:boolean):void{
@@ -117,13 +127,13 @@ async function readArchiveModel(q:PastWeatherQuery,signal:AbortSignal,c:{latitud
   // for the place's local calendar day. That is the series the leading weather-verify miners read; pinning models=era5 at
   // timezone=GMT moved the high by up to 2.7 C (0.25 degree grid and a UTC day instead of the local day).
   const local=models==='default';
-  const params:Record<string,string>={latitude:String(c.latitude),longitude:String(c.longitude),start_date:q.date,end_date:q.date,daily:'temperature_2m_max,temperature_2m_min,precipitation_sum',timezone:local?'auto':'GMT',temperature_unit:'celsius',precipitation_unit:'mm'};
+  const params:Record<string,string>={latitude:String(c.latitude),longitude:String(c.longitude),start_date:q.date,end_date:q.date,daily:'temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code',timezone:local?'auto':'GMT',temperature_unit:'celsius',precipitation_unit:'mm'};
   if(!local)params.models=models;
   const url='https://archive-api.open-meteo.com/v1/archive?'+new URLSearchParams(params);
   const raw=await weatherSourceBody(url,signal),d=JSON.parse(raw),daily=d.daily;
   if(d.error||(local?(typeof d.timezone!=='string'||!d.timezone||!Number.isFinite(d.utc_offset_seconds)):(d.timezone!=='GMT'||d.utc_offset_seconds!==0))||typeof d.latitude!=='number'||typeof d.longitude!=='number'||!Number.isFinite(d.latitude)||!Number.isFinite(d.longitude)||Math.abs(d.latitude-c.latitude)>.3||Math.abs(d.longitude-c.longitude)>.3||d.daily_units?.time!=='iso8601'||d.daily_units?.temperature_2m_max!=='°C'||d.daily_units?.temperature_2m_min!=='°C'||d.daily_units?.precipitation_sum!=='mm'||!Array.isArray(daily?.time)||daily.time.length!==1||daily.time[0]!==q.date)throw Error('archive identity or units mismatch');
   const values=['temperature_2m_max','temperature_2m_min','precipitation_sum'].map(k=>{if(!Array.isArray(daily[k])||daily[k].length!==1)throw Error('archive day shape');return daily[k][0];});
-  return {url,raw,d,values,period:(local?'place-local calendar day':'UTC calendar day') as 'place-local calendar day'|'UTC calendar day'};
+  return {url,raw,d,values,condition:dayCondition(d),period:(local?'place-local calendar day':'UTC calendar day') as 'place-local calendar day'|'UTC calendar day'};
 }
 
 /** The Open-Meteo daily archive read for an already resolved location. The primary read omits `models`, so the archive
@@ -139,14 +149,14 @@ export async function readArchiveAt(q:PastWeatherQuery,signal:AbortSignal,loc:Ar
     try{const alt=await readArchiveModel(q,signal,c,'best_match');if(!alt.values.every(v=>v===null)){read=alt;model='best_match';}}
     catch{/* a fallback that cannot be read leaves the no-record result standing; nothing is invented to fill it */}
   }
-  const {url,raw,d,values}=read;
+  const {url,raw,d,values,condition}=read;
   const fetchedAt=new Date().toISOString();let value:DailyArchiveResult;
   if(values.every(v=>v===null))value={noRecord:true,station:'ARCHIVEDEF0',date:q.date,...(loc.point?{coordinatePoint:true as const}:{})};
   else{
     if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw Error('archive incomplete values');
     value=model==='default'
-      ?{station:'ARCHIVEDEF0',name:name+' Open-Meteo archive best-match series grid point (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'archive best-match series: reanalysis for older days, model analysis for recent days',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'place-local calendar day',method:'open_meteo_archive_default'}
-      :{station:'BESTMATCH00',name:name+' Open-Meteo best_match model analysis (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,attributes:{model:'best_match',substituted_for:'the default archive read returned no record for this day',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'UTC calendar day',method:'open_meteo_best_match'};
+      ?{station:'ARCHIVEDEF0',name:name+' Open-Meteo archive best-match series grid point (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,...(condition?{condition}:{}),attributes:{model:'archive best-match series: reanalysis for older days, model analysis for recent days',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'place-local calendar day',method:'open_meteo_archive_default'}
+      :{station:'BESTMATCH00',name:name+' Open-Meteo best_match model analysis (not a station)',date:q.date,latitude:d.latitude,longitude:d.longitude,tempMaxC:values[0],tempMinC:values[1],precipitationMm:values[2],tracePrecipitation:false,...(condition?{condition}:{}),attributes:{model:'best_match',substituted_for:'the default archive read returned no record for this day',...(geo?{resolved_place:name}:{}),...(geo?.ambiguity?{place_ambiguity:geo.ambiguity}:{})},reportingPeriod:'UTC calendar day',method:'open_meteo_best_match'};
   }
   return{identity:weatherIdentity(q),sourceUrl:url,rawBody:JSON.stringify({source_raw_body:raw,...(model==='best_match'?{default_attempt_raw_body:primary.raw}:{}),requested_coordinates:c,...(geo?{geocoder_url:geo.url,geocoder_raw_body:geo.raw,geocoder_pick:geo.pick,...(geo.requested!==undefined?{requested_location:geo.requested,matched_country:geo.matchedCountry??null}:{})}:{}),location_binding:binding,method:model==='default'?'Open-Meteo archive best-match series (reanalysis for older days, model analysis for recent days), place-local calendar day, not a measured station record':'Open-Meteo best_match model set read explicitly at the UTC day, substituted because the default archive read returned no record for this day; not a measured station record',source_docs:'https://open-meteo.com/en/docs/historical-weather-api'}),observedAt:fetchedAt,fetchedAt,value};
 }
