@@ -40,6 +40,8 @@ export interface DailyObservation {
     tempMinC: number;
     precipitationMm: number;
     tracePrecipitation: boolean;
+    /** The source's own daily weather code for that day, described. Absent when the source reported none. */
+    condition?: string;
     attributes: Record<string, string>;
     reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day';
     method?:'era5_reanalysis'|'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match';
