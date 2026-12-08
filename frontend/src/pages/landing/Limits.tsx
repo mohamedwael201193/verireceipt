@@ -72,7 +72,7 @@ export function Limits() {
               <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)", paddingTop: 2 }}>
                 {r.k}
               </div>
-              <div style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--text)" }}>
+              <div style={{ fontSize: 14.5, lineHeight: 1.55, color: "var(--text)", overflowWrap: "anywhere" }}>
                 <span style={{ fontWeight: 600 }}>{r.head}</span> {r.body}
               </div>
             </div>
