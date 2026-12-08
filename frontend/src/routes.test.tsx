@@ -368,14 +368,14 @@ describe("in-app navigation (2026-11-20 click-test): every nav link renders its 
   // 10s in the filings J1 full run; passes standalone in <1s).
   it("clicks Home → Dashboard → Receipts → Benchmarks → Status → Docs → Home, each target rendering", async () => {
     renderAt("/");
-    expect(await screen.findByRole("heading", { name: /A zero-LLM receipt/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Check the claim/ })).toBeInTheDocument();
     const legs: Array<[string, RegExp]> = [
       ["Dashboard", /Dashboard & Proof Hub/],
       ["Receipts", /Receipts Ledger/],
       ["Benchmarks", /Latency Benchmarks/],
       ["Status", /Service Status/],
       ["Docs", /30-Second Docs/],
-      ["Home", /A zero-LLM receipt/],
+      ["Home", /Check the claim/],
     ];
     for (const [label, heading] of legs) {
       fireEvent.click(screen.getByRole("link", { name: label }));
@@ -634,7 +634,7 @@ describe("in-app navigation (2026-11-20 click-test): every nav link renders its 
     // They are now <Link to="/#probe"> like Hero's CTA — so no bare
     // "#probe" anchor remains anywhere on the landing page.
     renderAt("/");
-    expect(await screen.findByRole("heading", { name: /A zero-LLM receipt/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Check the claim/ })).toBeInTheDocument();
     expect(document.querySelectorAll('a[href="#probe"]')).toHaveLength(0);
     const ctas = screen.getAllByRole("link", { name: /Open Live Probe|Run live probe/ });
     expect(ctas.length).toBeGreaterThanOrEqual(2);

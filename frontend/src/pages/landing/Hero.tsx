@@ -811,13 +811,14 @@ export function Hero() {
               <span style={{ color: "var(--text)", fontWeight: 500 }}>{clock}</span>
             </div>
             <h1 className="hero-title">
-              <span className="l1">A zero-LLM receipt</span>
-              <span className="l2">and verification</span>
-              <span className="l2">oracle.</span>
+              <span className="l1">Check the claim</span>
+              <span className="l2">before the money</span>
+              <span className="l2">moves.</span>
             </h1>
             <p className="hero-sub">
-              Deterministic intelligence for Telegraph Season II. {DECLARED_INTENT_COUNT} declared keyless intents with raw SHA-256 receipts,
-              served from a Render web service, with strict fail-closed refusals. Live status below.
+              Before an agent pays a supplier, calls an endpoint or signs a transaction, it needs one fact it can prove.{" "}
+              {DECLARED_INTENT_COUNT} declared questions answered from primary sources, each with a raw SHA-256 receipt of the
+              upstream bytes, or a refusal that says what could not be checked. No model in the answer path. Live status below.
             </p>
             <div className="hero-cta-row">
               <Link to="/#probe" className="btn-solid-accent" aria-label="Start a probe — explore the live oracle">

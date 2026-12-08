@@ -13,6 +13,7 @@
 import { useEffect, useRef } from "react";
 import "./landing/landing.css";
 import { Hero } from "./landing/Hero";
+import { Limits } from "./landing/Limits";
 import { Marquee } from "./landing/Marquee";
 import { IntentIde } from "./landing/IntentIde";
 import { Guarantees } from "./landing/Guarantees";
@@ -134,6 +135,7 @@ export default function Landing() {
       <div id="scroll-bar" aria-hidden="true" />
       <div id="soft-cursor" aria-hidden="true" />
       <Hero />
+      <Limits />
       <main className="container">
         <Marquee />
         <IntentIde />

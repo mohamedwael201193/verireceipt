@@ -37,9 +37,9 @@ describe("App smoke test", () => {
     for (const label of ["Home", "Dashboard", "Receipts", "Benchmarks", "Status", "Docs"]) {
       expect(await screen.findByRole("link", { name: label })).toBeInTheDocument();
     }
-    expect(await screen.findByRole("heading", { name: /zero-LLM receipt/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Check the claim/i })).toBeInTheDocument();
     expect(
-      screen.getByText(/Deterministic intelligence for Telegraph Season II/),
+      screen.getByText(/Before an agent pays a supplier/),
     ).toBeInTheDocument();
   });
 
