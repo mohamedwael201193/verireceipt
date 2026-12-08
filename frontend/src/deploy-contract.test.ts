@@ -26,10 +26,10 @@ describe("deploy contract (J2 M3 / J2 M5 / J2 M6, J1-4)", () => {
     expect(new URL(apiRewrite!.destination).origin).toBe(origin);
   });
 
-  it("index.html title is the design file A title (J1-4)", () => {
+  it("index.html title is the decision-first title (rewritten: was the design-file A title, J1-4)", () => {
     const html = read("index.html");
     expect(html).toContain(
-      "<title>/*v*/erireceipt — Zero-LLM Receipt Oracle &amp; Mission 13/12 Desk</title>",
+      "<title>/*v*/erireceipt — check the claim before the money moves</title>",
     );
   });
 
