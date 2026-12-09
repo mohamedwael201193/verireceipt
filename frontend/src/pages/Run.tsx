@@ -67,6 +67,7 @@ export default function Run() {
   const [status, setStatus] = useState<Status | null>(null);
   const [result, setResult] = useState<Purchase | null>(null);
   const [error, setError] = useState('');
+  const [sentAt, setSentAt] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,6 +89,7 @@ export default function Run() {
     setBusy(true);
     setError('');
     setResult(null);
+    setSentAt(new Date().toISOString());
     try {
       const r = await fetch(API, {
         method: 'POST',
@@ -274,6 +276,12 @@ export default function Run() {
           {result && result.status === 'failed' && (
             <>
               <h2>The purchase failed</h2>
+              {result.reason?.startsWith('The escrow call did not complete') && (
+                <p className="run-node">
+                  The protocol node at devnode.telegraphprotocol.com did not complete this purchase
+                  {sentAt ? ` at ${sentAt.slice(11, 16)} UTC` : ''}. Nothing was signed and nothing was spent.
+                </p>
+              )}
               <p className="run-alert">{result.reason ?? result.message ?? 'The server returned no reason.'}</p>
               <dl className="run-dl">
                 <div>
