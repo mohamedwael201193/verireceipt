@@ -369,9 +369,17 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
           : "see model_comparison for how that was measured";
   const windowPhrase = when.replace(/\s*\(\d+h window\)$/, "");
   // "mostly" carries the modal reading; a condition that already reads as a qualifier keeps its words.
-  // "mostly" is a quantity claim, so it is printed only when the picked condition really covers more
-  // than half the window's hours, and never in front of "partly cloudy", which reads as a contradiction.
-  const conditionPhrase = pick.hours * 2 > pick.total && condition !== "partly cloudy" ? `mostly ${condition}` : condition;
+  // The quantity word has to match the share the pick actually holds, or the sentence states a
+  // minority condition as the window's weather: "mostly X" over half, "X at times" under half, and a
+  // bare label at exactly half. Labels that already carry a qualifier never take "mostly" ("mostly
+  // mainly clear" reads wrong), and a qualified thunderstorm is plural.
+  const alreadyQualified = /^(mainly|partly cloudy|clear sky)/.test(condition);
+  const qualifiedLabel = condition === "thunderstorm" ? "thunderstorms" : condition;
+  const conditionPhrase = pick.hours * 2 > pick.total
+    ? (alreadyQualified ? condition : `mostly ${qualifiedLabel}`)
+    : pick.hours * 2 < pick.total
+      ? `${qualifiedLabel} at times`
+      : condition;
   const answer =
     `Forecast for ${resolvedName} from ${windowPhrase} (next ${windowHours} hours): ${conditionPhrase}, ` +
     `high ${tempMax}°C, low ${tempMin}°C` +
