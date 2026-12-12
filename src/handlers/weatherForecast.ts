@@ -334,8 +334,12 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   // numbers a reader asked for. Every caveat that used to sit in this body is still stated, in the
   // named fields below (limitations, model_comparison, extra_units, bucket_scope, source), so the
   // prose never undercuts a number it did read and nothing true is lost.
-  const windMax = typeof extras.wind_speed_10m_max === "number" ? extras.wind_speed_10m_max : null;
-  const gustMax = typeof extras.wind_gusts_10m_max === "number" ? extras.wind_gusts_10m_max : null;
+  const extraNum = (key: string): number | null => {
+    const v = (extras as Record<string, unknown>)[key];
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+  };
+  const windMax = extraNum("wind_speed_10m_max");
+  const gustMax = extraNum("wind_gusts_10m_max");
   const agreementWords = (v: string): string =>
     v === "within2C_at_all_aligned_hours" ? "which is within 2 °C at every aligned hour"
       : v === "difference_exceeds2C" ? "so the two differ by more than 2 °C somewhere in the window"
