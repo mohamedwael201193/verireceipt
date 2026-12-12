@@ -17,12 +17,17 @@ export function metCondition(symbol: unknown): string | null {
   if (typeof symbol !== "string") return null;
   const code = symbol.replace(/_(day|night|polartwilight)$/, "");
   if (code.includes("thunder")) return "thunderstorm";
+  // Every base symbol the source publishes is named here; the thunder family is caught above.
+  // Vocabulary follows the published legend (metno/weathericons legend.csv) and the wording the
+  // primary source uses for its own graded intensities, so the two paths read the same way.
   const table: Record<string, string> = {
     clearsky: "clear sky", fair: "mainly clear", partlycloudy: "partly cloudy", cloudy: "overcast", fog: "fog",
     lightrain: "slight rain", rain: "moderate rain", heavyrain: "heavy rain",
     lightrainshowers: "slight rain showers", rainshowers: "moderate rain showers", heavyrainshowers: "violent rain showers",
+    lightsleet: "slight sleet", sleet: "moderate sleet", heavysleet: "heavy sleet",
+    lightsleetshowers: "slight sleet showers", sleetshowers: "moderate sleet showers", heavysleetshowers: "heavy sleet showers",
     lightsnow: "slight snow", snow: "moderate snow", heavysnow: "heavy snow",
-    lightsnowshowers: "slight snow showers", heavysnowshowers: "heavy snow showers",
+    lightsnowshowers: "slight snow showers", snowshowers: "moderate snow showers", heavysnowshowers: "heavy snow showers",
   };
   return Object.hasOwn(table, code) ? table[code] : null;
 }

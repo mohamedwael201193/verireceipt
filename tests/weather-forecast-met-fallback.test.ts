@@ -7,6 +7,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 import { resetForecastSourcesForTests } from "../src/handlers/forecastSourceCache";
 import { resetMetBudgetForTests } from "../src/handlers/metForecast";
 import { handleWeatherForecast } from "../src/handlers/weatherForecast";
+import { metCondition } from "../src/handlers/weatherForecastFallback";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
 
@@ -288,5 +289,52 @@ describe("WEATHER_FORECAST_GENERAL window_hours boundary (6-hourly tail)", () =>
     expect(answer).toContain("its forecast ends at 2026-12-22T00:00 UTC");
     expect(answer).toContain("149 h have no published step");
     expect(String(r.ok!.when)).toContain("226h covered of the 240h requested");
+  });
+});
+
+// The source's published symbol vocabulary: metno/weathericons, weather/legend.csv (41 base
+// symbols). A symbol the table does not know makes the whole answer report "condition not
+// determined" even though the source published a condition, so every one must be named.
+const LEGEND = ["clearsky","cloudy","fair","fog","heavyrain","heavyrainandthunder","heavyrainshowers","heavyrainshowersandthunder","heavysleet","heavysleetandthunder","heavysleetshowers","heavysleetshowersandthunder","heavysnow","heavysnowandthunder","heavysnowshowers","heavysnowshowersandthunder","lightrain","lightrainandthunder","lightrainshowers","lightrainshowersandthunder","lightsleet","lightsleetandthunder","lightsleetshowers","lightsnow","lightsnowandthunder","lightsnowshowers","lightssleetshowersandthunder","lightssnowshowersandthunder","partlycloudy","rain","rainandthunder","rainshowers","rainshowersandthunder","sleet","sleetandthunder","sleetshowers","sleetshowersandthunder","snow","snowandthunder","snowshowers","snowshowersandthunder"];
+describe("metCondition names every symbol the source publishes", () => {
+  it("covers all 41 legend symbols and their day, night and polartwilight variants", () => {
+    for (const code of LEGEND) {
+      for (const variant of [code, code + "_day", code + "_night", code + "_polartwilight"]) {
+        expect(metCondition(variant), variant).not.toBeNull();
+      }
+    }
+  });
+  it("names the sleet family rather than leaving the day undetermined", () => {
+    expect(metCondition("lightsleet")).toBe("slight sleet");
+    expect(metCondition("sleet")).toBe("moderate sleet");
+    expect(metCondition("heavysleet")).toBe("heavy sleet");
+    expect(metCondition("lightsleetshowers")).toBe("slight sleet showers");
+    expect(metCondition("sleetshowers")).toBe("moderate sleet showers");
+    expect(metCondition("heavysleetshowers")).toBe("heavy sleet showers");
+    expect(metCondition("snowshowers")).toBe("moderate snow showers");
+    expect(metCondition("heavysleet_night")).toBe("heavy sleet");
+  });
+  it("still leaves a symbol outside the published vocabulary undetermined", () => {
+    expect(metCondition("volcanicash")).toBeNull();
+    expect(metCondition(null)).toBeNull();
+    expect(metCondition(7)).toBeNull();
+  });
+  it("a real Berlin day whose source publishes sleet reports a condition", async () => {
+    // The capture publishes next_1_hours sleet at 09:00Z, then heavysleet for 10:00-12:00Z: the
+    // dominant published condition over this window is heavy sleet, which the table could not name
+    // before, so the whole answer said the condition could not be determined.
+    vi.setSystemTime(new Date("2026-12-13T09:00:00Z"));
+    const BERLIN = readFileSync(join(FX, "met-complete-berlin-20261212T1600Z.json"), "utf8");
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("api.open-meteo.com")) return new Response("{}", { status: 429 });
+      if (u.includes("api.met.no")) return new Response(BERLIN, { status: 200 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const r = await run({ location: "52.52,13.41", window_hours: "4" });
+    expect(r.ok).toBeTruthy();
+    expect(r.ok!.condition).toBe("heavy sleet");
+    expect(String(r.ok!.answer)).toContain("heavy sleet");
+    expect(String(r.ok!.answer)).not.toContain("condition not determined");
   });
 });
