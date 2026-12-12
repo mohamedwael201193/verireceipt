@@ -433,7 +433,7 @@ describe("G4 transfer_fee_usd (stubbed fetch)", () => {
     expect(String((res.limitations as string[]).join(" "))).toContain("1 gwei x 21,000 gas x ETH $3000 (Coinbase spot) / 1,000,000,000");
     const rc = res.receipt as { gas_token_spot?: { source: string; token_usd: number; formula: string } };
     expect(rc.gas_token_spot?.token_usd).toBe(3000);
-    expect(rc.gas_token_spot?.formula).toContain("transfer_fee_usd = 1 gwei x 21000 gas");
+    expect(rc.gas_token_spot?.formula).toContain("transfer_fee_usd = 1 gwei x 21,000 gas");
     expect(rc.gas_token_spot?.source).toContain("Coinbase");
   });
 

@@ -339,7 +339,7 @@ async function handleGasPriceCore(
       `computed transfer_fee_usd ${usdFee} USD is outside the plausible 0..10000 range; refusing to serve it`,
     );
   }
-  const formula = `${gasPriceGwei} gwei x 21000 gas x ${tokenSymbol} $${Math.round((tokenUsd ?? 0) * 100) / 100} (Coinbase spot) / 1e9`;
+  const formula = `${gasPriceGwei} gwei x 21,000 gas x ${tokenSymbol} $${Math.round((tokenUsd ?? 0) * 100) / 100} (Coinbase spot) / 1,000,000,000`;
 
   const context = await feeContext(rpcs);
   const fields: Record<string, unknown> = {
