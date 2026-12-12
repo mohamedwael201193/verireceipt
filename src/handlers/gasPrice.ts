@@ -371,11 +371,35 @@ async function handleGasPriceCore(
     );
   }
 
-  return envelope(INTENT, fields, receiptDoc, {
-    answer: testnet ? `${chain==='sepolia'?'Sepolia':'Base Sepolia'} testnet gas price is ${winner.wei} wei (${gasPriceGwei.toFixed(9).replace(/\.?0+$/,'')} gwei), ${votes}. Testnet gas is near zero; this is the real quorum value. USD transfer fee unavailable: testnet gas token has no mainnet USD valuation.` : (context ? `Fee context: block ${fields.block_number}, base fee ${fields.base_fee_gwei} gwei, suggested priority ${fields.priority_fee_gwei===null?'unavailable (no agreeing suggestion)':fields.priority_fee_gwei+' gwei'} (${fields.fee_context_quorum}). Priority is a contemporaneous node suggestion, not a block-bound or future quote. ` : "Base fee, priority fee and block context unavailable; not estimated. ") + (defaulted
-      ? `Current gas price on ethereum: ${gasPriceGwei} gwei (no chain given; defaulted to ethereum. ${votes}). 21,000-gas transfer ≈ $${usdFee} = ${formula}. Not a quote for a future transaction; the price moves block to block.`
-      : !testnet && noUsd ? `Current gas price on ${chain}: ${gasPriceGwei} gwei (${votes}). USD transfer fee not given: no verified USD spot for ${tokenSymbol} is used and nothing is estimated. Not a quote for a future transaction; the price moves block to block.`
-      : `Current gas price on ${chain}: ${gasPriceGwei} gwei (${votes}). 21,000-gas transfer ≈ $${usdFee} = ${formula}. Not a quote for a future transaction; the price moves block to block.`),
+  // The answer leads with the one number the contract scores, printed exactly as the field holds it,
+  // in plain decimals and never in exponent form. The fee-context numbers are a separate fixed-block
+  // read, not the block this gas price came from, so they never appear before it and never as a pair
+  // that could contradict it; every caveat they carried now lives in limitations.
+  const plain = (v: number): string => {
+    const text = String(v);
+    return text.includes("e") || text.includes("E") ? v.toFixed(12).replace(/0+$/, "").replace(/\.$/, "") : text;
+  };
+  const defaultNote = !chainRaw ? "no chain given; defaulted to ethereum" : "";
+  const usdClause = usdFee === null ? "" : `, so a 21,000-gas transfer costs about $${plain(usdFee)}`;
+  const limitations: string[] = [
+    `${votes}.`,
+    "Not a quote for a future transaction; the price moves block to block.",
+  ];
+  if (!testnet && noUsd) limitations.push(`USD transfer fee not given: no verified USD spot for ${tokenSymbol} is used and nothing is estimated.`);
+  if (testnet) limitations.push("Testnet gas is near zero; this is the real quorum value, and the testnet gas token has no mainnet USD valuation.");
+  if (context) {
+    limitations.push(`Base fee ${plain(Number(fields.base_fee_gwei))} gwei and suggested priority fee ${fields.priority_fee_gwei === null ? "unavailable (no agreeing suggestion)" : `${plain(Number(fields.priority_fee_gwei))} gwei`} are a separate fixed-block read at block ${fields.block_number}, not the block this gas price came from; priority is a contemporaneous node suggestion, not a block-bound or future quote.`);
+  } else {
+    limitations.push("Base fee, priority fee and block context unavailable; not estimated.");
+  }
+  if (!noUsd && tokenUsd !== null) {
+    limitations.push(`Transfer fee formula: ${plain(gasPriceGwei)} gwei x 21,000 gas x ${tokenSymbol} $${Math.round(tokenUsd * 100) / 100} (Coinbase spot) / 1,000,000,000.`);
+  }
+  const answer = testnet
+    ? `${chain === "sepolia" ? "Sepolia" : "Base Sepolia"} testnet gas price is ${winner.wei} wei (${plain(gasPriceGwei)} gwei).`
+    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${usdClause}. Read at ${asOf}.`;
+  return envelope(INTENT, { ...fields, limitations }, receiptDoc, {
+    answer,
     verdict: "verified",
     confidence: pair.count === total ? 1.0 : 0.9,
     source: `EVM RPC quorum (${chain}, 2-of-${total})`,

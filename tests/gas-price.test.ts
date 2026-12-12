@@ -358,7 +358,7 @@ describe("BSC quorum (stubbed fetch)", () => {
     expect(res.chain).toBe("bsc");
     expect(res.gas_price_gwei).toBe(0.05);
     expect(res.verdict).toBe("verified");
-    expect(String(res.answer)).toContain("BNB");
+    expect(String((res.limitations as string[]).join(" "))).toContain("BNB");
   });
 });
 
@@ -430,7 +430,7 @@ describe("G4 transfer_fee_usd (stubbed fetch)", () => {
     // 1 gwei * 21000 gas * $3000 / 1e9 = $0.063
     expect(res.transfer_fee_usd).toBe(0.063);
     expect(String(res.answer)).toContain("$0.063");
-    expect(String(res.answer)).toContain("1 gwei x 21000 gas x ETH $3000 (Coinbase spot) / 1e9");
+    expect(String((res.limitations as string[]).join(" "))).toContain("1 gwei x 21,000 gas x ETH $3000 (Coinbase spot) / 1,000,000,000");
     const rc = res.receipt as { gas_token_spot?: { source: string; token_usd: number; formula: string } };
     expect(rc.gas_token_spot?.token_usd).toBe(3000);
     expect(rc.gas_token_spot?.formula).toContain("transfer_fee_usd = 1 gwei x 21000 gas");
@@ -488,6 +488,6 @@ describe("G4 transfer_fee_usd (stubbed fetch)", () => {
     const res = await handleGasPrice({ chain: "avalanche" });
     // 25 gwei * 21000 * $40 / 1e9 = $0.021
     expect(res.transfer_fee_usd).toBe(0.021);
-    expect(String(res.answer)).toContain("AVAX $40");
+    expect(String((res.limitations as string[]).join(" "))).toContain("AVAX $40");
   });
 });

@@ -31,7 +31,7 @@ describe("added gas chains", () => {
     const req: string[] = []; stub(same(chain, "0x3b9aca00"), req);
     const r = await handleGasPrice({ chain });
     expect(r).toMatchObject({ chain, gas_price_gwei: 1, transfer_fee_usd: 0.063 });
-    expect(String(r.answer)).toContain(`on ${chain}`); expect(String(r.answer)).toContain("3/3 sources agreed");
+    expect(String(r.answer)).toContain(`on ${chain}`); expect(String((r.limitations as string[]).join(" "))).toContain("3/3 sources agreed");
     expect(req.filter(u => !u.includes("coinbase")).every(u => RPCS[chain].includes(u))).toBe(true);
     expect(req.some(u => RPCS[chain].includes(u))).toBe(true);
   });
@@ -42,7 +42,7 @@ describe("added gas chains", () => {
     expect(spot.source).toBe("Coinbase ETH-USD spot"); expect(spot.token_usd).toBe(3000);
     expect(String(spot.formula)).toContain("ETH $3000");
     expect(req.filter(u => u.includes("api.coinbase.com"))).toEqual(["https://api.coinbase.com/v2/prices/ETH-USD/spot"]);
-    expect(String(r.answer)).toContain("ETH $3000");
+    expect(String((r.limitations as string[]).join(" "))).toContain("ETH $3000");
   });
   it("mantle fetches no spot at all and its receipt carries no gas_token_spot", async () => {
     const req: string[] = []; stub(same("mantle", "0x3b9aca00"), req);
@@ -64,7 +64,7 @@ describe("added gas chains", () => {
     const r = await handleGasPrice({ chain: "mantle" });
     expect(r).toMatchObject({ chain: "mantle", gas_price_gwei: 1, transfer_fee_usd: null });
     expect(String(r.transfer_fee_usd_reason)).toContain("MNT");
-    expect(String(r.answer)).toContain("USD transfer fee not given");
+    expect(String((r.limitations as string[]).join(" "))).toContain("USD transfer fee not given");
     expect(String(r.answer)).not.toContain("$null");
   });
   it("2-of-3 agreement serves the agreeing value on a new chain, a 3-way split refuses 502", async () => {
