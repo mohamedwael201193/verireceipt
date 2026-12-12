@@ -216,20 +216,41 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   // today's 24 local hours (00:00-23:00), so a window starting at any
   // local hour after 00:00 needs hours from the following day(s).
   const forecastDays = Math.min(16, Math.ceil(windowHours / 24) + 1);
-  const fcUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+  const fcQuery = `?latitude=${lat}&longitude=${lon}` +
     `&hourly=temperature_2m,precipitation_probability,weather_code,precipitation,wind_speed_10m,wind_gusts_10m,cloud_cover,relative_humidity_2m&forecast_days=${forecastDays}&timezone=auto`;
-  let fcEntry: {body:string;fetchedAt:string};
-  try { fcEntry=await readForecastSource('forecast',fcUrl); }
-  catch(primaryErr) {
-    logWeatherStage('forecast',weatherHttpClass(primaryErr));
+  // Two hosts serve this same forecast product from the same model. They are not interchangeable
+  // to the digit: measured over 48 h, the hourly series agree exactly on some locations and diverge
+  // by up to about a degree on others (Miami differed on 18 of 48 hours, temperature to 1.3 C,
+  // cloud to 100 points and probability to 14; Chicago on 19 of 48, weather_code differing at four
+  // hours). The busiest host rate-limits this egress with HTTP 429 while the other answers, so the
+  // second host is tried with the same query string before any other source is considered. The
+  // receipt names whichever host actually served the body, so provenance stays exact.
+  const FORECAST_HOSTS = ["https://api.open-meteo.com", "https://historical-forecast-api.open-meteo.com"];
+  let fcUrl = FORECAST_HOSTS[0] + "/v1/forecast" + fcQuery;
+  let fcEntry: {body:string;fetchedAt:string} | undefined;
+  let primaryErr: unknown;
+  for (const [i, host] of FORECAST_HOSTS.entries()) {
+    const url = host + "/v1/forecast" + fcQuery;
+    const lastHost = i === FORECAST_HOSTS.length - 1;
+    try { fcEntry = await readForecastSource('forecast', url, { retries: lastHost ? 1 : 0 }); fcUrl = url; primaryErr = undefined; break; }
+    catch (e) {
+      primaryErr = e; fcUrl = url;
+      const httpClass = weatherHttpClass(e);
+      // A failure on an earlier host is a failover, not the stage failing: the last host's failure
+      // carries the stage line, so one stage still logs one closed-vocabulary class.
+      if (lastHost) logWeatherStage('forecast', httpClass);
+      else { try { console.info(JSON.stringify({event:'forecast_host_failover',host_class:i===0?'busiest':'alternate',http_class:httpClass})); } catch { /* never throws */ } }
+    }
+  }
+  if (!fcEntry) {
     let fallback: Awaited<ReturnType<typeof metForecastFallback>>;
     try { fallback = await metForecastFallback({ lat, lon, windowHours, location, resolvedName, locationSelection, geoUrl, geoBody }); }
     catch(fallbackErr) { logWeatherStage('fallback',weatherHttpClass(fallbackErr)); throw fallbackErr; }
     if (fallback) return fallback;
     logWeatherStage('fallback','none');
-    // Both sources were tried and neither could answer: say which one failed and how, so the
-    // 502 names the real cause instead of a generic "unavailable".
-    throw upstreamUnavailable('UPSTREAM_UNREACHABLE',`the Open-Meteo forecast source did not serve this request (${primaryFailureText(weatherHttpClass(primaryErr))}) and the MET Norway fallback could not answer for this location`);
+    // Every Open-Meteo host and the fallback were tried and none could answer: say which class of
+    // failure the last forecast read hit, so the 502 names the real cause.
+    throw upstreamUnavailable('UPSTREAM_UNREACHABLE',`no Open-Meteo forecast host served this request (last failure: ${primaryFailureText(weatherHttpClass(primaryErr))}) and the MET Norway fallback could not answer for this location`);
   }
   const fcBody=fcEntry.body;
 

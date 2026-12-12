@@ -276,3 +276,38 @@ describe("a caller-shaped refusal is refused whatever threw it", () => {
     expect(isCallerRefusal(undefined)).toBe(false);
   });
 });
+
+// The two Open-Meteo hosts serve the same forecast product from the same model (their hourly
+// series are not identical everywhere). When the busiest one rate-limits this egress, the other
+// must answer before any other source is considered, and the receipt must name the host that
+// actually served the body.
+describe("WEATHER_FORECAST_GENERAL Open-Meteo host fallback", () => {
+  beforeEach(() => { vi.useFakeTimers({ now: new Date(FROZEN_UTC).getTime() }); });
+  it("a 429 from the busiest host is answered by the other host, no fallback disclosure", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url); requested.push(u);
+      if (u.includes("geocoding-api.open-meteo.com")) return new Response(GEO_CAIRO, { status: 200 });
+      if (u.startsWith("https://api.open-meteo.com/")) return new Response("{}", { status: 429 });
+      if (u.startsWith("https://historical-forecast-api.open-meteo.com/")) return new Response(FC_CAIRO, { status: 200 });
+      throw new Error("unexpected fetch " + u);
+    });
+    const p = handleWeatherForecast({ location: "Cairo, Egypt" });
+    const settled = p.then((v) => ({ ok: v }), (e) => ({ err: e }));
+    await vi.advanceTimersByTimeAsync(2000);
+    const r = await settled as { ok?: Record<string, unknown> };
+    expect(r.ok).toBeTruthy();
+    const out = r.ok!;
+    expect(out.forecast_source).toBeUndefined();
+    expect(String(out.answer)).not.toContain("fallback");
+    expect(typeof out.precipitation_probability_pct).toBe("number");
+    // The busiest host is tried once, and the failover to the other host is its retry: the second
+    // host keeps the single retry budget so a failover never doubles the wait before the fallback.
+    expect(requested.filter((u) => u.startsWith("https://api.open-meteo.com/")).length).toBe(1);
+    const mirror = requested.filter((u) => u.startsWith("https://historical-forecast-api.open-meteo.com/"));
+    expect(mirror.length).toBe(1);
+    expect(mirror[0]).toContain("hourly=temperature_2m,precipitation_probability,weather_code");
+    const receipt = out.receipt as { upstream_url: string };
+    expect(receipt.upstream_url.startsWith("https://historical-forecast-api.open-meteo.com/v1/forecast?")).toBe(true);
+  });
+});

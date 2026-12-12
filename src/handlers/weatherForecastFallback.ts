@@ -1,4 +1,4 @@
-// WEATHER_FORECAST_GENERAL fallback: MET Norway Locationforecast 2.0 compact.
+// WEATHER_FORECAST_GENERAL fallback: MET Norway Locationforecast 2.0 complete.
 // Used only when the primary Open-Meteo forecast read fails (429 / 5xx / timeout).
 // Hourly air_temperature only. A window not fully covered by hourly steps is
 // refused (MET goes 6-hourly after about 60 h), nothing is interpolated, and
@@ -9,7 +9,7 @@ import { saveReceipt } from "../core/storage";
 import { readMetForecast, validateMetForecast } from "./metForecast";
 
 const INTENT = "WEATHER_FORECAST_GENERAL";
-export const MET_FALLBACK_SOURCE = "met.no locationforecast 2.0 compact (fallback; primary Open-Meteo unavailable)";
+export const MET_FALLBACK_SOURCE = "met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)";
 export const MET_FALLBACK_NOTE = "no precipitation probability available from this source";
 
 /** Existing condition vocabulary, only for unambiguous MET symbol codes. */
@@ -117,11 +117,25 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
   const temps = sampleHours.map((t) => rows.get(t)!);
   if (temps.some((t) => !Number.isFinite(t) || t < -90 || t > 60)) return null;
   const tempMax = Math.max(...temps), tempMin = Math.min(...temps);
-  const symbols = new Map<string, unknown>();
+  // Everything the answer carries is read from the source's own published values: the instant
+  // details (temperature, wind speed, cloud cover, humidity), the next_1_hours / next_6_hours
+  // summaries (symbol code, precipitation amount). A field this source does not publish is reported
+  // as unavailable rather than as a zero.
+  interface MetStep { symbol: unknown; precip: number | null; wind: number | null; cloud: number | null; humidity: number | null }
+  const steps = new Map<string, MetStep>();
   try {
-    for (const r of JSON.parse(met.body).properties.timeseries) symbols.set(new Date(r.time).toISOString(), r?.data?.next_1_hours?.summary?.symbol_code);
+    for (const r of JSON.parse(met.body).properties.timeseries as { time: string; data: { instant?: { details?: Record<string, unknown> }; next_1_hours?: { summary?: { symbol_code?: unknown }; details?: Record<string, unknown> }; next_6_hours?: { summary?: { symbol_code?: unknown }; details?: Record<string, unknown> } } }[]) {
+      const d = r.data?.instant?.details ?? {};
+      const n1 = r.data?.next_1_hours, n6 = r.data?.next_6_hours;
+      const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+      steps.set(new Date(r.time).toISOString(), {
+        symbol: n1?.summary?.symbol_code ?? n6?.summary?.symbol_code ?? null,
+        precip: num(n1?.details?.precipitation_amount) ?? num(n6?.details?.precipitation_amount),
+        wind: num(d.wind_speed), cloud: num(d.cloud_area_fraction), humidity: num(d.relative_humidity),
+      });
+    }
   } catch { return null; }
-  const conds = sampleHours.map((t) => metCondition(symbols.get(t)));
+  const conds = sampleHours.map((t) => metCondition(steps.get(t)?.symbol));
   let condition: string | null = null;
   if (conds.every((c) => c !== null)) {
     const counts = new Map<string, number>();
@@ -129,6 +143,29 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
     let bestN = 0;
     for (const [c, n] of counts) if (n > bestN) { condition = c; bestN = n; }
   }
+  const col = (pick: (s: MetStep) => number | null): number[] =>
+    sampleHours.map((t) => { const s = steps.get(t); const v = s ? pick(s) : null; return v === null ? NaN : v; });
+  const precipCol = col((s) => s.precip), windCol = col((s) => s.wind), cloudCol = col((s) => s.cloud), humidityCol = col((s) => s.humidity);
+  const stat = (xs: number[]): { max: number | null; min: number | null; sum: number | null } => {
+    const ok = xs.filter((x) => Number.isFinite(x));
+    return ok.length ? { max: Math.max(...ok), min: Math.min(...ok), sum: ok.reduce((a, b) => a + b, 0) } : { max: null, min: null, sum: null };
+  };
+  const precip = stat(precipCol), wind = stat(windCol), cloud = stat(cloudCol), humidity = stat(humidityCol);
+  const round2 = (v: number | null): number | null => (v === null ? null : Math.round(v * 100) / 100);
+  const extras = {
+    temp_max_c: tempMax, temp_min_c: tempMin,
+    precipitation_probability_max_pct: null, precipitation_probability_min_pct: null, precipitation_probability_peak_hour: null,
+    precipitation_max: round2(precip.max), precipitation_min: round2(precip.min), precipitation_sum_mm: round2(precip.sum),
+    wind_speed_10m_max: wind.max === null ? null : round2(wind.max * 3.6), wind_speed_10m_min: wind.min === null ? null : round2(wind.min * 3.6),
+    wind_gusts_10m_max: null, wind_gusts_10m_min: null,
+    cloud_cover_max: round2(cloud.max), cloud_cover_min: round2(cloud.min),
+    relative_humidity_2m_max: round2(humidity.max), relative_humidity_2m_min: round2(humidity.min),
+    extra_fields_unavailable: ["precipitation_probability_pct", "wind_gusts_10m"],
+    extra_units: { precipitation: "mm per published interval (next_1_hours hourly, next_6_hours 6-hourly)", wind_speed_10m: "km/h (converted from the source's m/s)", cloud_cover: "%", relative_humidity_2m: "%" },
+    step_source: "MET Norway locationforecast 2.0 complete: instant details, next_1_hours and next_6_hours summaries",
+    steps_without_a_precipitation_amount: precipCol.filter((x) => !Number.isFinite(x)).length,
+  };
+  const fieldSourceNote = `Field sources: MET Norway locationforecast 2.0 complete. Temperature, wind speed, cloud cover and humidity come from its own instant details; condition and precipitation amount from its published next_1_hours and next_6_hours summaries. This source publishes no precipitation probability and no wind gusts, so precipitation_probability_pct and wind_gusts_10m are null here, not zero.`;
   const first = new Date(localStart).toISOString().slice(0, 16), last = new Date(lastSampleMs + offsetSec * 1000).toISOString().slice(0, 16);
   const when = coveredHours < requestedHours
     ? `${first} to ${last} ${tz} (${coveredHours}h covered of the ${requestedHours}h requested)`
@@ -167,7 +204,8 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
     sampling, sample_count: sampleHours.length, hourly_steps: hourlySteps, six_hourly_steps: sixHourlySteps,
     first_step: sampleHours[0], last_step: sampleHours[sampleHours.length - 1],
     when, timezone: tz,
-    temp_max_c: tempMax, temp_min_c: tempMin, precipitation_probability_pct: null, condition, extras: null,
+    temp_max_c: tempMax, temp_min_c: tempMin, precipitation_probability_pct: null, condition, extras,
+    field_sources: { temperature: "instant.air_temperature", condition: "next_1_hours/next_6_hours symbol_code", precipitation_amount: "next_1_hours/next_6_hours precipitation_amount", wind_speed_10m: "instant.wind_speed (m/s, converted to km/h)", cloud_cover: "instant.cloud_area_fraction", relative_humidity_2m: "instant.relative_humidity", precipitation_probability_pct: "not published by this source", wind_gusts_10m: "not published by this source" },
     forecast_source: MET_FALLBACK_SOURCE,
     timezone_anchor: anchor.kind,
     method: "MET Norway model forecast, fallback; air_temperature over the steps the source publishes inside the window (hourly to about +63 h, 6-hourly after); NOT a measurement"
@@ -187,10 +225,10 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
   catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
   const answer = `Forecast for ${a.resolvedName}, ${when}: high ${tempMax}°C, low ${tempMin}°C, ` +
     `${condition ? `dominant condition: ${condition}. ` : "condition not determined from this source. "}${disclosure} ` +
-    `Numerical forecast for ${tz}, not a measurement.${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}${a.locationSelection ? " Location selection: " + a.locationSelection + ". Geocoding: Open-Meteo / GeoNames (CC BY 4.0)." : ""}`;
+    `Numerical forecast for ${tz}, not a measurement. ${fieldSourceNote}${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}${a.locationSelection ? " Location selection: " + a.locationSelection + ". Geocoding: Open-Meteo / GeoNames (CC BY 4.0)." : ""}`;
   return envelope(INTENT, {
     location: a.resolvedName, when, temp_max_c: tempMax, temp_min_c: tempMin,
-    precipitation_probability_pct: null, condition, extras: null,
+    precipitation_probability_pct: null, condition, extras,
     forecast_source: MET_FALLBACK_SOURCE, timezone: tz,
     sampling, window_hours_requested: requestedHours, window_hours_covered: coveredHours, hours_without_a_step: missingIdx.length,
     summary: `${a.resolvedName}: ${tempMin}–${tempMax}°C${condition ? `, ${condition}` : ""} over the next ${coveredHours}h (MET Norway model forecast, not measured). Source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.${sampling === "sampled" ? ` Extrema over ${sampleHours.length} published steps (6-hourly past the hourly range), ${missingIdx.length} h of the window without a step.` : ""}${anchor.kind === "utc" ? " Window anchored at the current UTC hour (coordinates given directly; no timezone resolved)." : ""}`,

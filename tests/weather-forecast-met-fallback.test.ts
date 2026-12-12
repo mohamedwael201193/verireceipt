@@ -56,20 +56,24 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     const out = r.ok!; const exp = expected(24);
     expect(out.temp_max_c).toBe(exp.max); expect(out.temp_min_c).toBe(exp.min);
     expect(out.precipitation_probability_pct).toBeNull();
-    expect(out.extras).toBeNull();
-    expect(out.forecast_source).toBe("met.no locationforecast 2.0 compact (fallback; primary Open-Meteo unavailable)");
+    // The fallback carries what the source publishes; probability is not published and says so.
+    const extras = out.extras as Record<string, unknown>;
+    expect(extras.precipitation_probability_max_pct).toBeNull();
+    expect(extras.extra_fields_unavailable).toContain("precipitation_probability_pct");
+    expect(out.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
     for (const text of [out.answer, out.summary] as string[]) {
-      expect(text).toContain("met.no locationforecast 2.0 compact (fallback; primary Open-Meteo unavailable)");
+      expect(text).toContain("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
       expect(text).toContain("no precipitation probability available from this source");
     }
     expect(requested.some((u) => u.includes("api.met.no"))).toBe(true);
     const stored = await getReceiptEvidence((out.receipt as { receipt_id: string }).receipt_id);
     const ev = JSON.parse(stored.evidence!.toString());
     expect(ev.forecast_upstream.raw_body).toBe(MET_MIAMI);
-    expect(ev.forecast_upstream.url).toMatch(/^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/compact\?lat=25\.7743&lon=-80\.1937$/);
+    expect(ev.forecast_upstream.url).toMatch(/^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/complete\?lat=25\.7743&lon=-80\.1937$/);
     expect(ev.forecast_upstream.sha256).toBe(sha256Hex(Buffer.from(MET_MIAMI, "utf8")));
     expect(ev.method).toContain("MET Norway model forecast, fallback");
-    expect(ev.extras).toBeNull(); expect(ev.precipitation_probability_pct).toBeNull();
+    expect((ev.extras as Record<string, unknown>).precipitation_probability_max_pct).toBeNull();
+    expect(ev.precipitation_probability_pct).toBeNull();
   });
 
   it("(b) primary success path is unchanged and carries no fallback disclosure", async () => {
@@ -124,10 +128,13 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     const out = r.ok!; const exp = expected(24);
     expect(out.temp_max_c).toBe(exp.max); expect(out.temp_min_c).toBe(exp.min);
     expect(out.precipitation_probability_pct).toBeNull();
-    expect(out.extras).toBeNull();
+    // The fallback carries what the source publishes; probability is not published and says so.
+    const extras = out.extras as Record<string, unknown>;
+    expect(extras.precipitation_probability_max_pct).toBeNull();
+    expect(extras.extra_fields_unavailable).toContain("precipitation_probability_pct");
     expect(out.timezone).toBe("UTC");
     expect(out.when).toBe("2026-11-28T08:00 to 2026-11-29T07:00 UTC (24h window)");
-    expect(out.forecast_source).toBe("met.no locationforecast 2.0 compact (fallback; primary Open-Meteo unavailable)");
+    expect(out.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
     for (const text of [out.answer, out.summary] as string[]) {
       expect(text).toContain("no precipitation probability available from this source");
       expect(text).toContain("Window anchored at the current UTC hour");
@@ -145,7 +152,7 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(ev.geocode_upstream).toBe("not used (coordinates given directly, not geocoded)");
     expect(ev.forecast_upstream.raw_body).toBe(MET_MIAMI);
     expect(ev.forecast_upstream.sha256).toBe(sha256Hex(Buffer.from(MET_MIAMI, "utf8")));
-    expect(ev.forecast_upstream.url).toMatch(/^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/compact\?lat=25\.7743&lon=-80\.1937$/);
+    expect(ev.forecast_upstream.url).toMatch(/^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/complete\?lat=25\.7743&lon=-80\.1937$/);
   });
 
   it("(g) coordinates given directly, both sources fail: 502 naming the primary's class", async () => {
@@ -174,7 +181,7 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     });
     const r = await run({ location: "25.77427,-80.19366", window_hours: "24" }) as { ok?: Record<string, unknown> };
     expect(r.ok).toBeTruthy();
-    expect(r.ok!.forecast_source).toBe("met.no locationforecast 2.0 compact (fallback; primary Open-Meteo unavailable)");
+    expect(r.ok!.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
     expect(r.ok!.timezone).toBe("UTC");
   });
 
