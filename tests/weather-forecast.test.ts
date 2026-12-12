@@ -78,14 +78,18 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     expect(result.temp_max_c).toBe(exp.max);
     expect(result.temp_min_c).toBe(exp.min);
     expect(String(result.when)).toContain("2026-11-23T12:00");
-    expect(String(result.answer)).toContain("not a measurement");
+    // The caveat moved out of the answer body into a named field; the answer states the forecast.
+    expect((result.limitations as string[]).join(" ")).toContain("not a measurement");
     expect(String(result.answer)).toContain("°C");
+    expect(String(result.answer)).not.toContain("not a measurement");
   });
   it("bare Cairo selects provider rank1 and discloses non-uniqueness", async () => {
     stub(); const result = await handleWeatherForecast({ location: "Cairo" });
     expect(String(result.location)).toContain("Egypt");
-    expect(String(result.answer)).toContain("rank 1, provider order; not confirmed unique");
-    expect(String(result.answer)).toContain("10 matches returned");
+    // Which place was chosen is disclosed in limitations now, not in the answer body.
+    expect(String((result.limitations as string[]).join(" "))).toContain("rank 1, provider order; not confirmed unique");
+    expect(String(result.answer)).not.toContain("rank 1, provider order");
+    expect(String((result.limitations as string[]).join(" "))).toContain("10 matches returned");
     const ev = await getReceiptEvidence((result.receipt as any).receipt_id);
     const evidence = JSON.parse(ev.evidence!.toString());
     expect(evidence.geocode_upstream.raw_body).toBe(GEO_CAIRO);
@@ -193,8 +197,8 @@ describe("WEATHER_FORECAST_GENERAL space-separated city+country (no comma)", () 
     ]}) });
     const result = await handleWeatherForecast({ location: "Cairo Egypt" });
     expect(result.location).toContain("Cairo");
-    expect(result.answer).toContain("rank 1 among 2 country-matching results");
-    expect(result.answer).toContain("2 total upstream matches");
+    expect(String((result.limitations as string[]).join(" "))).toContain("rank 1 among 2 country-matching results");
+    expect(String((result.limitations as string[]).join(" "))).toContain("2 total upstream matches");
   });
   it("country retry discloses filtered rank when the selected country is upstream second", async () => {
     stubSplit({ cityBody: JSON.stringify({ results: [
@@ -203,7 +207,7 @@ describe("WEATHER_FORECAST_GENERAL space-separated city+country (no comma)", () 
     ] }) });
     const result = await handleWeatherForecast({ location: "Cairo Egypt" });
     expect(result.location).toContain("Egypt");
-    expect(result.answer).toContain('rank 1 among 1 country-matching results for "egypt" (2 total upstream matches; provider order within country filter; not confirmed unique)');
+    expect(String((result.limitations as string[]).join(' '))).toContain('rank 1 among 1 country-matching results for "egypt" (2 total upstream matches; provider order within country filter; not confirmed unique)');
     expect(result.answer).not.toContain("1 matches returned (rank 1, provider order");
     const stored = await getReceiptEvidence((result.receipt as any).receipt_id);
     const evidence = JSON.parse(stored.evidence!.toString());

@@ -330,11 +330,42 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   } catch {
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
+  // The answer reads like a forecast, not like a report about one: place, window, condition and the
+  // numbers a reader asked for. Every caveat that used to sit in this body is still stated, in the
+  // named fields below (limitations, model_comparison, extra_units, bucket_scope, source), so the
+  // prose never undercuts a number it did read and nothing true is lost.
+  const windMax = typeof extras.wind_speed_10m_max === "number" ? extras.wind_speed_10m_max : null;
+  const gustMax = typeof extras.wind_gusts_10m_max === "number" ? extras.wind_gusts_10m_max : null;
+  const agreementWords = (v: string): string =>
+    v === "within2C_at_all_aligned_hours" ? "which is within 2 °C at every aligned hour"
+      : v === "difference_exceeds2C" ? "so the two differ by more than 2 °C somewhere in the window"
+        : v === "partial_only" ? "over part of the window only, which is not full-window agreement"
+          : "see model_comparison for how that was measured";
+  const windowPhrase = when.replace(/\s*\(\d+h window\)$/, "");
+  // "mostly" carries the modal reading; a condition that already reads as a qualifier keeps its words.
+  const conditionPhrase = /^(slight|moderate|heavy|violent)/.test(condition) ? `mostly ${condition}` : condition;
   const answer =
-    `Forecast for ${resolvedName}, ${when}: high ${tempMax}°C, low ${tempMin}°C, ` +
-    (precipPeak !== null ? `peak precipitation chance ${precipPeak}%, ` : "no precipitation-probability data in the window, ") +
-    `dominant condition: ${condition}. ` +
-    `Peak precipitation probability hour: ${extras.precipitation_probability_peak_hour} ${tzAbbr}. Additional weather extrema and first/next/last12h buckets are in the structured fields; absent fields are null. ${comparison.status==='available'?`Two models compared (Open-Meteo best-match and Met.no Locationforecast): ${comparison.compared_hours}/${comparison.requested_hours} aligned hours, maximum hourly temperature difference ${comparison.max_hourly_temperature_difference_c}°C; ${comparison.temperature_agreement}. Primary values remain Open-Meteo, not an average.`:`This is a single-model numerical forecast (Open-Meteo best-match); Met.no independent forecast unavailable or unaligned.`} Numerical forecast for ${tzName}, not a measurement, and carries no ensemble spread.${locationSelection ? " Location selection: " + locationSelection + ". Geocoding: Open-Meteo / GeoNames (CC BY 4.0)." : ""}`;
+    `Forecast for ${resolvedName} from ${windowPhrase} (next ${windowHours} hours): ${conditionPhrase}, ` +
+    `high ${tempMax}°C, low ${tempMin}°C` +
+    (precipPeak !== null ? `, a peak ${precipPeak}% chance of precipitation` : "") +
+    (windMax !== null ? `, winds up to ${windMax} km/h` : "") +
+    (gustMax !== null ? ` gusting to ${gustMax} km/h` : "") +
+    `.` +
+    (precipPeak !== null && extras.precipitation_probability_peak_hour
+      ? ` The likeliest hour for precipitation is ${extras.precipitation_probability_peak_hour} ${tzAbbr}.` : "") +
+    "";
+  const limitations: string[] = [
+    `Numerical model forecast for ${tzName}; not a measurement.`,
+    "No ensemble spread is published with this forecast.",
+    comparison.status === "available"
+      ? `The high and low are Open-Meteo best-match values, not an average: MET Norway Locationforecast was compared over ${comparison.compared_hours} of ${comparison.requested_hours} aligned hours, with a maximum hourly temperature difference of ${comparison.max_hourly_temperature_difference_c}°C, ${agreementWords(String(comparison.temperature_agreement))}.`
+      : "Single-model forecast (Open-Meteo best-match); the MET Norway comparison was unavailable or unaligned, so no two-model agreement is claimed.",
+    precipPeak === null ? "No precipitation-probability data in the window." : "Precipitation probability is the published hourly chance, and the peak hour is where it is highest.",
+    "Absent fields are null. Bucket scope: first and next 12 hours start at the requested window, last 12 hours ends it; buckets may overlap for windows shorter than 36 h and do not summarize intervening hours for windows longer than 36 h.",
+    locationSelection
+      ? `Geocoding: Open-Meteo / GeoNames (CC BY 4.0). Location selection: ${locationSelection}`
+      : "Geocoding: Open-Meteo / GeoNames (CC BY 4.0).",
+  ];
   return envelope(INTENT, {
     location: resolvedName,
     when,
@@ -343,7 +374,8 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     precipitation_probability_pct: precipPeak,
     condition,...extras,model_comparison:comparison,
     timezone: tzName,
-    summary: `${resolvedName}: ${tempMin}–${tempMax}°C, ${condition}${precipPeak !== null ? `, ${precipPeak}% peak precip chance` : ""} over the next ${windowHours}h (model forecast, not measured).`,
+    limitations,
+    summary: `${resolvedName}: ${tempMin}–${tempMax}°C, ${condition}${precipPeak !== null ? `, ${precipPeak}% peak precipitation chance` : ""} over the next ${windowHours}h.`,
   }, receipt, { answer, verdict: "verified", confidence: 0.85,
     source: `${geoUrl ? `Open-Meteo geocoder ${geoUrl}; ` : "coordinates given directly; "}Open-Meteo forecast ${fcUrl} (fetched ${asOf}, model forecast, not a measurement)` });
 }

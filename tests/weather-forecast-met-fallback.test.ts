@@ -62,10 +62,12 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(extras.precipitation_probability_max_pct).toBeNull();
     expect(extras.extra_fields_unavailable).toContain("precipitation_probability_pct");
     expect(out.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
-    for (const text of [out.answer, out.summary] as string[]) {
-      expect(text).toContain("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
-      expect(text).toContain("no precipitation probability available from this source");
-    }
+    // The provenance disclosure lives in limitations now; the answer states the forecast.
+    const lim1 = String((out.limitations as string[]).join(" "));
+    expect(lim1).toContain("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
+    expect(lim1).toContain("no precipitation probability available from this source");
+    expect(String(out.summary)).toContain("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
+    expect(String(out.answer)).not.toContain("Fallback source:");
     expect(requested.some((u) => u.includes("api.met.no"))).toBe(true);
     const stored = await getReceiptEvidence((out.receipt as { receipt_id: string }).receipt_id);
     const ev = JSON.parse(stored.evidence!.toString());
@@ -136,8 +138,8 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(out.timezone).toBe("UTC");
     expect(out.when).toBe("2026-11-28T08:00 to 2026-11-29T07:00 UTC (24h window)");
     expect(out.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
+    expect(String((out.limitations as string[]).join(" "))).toContain("no precipitation probability available from this source");
     for (const text of [out.answer, out.summary] as string[]) {
-      expect(text).toContain("no precipitation probability available from this source");
       expect(text).toContain("Window anchored at the current UTC hour");
     }
     expect(out.answer as string).toContain("coordinates given directly, not geocoded");

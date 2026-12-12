@@ -228,12 +228,25 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
   receipt.fetched_at = met.fetchedAt;
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
-  const answer = `Forecast for ${a.resolvedName}, ${when}: high ${tempMax}°C, low ${tempMin}°C, ` +
-    `${condition ? `dominant condition: ${condition}. ` : "condition not determined from this source. "}${disclosure} ` +
-    `Numerical forecast for ${tz}, not a measurement. ${fieldSourceNote}${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}${a.locationSelection ? " Location selection: " + a.locationSelection + ". Geocoding: Open-Meteo / GeoNames (CC BY 4.0)." : ""}`;
+  // Same shape as the primary answer: the forecast first, in a sentence a reader can use, and the
+  // caveats in a named field. The coverage and anchoring disclosures stay in the body because they
+  // qualify the numbers themselves; the provenance and source-gap notes move to limitations.
+  const limitations: string[] = [
+    `Numerical forecast for ${tz}, not a measurement.`,
+    disclosure,
+    fieldSourceNote,
+    a.locationSelection
+      ? `Geocoding: Open-Meteo / GeoNames (CC BY 4.0). Location selection: ${a.locationSelection}`
+      : "Geocoding: Open-Meteo / GeoNames (CC BY 4.0).",
+    ...(sampling === "sampled" ? [`Extrema come from the ${sampleHours.length} steps this source publishes inside the window, with ${missingIdx.length} h of the window having no published step.`] : []),
+  ];
+  const answer = `Forecast for ${a.resolvedName}, ${when}: ` +
+    `${condition ? (/^(slight|moderate|heavy|violent)/.test(condition) ? `mostly ${condition}` : condition) : "condition not determined from this source"}, ` +
+    `high ${tempMax}°C, low ${tempMin}°C.${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}`;
   return envelope(INTENT, {
     location: a.resolvedName, when, temp_max_c: tempMax, temp_min_c: tempMin,
     precipitation_probability_pct: null, condition, extras,
+    limitations,
     forecast_source: MET_FALLBACK_SOURCE, timezone: tz,
     sampling, window_hours_requested: requestedHours, window_hours_covered: coveredHours, hours_without_a_step: missingIdx.length,
     summary: `${a.resolvedName}: ${tempMin}–${tempMax}°C${condition ? `, ${condition}` : ""} over the next ${coveredHours}h (MET Norway model forecast, not measured). Source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.${sampling === "sampled" ? ` Extrema over ${sampleHours.length} published steps (6-hourly past the hourly range), ${missingIdx.length} h of the window without a step.` : ""}${anchor.kind === "utc" ? " Window anchored at the current UTC hour (coordinates given directly; no timezone resolved)." : ""}`,
