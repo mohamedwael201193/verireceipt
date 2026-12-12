@@ -172,9 +172,17 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
   };
   const fieldSourceNote = `Field sources: MET Norway locationforecast 2.0 complete. Temperature, wind speed, cloud cover and humidity come from its own instant details; condition and precipitation amount from its published next_1_hours and next_6_hours summaries. This source publishes no precipitation probability and no wind gusts, so precipitation_probability_pct and wind_gusts_10m are null here, not zero.`;
   const first = new Date(localStart).toISOString().slice(0, 16), last = new Date(lastSampleMs + offsetSec * 1000).toISOString().slice(0, 16);
-  const when = coveredHours < requestedHours
-    ? `${first} to ${last} ${tz} (${coveredHours}h covered of the ${requestedHours}h requested)`
-    : `${first} to ${last} ${tz} (${requestedHours}h window)`;
+  // Same field, same meaning as the primary path: an end-exclusive ISO-8601 UTC interval from the
+  // anchor to anchor + covered hours. It does not depend on step cadence, and the coverage facts
+  // stay in words in the answer, the fields and the receipt.
+  const isoUtc = (ms: number): string => new Date(ms).toISOString().replace(/\.000Z$/, "Z");
+  const when = `${isoUtc(utcStart)}/${isoUtc(utcStart + coveredHours * 3600000)}`;
+  // The prose span ends where the interval does: first step start + the hours actually covered, so
+  // the label and `when` cannot disagree by the last step's hour.
+  const coveredEndLocal = new Date(localStart + coveredHours * 3600000).toISOString().slice(0, 16);
+  const windowLabel = coveredHours < requestedHours
+    ? `${first} to ${coveredEndLocal} ${tz} (${coveredHours}h covered of the ${requestedHours}h requested)`
+    : `${first} to ${coveredEndLocal} ${tz} (${requestedHours}h window)`;
   const disclosure = `Fallback source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.`;
   // The hours inside the requested window with no published step, as ranges, so the disclosure
   // names the real gap (the cadence change after the hourly prefix, or the source's horizon)
@@ -240,7 +248,7 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
       : "Geocoding: Open-Meteo / GeoNames (CC BY 4.0).",
     ...(sampling === "sampled" ? [`Extrema come from the ${sampleHours.length} steps this source publishes inside the window, with ${missingIdx.length} h of the window having no published step.`] : []),
   ];
-  const answer = `Forecast for ${a.resolvedName}, ${when}: ` +
+  const answer = `Forecast for ${a.resolvedName}, ${windowLabel}: ` +
     `${condition ? (/^(slight|moderate|heavy|violent)/.test(condition) ? `mostly ${condition}` : condition) : "condition not determined from this source"}, ` +
     `high ${tempMax}°C, low ${tempMin}°C.${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}`;
   return envelope(INTENT, {

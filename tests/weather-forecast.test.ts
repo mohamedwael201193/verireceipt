@@ -77,7 +77,9 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     const exp = expectedWindow(24);
     expect(result.temp_max_c).toBe(exp.max);
     expect(result.temp_min_c).toBe(exp.min);
-    expect(String(result.when)).toContain("2026-11-23T12:00");
+    // when is the machine-readable UTC interval; the local clock stays in the answer prose.
+    expect(String(result.when)).toBe("2026-11-23T10:00:00Z/2026-11-24T10:00:00Z");
+    expect(String(result.answer)).toContain("2026-11-23T12:00");
     // The caveat moved out of the answer body into a named field; the answer states the forecast.
     expect((result.limitations as string[]).join(" ")).toContain("not a measurement");
     expect(String(result.answer)).toContain("°C");

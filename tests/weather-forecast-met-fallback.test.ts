@@ -136,7 +136,9 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(extras.precipitation_probability_max_pct).toBeNull();
     expect(extras.extra_fields_unavailable).toContain("precipitation_probability_pct");
     expect(out.timezone).toBe("UTC");
-    expect(out.when).toBe("2026-11-28T08:00 to 2026-11-29T07:00 UTC (24h window)");
+    // when is the end-exclusive ISO interval; the local coverage wording stays in the answer.
+    expect(out.when).toBe("2026-11-28T08:00:00Z/2026-11-29T08:00:00Z");
+    expect(String(out.answer)).toContain("24h window");
     expect(out.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
     expect(String((out.limitations as string[]).join(" "))).toContain("no precipitation probability available from this source");
     for (const text of [out.answer, out.summary] as string[]) {
@@ -267,7 +269,8 @@ describe("WEATHER_FORECAST_GENERAL window_hours boundary (6-hourly tail)", () =>
     expect(r.ok!.temp_max_c).toBe(4.1);
     expect(answer).not.toContain("8.1");
     expect(answer).toContain("2026-12-15T07:00 to 2026-12-15T11:00 UTC");
-    expect(String(r.ok!.when)).toBe("2026-12-12T15:00 to 2026-12-15T06:00 UTC (64h covered of the 69h requested)");
+    expect(String(r.ok!.when)).toBe("2026-12-12T15:00:00Z/2026-12-15T07:00:00Z");
+    expect(String(r.ok!.answer)).toContain("64h covered of the 69h requested");
   });
 
   it("70 h keeps the 12:00Z step, which is inside the window, and states the cadence and the gap", async () => {
@@ -279,7 +282,8 @@ describe("WEATHER_FORECAST_GENERAL window_hours boundary (6-hourly tail)", () =>
     expect(r.ok!.hours_without_a_step).toBe(5);
     expect(answer).toContain("hourly steps from 2026-12-12T15:00 to 2026-12-15T06:00 UTC, then one step every 6 h");
     expect(answer).toContain("2026-12-15T07:00 to 2026-12-15T11:00 UTC");
-    expect(String(r.ok!.when)).toBe("2026-12-12T15:00 to 2026-12-15T12:00 UTC (70h window)");
+    expect(String(r.ok!.when)).toBe("2026-12-12T15:00:00Z/2026-12-15T13:00:00Z");
+    expect(String(r.ok!.answer)).toContain("70h window");
   });
 
   it("240 h states the cadence, the horizon and every hour without a step", async () => {
@@ -290,7 +294,8 @@ describe("WEATHER_FORECAST_GENERAL window_hours boundary (6-hourly tail)", () =>
     expect(r.ok!.hours_without_a_step).toBe(149);
     expect(answer).toContain("its forecast ends at 2026-12-22T00:00 UTC");
     expect(answer).toContain("149 h have no published step");
-    expect(String(r.ok!.when)).toContain("226h covered of the 240h requested");
+    expect(String(r.ok!.answer)).toContain("226h covered of the 240h requested");
+    expect(String(r.ok!.when)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:00:00Z\/\d{4}-\d{2}-\d{2}T\d{2}:00:00Z$/);
   });
 });
 

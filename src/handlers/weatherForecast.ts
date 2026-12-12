@@ -175,11 +175,14 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   // Resolve the location: direct coordinates, or the keyless geocoder.
   let locationSelection: string | null = null;
   let lat: number, lon: number, resolvedName: string, geoBody: string | null = null, geoUrl: string | null = null;
+  let geoPlace: { name: string; region: string | null; country: string | null; country_code: string | null } | null = null;
+  let geoMatchedOn = "name";
   const ll = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(location);
   if (ll) {
     lat = Number(ll[1]); lon = Number(ll[2]);
     if (lat < -90 || lat > 90 || lon < -180 || lon > 180) throw badRequest("INVALID_LOCATION", "lat,lon out of range (lat -90..90, lon -180..180)");
     resolvedName = `${lat.toFixed(4)}, ${lon.toFixed(4)} (coordinates given directly, not geocoded)`;
+    geoMatchedOn = "coordinates";
   } else {
     const geocode = async (name: string): Promise<{ url: string; body: string; fetchedAt:string }> => {
       const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=10&language=en&format=json`;
@@ -196,6 +199,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       const hit = resolveGeocode(first.body, location);
       rememberForecastSource('geocode',first.url,first);
       geoUrl = first.url; geoBody = first.body; locationSelection = hit.selection!;
+      geoPlace = { name: hit.name, region: hit.admin1 ?? null, country: hit.country ?? null, country_code: hit.country_code ?? null };
       resolved = { lat: hit.latitude, lon: hit.longitude, name: nameOf(hit) };
     } catch (e) {
       if (e instanceof ApiError && e.code === "PLACE_NOT_FOUND") notFound = e;
@@ -225,6 +229,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
           rememberForecastSource('geocode',retry.url,retry);
           locationSelection = `chose ${selected.name} at ${selected.latitude},${selected.longitude}; rank 1 among ${matches.length} country-matching results for "${hint}" (${hits.length} total upstream matches; provider order within country filter; not confirmed unique)`;
           geoUrl = retry.url; geoBody = retry.body;
+          geoPlace = { name: matches[0].name, region: matches[0].admin1 ?? null, country: matches[0].country ?? null, country_code: matches[0].country_code ?? null };
           resolved = { lat: matches[0].latitude, lon: matches[0].longitude, name: nameOf(matches[0]) };
         }
       }
@@ -330,7 +335,17 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   let second:{url:string;body:string;fetchedAt:string}|undefined;let comparison:Record<string,unknown>;
   try{second=await readMetForecast(lat,lon);const utcHours=times.map(t=>new Date(Date.parse(t+':00Z')-offsetSec*1000).toISOString());comparison=compareMetForecast(second.body,lat,lon,utcHours,temps as number[]);}catch{comparison={status:'unavailable',models:['Open-Meteo best-match'],note:'Met.no independent forecast unavailable or unaligned; primary model only, no two-model agreement claimed'};}
   const asOf = fcEntry.fetchedAt;
-  const when = `${times[0]} to ${times[times.length - 1]} ${tzAbbr} (${windowHours}h window)`;
+  // The label states the span the request covers, start to start + window_hours, so a 24 h request
+  // cannot read as a 23 h clock span just because the last hourly step sits at the 23rd hour.
+  // times[0] is already the place's local clock, parsed here as a plain clock value, so the end is
+  // simply start + window_hours on that same clock: no offset is applied twice.
+  const windowEndLocal = new Date(Date.parse(times[0] + ":00Z") + windowHours * 3600 * 1000).toISOString().slice(0, 16);
+  const windowLabel = `${times[0]} to ${windowEndLocal} ${tzAbbr} (next ${windowHours} hours)`;
+  // `when` is the machine-readable span: an ISO-8601 UTC interval, start to start + window_hours.
+  // The local-clock phrasing a reader wants lives in windowLabel and in the answer prose.
+  const isoUtc = (ms: number): string => new Date(ms).toISOString().replace(/\.000Z$/, "Z");
+  const windowStartUtcMs = Date.parse(times[0] + ":00Z") - offsetSec * 1000;
+  const when = `${isoUtc(windowStartUtcMs)}/${isoUtc(windowStartUtcMs + windowHours * 3600 * 1000)}`;
 
   const evidence = JSON.stringify({
     location_queried: location, resolved: resolvedName, location_selection: locationSelection, grid_point: { latitude: fc.latitude, longitude: fc.longitude },
@@ -360,6 +375,15 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     const v = (extras as Record<string, unknown>)[key];
     return typeof v === "number" && Number.isFinite(v) ? v : null;
   };
+  const precipitationMm = (() => {
+    const amounts = ((h as Record<string, unknown>).precipitation as (number | null)[] | undefined ?? []).slice(startIdx, startIdx + windowHours);
+    if (amounts.length !== windowHours || amounts.some((v) => typeof v !== "number" || !Number.isFinite(v))) return null;
+    return Math.round((amounts as number[]).reduce((a, b) => a + b, 0) * 100) / 100;
+  })();
+  const peakGust = (() => {
+    const g = extraNum("wind_gusts_10m_max");
+    return g === null ? null : Math.round(g * 10) / 10;
+  })();
   const windMax = extraNum("wind_speed_10m_max");
   const gustMax = extraNum("wind_gusts_10m_max");
   const agreementWords = (v: string): string =>
@@ -367,7 +391,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       : v === "difference_exceeds2C" ? "so the two differ by more than 2 °C somewhere in the window"
         : v === "partial_only" ? "over part of the window only, which is not full-window agreement"
           : "see model_comparison for how that was measured";
-  const windowPhrase = when.replace(/\s*\(\d+h window\)$/, "");
+  const windowPhrase = windowLabel.replace(/\s*\(next \d+ hours\)$/, "");
   // "mostly" carries the modal reading; a condition that already reads as a qualifier keeps its words.
   // The quantity word has to match the share the pick actually holds, or the sentence states a
   // minority condition as the window's weather: "mostly X" over half, "X at times" under half, and a
@@ -387,8 +411,6 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     (windMax !== null ? `, winds up to ${windMax} km/h` : "") +
     (gustMax !== null ? ` gusting to ${gustMax} km/h` : "") +
     `.` +
-    (precipPeak !== null && extras.precipitation_probability_peak_hour
-      ? ` The likeliest hour for precipitation is ${extras.precipitation_probability_peak_hour} ${tzAbbr}.` : "") +
     "";
   const limitations: string[] = [
     `Numerical model forecast for ${tzName}; not a measurement.`,
@@ -409,6 +431,17 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     temp_min_c: tempMin,
     precipitation_probability_pct: precipPeak,
     condition,...extras,model_comparison:comparison,
+    intent: INTENT,
+    window_hours: windowHours,
+    temp_max_at: isoUtc(windowStartUtcMs + (temps as number[]).indexOf(tempMax) * 3600 * 1000),
+    ...(precipitationMm === null ? {} : { precipitation_mm: precipitationMm }),
+    ...(peakGust === null ? {} : { peak_gust_kmh: peakGust }),
+    ...(Array.isArray(comparison.models) ? { models: comparison.models } : {}),
+    ...(typeof comparison.agreement_fraction === "number" && comparison.compared_hours === comparison.requested_hours
+      ? { model_agreement: comparison.agreement_fraction } : {}),
+    place: geoPlace
+      ? { name: geoPlace.name, ...(geoPlace.region ? { region: geoPlace.region } : {}), ...(geoPlace.country ? { country: geoPlace.country } : {}), ...(geoPlace.country_code ? { country_code: geoPlace.country_code } : {}), latitude: lat, longitude: lon, requested: location, resolver: geoUrl ? "Open-Meteo geocoder" : "coordinates given directly", matched_on: geoMatchedOn }
+      : { latitude: lat, longitude: lon, requested: location, resolver: "coordinates given directly", matched_on: geoMatchedOn },
     condition_hours_by_code: pick.byCode,
     condition_window_hours: pick.total,
     timezone: tzName,
