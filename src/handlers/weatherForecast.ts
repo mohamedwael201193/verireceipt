@@ -96,14 +96,35 @@ export function resolveGeocode(body: string, queried: string): GeoHit {
   return { ...top, selection: `chose ${ranked.label} at ${ranked.latitude},${ranked.longitude} of ${ranked.count} matches returned (rank 1, provider order; not confirmed unique)` };
 }
 
-function dominantCondition(codes: number[]): string {
+/** How significant a WMO weather code is, in the order a person reads a forecast: thunder, freezing,
+ *  snow, rain and showers, drizzle, fog, then the sky states. This mirrors how the source summarises a
+ *  day in its own daily weather_code, which is the most significant condition of that day. */
+function weatherSeverity(code: number): number {
+  if (code >= 95) return 6;
+  if (code === 56 || code === 57 || code === 66 || code === 67) return 5;
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 4;
+  if (code === 61 || code === 63 || code === 65 || code === 80 || code === 81 || code === 82) return 3;
+  if (code === 51 || code === 53 || code === 55) return 2;
+  if (code === 45 || code === 48) return 1;
+  return 0;
+}
+
+/** The window's condition: the most significant class present, then the highest hour count inside it,
+ *  then the higher code. Hours are the tie-break inside a class, never the deciding vote across classes,
+ *  so a frequent mild hour cannot outvote a significant one. Returns the counts it decided from so the
+ *  answer can publish the same hours it used. */
+function dominantCondition(codes: number[]): { label: string; code: number; hours: number; total: number; byCode: Record<string, number> } {
   const counts = new Map<number, number>();
   for (const c of codes) counts.set(c, (counts.get(c) ?? 0) + 1);
   let best = codes[0], bestN = 0;
   for (const [code, n] of counts) {
-    if (n > bestN || (n === bestN && code > best)) { best = code; bestN = n; }
+    const better = weatherSeverity(code) > weatherSeverity(best)
+      || (weatherSeverity(code) === weatherSeverity(best) && (n > bestN || (n === bestN && code > best)));
+    if (better) { best = code; bestN = n; }
   }
-  return WMO_CONDITIONS[best] ?? `WMO weather code ${best}`;
+  const byCode: Record<string, number> = {};
+  for (const [code, n] of [...counts.entries()].sort((a, b) => a[0] - b[0])) byCode[String(code)] = n;
+  return { label: WMO_CONDITIONS[best] ?? `WMO weather code ${best}`, code: best, hours: counts.get(best) ?? 0, total: codes.length, byCode };
 }
 
 function forecastMalformed(message:string):ApiError{logWeatherStage('forecast','parse');return upstreamUnavailable('FORECAST_MALFORMED',message);}
@@ -302,7 +323,8 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   if(codesRaw.length!==windowHours||codesRaw.some(c=>typeof c!=='number'||!Number.isInteger(c)||!Object.hasOwn(WMO_CONDITIONS,c)))
     throw forecastMalformed('requested WMO weather-code window is incomplete or invalid');
   const codes=codesRaw as number[];
-  const condition=dominantCondition(codes);
+  const pick=dominantCondition(codes);
+  const condition=pick.label;
   rememberForecastSource('forecast',fcUrl,fcEntry);
   const extras=forecastExtras(h,fc.hourly_units as Record<string,unknown>,startIdx,times,temps as number[],precipVals);
   let second:{url:string;body:string;fetchedAt:string}|undefined;let comparison:Record<string,unknown>;
@@ -347,7 +369,9 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
           : "see model_comparison for how that was measured";
   const windowPhrase = when.replace(/\s*\(\d+h window\)$/, "");
   // "mostly" carries the modal reading; a condition that already reads as a qualifier keeps its words.
-  const conditionPhrase = /^(slight|moderate|heavy|violent)/.test(condition) ? `mostly ${condition}` : condition;
+  // "mostly" is a quantity claim, so it is printed only when the picked condition really covers more
+  // than half the window's hours, and never in front of "partly cloudy", which reads as a contradiction.
+  const conditionPhrase = pick.hours * 2 > pick.total && condition !== "partly cloudy" ? `mostly ${condition}` : condition;
   const answer =
     `Forecast for ${resolvedName} from ${windowPhrase} (next ${windowHours} hours): ${conditionPhrase}, ` +
     `high ${tempMax}°C, low ${tempMin}°C` +
@@ -377,6 +401,8 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     temp_min_c: tempMin,
     precipitation_probability_pct: precipPeak,
     condition,...extras,model_comparison:comparison,
+    condition_hours_by_code: pick.byCode,
+    condition_window_hours: pick.total,
     timezone: tzName,
     limitations,
     summary: `${resolvedName}: ${tempMin}–${tempMax}°C, ${condition}${precipPeak !== null ? `, ${precipPeak}% peak precipitation chance` : ""} over the next ${windowHours}h.`,
