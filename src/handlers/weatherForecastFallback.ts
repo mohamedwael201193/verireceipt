@@ -84,16 +84,44 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
   const localHour = new Date(now + offsetSec * 1000).toISOString().slice(0, 13) + ":00";
   const localStart = Date.parse(localHour + ":00Z");
   const utcStart = localStart - offsetSec * 1000;
-  const utcHours = Array.from({ length: a.windowHours }, (_, i) => new Date(utcStart + i * 3600000).toISOString());
-  if (utcHours.some((t) => !rows.has(t))) return null;
-  const temps = utcHours.map((t) => rows.get(t)!);
+  const requestedHours = a.windowHours;
+  const hourlyHours = Array.from({ length: requestedHours }, (_, i) => new Date(utcStart + i * 3600000).toISOString());
+  const windowEndMs = utcStart + requestedHours * 3600000;
+  // MET publishes hourly steps to about +63 h and 6-hourly steps after that, to about +10 days.
+  // A window the hourly grid covers is answered exactly as before. A longer window is answered
+  // from the steps the source actually publishes inside it: the hourly steps, then the 6-hourly
+  // steps. Nothing is interpolated and nothing is clamped; the answer, the response fields and
+  // the receipt say which steps were used and how much of the requested window the source reaches.
+  const hourlyCovered = hourlyHours.every((t) => rows.has(t));
+  const sampleHours = hourlyCovered
+    ? hourlyHours
+    : [...rows.keys()].filter((t) => { const ms = Date.parse(t); return ms >= utcStart && ms < windowEndMs; }).sort((x, y) => Date.parse(x) - Date.parse(y));
+  const sampling: "hourly" | "sampled" = hourlyCovered ? "hourly" : "sampled";
+  // The window is anchored at its own first hour: a source that starts later is never stretched back.
+  if (!sampleHours.length || Date.parse(sampleHours[0]) !== utcStart) return null;
+  if (sampling === "sampled" && sampleHours.length < 2) return null;
+  // A cadence change is not a hole. The hourly prefix must be unbroken from the window start, and
+  // every step after it must be exactly 6 h apart; a missing step anywhere is refused, not sampled.
+  let hourlyPrefix = 1;
+  while (hourlyPrefix < sampleHours.length && Date.parse(sampleHours[hourlyPrefix]) - Date.parse(sampleHours[hourlyPrefix - 1]) === 3600000) hourlyPrefix++;
+  for (let i = hourlyPrefix; i < sampleHours.length; i++) {
+    if (Date.parse(sampleHours[i]) - Date.parse(sampleHours[i - 1]) !== 6 * 3600000) return null;
+  }
+  const lastSampleMs = Date.parse(sampleHours[sampleHours.length - 1]);
+  // Covered is the window prefix the source reaches, counting the hour of its last published step.
+  const coveredHours = sampling === "hourly" ? requestedHours : Math.min(requestedHours, Math.round((lastSampleMs - utcStart) / 3600000) + 1);
+  let hourlySteps = 0;
+  for (let i = 0; i < sampleHours.length; i++) {
+    if (i === 0 || Date.parse(sampleHours[i]) - Date.parse(sampleHours[i - 1]) === 3600000) hourlySteps++;
+  }
+  const temps = sampleHours.map((t) => rows.get(t)!);
   if (temps.some((t) => !Number.isFinite(t) || t < -90 || t > 60)) return null;
   const tempMax = Math.max(...temps), tempMin = Math.min(...temps);
   const symbols = new Map<string, unknown>();
   try {
     for (const r of JSON.parse(met.body).properties.timeseries) symbols.set(new Date(r.time).toISOString(), r?.data?.next_1_hours?.summary?.symbol_code);
   } catch { return null; }
-  const conds = utcHours.map((t) => metCondition(symbols.get(t)));
+  const conds = sampleHours.map((t) => metCondition(symbols.get(t)));
   let condition: string | null = null;
   if (conds.every((c) => c !== null)) {
     const counts = new Map<string, number>();
@@ -101,16 +129,49 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
     let bestN = 0;
     for (const [c, n] of counts) if (n > bestN) { condition = c; bestN = n; }
   }
-  const first = new Date(localStart).toISOString().slice(0, 16), last = new Date(localStart + (a.windowHours - 1) * 3600000).toISOString().slice(0, 16);
-  const when = `${first} to ${last} ${tz} (${a.windowHours}h window)`;
+  const first = new Date(localStart).toISOString().slice(0, 16), last = new Date(lastSampleMs + offsetSec * 1000).toISOString().slice(0, 16);
+  const when = coveredHours < requestedHours
+    ? `${first} to ${last} ${tz} (${coveredHours}h covered of the ${requestedHours}h requested)`
+    : `${first} to ${last} ${tz} (${requestedHours}h window)`;
   const disclosure = `Fallback source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.`;
+  // The hours inside the requested window with no published step, as ranges, so the disclosure
+  // names the real gap (the cadence change after the hourly prefix, or the source's horizon)
+  // instead of a span that hides it.
+  const missingIdx: number[] = [];
+  for (let i = 0; i < requestedHours; i++) if (!rows.has(hourlyHours[i])) missingIdx.push(i);
+  const missingRanges: string[] = [];
+  for (let i = 0; i < missingIdx.length; ) {
+    let j = i;
+    while (j + 1 < missingIdx.length && missingIdx[j + 1] === missingIdx[j] + 1) j++;
+    const a = new Date(utcStart + missingIdx[i] * 3600000 + offsetSec * 1000).toISOString().slice(0, 16);
+    const b = new Date(utcStart + missingIdx[j] * 3600000 + offsetSec * 1000).toISOString().slice(0, 16);
+    missingRanges.push(j > i ? `${a} to ${b} ${tz}` : `${a} ${tz}`);
+    i = j + 1;
+  }
+  const sixHourlySteps = sampleHours.length - hourlyPrefix;
+  const hourlyUntil = new Date(Date.parse(sampleHours[hourlyPrefix - 1]) + offsetSec * 1000).toISOString().slice(0, 16);
+  const nextAfterLast = [...rows.keys()].map((t) => Date.parse(t)).filter((ms) => ms > lastSampleMs).sort((x, y) => x - y)[0];
+  const samplingNote = sampling === "sampled"
+    ? `These extrema are over the ${sampleHours.length} steps this source publishes inside the window (${hourlySteps} hourly, ${sixHourlySteps} 6-hourly), not a full hourly series. `
+      + (sixHourlySteps > 0
+        ? `The source publishes hourly steps from ${first} to ${hourlyUntil} ${tz}, then one step every 6 h${nextAfterLast === undefined ? `, and its forecast ends at ${last} ${tz}` : ""}. `
+        : `The source publishes hourly steps from ${first} to ${last} ${tz}${nextAfterLast === undefined ? ", and its forecast ends there" : ""}. `)
+      + (missingIdx.length
+        ? `Inside the requested window ${missingIdx.length} h have no published step (${missingRanges.join("; ")}), so these extrema cover the ${coveredHours} h the source reaches; nothing is interpolated.`
+        : `Every hour of the requested window has a published step.`)
+    : null;
   const evidence = JSON.stringify({
     location_queried: a.location, resolved: a.resolvedName, location_selection: a.locationSelection,
-    window_hours: a.windowHours, when, timezone: tz,
+    window_hours: requestedHours, window_hours_covered: coveredHours, hours_without_a_step: missingIdx.length,
+    missing_step_ranges: missingRanges,
+    sampling, sample_count: sampleHours.length, hourly_steps: hourlySteps, six_hourly_steps: sixHourlySteps,
+    first_step: sampleHours[0], last_step: sampleHours[sampleHours.length - 1],
+    when, timezone: tz,
     temp_max_c: tempMax, temp_min_c: tempMin, precipitation_probability_pct: null, condition, extras: null,
     forecast_source: MET_FALLBACK_SOURCE,
     timezone_anchor: anchor.kind,
-    method: "MET Norway model forecast, fallback; hourly air_temperature over the requested hours, only a window fully covered by hourly steps is answered; NOT a measurement"
+    method: "MET Norway model forecast, fallback; air_temperature over the steps the source publishes inside the window (hourly to about +63 h, 6-hourly after); NOT a measurement"
+      + (samplingNote ? `; ${samplingNote}` : "")
       + (anchorNote ? `; ${anchorNote}` : ""),
     geocode_upstream: a.geoUrl !== null && a.geoBody !== null
       ? { url: a.geoUrl, raw_body: a.geoBody, sha256: sha256Hex(Buffer.from(a.geoBody, "utf8")) }
@@ -126,12 +187,13 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
   catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
   const answer = `Forecast for ${a.resolvedName}, ${when}: high ${tempMax}°C, low ${tempMin}°C, ` +
     `${condition ? `dominant condition: ${condition}. ` : "condition not determined from this source. "}${disclosure} ` +
-    `Numerical forecast for ${tz}, not a measurement.${anchorNote ? " " + anchorNote : ""}${a.locationSelection ? " Location selection: " + a.locationSelection + ". Geocoding: Open-Meteo / GeoNames (CC BY 4.0)." : ""}`;
+    `Numerical forecast for ${tz}, not a measurement.${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}${a.locationSelection ? " Location selection: " + a.locationSelection + ". Geocoding: Open-Meteo / GeoNames (CC BY 4.0)." : ""}`;
   return envelope(INTENT, {
     location: a.resolvedName, when, temp_max_c: tempMax, temp_min_c: tempMin,
     precipitation_probability_pct: null, condition, extras: null,
     forecast_source: MET_FALLBACK_SOURCE, timezone: tz,
-    summary: `${a.resolvedName}: ${tempMin}–${tempMax}°C${condition ? `, ${condition}` : ""} over the next ${a.windowHours}h (MET Norway model forecast, not measured). Source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.${anchor.kind === "utc" ? " Window anchored at the current UTC hour (coordinates given directly; no timezone resolved)." : ""}`,
+    sampling, window_hours_requested: requestedHours, window_hours_covered: coveredHours, hours_without_a_step: missingIdx.length,
+    summary: `${a.resolvedName}: ${tempMin}–${tempMax}°C${condition ? `, ${condition}` : ""} over the next ${coveredHours}h (MET Norway model forecast, not measured). Source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.${sampling === "sampled" ? ` Extrema over ${sampleHours.length} published steps (6-hourly past the hourly range), ${missingIdx.length} h of the window without a step.` : ""}${anchor.kind === "utc" ? " Window anchored at the current UTC hour (coordinates given directly; no timezone resolved)." : ""}`,
   }, receipt, { answer, verdict: "verified", confidence: 0.7,
     source: `${a.geoUrl ? `Open-Meteo geocoder ${a.geoUrl}; ` : "coordinates given directly, not geocoded; "}MET Norway locationforecast ${met.url} (fetched ${met.fetchedAt}; fallback, model forecast, not a measurement; window anchored in ${tz})` });
 }

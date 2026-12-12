@@ -100,10 +100,21 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
   });
 
-  it("(e) a 120 h window that needs 6-hourly steps is refused", async () => {
+  it("(e) a 120 h window is answered from the published 6-hourly steps, disclosed, never refused", async () => {
     stubMiami();
-    const r = await run({ location: "Miami", window_hours: "120" }) as { err?: { status: number; code: string } };
-    expect(r.err).toMatchObject({ status: 502, code: "UPSTREAM_UNREACHABLE" });
+    const r = await run({ location: "Miami", window_hours: "120" }) as { ok?: Record<string, unknown> };
+    expect(r.ok).toBeTruthy();
+    expect(r.ok!.sampling).toBe("sampled");
+    // The source's 6-hourly steps are not aligned to this window's start, so its last published
+    // step inside a 120 h window is at +117 h and the coverage counts that hour: 119 of 120.
+    expect(Number(r.ok!.window_hours_covered)).toBe(119);
+    expect(String(r.ok!.answer)).toContain("have no published step");
+    expect(String(r.ok!.answer)).toContain("nothing is interpolated");
+    const ts = JSON.parse(MET_MIAMI).properties.timeseries as { time: string; data: { instant: { details: { air_temperature: number } } } }[];
+    const start = Date.parse("2026-11-28T08:00:00Z"), end = start + 120 * 3600000;
+    const vals = ts.filter((x) => Date.parse(x.time) >= start && Date.parse(x.time) <= end).map((x) => x.data.instant.details.air_temperature);
+    expect(r.ok!.temp_max_c).toBe(Math.max(...vals));
+    expect(r.ok!.temp_min_c).toBe(Math.min(...vals));
   });
 
   it("(f) coordinates given directly: primary 429, MET answers — disclosed UTC-anchored fallback, no geocoder call", async () => {
@@ -187,5 +198,88 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     const r = await run({ location: "Miami", window_hours: "24" }) as { err?: { status: number; code: string } };
     expect(r.err).toMatchObject({ status: 502, code: "FORECAST_MALFORMED" });
     expect(requested.some((u) => u.includes("api.met.no"))).toBe(false);
+  });
+});
+
+// Boundary walk against a real Berlin capture taken 2026-12-12T15:00Z: hourly steps to
+// 2026-12-15T06:00Z (index 63), then 6-hourly steps to 2026-12-22T00:00Z. The intent contract allows
+// 1..240 h, so no window may be refused while this source covers it, and the window is half-open: a
+// step exactly at the window end is outside it.
+describe("WEATHER_FORECAST_GENERAL window_hours boundary (6-hourly tail)", () => {
+  const MET_LONG = readFileSync(join(FX, "met-locationforecast-berlin-20261212T1500Z.json"), "utf8");
+  const ANCHOR = Date.parse("2026-12-12T15:00:00Z");
+  const series = (JSON.parse(MET_LONG).properties.timeseries as { time: string; data: { instant: { details: { air_temperature: number } } } }[])
+    .map((r) => ({ t: Date.parse(r.time), v: r.data.instant.details.air_temperature }));
+  const inside = (hours: number) => series.filter((r) => r.t >= ANCHOR && r.t < ANCHOR + hours * 3600000);
+  beforeEach(() => { vi.setSystemTime(new Date("2026-12-12T15:00:00Z")); });
+
+  // hours -> [covered, sampling, steps, max, min, hours without a step]
+  const cases: [number, number, "hourly" | "sampled", number, number, number, number][] = [
+    [64, 64, "hourly", 64, 4.1, -1.6, 0],
+    [65, 64, "sampled", 64, 4.1, -1.6, 1],
+    [69, 64, "sampled", 64, 4.1, -1.6, 5],
+    [70, 70, "sampled", 65, 8.1, -1.6, 5],
+    [72, 70, "sampled", 65, 8.1, -1.6, 7],
+    [120, 118, "sampled", 73, 8.7, -1.6, 47],
+    [168, 166, "sampled", 81, 8.7, -1.6, 87],
+    [240, 226, "sampled", 91, 8.7, -1.6, 149],
+  ];
+  for (const [hours, covered, sampling, steps, max, min, missing] of cases) {
+    it(`${hours} h: ${sampling}, covered ${covered}/${hours}, ${steps} steps, max ${max}, ${missing} h without a step`, async () => {
+      stubMiami({ met: MET_LONG });
+      const r = await run({ location: "52.52,13.41", window_hours: String(hours) }) as { ok?: Record<string, unknown> };
+      expect(r.ok).toBeTruthy();
+      expect(r.ok!.sampling).toBe(sampling);
+      expect(r.ok!.window_hours_covered).toBe(covered);
+      expect(r.ok!.window_hours_requested).toBe(hours);
+      expect(r.ok!.temp_max_c).toBe(max);
+      expect(r.ok!.temp_min_c).toBe(min);
+      expect(r.ok!.hours_without_a_step).toBe(missing);
+      const vals = inside(hours).map((x) => x.v);
+      expect(vals.length).toBe(steps);
+      expect(r.ok!.temp_max_c).toBe(Math.max(...vals));
+      expect(r.ok!.temp_min_c).toBe(Math.min(...vals));
+      const answer = String(r.ok!.answer);
+      if (sampling === "hourly") {
+        expect(answer).not.toContain("6-hourly");
+        expect(answer).not.toContain("no published step");
+      } else {
+        expect(answer).toContain("steps this source publishes inside the window");
+        expect(answer).toContain("nothing is interpolated");
+      }
+    });
+  }
+
+  it("69 h excludes the step exactly at the window end and names the five missing hours", async () => {
+    stubMiami({ met: MET_LONG });
+    const r = await run({ location: "52.52,13.41", window_hours: "69" }) as { ok?: Record<string, unknown> };
+    const answer = String(r.ok!.answer);
+    expect(r.ok!.temp_max_c).toBe(4.1);
+    expect(answer).not.toContain("8.1");
+    expect(answer).toContain("2026-12-15T07:00 to 2026-12-15T11:00 UTC");
+    expect(String(r.ok!.when)).toBe("2026-12-12T15:00 to 2026-12-15T06:00 UTC (64h covered of the 69h requested)");
+  });
+
+  it("70 h keeps the 12:00Z step, which is inside the window, and states the cadence and the gap", async () => {
+    stubMiami({ met: MET_LONG });
+    const r = await run({ location: "52.52,13.41", window_hours: "70" }) as { ok?: Record<string, unknown> };
+    const answer = String(r.ok!.answer);
+    expect(r.ok!.temp_max_c).toBe(8.1);
+    expect(r.ok!.window_hours_covered).toBe(70);
+    expect(r.ok!.hours_without_a_step).toBe(5);
+    expect(answer).toContain("hourly steps from 2026-12-12T15:00 to 2026-12-15T06:00 UTC, then one step every 6 h");
+    expect(answer).toContain("2026-12-15T07:00 to 2026-12-15T11:00 UTC");
+    expect(String(r.ok!.when)).toBe("2026-12-12T15:00 to 2026-12-15T12:00 UTC (70h window)");
+  });
+
+  it("240 h states the cadence, the horizon and every hour without a step", async () => {
+    stubMiami({ met: MET_LONG });
+    const r = await run({ location: "52.52,13.41", window_hours: "240" }) as { ok?: Record<string, unknown> };
+    const answer = String(r.ok!.answer);
+    expect(r.ok!.window_hours_covered).toBe(226);
+    expect(r.ok!.hours_without_a_step).toBe(149);
+    expect(answer).toContain("its forecast ends at 2026-12-22T00:00 UTC");
+    expect(answer).toContain("149 h have no published step");
+    expect(String(r.ok!.when)).toContain("226h covered of the 240h requested");
   });
 });
