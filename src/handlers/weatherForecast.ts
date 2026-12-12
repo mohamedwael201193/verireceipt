@@ -48,6 +48,19 @@ function weatherHttpClass(err:unknown):WeatherHttpClass{
 function logWeatherStage(stage:WeatherStage,httpClass:WeatherHttpClass):void{
  try{console.info(JSON.stringify({event:'weather_stage_failure',stage,http_class:httpClass}));}catch{/* never throws */}
 }
+/** The primary's failure in the caller's words, built from that request's own closed class only —
+ * never upstream text, and never a guess at why. A 429 is named by its registered status phrase,
+ * not as "blocked": the label describes what this one request received. */
+function primaryFailureText(c:WeatherHttpClass):string{
+ switch(c){
+  case '429':return 'HTTP 429 (Too Many Requests)';
+  case '4xx':return 'HTTP 4xx refusal';
+  case '5xx':return 'HTTP 5xx from the source';
+  case 'timeout':return 'timeout';
+  case 'parse':return 'an unreadable body';
+  default:return 'no HTTP status';
+ }
+}
 
 export const INTENT = "WEATHER_FORECAST_GENERAL";
 
@@ -214,7 +227,9 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     catch(fallbackErr) { logWeatherStage('fallback',weatherHttpClass(fallbackErr)); throw fallbackErr; }
     if (fallback) return fallback;
     logWeatherStage('fallback','none');
-    throw upstreamUnavailable('UPSTREAM_UNREACHABLE','Open-Meteo forecast source unavailable');
+    // Both sources were tried and neither could answer: say which one failed and how, so the
+    // 502 names the real cause instead of a generic "unavailable".
+    throw upstreamUnavailable('UPSTREAM_UNREACHABLE',`the Open-Meteo forecast source did not serve this request (${primaryFailureText(weatherHttpClass(primaryErr))}) and the MET Norway fallback could not answer for this location`);
   }
   const fcBody=fcEntry.body;
 
@@ -285,7 +300,9 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     forecast_upstream: { url: fcUrl, raw_body: fcBody, sha256: sha256Hex(Buffer.from(fcBody, "utf8")) },
     fetched_at: asOf,
   });
-  const receipt = makeReceipt(INTENT, fcUrl, evidence, "primary model hourly arrays and independent secondary-model comparison when available; exact bodies and geocoder retained");
+  const receipt = makeReceipt(INTENT, fcUrl, evidence, geoBody !== null
+    ? "primary model hourly arrays and independent secondary-model comparison when available; exact bodies and geocoder retained"
+    : "primary model hourly arrays and independent secondary-model comparison when available; exact forecast body retained, no geocoder call was made");
   receipt.fetched_at = asOf;
   try {
     await saveReceipt(receipt, evidence);

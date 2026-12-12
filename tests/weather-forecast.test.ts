@@ -102,6 +102,10 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     expect(requested.some((u) => u.includes("api.open-meteo.com/v1/forecast"))).toBe(true);
     expect(String(result.location)).toContain("coordinates given directly");
     expect(result.temp_max_c).toBe(expectedWindow(24).max);
+    // The receipt's note must describe what was actually read: no geocoder call happened.
+    const note = String((result.receipt as { quorum_votes: string }).quorum_votes);
+    expect(note).toContain("no geocoder call was made");
+    expect(note).not.toContain("geocoder retained");
   });
   it("window_hours bounds are enforced (1..240, integer) and out-of-range lat,lon is 400", async () => {
     stub();
@@ -125,8 +129,10 @@ describe("WEATHER_FORECAST_GENERAL", () => {
   it("the receipt is persisted and evidence carries both upstream sha256s and the model-not-measurement note", async () => {
     stub();
     const result = await handleWeatherForecast({ location: "Cairo, Egypt" });
-    const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string; intent: string };
+    const receipt = result.receipt as { receipt_id: string; raw_response_sha256: string; intent: string; quorum_votes: string };
     expect(receipt.intent).toBe("WEATHER_FORECAST_GENERAL");
+    // A geocoded place did read the geocoder, and the note says so.
+    expect(receipt.quorum_votes).toContain("geocoder retained");
     const stored = await getReceiptEvidence(receipt.receipt_id);
     if (!stored.evidence) throw new Error("missing evidence");
     expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
