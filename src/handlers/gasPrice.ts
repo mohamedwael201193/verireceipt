@@ -64,6 +64,7 @@ const SUPPORTED_CHAINS = [
   "scroll",
   "zksync-era",
   "mantle",
+  "gnosis",
 ];
 
 /** Gas-only chains. Kept local: CHAIN_RPCS is shared with other handlers, and a chain
@@ -76,7 +77,15 @@ const GAS_ONLY_RPCS: Record<string, string[]> = {
   scroll: ["https://rpc.scroll.io", "https://scroll.drpc.org", "https://1rpc.io/scroll"],
   "zksync-era": ["https://mainnet.era.zksync.io", "https://zksync.drpc.org", "https://1rpc.io/zksync2-era"],
   mantle: ["https://rpc.mantle.xyz", "https://mantle.drpc.org", "https://mantle-rpc.publicnode.com"],
+  // Gnosis Chain: the three keyless legs agreed on eth_gasPrice when checked (17-22 wei); gnosis.drpc.org
+  // answered a different magnitude and is deliberately not used.
+  gnosis: ["https://rpc.gnosischain.com", "https://gnosis-rpc.publicnode.com", "https://1rpc.io/gnosis"],
 };
+
+/** Chains whose fees are below the six-decimal gwei floor the other chains print at: a real fee there
+ *  would round to 0.000000 gwei, which reads as a zero fee. These print gwei at the precision the value
+ *  has and carry gas_price_wei, and only an exactly-zero wei price is refused. */
+const SUB_GWEI_CHAINS = new Set(["gnosis"]);
 
 /** Extra names for gas requests only (txLookup's alias table is unchanged). */
 const GAS_ALIASES: Record<string, string> = {
@@ -84,12 +93,13 @@ const GAS_ALIASES: Record<string, string> = {
   "linea mainnet": "linea", "scroll mainnet": "scroll",
   zksync: "zksync-era", "zksync era": "zksync-era", "zksync-era": "zksync-era", "zksync era mainnet": "zksync-era",
   "mantle mainnet": "mantle",
+  xdai: "gnosis", "gnosis chain": "gnosis", "gnosis mainnet": "gnosis",
 };
 
 function gasRpcs(chain: string): string[] | undefined { return GAS_ONLY_RPCS[chain] ?? CHAIN_RPCS[chain]; }
 
 /** Chains whose gas token has no USD spot this handler can verify: transfer_fee_usd is null and disclosed. */
-const NO_USD_SPOT = new Set(["mantle"]);
+const NO_USD_SPOT = new Set(["mantle", "gnosis"]);
 
 /** Intent contract upper range bound for gas_price_gwei. */
 const MAX_GAS_GWEI = 100000;
@@ -111,6 +121,7 @@ const GAS_TOKEN: Record<string, string> = {
   scroll: "ETH",
   "zksync-era": "ETH",
   mantle: "MNT",
+  gnosis: "xDAI",
   sepolia: "ETH",
   "base-sepolia": "ETH",
 };
@@ -313,8 +324,11 @@ async function handleGasPriceCore(
   // Mainnet G3 keeps six-decimal zero refusal. Testnets refuse exact zero only.
   const testnet = chain === 'sepolia' || chain === 'base-sepolia';
   const winner = round.successes.find((leg) => leg.weiHex === pair!.weiHex)!;
-  const gasPriceGwei = testnet ? Number(winner.wei) / 1e9 : Math.round((Number(winner.wei) / 1e9) * 1e6) / 1e6;
-  if (testnet ? winner.wei === 0n : gasPriceGwei === 0) {
+  const subGwei = !testnet && SUB_GWEI_CHAINS.has(chain);
+  const gasPriceGwei = testnet ? Number(winner.wei) / 1e9
+    : subGwei ? Math.round((Number(winner.wei) / 1e9) * 1e12) / 1e12
+    : Math.round((Number(winner.wei) / 1e9) * 1e6) / 1e6;
+  if (winner.wei === 0n || (!testnet && !subGwei && gasPriceGwei === 0)) {
     throw upstreamUnavailable(
       "IMPLAUSIBLE_ZERO",
       `implausible eth_gasPrice 0 gwei on ${chain}: ${pair.count} of ${total} sources agreed on ${winner.weiHex === "0x0" ? "exactly zero" : `${winner.wei} wei, which rounds to 0 gwei`}; refusing to serve an implausible fee level`,
@@ -348,6 +362,7 @@ async function handleGasPriceCore(
     chain,
     gas_price_gwei: gasPriceGwei,
     ...(testnet ? {gas_price_wei:winner.wei.toString(),transfer_fee_usd_reason:"Testnet gas token has no mainnet USD valuation; no USD fee computed"}:{}),
+    ...(subGwei ? {gas_price_wei:winner.wei.toString()}:{}),
     ...(!testnet && noUsd ? {transfer_fee_usd_reason:`No verified USD spot for ${tokenSymbol} is used; no USD fee computed, nothing estimated`}:{}),
     transfer_fee_usd: usdFee,
     as_of: asOf,
@@ -396,9 +411,14 @@ async function handleGasPriceCore(
   if (!noUsd && tokenUsd !== null) {
     limitations.push(`Transfer fee formula: ${plain(gasPriceGwei)} gwei x 21,000 gas x ${tokenSymbol} $${Math.round(tokenUsd * 100) / 100} (Coinbase spot) / 1,000,000,000.`);
   }
+  // A fee below a millionth of a gwei is unreadable in gwei alone, so a sub-gwei chain states the wei
+  // price first and says plainly that no USD fee is computed for its gas token.
+  const subGweiClause = subGwei
+    ? ` (${winner.wei} wei; no USD transfer fee is computed because Coinbase publishes no ${tokenSymbol}-USD spot, so none is estimated)`
+    : "";
   const answer = testnet
     ? `${chain === "sepolia" ? "Sepolia" : "Base Sepolia"} testnet gas price is ${winner.wei} wei (${plain(gasPriceGwei)} gwei).`
-    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${usdClause}. Read at ${asOf}.`;
+    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${subGweiClause}${usdClause}. Read at ${asOf}.`;
   return envelope(INTENT, { ...fields, limitations }, receiptDoc, {
     answer,
     verdict: "verified",

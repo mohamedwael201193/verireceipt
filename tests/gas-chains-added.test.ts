@@ -89,7 +89,7 @@ describe("added gas chains", () => {
     });
     expect((await handleGasPrice({ chain: alias })).chain).toBe(chain);
   });
-  it.each(["celo", "gnosis", "blast", "solana", "Solana", "sui", "bitcoin", "base-goerli", "eip155:42220"])("%s is answered as a CHAIN_NOT_SERVED limitation with no fetch and no substituted data", async chain => {
+  it.each(["celo", "blast", "solana", "Solana", "sui", "bitcoin", "base-goerli", "eip155:42220"])("%s is answered as a CHAIN_NOT_SERVED limitation with no fetch and no substituted data", async chain => {
     const f = vi.fn(); vi.stubGlobal("fetch", f);
     const r: any = await handleGasPrice({ chain });
     expect(r).toMatchObject({ chain, gas_price_gwei: null, measured: false, reason_code: "CHAIN_NOT_SERVED", receipt_stored: false, verdict: "unverified", confidence: 0 });

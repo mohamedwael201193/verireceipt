@@ -120,6 +120,25 @@ afterEach(() => {
 const ETH = CHAIN_RPCS.ethereum; // 3 legs
 
 describe("handleGasPrice validation (stubbed fetch, no network)", () => {
+  it("gnosis: a sub-gwei fee keeps its precision and its wei, and the missing dollar line is disclosed", async () => {
+    const legs = ["https://rpc.gnosischain.com", "https://gnosis-rpc.publicnode.com", "https://1rpc.io/gnosis"];
+    stubGasFetch("gnosis", {
+      [legs[0]]: { kind: "ok", value: "0x11" },
+      [legs[1]]: { kind: "ok", value: "0x11" },
+      [legs[2]]: { kind: "ok", value: "0x11" },
+    });
+    const res = (await handleGasPrice({ chain: "gnosis" })) as Record<string, unknown>;
+    // 17 wei is a real fee and must not be printed as 0.000000 gwei.
+    expect(res.chain).toBe("gnosis");
+    expect(res.gas_price_gwei).toBe(0.000000017);
+    expect(res.gas_price_wei).toBe("17");
+    expect(res.transfer_fee_usd).toBeNull();
+    expect(String(res.transfer_fee_usd_reason)).toContain("xDAI");
+    expect(res.verdict).toBe("verified");
+    vi.unstubAllGlobals();
+  });
+
+
   it("G1: a missing chain defaults to ethereum with disclosure", async () => {
     for (const query of [{}, { chain: "" }, { chain: "   " }]) {
       stubGasFetch("ethereum", {
