@@ -118,6 +118,6 @@ describe("SANCTIONS_SCREENING_MATCH_GENERAL program, type and reason", () => {
     expect(result.matched).toBe(true);
     expect(result.program).toBe("MAGNIT, GLOMAG and RUSSIA-EO14024");
     expect(result.program_raw).toBe("MAGNIT] [GLOMAG] [RUSSIA-EO14024");
-    expect(result.reason).toBe("Listed by OFAC SDN under the MAGNIT, GLOMAG and RUSSIA-EO14024 programs the list records for this entry.");
+    expect(result.reason).toBe("Listed by OFAC SDN under the MAGNIT, GLOMAG and RUSSIA-EO14024 programs that the list records for this entry.");
   });
 });

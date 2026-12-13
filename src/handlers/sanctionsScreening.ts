@@ -396,7 +396,7 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     const reason = !x.e.type && !program
       ? `Listed by ${x.e.list}; that list records no subject type or program for this entry.`
       : program
-        ? `Listed by ${x.e.list}${subject} under the ${program} ${plural ? "programs" : "program"}${plural ? " the list records for this entry" : ""}.`
+        ? `Listed by ${x.e.list}${subject} under the ${program} ${plural ? "programs that the list records for this entry" : "program"}.`
         : `Listed by ${x.e.list}${subject}; that list records no program for this entry.`;
     return { list: x.e.list, name: x.e.name, kind: x.e.kind, type: x.e.type ?? null, program,
       ...(x.e.program && x.e.program !== program ? { program_raw: x.e.program } : {}),
@@ -411,7 +411,8 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     scoring: "max(Sørensen-Dice on token sets, normalized Levenshtein on the normalized name); names whose token sets are equal once legal-form tokens (pjsc, jsc, llc, ltd, inc, corp, company, gmbh, ...) are dropped score 1; a query core (2+ tokens, 3+ chars each) contained in a listed core whose extra tokens are all Slavic patronymic forms scores max(raw, 0.9); name similarity only, not identity",
     lists: state.hashes, lists_screened: state.screened, degraded: state.degraded, cache_ttl_ms: CACHE_TTL_MS,
     verdict: matched ? "match" : "no_match",
-    matches: matches.map((m) => ({ list: m.list, name: m.name, kind: m.kind, score: m.score })),
+    matches: matches.map((m) => ({ list: m.list, name: m.name, kind: m.kind, type: m.type, program: m.program,
+      ...("program_raw" in m ? { program_raw: (m as { program_raw?: string }).program_raw } : {}), score: m.score })),
     near_misses: nearMisses.map((m) => ({ list: m.list, name: m.name, kind: m.kind, score: m.score })),
     candidate_raw_lines: scored.map((x) => x.e.raw) });
   const receipt = makeReceipt(INTENT, SDN_URL, evidence, `${state.screened.join(", ")}; list SHA-256 hashes + candidate raw lines; name similarity only${state.degraded ? "; " + state.degraded : ""}`);
