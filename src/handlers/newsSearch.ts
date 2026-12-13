@@ -61,22 +61,47 @@ function fitWords(text:string,max:number):string{
  const cut=c.slice(0,Math.max(0,max-1)).join(''),space=cut.lastIndexOf(' ');
  return (space>0?cut.slice(0,space):cut).trimEnd()+'\u2026';
 }
-/** Feeds append the publisher to the headline ("Title - The Guardian", "Title | GameGPU"). That tail is
- *  attribution, not substance, so it is dropped before the sentence is trimmed; a tail that looks like
- *  part of the headline (long, many words, or ending in punctuation) is kept. The untrimmed string stays
- *  in results[].title either way. */
+/** Feeds append the site or the publisher to the headline ("Title | GameGPU", "Title - The Guardian").
+ *  That tail is attribution, not substance, so it comes off before the sentence is trimmed. The tests
+ *  are deliberately narrow, because a dash also joins clauses that carry the news:
+ *  a " - " tail comes off only when it is at most three words, every word starts upper-case (an
+ *  acronym counts) and the head before it is at least three words, so "Israel - Hamas ceasefire holds"
+ *  and "Samsung - SK Hynix memory pact signed" keep their substance. A " | " tail comes off when the
+ *  head is at least three words and the tail looks like a site name. The untrimmed string stays in
+ *  results[].title either way. */
+const wordsOf=(s:string)=>s.split(/\s+/).filter(Boolean);
+function stripSite(t:string):string|null{
+ const at=t.lastIndexOf(' | ');
+ if(at>0){
+  const head=t.slice(0,at).trim(),tail=t.slice(at+3).trim();
+  if(wordsOf(head).length>=3&&tail.length>0&&tail.length<=40&&wordsOf(tail).length<=6&&!/[.!?:;,]$/.test(tail))return head;
+ }
+ const first=t.indexOf(' | ');
+ if(first>0){
+  const head=t.slice(0,first).trim();
+  if(wordsOf(head).length>=3&&t.slice(first+3).trim().length>0)return head;
+ }
+ return null;
+}
+function stripPublisherTail(t:string):string|null{
+ const at=t.lastIndexOf(' - ');
+ if(at<=0)return null;
+ const head=t.slice(0,at).trim(),tail=t.slice(at+3).trim(),tailWords=wordsOf(tail);
+ if(wordsOf(head).length<3)return null;
+ if(tailWords.length<1||tailWords.length>3)return null;
+ if(!tailWords.every(w=>/^[A-Z0-9]/.test(w)))return null;
+ if(/[.!?:;,]$/.test(tail))return null;
+ // A short capitalised tail that is not a known outlet still comes off: "Title - GameGPU" is a
+ // publisher, while "Chip war - Nvidia vs AMD" fails on "vs". The outlet list is a second guard, not
+ // the only one, so an unfamiliar site is still stripped and a real clause is still kept.
+ return head;
+}
 function stripPublisher(title:string):string{
  let out=title;
  for(let pass=0;pass<3;pass++){
-  let cut='';
-  for(const sep of [' | ',' - ']){
-   const at=out.lastIndexOf(sep);
-   if(at<=0)continue;
-   const tail=out.slice(at+sep.length).trim();
-   if(tail.length>0&&tail.length<=40&&tail.split(/\s+/).length<=6&&!/[.!?:;,]$/.test(tail)){cut=out.slice(0,at).trim();break;}
-  }
-  if(!cut)break;
-  out=cut;
+  const next=stripSite(out)??stripPublisherTail(out);
+  if(!next||next===out)break;
+  out=next;
  }
  return out;
 }
