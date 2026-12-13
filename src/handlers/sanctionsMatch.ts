@@ -3,7 +3,11 @@
 // the research desk's independent primary recompute, so both always run the
 // exact same algorithm. Moved verbatim out of sanctionsScreening.ts.
 
-export interface ListEntry { list: string; name: string; raw: string; kind: "primary" | "alias" }
+export interface ListEntry { list: string; name: string; raw: string; kind: "primary" | "alias";
+  /** What the list itself publishes about the entry: the subject type it gives (individual, entity,
+   *  vessel, person, enterprise) and the programme or regime it was designated under. Both are copied
+   *  from the list, never inferred; absent means the list did not publish it for this entry. */
+  type?: string; program?: string }
 
 /** Minimal RFC-4180-ish line splitter: SDN/ALT use quoted fields with
  * embedded commas; "-0- " is OFAC's empty marker. */
@@ -26,9 +30,10 @@ export function parseCsvLine(line: string): string[] {
   return out.map((f) => f.trim());
 }
 
-export function parseSdn(raw: string): { entries: Map<string, string>; lines: Map<string, string> } {
+export function parseSdn(raw: string): { entries: Map<string, string>; lines: Map<string, string>; meta: Map<string, { type?: string; program?: string }> } {
   const entries = new Map<string, string>();
   const lines = new Map<string, string>();
+  const meta = new Map<string, { type?: string; program?: string }>();
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const f = parseCsvLine(line);
@@ -37,8 +42,14 @@ export function parseSdn(raw: string): { entries: Map<string, string>; lines: Ma
     if (!num || !/^\d+$/.test(num) || !name) continue;
     entries.set(num, name);
     lines.set(num, line.trim());
+    // SDN.CSV: ent_num, SDN_Name, SDN_Type, Program, ... "-0- " is OFAC's empty marker, so an
+    // unpublished field stays absent rather than becoming a value.
+    const clean = (v: string | undefined) => { const t = (v ?? "").trim(); return t && t !== "-0-" ? t.toLowerCase() : undefined; };
+    const type = clean(f[2]);
+    const program = (f[3] ?? "").trim();
+    meta.set(num, { ...(type ? { type } : {}), ...(program && program !== "-0-" ? { program: program.toUpperCase() } : {}) });
   }
-  return { entries, lines };
+  return { entries, lines, meta };
 }
 
 export function parseAlt(raw: string): { altNum: string; name: string; raw: string }[] {
@@ -52,8 +63,8 @@ export function parseAlt(raw: string): { altNum: string; name: string; raw: stri
   return out;
 }
 
-export function parseUn(raw: string): { name: string; raw: string; kind: "primary" | "alias" }[] {
-  const out: { name: string; raw: string; kind: "primary" | "alias" }[] = [];
+export function parseUn(raw: string): { name: string; raw: string; kind: "primary" | "alias"; type?: string; program?: string }[] {
+  const out: { name: string; raw: string; kind: "primary" | "alias"; type?: string; program?: string }[] = [];
   const blocks = raw.match(/<(INDIVIDUAL|ENTITY)>[\s\S]*?<\/\1>/g) ?? [];
   for (const block of blocks) {
     const parts: string[] = [];
@@ -61,11 +72,15 @@ export function parseUn(raw: string): { name: string; raw: string; kind: "primar
       const m = new RegExp(`<${tag}>([^<]+)</${tag}>`).exec(block);
       if (m?.[1]?.trim()) parts.push(m[1].trim());
     }
+    // The block tag is the subject type the list publishes; UN_LIST_TYPE is the regime it sits under.
+    const type = /^<(INDIVIDUAL|ENTITY)>/.exec(block)?.[1]?.toLowerCase();
+    const program = /<UN_LIST_TYPE>([^<]+)<\/UN_LIST_TYPE>/.exec(block)?.[1]?.trim();
+    const meta = { ...(type ? { type } : {}), ...(program ? { program } : {}) };
     if (parts.length) {
-      out.push({ name: parts.join(" "), raw: block.replace(/\s+/g, " ").slice(0, 1000), kind: "primary" });
+      out.push({ name: parts.join(" "), raw: block.replace(/\s+/g, " ").slice(0, 1000), kind: "primary", ...meta });
     }
     for (const m of block.matchAll(/<ALIAS_NAME>([^<]+)<\/ALIAS_NAME>/g)) {
-      if (m[1]?.trim()) out.push({ name: m[1].trim(), raw: `<ALIAS_NAME>${m[1].trim()}</ALIAS_NAME>`, kind: "alias" });
+      if (m[1]?.trim()) out.push({ name: m[1].trim(), raw: `<ALIAS_NAME>${m[1].trim()}</ALIAS_NAME>`, kind: "alias", ...meta });
     }
   }
   return out;
@@ -77,11 +92,13 @@ export function parseUn(raw: string): { name: string; raw: string; kind: "primar
  * alias when the entry marks one) and one alias entry per remaining nameAlias.
  * Defensive: a block with no usable name is skipped, never guessed.
  */
-export function parseEu(raw: string): { name: string; raw: string; kind: "primary" | "alias" }[] {
-  const out: { name: string; raw: string; kind: "primary" | "alias" }[] = [];
+export function parseEu(raw: string): { name: string; raw: string; kind: "primary" | "alias"; type?: string; program?: string }[] {
+  const out: { name: string; raw: string; kind: "primary" | "alias"; type?: string; program?: string }[] = [];
   const blocks = raw.match(/<sanctionEntity\b[\s\S]*?<\/sanctionEntity>/g) ?? [];
   for (const block of blocks) {
     const subject = /<subjectType\b[^>]*\bcode="([^"]*)"/.exec(block)?.[1] ?? "unknown";
+    const programme = /<regulation\b[^>]*\bprogramme="([^"]*)"/.exec(block)?.[1]?.trim();
+    const meta = { ...(subject !== "unknown" ? { type: subject === "person" ? "individual" : subject === "enterprise" ? "entity" : subject } : {}), ...(programme ? { program: programme } : {}) };
     const aliases = [...block.matchAll(/<nameAlias\b([^>]*?)\/?>/g)].map((m) => m[1] ?? "");
     const names = aliases.map((attrs) => {
       const get = (key: string) => new RegExp(`\\b${key}="([^"]*)"`).exec(attrs)?.[1]?.trim() ?? "";
@@ -90,9 +107,9 @@ export function parseEu(raw: string): { name: string; raw: string; kind: "primar
     }).filter((n) => n.name.length > 0);
     if (names.length === 0) continue;
     const primary = (names.find((n) => n.strong) ?? names[0]).name;
-    out.push({ name: primary, raw: `<sanctionEntity subjectType="${subject}"> ${block.replace(/\s+/g, " ").slice(0, 1000)}`, kind: "primary" });
+    out.push({ name: primary, raw: `<sanctionEntity subjectType="${subject}"> ${block.replace(/\s+/g, " ").slice(0, 1000)}`, kind: "primary", ...meta });
     for (const n of names) {
-      if (n.name !== primary) out.push({ name: n.name, raw: `<nameAlias>${n.name}</nameAlias> (EU FSF alias)`, kind: "alias" });
+      if (n.name !== primary) out.push({ name: n.name, raw: `<nameAlias>${n.name}</nameAlias> (EU FSF alias)`, kind: "alias", ...meta });
     }
   }
   return out;

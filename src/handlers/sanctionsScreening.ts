@@ -160,7 +160,8 @@ function refreshEu(startedGeneration: number = generation, force = false): Promi
       const fetchedAt = new Date().toISOString();
       const published = /generationDate="([^"]+)"/.exec(raw)?.[1] ?? "unknown";
       const state: EuState = {
-        entries: parsed.map((e) => ({ list: "EU Consolidated (FSF)", name: e.name, raw: e.raw, kind: e.kind })),
+        entries: parsed.map((e) => ({ list: "EU Consolidated (FSF)", name: e.name, raw: e.raw, kind: e.kind,
+          ...(e.type ? { type: e.type } : {}), ...(e.program ? { program: e.program } : {}) })),
         hash: { list: "EU Consolidated (FSF)", url: EU_URL, sha256: sha256Hex(Buffer.from(raw, "utf8")), fetchedAt, published },
       };
       euFailure = null;
@@ -224,16 +225,16 @@ async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
   if (consPrim.entries.size < floors.cons) throw upstreamUnavailable("CONS_LIST_DEGRADED", `OFAC Consolidated (non-SDN) parsed to only ${consPrim.entries.size} entries; refusing to screen against a truncated list`);
   const unDate = /dateGenerated="([^"]+)"/.exec(unRaw)?.[1] ?? "unknown";
   const entries: ListEntry[] = [];
-  for (const [num, name] of sdn.entries) entries.push({ list: "OFAC SDN", name, raw: sdn.lines.get(num) ?? name, kind: "primary" });
+  for (const [num, name] of sdn.entries) entries.push({ list: "OFAC SDN", name, raw: sdn.lines.get(num) ?? name, kind: "primary", ...(sdn.meta.get(num) ?? {}) });
   for (const a of alt) {
     const parent = sdn.entries.get(a.altNum);
-    if (parent) entries.push({ list: "OFAC SDN", name: a.name, raw: `${a.raw} (alias of SDN #${a.altNum} "${parent}")`, kind: "alias" });
+    if (parent) entries.push({ list: "OFAC SDN", name: a.name, raw: `${a.raw} (alias of SDN #${a.altNum} "${parent}")`, kind: "alias", ...(sdn.meta.get(a.altNum) ?? {}) });
   }
-  for (const u of un) entries.push({ list: "UN Consolidated", name: u.name, raw: u.raw, kind: u.kind });
-  for (const [num, name] of consPrim.entries) entries.push({ list: "OFAC Consolidated (non-SDN)", name, raw: consPrim.lines.get(num) ?? name, kind: "primary" });
+  for (const u of un) entries.push({ list: "UN Consolidated", name: u.name, raw: u.raw, kind: u.kind, ...(u.type ? { type: u.type } : {}), ...(u.program ? { program: u.program } : {}) });
+  for (const [num, name] of consPrim.entries) entries.push({ list: "OFAC Consolidated (non-SDN)", name, raw: consPrim.lines.get(num) ?? name, kind: "primary", ...(consPrim.meta.get(num) ?? {}) });
   for (const a of consAlt) {
     const parent = consPrim.entries.get(a.altNum);
-    if (parent) entries.push({ list: "OFAC Consolidated (non-SDN)", name: a.name, raw: `${a.raw} (alias of Consolidated #${a.altNum} "${parent}")`, kind: "alias" });
+    if (parent) entries.push({ list: "OFAC Consolidated (non-SDN)", name: a.name, raw: `${a.raw} (alias of Consolidated #${a.altNum} "${parent}")`, kind: "alias", ...(consPrim.meta.get(a.altNum) ?? {}) });
   }
   if (euState) for (const e of euState.entries) entries.push(e);
   const screened = [
@@ -379,7 +380,28 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
   const best = scored[0]?.score ?? 0;
   const matched = best >= MATCH_THRESHOLD;
   const asOf = new Date().toISOString();
-  const candidate = (x: { e: ListEntry; score: number }) => ({ list: x.e.list, name: x.e.name, kind: x.e.kind, score: x.score, above_threshold: x.score >= MATCH_THRESHOLD });
+  // OFAC packs several programmes into one field with bracket separators ("MAGNIT] [GLOMAG] [RUSSIA-EO14024").
+  // Only the separators change for display; the published string is kept verbatim in program_raw.
+  const programNames = (raw: string): string[] => raw.split(/\]\s*\[|\]\[|\s*;\s*/).map((s) => s.replace(/[\[\]]/g, "").trim()).filter(Boolean);
+  const programText = (raw: string): string => {
+    const names = programNames(raw);
+    if (names.length <= 1) return names[0] ?? raw;
+    return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  };
+  const candidate = (x: { e: ListEntry; score: number }) => {
+    const program = x.e.program ? programText(x.e.program) : null;
+    const plural = program !== null && programNames(x.e.program!).length > 1;
+    const article = (s: string) => (/^[aeiou]/i.test(s) ? "an" : "a");
+    const subject = x.e.type ? ` as ${article(x.e.type)} ${x.e.type}` : "";
+    const reason = !x.e.type && !program
+      ? `Listed by ${x.e.list}; that list records no subject type or program for this entry.`
+      : program
+        ? `Listed by ${x.e.list}${subject} under the ${program} ${plural ? "programs" : "program"}${plural ? " the list records for this entry" : ""}.`
+        : `Listed by ${x.e.list}${subject}; that list records no program for this entry.`;
+    return { list: x.e.list, name: x.e.name, kind: x.e.kind, type: x.e.type ?? null, program,
+      ...(x.e.program && x.e.program !== program ? { program_raw: x.e.program } : {}),
+      reason, score: x.score, above_threshold: x.score >= MATCH_THRESHOLD };
+  };
   // Above-threshold candidates are matches; the rest are near misses, reported
   // with their exact scores but never named in a no-match answer sentence.
   const matches = scored.filter((x) => x.score >= MATCH_THRESHOLD).map(candidate);
@@ -412,12 +434,21 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
       (nearMisses.length === 0
         ? " (no listed name reached the candidate floor; exact scores and raw lines are in the receipt evidence)"
         : `. Closest listed names, below threshold and not this person: ${nearMisses.slice(0, 3).map((m) => `"${m.name}" [${m.list}${m.kind === "alias" ? ", alias" : ""}, score ${m.score}]`).join("; ")}${nearMisses.length > 3 ? `; ${nearMisses.length - 3} further below-threshold candidates in the receipt evidence` : ""}`);
+  // The main list field names the lists themselves; the alias files are named separately, because an
+  // alias export is part of its list, not a list of its own.
+  const aliasLists = state.hashes.filter((h) => /\balias/i.test(h.list)).map((h) => h.list);
+  const mainLists = state.hashes.filter((h) => !/\balias/i.test(h.list)).map((h) => h.list);
+  const top = matches[0] ?? null;
   return envelope(INTENT, { name, matched, matches, near_misses: nearMisses,
-    lists: state.hashes.map((h) => h.list),
+    lists: mainLists, alias_lists: aliasLists,
+    program: top?.program ?? null, ...(top && "program_raw" in top ? { program_raw: (top as { program_raw?: string }).program_raw } : {}),
+    type: top?.type ?? null, reason: top?.reason ?? null,
     match_score: best }, receipt, {
     answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against ${state.screened.join(", ")}. ` +
       `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens). ` +
-      `Candidates: ${matchDesc}. Lists checked: ${listDesc}. ` +
+      `Candidates: ${matchDesc}. ` +
+      (matches.length ? `${matches[0].reason} ` : "") +
+      `Lists checked: ${listDesc}. ` +
       (state.degraded ? `Degraded: ${state.degraded}. ` : "") +
       "A fuzzy name match is NOT identity confirmation — false positives are common, especially for common names. " +
       "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone." +

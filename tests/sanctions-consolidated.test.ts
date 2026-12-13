@@ -77,7 +77,8 @@ describe("OFAC Consolidated (non-SDN) screening", () => {
   it("the lists output and receipt evidence carry the new list with its label", async () => {
     stub();
     const result = await handleSanctionsScreen({ name: "Hikvision" });
-    expect(result.lists).toEqual(["OFAC SDN", "OFAC SDN aliases", "UN Consolidated", "OFAC Consolidated (non-SDN)", "OFAC Consolidated (non-SDN) aliases"]);
+    expect(result.lists).toEqual(["OFAC SDN", "UN Consolidated", "OFAC Consolidated (non-SDN)"]);
+    expect(result.alias_lists).toEqual(["OFAC SDN aliases", "OFAC Consolidated (non-SDN) aliases"]);
     const receipt = result.receipt as { receipt_id: string };
     const stored = await getReceiptEvidence(receipt.receipt_id);
     if (!stored.evidence) throw new Error("missing evidence");
