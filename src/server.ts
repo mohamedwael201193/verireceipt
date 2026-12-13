@@ -58,7 +58,7 @@ import { handleNewsHeadlines } from "./handlers/newsHeadlines";
 import { handleNewsSearch } from "./handlers/newsSearch";
 import { handleRouteEta } from "./handlers/routeEta";
 import { handleApiHealth } from "./handlers/apiHealth";
-import { handleServerUptime } from "./handlers/serverUptime";
+import { handleServerUptime, UPTIME_HISTORY_PARAMS } from "./handlers/serverUptime";
 import { handleMiningHashprice } from "./handlers/miningHashprice";
 import { handleCryptoPrice } from "./handlers/cryptoPrice";
 import { handleCryptoTransferVerify } from "./handlers/cryptoTransferVerify";
@@ -461,7 +461,7 @@ app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(re
     query.url = target;
     return withQueryNotes(await handleApiHealth(query), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url));
   }));
-  app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", async () => { const url = request.raw.url ?? "", allowed = ["host", "url", "target", "hostname", "domain", "question", "q"]; return withQueryNotes(await handleServerUptime(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", async () => { const url = request.raw.url ?? "", allowed = ["host", "url", "target", "hostname", "domain", "question", "q", ...UPTIME_HISTORY_PARAMS]; return withQueryNotes(await handleServerUptime(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/mining-hashprice", async (request) => trackIntent("mining-hashprice", () => handleMiningHashprice(asQuery(request.query))));
   app.get("/v1/crypto-price", async (request) => trackIntent("crypto-price", () => handleCryptoPrice(asQuery(request.query))));
   app.get("/v1/crypto-transfer", async (request) => trackIntent("crypto-transfer", async () => {

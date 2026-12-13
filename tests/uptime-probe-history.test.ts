@@ -17,6 +17,7 @@ import { measureGet, guardPublicHttpUrl } from "../src/handlers/ssrfGuard";
 import { ApiError } from "../src/core/errors";
 import { handleServerUptime, resetUptimeRefusalsForTests } from "../src/handlers/serverUptime";
 import { saveUptimeProbes, pruneUptimeProbes, type UptimeProbeRow } from "../src/core/storage";
+import { buildServer } from "../src/server";
 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { vi.clearAllMocks(); resetUptimeRefusalsForTests(); });
@@ -125,6 +126,28 @@ describe("uptime: a percentage only from recorded probes", () => {
     expect(seven.uptime_requested_period_hours).toBe(168);
     const nonsense = await handleServerUptime({ host: "period2.example.com", period_hours: "-4" });
     expect(nonsense.uptime_requested_period_hours).toBe(24);
+  });
+
+  it("blocker 3: 2,999 of 3,000 against a 99.97 target is not compliant, whatever the display rounds to", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    seed("boundary.example.com", 3000, 2999, 7); // 99.9666...% exact, 99.97 as displayed
+    const out = await handleServerUptime({ host: "boundary.example.com", sla_target: "99.97" });
+    expect(out.uptime_pct).toBe(99.97);      // the display value
+    expect(out.compliant).toBe(false);       // the exact ratio decides
+    expect(out.uptime_sample_size).toBe(3000);
+  });
+
+  it("blocker 4: the route passes the period and SLA parameters the handler reads", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    const app = buildServer();
+    try {
+      const res = await app.inject({ method: "GET", url: "/v1/server-uptime?host=route.example.com&sla_target=99.9&period_hours=2" });
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body);
+      expect(body.sla_target_pct).toBe(99.9);
+      expect(body.uptime_requested_period_hours).toBe(2);
+      expect(JSON.stringify(body.ignored_params ?? [])).not.toContain("sla_target");
+    } finally { await app.close(); }
   });
 
   it("history is bounded: prune removes only probes older than the cutoff", async () => {

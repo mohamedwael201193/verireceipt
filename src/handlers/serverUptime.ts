@@ -100,6 +100,10 @@ const minSpanHoursFor = (periodHours: number): number => Math.min(HISTORY_MIN_SP
 const HISTORY_KEEP_DAYS = 30;
 const HISTORY_MAX_PERIOD_HOURS = 24 * 30;
 const HISTORY_SOURCE = "this service's own recorded probes; no external monitor runs";
+/** The request parameters the recorded-history answer reads. Exported so the route's whitelist is built from the
+ *  same list: a parameter the handler reads but the route strips is a question the caller asked and was told
+ *  nobody asked it. */
+export const UPTIME_HISTORY_PARAMS = ["period_hours", "window_hours", "hours", "sla_target", "sla_target_pct", "target_sla", "sla"] as const;
 let historyWrites = 0;
 
 export interface UptimeHistory {
@@ -171,11 +175,17 @@ async function historyShapeFor(host: string, port: number, query: Record<string,
   const since = new Date(Date.now() - hours * 3600000).toISOString();
 
   let summary: { sample_size: number; answered: number; healthy: number; first_at: string | null; last_at: string | null } | null = null;
-  let readTimedOut = false;
+  // A read that failed and a history that is genuinely empty are different facts, and only one of them is a
+  // zero. A timeout or a rejection says nothing about the service, so it publishes no sample size at all and
+  // a note that names the failure: a "0" here would read as "the service was down" when the truth is that we
+  // could not read our own records.
+  let readFailure: string | null = null;
   try {
     const read = await readWithDeadline(getUptimeProbeSummary(host, port, since), HISTORY_READ_DEADLINE_MS);
-    if ("timedOut" in read) readTimedOut = true; else summary = read.value;
+    if ("timedOut" in read) readFailure = `the recorded probe history could not be read within ${HISTORY_READ_DEADLINE_MS} ms`;
+    else summary = read.value;
   } catch (e) {
+    readFailure = `the recorded probe history could not be read (${e instanceof Error ? e.name : "unknown error"})`;
     console.info(JSON.stringify({ event: "uptime_history_read_failed", reason: e instanceof Error ? e.name : "unknown" }));
   }
 
@@ -186,13 +196,17 @@ async function historyShapeFor(host: string, port: number, query: Record<string,
   const toMs = summary?.last_at ? Date.parse(summary.last_at) : null;
   const spanHours = fromMs !== null && toMs !== null ? (toMs - fromMs) / 3600000 : 0;
   const neededSpanHours = minSpanHoursFor(hours);
-  const enough = size >= HISTORY_MIN_PROBES && spanHours >= neededSpanHours;
-  const pct = enough ? Math.round((healthy / size) * 10000) / 100 : null;
+  const enough = !readFailure && size >= HISTORY_MIN_PROBES && spanHours >= neededSpanHours;
+  // The exact ratio decides, never the display value. At 2,999 of 3,000 the exact rate is 99.9666...%, below
+  // a 99.97 target, while the rounded number reads 99.97 and would wrongly pass. A verdict computed from a
+  // display string is false, and here it would be false in our favour, which is the worst direction.
+  const exactPct = enough ? (healthy / size) * 100 : null;
+  const pct = exactPct === null ? null : Math.round(exactPct * 100) / 100;
   const span = spanText(fromMs, toMs);
 
   const parts: string[] = [];
-  if (readTimedOut) {
-    parts.push(`The recorded probe history could not be read within ${HISTORY_READ_DEADLINE_MS} ms, so no uptime percentage is published for this answer.`);
+  if (readFailure) {
+    parts.push(`No uptime percentage is published: ${readFailure}, so the recorded sample behind this answer is unknown rather than empty.`);
   } else if (pct === null) {
     parts.push(`${size} recorded probe${size === 1 ? "" : "s"} spanning ${span} before this call; an uptime percentage needs at least ${HISTORY_MIN_PROBES} probes spanning at least ${spanText(0, neededSpanHours * 3600000)}, so none is published.`);
   } else {
@@ -202,9 +216,11 @@ async function historyShapeFor(host: string, port: number, query: Record<string,
   else if (pct === null) parts.push(`The named SLA target of ${slaTarget}% was not compared, because no percentage could be published.`);
   else parts.push(`${pct >= slaTarget ? "Meets" : "Does not meet"} the named SLA target of ${slaTarget}%.`);
 
+  // A failed read publishes no sample count either: null, not zero.
+  const published = readFailure ? null : size;
   return { uptime_pct: pct, sla_target_pct: slaTarget,
-    compliant: pct !== null && slaTarget !== null ? pct >= slaTarget : null,
-    sample_size: size, sample_answered: summary?.answered ?? 0,
+    compliant: exactPct !== null && slaTarget !== null ? exactPct >= slaTarget : null,
+    sample_size: published, sample_answered: readFailure ? null : (summary?.answered ?? 0),
     // What was measured, and separately what was asked for. The measured span is the one named.
     period_hours: fromMs !== null && toMs !== null ? Math.round(spanHours * 100) / 100 : null,
     requested_period_hours: hours,
