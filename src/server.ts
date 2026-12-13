@@ -380,7 +380,7 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/news-search", async (request) => trackIntent("news-search", () => handleNewsSearch(asQuery(request.query))));
   app.get("/v1/route-eta", async (request) => trackIntent("route-eta", () => handleRouteEta(asQuery(request.query))));
   app.get("/v1/api-health", async (request) => trackIntent("api-health", async () => { const url = request.raw.url ?? "", allowed = ["url", "query", "question", "q"]; return withQueryNotes(await handleApiHealth(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
-  app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", async () => { const url = request.raw.url ?? "", allowed = ["host"]; return withQueryNotes(await handleServerUptime(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", async () => { const url = request.raw.url ?? "", allowed = ["host", "url", "target", "hostname", "domain", "question", "q"]; return withQueryNotes(await handleServerUptime(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/mining-hashprice", async (request) => trackIntent("mining-hashprice", () => handleMiningHashprice(asQuery(request.query))));
   app.get("/v1/crypto-price", async (request) => trackIntent("crypto-price", () => handleCryptoPrice(asQuery(request.query))));
   app.get("/v1/crypto-transfer", async (request) => trackIntent("crypto-transfer", () => handleCryptoTransferVerify(asQuery(request.query))));

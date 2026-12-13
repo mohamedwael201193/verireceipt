@@ -229,7 +229,8 @@ it.each(['localhost','127.0.0.1','https://example.com:22','metadata.example.com'
  }finally{log.mockRestore();}
 });
 it('uptime malformed/missing input remain refusals; a repeat target is answered from the reading just taken, not refused',async()=>{
- await expect(handleServerUptime({})).rejects.toMatchObject({code:'MISSING_PARAM'});await expect(handleServerUptime({host:'ftp://example.com'})).rejects.toMatchObject({code:'BAD_SCHEME'});
+ const none=await handleServerUptime({});expect(none).toMatchObject({is_up:null,status_code:null,error:'no address was given to check',http_attempted:false});expect(String(none.answer)).toContain('Nothing was probed');
+ await expect(handleServerUptime({host:'ftp://example.com'})).rejects.toMatchObject({code:'BAD_SCHEME'});
  fakeDns({'example.com':['93.184.216.34']});stubFetch(200);
  const first=await handleServerUptime({host:'example.com'});const probes=vi.mocked(httpsRequest).mock.calls.length;
  const again=await handleServerUptime({host:'example.com'});
@@ -285,4 +286,67 @@ it('health reuse never bypasses new private DNS or port guard',async()=>{
 });
 it('expired health measurement rechecks exactURL instead of reusing',async()=>{
  fakeDns({'example.com':['93.184.216.34']});stubFetch(200);await handleApiHealth({url:'https://example.com/a'});const now=Date.now();const clock=vi.spyOn(Date,'now').mockReturnValue(now+60001);try{expect((await handleApiHealth({url:'https://example.com/a'})).reused_measurement).toBeUndefined();expect(httpsRequest).toHaveBeenCalledTimes(2);}finally{clock.mockRestore();}
+});
+
+describe("uptime target names: any documented spelling is the same request", () => {
+  it("accepts url with a full URL, a bare host, a path, and every alias name", async () => {
+    fakeDns({ "api.github.com": ["140.82.112.3"], "example.com": ["93.184.216.34"] });
+    stubFetch(200);
+    const viaUrl = await handleServerUptime({ url: "https://api.github.com" });
+    expect(viaUrl).toMatchObject({ host: "api.github.com", port: 443, is_up: true, status_code: 200, service: "api.github.com", probed: "https://api.github.com/", uptime_pct: null, compliant: null });
+    expect(String(viaUrl.summary)).toMatch(/^api\.github\.com is UP: HTTP 200 in \d+ ms$/);
+    __clearRateLimitsForTests(); resetUptimeRefusalsForTests();
+    const viaPath = await handleServerUptime({ url: "example.com/health" });
+    expect(viaPath).toMatchObject({ host: "example.com", probed: "https://example.com/" });
+    expect(String(viaPath.path_note)).toContain("/health");
+    for (const key of ["target", "hostname", "domain", "q", "question"] as const) {
+      __clearRateLimitsForTests(); resetUptimeRefusalsForTests();
+      const out = await handleServerUptime({ [key]: "example.com" });
+      expect(out).toMatchObject({ host: "example.com", is_up: true });
+    }
+  });
+
+  it("answers a request with no address instead of refusing it", async () => {
+    const out = await handleServerUptime({});
+    expect(out).toMatchObject({ is_up: null, status_code: null, error: "no address was given to check", http_attempted: false, service: null });
+    expect(String(out.summary)).toContain("UPTIME NOT CHECKED");
+    expect(vi.mocked(httpsRequest)).not.toHaveBeenCalled();
+  });
+
+  it("answers two different addresses honestly instead of picking one", async () => {
+    fakeDns({ "example.com": ["93.184.216.34"], "example.org": ["93.184.216.35"] });
+    stubFetch(200);
+    const out = await handleServerUptime({ host: "example.com", url: "example.org" });
+    expect(out).toMatchObject({ is_up: null, status: "not_measured" });
+    expect(String(out.answer).toLowerCase()).toContain("more than one address was named");
+    expect(vi.mocked(httpsRequest)).not.toHaveBeenCalled();
+  });
+
+  it("a value carrying credentials is still refused by the guard, never quietly reduced to its host", async () => {
+    fakeDns({ "example.com": ["93.184.216.34"] });
+    stubFetch(200);
+    await expect(handleServerUptime({ url: "https://user:pw@example.com" })).rejects.toMatchObject({ code: "BAD_URL" });
+    await expect(handleServerUptime({ host: "user:pw@example.com" })).rejects.toMatchObject({ code: "BAD_URL" });
+    expect(vi.mocked(httpsRequest)).not.toHaveBeenCalled();
+  });
+
+  it("a bracketed IPv6 literal is a URL, not an unreadable value", async () => {
+    stubFetch(200);
+    const out = await handleServerUptime({ host: "https://[2606:4700:4700::1111]" });
+    expect(out.host).toBe("2606:4700:4700::1111");
+    expect(out).toMatchObject({ is_up: true, status_code: 200 });
+    expect(String(out.answer)).not.toContain("not a URL or hostname");
+  });
+
+  it("the route reads url as the target and does not report it as an unused parameter", async () => {
+    fakeDns({ "example.com": ["93.184.216.34"] });
+    stubFetch(200);
+    const app = buildServer();
+    try {
+      const r = await app.inject({ method: "GET", url: "/v1/server-uptime?url=https://example.com" });
+      expect(r.statusCode).toBe(200);
+      expect(r.json()).toMatchObject({ host: "example.com", is_up: true });
+      expect(r.json().ignored_parameters).toBeUndefined();
+    } finally { await app.close(); }
+  });
 });
