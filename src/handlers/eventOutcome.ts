@@ -23,6 +23,7 @@ import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
 import { wikipediaEventOutcome } from './eventWikipedia';
+import {announcedEventOutcome} from './eventAnnounced';
 import {wikidataEventOutcome} from './eventWikidata';
 import {eventBody} from './eventSource';
 import {willRewrite,sameContent,scopeTokens,stripWrapper} from './eventRewrite';
@@ -301,6 +302,20 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       if(error instanceof ApiError&&error.code==='EVENT_NOT_FOUND'){/* genuine miss */}
       else if(error instanceof ApiError&&error.status===502&&error.code!=='RECEIPT_PERSIST_FAILED'){unavailable??=error;unavailableSources.push('Wikipedia');}
       else throw error;
+    }
+    // An announced award or decision names a subject and a year, and the encyclopedia's article for
+    // that exact year and subject states the recipient. Tried only after the election fallback has
+    // genuinely missed, and it abstains the same way: a title that does not exist exactly, or an
+    // article that does not state a recipient in its own words, leaves this answer unresolved.
+    // This attempt is additive: it can only turn an unresolved answer into a resolved one, never the
+    // other way round. A miss, or a source it could not read, leaves the rest of the chain exactly as it
+    // was - the election fallback has already reported Wikipedia's reachability for this request, and a
+    // second report would change the shape of answers this route already gives.
+    try{return disclose(await announcedEventOutcome(event,body,url,deadlineAt));}catch(error){
+      // Every ApiError here is an abstention: a miss, a source it could not read, a body it could not
+      // parse. None of them may change the answer this route already gives, so all are swallowed and
+      // only a non-ApiError (a real bug) escapes.
+      if(!(error instanceof ApiError))throw error;
     }
     const result=await wikidataEventOutcome(event,body,url,deadlineAt);if(result)return disclose(result);
     if(unavailable)return eventLimitation(event,`${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
