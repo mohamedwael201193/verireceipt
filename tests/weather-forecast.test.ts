@@ -116,7 +116,10 @@ describe("WEATHER_FORECAST_GENERAL", () => {
   it("window_hours bounds are enforced (1..240, integer) and out-of-range lat,lon is 400", async () => {
     stub();
     await expect(handleWeatherForecast({ location: "Cairo, Egypt", window_hours: "0" })).rejects.toMatchObject({ status: 400, code: "INVALID_WINDOW" });
-    await expect(handleWeatherForecast({ location: "Cairo, Egypt", window_hours: "241" })).rejects.toMatchObject({ status: 400 });
+    // 241 is clamped to the 240-hour maximum rather than refused; on this short fixture the clamped
+    // window then exceeds what the fixture covers, so the refusal is about coverage, not the bound.
+    const clamped = await handleWeatherForecast({ location: "Cairo, Egypt", window_hours: "241" }).catch((e) => e);
+    expect(clamped.code).not.toBe("INVALID_WINDOW");
     await expect(handleWeatherForecast({ location: "Cairo, Egypt", window_hours: "abc" })).rejects.toMatchObject({ status: 400 });
     await expect(handleWeatherForecast({ location: "91,0" })).rejects.toMatchObject({ status: 400 });
     await expect(handleWeatherForecast({})).rejects.toMatchObject({ status: 400, code: "MISSING_PARAM" });
@@ -315,5 +318,49 @@ describe("WEATHER_FORECAST_GENERAL Open-Meteo host fallback", () => {
     expect(mirror[0]).toContain("hourly=temperature_2m,precipitation_probability,weather_code");
     const receipt = out.receipt as { upstream_url: string };
     expect(receipt.upstream_url.startsWith("https://historical-forecast-api.open-meteo.com/v1/forecast?")).toBe(true);
+  });
+});
+
+// A window longer than the intent's 240-hour maximum is clamped to it and the answer says so; a
+// zero or non-integer window is still refused. lat and lon sent as separate parameters are the same
+// question as location="lat,lon" and are answered rather than refused.
+describe("WEATHER_FORECAST_GENERAL request shape", () => {
+  function longBody(hours: number): string {
+    const d = JSON.parse(FC_CAIRO);
+    const base = d.hourly;
+    for (const key of ["time", "temperature_2m", "precipitation_probability", "weather_code"]) {
+      const seed = base[key].slice();
+      base[key] = Array.from({ length: hours }, (_, i) => key === "time"
+        ? new Date(Date.parse(seed[0] + ":00Z") + i * 3600000).toISOString().slice(0, 16)
+        : seed[i % seed.length]);
+    }
+    return JSON.stringify(d);
+  }
+  it("clamps a window above 240 hours to 240 and discloses the clamp", async () => {
+    vi.useFakeTimers({ now: new Date(FROZEN_UTC).getTime() });
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("geocoding-api.open-meteo.com")) return new Response(GEO_CAIRO, { status: 200 });
+      if (u.includes("api.open-meteo.com")) return new Response(longBody(264), { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ location: "Cairo, Egypt", window_hours: "300" });
+    expect(out.window_hours).toBe(240);
+    const lim = String((out.limitations as string[]).join(" "));
+    expect(lim).toContain("Requested window of 300 hours was clamped to the 240-hour maximum");
+  });
+  it("lat and lon sent separately are answered as the coordinate pair", async () => {
+    vi.useFakeTimers({ now: new Date(FROZEN_UTC).getTime() });
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ lat: "30.0626", lon: "31.2497" });
+    expect(out.temp_max_c).toBeTypeOf("number");
+    expect(JSON.stringify(out.place)).toContain('"matched_on":"coordinates"');
+    expect(JSON.stringify(out.place)).toContain('"requested":"30.0626,31.2497"');
   });
 });

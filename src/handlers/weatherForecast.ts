@@ -162,15 +162,29 @@ export async function handleWeatherForecast(query: Record<string, string | undef
 }
 
 async function weatherForecast(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  const location = query.location?.trim();
-  if (!location) throw badRequest("MISSING_PARAM", "location is required: a city or place name (provider-ranked selection is disclosed), or \"lat,lon\"");
+  // location is the contract's name for the place. lat and lon sent as separate parameters are the
+  // same question asked another way, so they are read as that pair rather than refused; a location
+  // given explicitly always wins.
+  const locationParam = query.location?.trim();
+  const latParam = query.lat?.trim(), lonParam = query.lon?.trim();
+  const location = locationParam && locationParam !== ""
+    ? locationParam
+    : (latParam && latParam !== "" && lonParam && lonParam !== "" ? `${latParam},${lonParam}` : undefined);
+  if (!location) throw badRequest("MISSING_PARAM", "location is required: a city or place name (provider-ranked selection is disclosed), \"lat,lon\", or the lat and lon parameters");
   if (Buffer.byteLength(location, "utf8") > 256) throw badRequest("INVALID_LOCATION", "location is over 256 UTF-8 bytes");
   let windowHours = 24;
+  let windowClampedFrom: number | null = null;
   if (query.window_hours !== undefined && query.window_hours !== "") {
-    if (!/^\d+$/.test(query.window_hours.trim())) throw badRequest("INVALID_WINDOW", "window_hours must be an integer between 1 and 240");
+    if (!/^\d+$/.test(query.window_hours.trim())) throw badRequest("INVALID_WINDOW", "window_hours must be a whole number of hours, 1 or more (values above 240 are clamped to 240)");
     windowHours = Number(query.window_hours.trim());
-    if (windowHours < 1 || windowHours > 240) throw badRequest("INVALID_WINDOW", "window_hours must be between 1 and 240 hours");
+    if (windowHours < 1) throw badRequest("INVALID_WINDOW", "window_hours must be a whole number of hours, 1 or more (values above 240 are clamped to 240)");
+    // A window longer than the source can serve is clamped to the maximum this intent defines, and
+    // the answer says so; a zero or non-integer window is still refused.
+    if (windowHours > 240) { windowClampedFrom = windowHours; windowHours = 240; }
   }
+  // One statement of the clamp, so the primary answer and a fallback answer cannot disagree about it.
+  const windowClampNote = windowClampedFrom === null ? null
+    : `Requested window of ${windowClampedFrom} hours was clamped to the 240-hour maximum this intent serves; the answer covers 240 hours.`;
 
   // Resolve the location: direct coordinates, or the keyless geocoder.
   let locationSelection: string | null = null;
@@ -272,7 +286,15 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     let fallback: Awaited<ReturnType<typeof metForecastFallback>>;
     try { fallback = await metForecastFallback({ lat, lon, windowHours, location, resolvedName, locationSelection, geoUrl, geoBody }); }
     catch(fallbackErr) { logWeatherStage('fallback',weatherHttpClass(fallbackErr)); throw fallbackErr; }
-    if (fallback) return fallback;
+    if (fallback) {
+      // The fallback builds its own envelope; the clamp is a fact about the request, so it is stated
+      // there too rather than being lost with the primary path.
+      if (windowClampNote !== null) {
+        const prior = Array.isArray(fallback.limitations) ? fallback.limitations as string[] : [];
+        fallback.limitations = [windowClampNote, ...prior];
+      }
+      return fallback;
+    }
     logWeatherStage('fallback','none');
     // Every Open-Meteo host and the fallback were tried and none could answer: say which class of
     // failure the last forecast read hit, so the 502 names the real cause.
@@ -413,6 +435,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     `.` +
     "";
   const limitations: string[] = [
+    ...(windowClampNote === null ? [] : [windowClampNote]),
     `Numerical model forecast for ${tzName}; not a measurement.`,
     "No ensemble spread is published with this forecast.",
     comparison.status === "available"

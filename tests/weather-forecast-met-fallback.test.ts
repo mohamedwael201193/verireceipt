@@ -345,3 +345,14 @@ describe("metCondition names every symbol the source publishes", () => {
     expect(String(r.ok!.answer)).not.toContain("condition not determined");
   });
 });
+
+// A clamped window is a fact about the request, so the fallback answer states it too rather than
+// telling the caller they asked for 240 hours when they asked for 300.
+it("(g) a window above the maximum is clamped and the fallback says so", async () => {
+  stubMiami();
+  const r = await run({ location: "Miami", window_hours: "300" });
+  expect(r.ok).toBeTruthy();
+  const lim = String((r.ok!.limitations as string[]).join(" "));
+  expect(lim).toContain("Requested window of 300 hours was clamped to the 240-hour maximum");
+  expect(String(r.ok!.answer)).toContain("covered of the 240h requested");
+});
