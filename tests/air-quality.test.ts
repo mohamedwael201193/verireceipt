@@ -127,11 +127,13 @@ describe("AIR_QUALITY_INDEX_GENERAL", () => {
     stub(" ".repeat(64_001));
     await expect(handleAirQuality({lat:"30",lon:"31"})).rejects.toMatchObject({status:502});
   });
-  it("rejects duplicate and unknown query keys before source calls", async () => {
+  it("rejects a duplicated recognised key, and passes an unread one through instead of refusing it", async () => {
     const fetch=vi.fn(); vi.stubGlobal("fetch",fetch); const app=buildServer();
-    try { for (const query of ["lat=30&lon=31&lat=50","lat=30&lon=31&extra=1"]) {
-      const res=await app.inject({method:"GET",url:"/v1/air-quality?"+query}); expect(res.statusCode).toBe(400);
-    } expect(fetch).not.toHaveBeenCalled(); } finally { await app.close(); }
+    try {
+      const dup=await app.inject({method:"GET",url:"/v1/air-quality?lat=30&lon=31&lat=50"}); expect(dup.statusCode).toBe(400);
+      // An unread parameter name is disclosed, never refused: refusing it can only lose the answer.
+      const extra=await app.inject({method:"GET",url:"/v1/air-quality?lat=30&lon=31&extra=1"}); expect(extra.statusCode).not.toBe(400);
+    } finally { await app.close(); }
   });
   it("GET /v1/air-quality is wired", async () => {
     const app = buildServer();

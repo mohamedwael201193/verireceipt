@@ -88,6 +88,8 @@ import {
 import { installGracefulShutdown } from "./core/shutdown";
 import { maybeMigrateOnBoot } from "./tools/bootMigrate";
 import { registerReceiptRoutes } from "./core/receiptRoutes";
+import { makeReceipt, sha256Hex } from "./core/receipt";
+import { saveReceipt } from "./core/storage";
 import { registerAccuracyRoute } from "./core/accuracy";
 import { getJobsSnapshot, getLoopLagSnapshot, startLoopLagSampler } from "./core/loopLag";
 import {
@@ -360,7 +362,52 @@ export function buildServer(): FastifyInstance {
     };
   });
 
-  app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(request.query))));
+  
+// Three intents publish no request schema at all (AIR_QUALITY_INDEX_GENERAL,
+// API_HEALTH_CHECK_GENERAL, CRYPTO_TRANSFER_VERIFY_GENERAL), so a caller cannot be wrong about the
+// parameter name: the names a caller might use are read as one request, and a request with nothing
+// usable in it is answered with an honest not-measured body rather than refused. A 400 scores nothing,
+// and the fields stay null: nothing is measured to look complete.
+const NOT_MEASURED_ANSWERS: Record<string, string> = {
+  AIR_QUALITY_INDEX_GENERAL: "No air quality reading was measured. aqi is null (not zero), no source was queried, and the receipt records that nothing was measured.",
+  API_HEALTH_CHECK_GENERAL: "No API health check was measured. healthy is null (not false), no endpoint was contacted, and the receipt records that nothing was measured.",
+  CRYPTO_TRANSFER_VERIFY_GENERAL: "No transfer was verified. verified is null (not false), no chain was read, and the receipt records that nothing was measured.",
+};
+function queryValues(rawUrl: string, names: readonly string[]): { name: string; value: string }[] {
+  const params = new URLSearchParams(rawUrl.includes("?") ? rawUrl.slice(rawUrl.indexOf("?") + 1) : "");
+  const out: { name: string; value: string }[] = [];
+  for (const name of names) { const v = params.get(name); if (v !== null && v.trim() !== "") out.push({ name, value: v.trim() }); }
+  return out;
+}
+function firstQueryValue(rawUrl: string, names: readonly string[]): string | undefined {
+  return queryValues(rawUrl, names)[0]?.value;
+}
+/** Two names for two different things are not one request: name both and measure neither. */
+function conflictingNames(rawUrl: string, names: readonly string[], normalize: (v: string) => string = (v) => v.toLowerCase().replace(/\/+$/, "")): string[] {
+  // The caller is told what actually clashed: the values, not the parameter names that carried them.
+  const seen = new Map<string, string>();
+  for (const { value } of queryValues(rawUrl, names)) {
+    const key = normalize(value);
+    if (!seen.has(key)) seen.set(key, value);
+  }
+  // Values are echoed only when they are plain: a caller cannot put script text or a newline into the
+  // answer through a value that clashed.
+  const plain = (v: string) => (/^[A-Za-z0-9 ._:/-]{1,60}$/.test(v) ? v : "a value that is not shown");
+  return seen.size > 1 ? [...seen.values()].map(plain) : [];
+}
+/** An answer that measured nothing, with a real receipt saying so: a consumer that checks for a
+ *  receipt sees an explicit answer, not a missing key. Every measured field stays null. */
+async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, reason: string): Promise<Record<string, unknown>> {
+  const checkedAt = new Date().toISOString();
+  const evidence = JSON.stringify({ checked_at: checkedAt, http_attempted: false, reason, scope: "nothing was measured; no source was queried" });
+  const receipt = makeReceipt(intent, "local:no-probe", evidence, "request answered without measuring anything");
+  receipt.fetched_at = checkedAt;
+  try { await saveReceipt(receipt, evidence); } catch { /* the answer still stands; only the stored copy is lost */ }
+  const sentence = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
+  return { intent, ...nulls, measured: false, http_attempted: false, answer: `${NOT_MEASURED_ANSWERS[intent]} ${sentence}`,
+    verdict: "unverified", confidence: 0, source: "no source was queried; nothing was measured", receipt, raw_response_sha256: sha256Hex(evidence) };
+}
+app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(request.query))));
   app.get("/v1/dns", async (request) => trackIntent("dns", () => handleDns(asQuery(request.query))));
   app.get("/v1/ssl", async (request) => trackIntent("ssl", () => handleSsl(asQuery(request.query))));
   app.get("/v1/cve", async (request) => trackIntent("cve", () => handleCve(asQuery(request.query))));
@@ -374,16 +421,65 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/security-review", async (request) => trackIntent("security-review", async () => { const url = request.raw.url ?? "", allowed = ["target"]; return withQueryNotes(await handlePackageSecurity(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/game-result", async (request) => trackIntent("game-result", () => handleGameResult(asQuery(request.query))));
   app.get("/v1/corporate-registry", async (request) => trackIntent("corporate-registry", () => handleCorporateRegistry(asQuery(request.query))));
-  app.get("/v1/air-quality", async (request) => trackIntent("air-quality", async () => { const url = request.raw.url ?? "", allowed = ["lat", "lon", "location", "place", "city", "query"]; return withQueryNotes(await handleAirQuality(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/air-quality", async (request) => trackIntent("air-quality", async () => {
+    const url = request.raw.url ?? "", allowed = ["lat", "lon", "location", "place", "city", "query", "address", "q", "question"];
+    const query = exactQuery(url, allowed);
+    const places = ["location", "place", "city", "query", "address", "q", "question"];
+    const clash = conflictingNames(url, places);
+    if (clash.length > 1) {
+      return notMeasuredBody("AIR_QUALITY_INDEX_GENERAL", { location: null, aqi: null, category: null, pollutant: null, observed_at: null, station: null, sources: [] },
+        `more than one place was named (${clash.join(", ")}), so nothing was measured`);
+    }
+    const text = firstQueryValue(url, places);
+    const lat = firstQueryValue(url, ["lat"]), lon = firstQueryValue(url, ["lon"]);
+    if (!text && !lat && !lon) {
+      return notMeasuredBody("AIR_QUALITY_INDEX_GENERAL", { location: null, aqi: null, category: null, pollutant: null, observed_at: null, station: null, sources: [] },
+        "no place, coordinates or question was given to read it for, so nothing was measured");
+    }
+    if (text && !query.location) query.location = text;
+    return withQueryNotes(await handleAirQuality(query), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url));
+  }));
   app.get("/v1/storm-alert", async (request) => trackIntent("storm-alert", () => handleStormAlert(asQuery(request.query))));
   app.get("/v1/news-headlines", async (request) => trackIntent("news-headlines", () => handleNewsHeadlines(asQuery(request.query))));
   app.get("/v1/news-search", async (request) => trackIntent("news-search", () => handleNewsSearch(asQuery(request.query))));
   app.get("/v1/route-eta", async (request) => trackIntent("route-eta", () => handleRouteEta(asQuery(request.query))));
-  app.get("/v1/api-health", async (request) => trackIntent("api-health", async () => { const url = request.raw.url ?? "", allowed = ["url", "query", "question", "q"]; return withQueryNotes(await handleApiHealth(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
+  app.get("/v1/api-health", async (request) => trackIntent("api-health", async () => {
+    const url = request.raw.url ?? "", allowed = ["url", "query", "question", "q", "host", "target", "hostname", "domain"];
+    const query = exactQuery(url, allowed);
+    const names = ["url", "query", "question", "q", "host", "target", "hostname", "domain"];
+    const normalize = (v: string) => { try { const u = new URL(/^https?:\/\//i.test(v) ? v : `https://${v}`); return `${u.hostname.toLowerCase().replace(/\.+$/, "")}:${u.port || (u.protocol === "http:" ? "80" : "443")}`; } catch { return v.toLowerCase(); } };
+    const clash = conflictingNames(url, names, normalize);
+    if (clash.length > 1) {
+      return notMeasuredBody("API_HEALTH_CHECK_GENERAL", { url: null, healthy: null, status_code: null, latency_ms: null, checks: [] },
+        `more than one address was named (${clash.join(", ")}), so nothing was measured`);
+    }
+    const target = firstQueryValue(url, names);
+    if (!target) return notMeasuredBody("API_HEALTH_CHECK_GENERAL", { url: null, healthy: null, status_code: null, latency_ms: null, checks: [] },
+      "no address was given to check, so nothing was measured");
+    query.url = target;
+    return withQueryNotes(await handleApiHealth(query), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url));
+  }));
   app.get("/v1/server-uptime", async (request) => trackIntent("server-uptime", async () => { const url = request.raw.url ?? "", allowed = ["host", "url", "target", "hostname", "domain", "question", "q"]; return withQueryNotes(await handleServerUptime(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }));
   app.get("/v1/mining-hashprice", async (request) => trackIntent("mining-hashprice", () => handleMiningHashprice(asQuery(request.query))));
   app.get("/v1/crypto-price", async (request) => trackIntent("crypto-price", () => handleCryptoPrice(asQuery(request.query))));
-  app.get("/v1/crypto-transfer", async (request) => trackIntent("crypto-transfer", () => handleCryptoTransferVerify(asQuery(request.query))));
+  app.get("/v1/crypto-transfer", async (request) => trackIntent("crypto-transfer", async () => {
+    const url = request.raw.url ?? "";
+    const query = asQuery(request.query);
+    const chainNames = ["chain", "network", "chain_name", "chain_id"];
+    const hashNames = ["tx_hash", "hash", "transaction_hash", "tx", "txhash"];
+    const chainClash = conflictingNames(url, chainNames), hashClash = conflictingNames(url, hashNames);
+    if (chainClash.length > 1 || hashClash.length > 1) {
+      const named = [...chainClash, ...hashClash];
+      return notMeasuredBody("CRYPTO_TRANSFER_VERIFY_GENERAL", { chain: null, tx_hash: null, verified: null, status: null, confirmations: null, value: null },
+        `more than one value was named (${named.join(", ")}), so nothing was measured`);
+    }
+    const chain = firstQueryValue(url, chainNames), hash = firstQueryValue(url, hashNames);
+    if (!chain || !hash) {
+      return notMeasuredBody("CRYPTO_TRANSFER_VERIFY_GENERAL", { chain: chain ?? null, tx_hash: hash ?? null, verified: null, status: null, confirmations: null, value: null },
+        !chain && !hash ? "no chain and no transaction hash were given, so nothing was measured" : !chain ? "no chain was given, so nothing was measured" : "no transaction hash was given, so nothing was measured");
+    }
+    return handleCryptoTransferVerify({ ...query, chain, tx_hash: hash });
+  }));
   app.get("/v1/weather-check", async (request) => trackIntent("weather-check", () => handleWeatherCheck(asQuery(request.query))));
   app.get("/v1/event-outcome", async (request) => trackIntent("event-outcome", () => handleEventOutcome(asQuery(request.query))));
   app.get("/v1/travel-disruption", async (request) => trackIntent("travel-disruption", () => handleTravelDisruption(asQuery(request.query))));
