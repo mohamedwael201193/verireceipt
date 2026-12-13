@@ -44,12 +44,13 @@ describe("uptime: receipted probe totals, never a percentage of elapsed time", (
     expect(out).toMatchObject({
       uptime_pct: null, sla_target_pct: null, compliant: null,
       uptime_sample_size: 0, uptime_sample_answered: 0, uptime_sample_healthy: 0,
-      uptime_requested_period_hours: 24,
+      uptime_requested_period_hours: null,
       uptime_history_source: "this service's own recorded probes; no external monitor runs",
     });
     expect(out.note).toContain("No probe of this address has been recorded in the last 24 hours");
     expect(out.note).toContain("demand-driven: a probe is recorded only when this route is called");
     expect(out.note).toContain("No SLA target was named in the request");
+    expect(out.note).toContain("The period was not named, so the last 24 hours was used.");
   });
 
   it("publishes the receipted counts and the span, and states that a named target was not compared", async () => {
@@ -99,14 +100,14 @@ describe("uptime: receipted probe totals, never a percentage of elapsed time", (
   it("an unusable period says so instead of reporting the default as the request", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
     const out = await handleServerUptime({ host: "badperiod.example.com", period_hours: "soon" });
-    expect(out.uptime_requested_period_hours).toBe(24);
+    expect(out.uptime_requested_period_hours).toBeNull();
     expect(out.note).toContain('The period "soon" is not a usable number of hours, so the last 24 hours was used instead');
   });
 
   it("two different periods abstain rather than picking one", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
     const out = await handleServerUptime({ host: "twoperiods.example.com", period_hours: "2", hours: "48" });
-    expect(out.uptime_requested_period_hours).toBe(24);
+    expect(out.uptime_requested_period_hours).toBeNull();
     expect(out.note).toContain("Two different periods were named (2, 48)");
   });
 
@@ -136,6 +137,15 @@ describe("uptime: receipted probe totals, never a percentage of elapsed time", (
     expect(out.note).toContain(`${Number(out.uptime_sample_size) - Number(out.uptime_sample_healthy)} answered without a healthy status`);
   });
 
+
+  it("discloses that the receipt does not cover the stored history, and never calls the totals receipted", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    seed("disclosure.example.com", 9, 9, 2);
+    const out = await handleServerUptime({ host: "disclosure.example.com" });
+    expect(out.note).toContain("These totals are computed from stored probes recorded by this service; the receipt on this answer covers the probe taken by this call and does not cover the stored history.");
+    expect(String(out.note).toLowerCase()).not.toContain("receipted");
+    expect(String(out.answer).toLowerCase()).not.toContain("receipted");
+  });
   it("the route passes the SLA target and the period to the handler", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
     const app = buildServer();

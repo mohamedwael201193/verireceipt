@@ -84,7 +84,7 @@ const NOTE = "three spaced probes from one location; no uptime percentage over t
 // This service runs no monitor. Every probe row it holds was recorded because somebody called this
 // route, so the history is a demand-driven sample and the gaps between probes are unobserved. That makes
 // a share of ELAPSED time unprovable however many rows there are, so this route publishes no uptime
-// percentage and no compliance verdict at all: it publishes the receipted counts of the probes it
+// percentage and no compliance verdict at all: it publishes the counts of the probes it
 // actually recorded, the span they cover, and a sentence saying what they are and are not.
 // A time-based claim needs a sampling and coverage contract first - the schedule, how monitor gaps are
 // detected, the health rule, and how missed intervals are treated - and only then does scheduling probes
@@ -240,6 +240,9 @@ async function historyFor(host: string, port: number,
     parts.push(`${size} recorded probe${size === 1 ? "" : "s"} of this address in the last ${periodText}, spanning ${span} (${summary!.first_at} to ${summary!.last_at}): ${healthy} healthy (2xx or 3xx), ${answered - healthy} answered without a healthy status, ${size - answered} not answered at all.`);
   }
   parts.push(`Sampling is ${SAMPLING}. These are counts of the probes this service recorded, not a share of elapsed time.`);
+  // The receipt on this answer covers the probe this call took. It does NOT commit the stored history the
+  // totals are computed from, so the answer says exactly that instead of calling the totals receipted.
+  parts.push("These totals are computed from stored probes recorded by this service; the receipt on this answer covers the probe taken by this call and does not cover the stored history.");
   if (target.state === "absent") parts.push("No SLA target was named in the request, so nothing was compared against one.");
   else if (target.state === "invalid") parts.push(`The SLA target "${target.raw}" is not a percentage this route can read (0 to 100, at most two decimals), so nothing was compared against it.`);
   else if (target.state === "conflicting") parts.push(`Two different SLA targets were named (${target.raws.join(", ")}), so nothing was compared: which one the caller meant is not ours to pick.`);
@@ -254,7 +257,9 @@ async function historyFor(host: string, port: number,
     sample_size: known ? size : null, sample_answered: known ? answered : null, sample_healthy: known ? healthy : null,
     // What was measured, and separately what was asked for. The measured span is the one named.
     period_hours: known && fromMs !== null && toMs !== null ? Math.round(spanHours * 100) / 100 : null,
-    requested_period_hours: hours,
+    // Never a period the caller did not send: an absent, unusable or ambiguous period is null here and
+    // the sentence says the default was applied.
+    requested_period_hours: period.state === "ok" ? hours : null,
     window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null,
     sampling: SAMPLING, history_source: HISTORY_SOURCE,
     note: parts.join(" ") };
