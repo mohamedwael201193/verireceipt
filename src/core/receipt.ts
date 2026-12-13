@@ -197,7 +197,10 @@ export function envelope(
     verdict: meta.verdict,
     confidence: meta.confidence,
     source: meta.source,
-    ...(meta.omitCheckedAt ? {} : { checked_at: new Date().toISOString() }),
+    // One name for the timestamp, checked_at, on every route. A handler that reports its own as_of keeps
+    // it as an alias for a deprecation window, and checked_at carries the same instant so the two can
+    // never disagree.
+    ...(meta.omitCheckedAt ? {} : { checked_at: typeof fields.as_of === "string" ? fields.as_of : new Date().toISOString() }),
     receipt,
     ...(unstored ? { receipt_stored: false, receipt_store_error: storeError } : {}),
   };
