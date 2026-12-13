@@ -86,6 +86,51 @@ export function haversineKm(aLat: number, aLon: number, bLat: number, bLon: numb
   return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+/** Fold a place string to a comparable form: lower case, accents and diacritics stripped, punctuation
+ *  to spaces. */
+function foldPlace(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+/** The common endonym and exonym pairs for one country, mapped to a single spelling. Conservative and
+ *  explicit: only pairs that name the same country, never a guess about a region or a city. */
+const QUALIFIER_ALIASES: Record<string, string> = {
+  turkey: "turkiye", turkiye: "turkiye",
+  holland: "netherlands", nederland: "netherlands", netherlands: "netherlands",
+  deutschland: "germany", germany: "germany",
+  espana: "spain", spain: "spain",
+  italia: "italy", italy: "italy",
+  brasil: "brazil", brazil: "brazil",
+  "cote d ivoire": "ivory coast", "ivory coast": "ivory coast",
+  "united states of america": "united states", usa: "united states", us: "united states", "united states": "united states",
+  "united kingdom of great britain and northern ireland": "united kingdom", uk: "united kingdom", gb: "united kingdom",
+  "great britain": "united kingdom", "united kingdom": "united kingdom",
+  uae: "united arab emirates", "united arab emirates": "united arab emirates",
+  "russian federation": "russia", russia: "russia",
+  "republic of korea": "south korea", "korea republic of": "south korea", "south korea": "south korea",
+  "czech republic": "czechia", czechia: "czechia",
+  "viet nam": "vietnam", vietnam: "vietnam",
+};
+function qualifierKey(value: string): string {
+  const folded = foldPlace(value);
+  return QUALIFIER_ALIASES[folded] ?? folded;
+}
+/** True when the qualifier names this hit's country, region or admin area. Every word of the qualifier
+ *  has to appear in the candidate, so "Türkiye" confirms against "Republic of Türkiye" without any
+ *  country string having to match exactly. Exported for tests. */
+export function qualifierConfirms(qualifier: string, hit: { country?: string; country_code?: string; admin1?: string; admin2?: string }): boolean {
+  const key = qualifierKey(qualifier);
+  if (!key) return false;
+  const words = key.split(" ").filter(Boolean);
+  const candidates = [hit.country, hit.country_code, hit.admin1, hit.admin2]
+    .filter((value): value is string => typeof value === "string" && value.trim() !== "");
+  return candidates.some((candidate) => {
+    const folded = qualifierKey(candidate);
+    if (!folded) return false;
+    const padded = ` ${folded} `;
+    return words.every((word) => padded.includes(` ${word} `));
+  });
+}
+
 /** Resolve provider rank 1 and disclose its limits. Exported for tests. */
 export function resolveGeocode(body: string, queried: string): GeoHit {
   let ranked;
@@ -218,6 +263,39 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     } catch (e) {
       if (e instanceof ApiError && e.code === "PLACE_NOT_FOUND") notFound = e;
       else {if(e instanceof ApiError&&e.code==='GEOCODER_MALFORMED')logWeatherStage('geocoder','parse');throw e;}
+    }
+    // "City, Country" defeats the geocoder's literal search: the comma is part of the name it sends.
+    // Split the qualifier off, geocode the place, then confirm the qualifier against the resolved
+    // country, region or admin area. A qualifier we cannot confirm does not make the place
+    // unresolvable: the answer uses the resolved place and says which place it used.
+    if (!resolved && location.includes(",")) {
+      const parts = location.split(",").map((part) => part.trim()).filter((part) => part !== "");
+      const city = parts[0];
+      const qualifier = parts.slice(1).join(", ");
+      if (city && qualifier) {
+        let retry: { url: string; body: string; fetchedAt: string } | null = null;
+        try { retry = await geocode(city); } catch { retry = null; }
+        if (retry) {
+          let hits: GeoHit[] = [];
+          try { hits = ((JSON.parse(retry.body) as { results?: GeoHit[] }).results ?? []); }
+          catch {
+            logWeatherStage('geocoder','parse');
+            throw upstreamUnavailable("GEOCODER_MALFORMED", "the geocoder returned a body that is not JSON; refusing to guess a location");
+          }
+          // Only a hit that confirms the qualifier is used. With no confirming hit nothing is
+          // resolved and the not-found refusal stands: "Paris, United States" must never answer
+          // Paris, France just because France is the provider's rank 1.
+          const confirmed = hits.filter((hit) => qualifierConfirms(qualifier, hit));
+          if (confirmed.length > 0) {
+            const pick = confirmed[0];
+            rememberForecastSource('geocode', retry.url, retry);
+            geoUrl = retry.url; geoBody = retry.body;
+            geoPlace = { name: pick.name, region: pick.admin1 ?? null, country: pick.country ?? null, country_code: pick.country_code ?? null };
+            resolved = { lat: pick.latitude, lon: pick.longitude, name: nameOf(pick) };
+            locationSelection = `chose ${pick.name} at ${pick.latitude.toFixed(4)}, ${pick.longitude.toFixed(4)}; the qualifier "${qualifier}" confirmed against ${pick.country ?? pick.admin1 ?? "the resolved place"} (rank 1 of ${confirmed.length} matching results; not confirmed unique)`;
+          }
+        }
+      }
     }
     if (!resolved && notFound && /\s/.test(location)) {
       // A space-separated "City Country" without the comma defeats the
