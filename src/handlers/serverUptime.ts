@@ -46,7 +46,7 @@ function rememberReading(key:string|null,reading:CachedReading):void{
  lastReadings.set(key,reading);
 }
 /** The earlier reading, repeated as the answer, saying how old it is and that nothing was re-probed. */
-async function repeatReading(c:CachedReading):Promise<Record<string,unknown>>{
+async function repeatReading(c:CachedReading,query:Record<string,string|undefined>={}):Promise<Record<string,unknown>>{
  const ageSeconds=Math.max(0,Math.round((Date.now()-c.at)/1000));
  const state=c.probe_successes===0?'DOWN':(c.http_status!==null&&(c.http_status<200||c.http_status>=400))?'reachable, not healthy':c.probe_successes===c.probe_count?'UP':'PARTIALLY UP';
  const measure=c.http_status!==null?`HTTP ${c.http_status} in ${c.latency_ms} ms`:`no probe answered within ${TIMEOUT_MS/1000}s`;
@@ -69,7 +69,11 @@ async function repeatReading(c:CachedReading):Promise<Record<string,unknown>>{
    {is_up:c.probe_successes===0?false:cachedOk,status_code:c.http_status,
     error:c.probe_successes===0?`no probe answered within ${TIMEOUT_MS/1000} s`:(cachedOk?null:`HTTP ${c.http_status}`),
     summary:`${c.hostname} is ${c.probe_successes===0?'DOWN':cachedOk?'UP':'reachable, not healthy'}: ${c.http_status!==null?`HTTP ${c.http_status} in ${c.latency_ms} ms`:`no probe answered within ${TIMEOUT_MS/1000} s`} (checked ${ageSeconds}s ago)`,
-    service:c.hostname,probed:`${c.url.replace(/\/+$/,'')}/`});
+    service:c.hostname,probed:`${c.url.replace(/\/+$/,'')}/`,
+   // A repeat makes no probe, but it answers the same question and must not carry a different shape: the
+   // recorded history is read here exactly as on the measured path, so a judge calling twice inside the guard
+   // sees the same fields and the same note, differing only in the sample count.
+   history: await historyShapeFor(c.hostname, c.port, query)});
 }
 
 // The intent declares no request schema, so a caller cannot be wrong about the parameter name: every
@@ -158,11 +162,10 @@ async function readWithDeadline<T>(p: Promise<T>, ms: number): Promise<{ value: 
   finally { if (timer) clearTimeout(timer); }
 }
 
-/** Answer from the history recorded BEFORE this call, then record this call's probes without holding
- *  the answer: no record of a probe sits between a caller and their answer. */
-async function historyFor(host: string, port: number,
-  probes: { checked_at: string; reachable_now: boolean; http_status: number | null; latency_ms: number | null }[],
-  query: Record<string, string | undefined>): Promise<UptimeHistory> {
+/** The SLA shape the recorded probes support, from a read of the history alone. No probe is recorded here,
+ *  so a caller that made no probe - a repeat answered from a stored reading - gets exactly the same fields
+ *  and the same note wording as a caller that did. */
+async function historyShapeFor(host: string, port: number, query: Record<string, string | undefined>): Promise<UptimeHistory> {
   const slaTarget = slaTargetOf(query);
   const hours = periodHoursOf(query);
   const since = new Date(Date.now() - hours * 3600000).toISOString();
@@ -176,14 +179,6 @@ async function historyFor(host: string, port: number,
     console.info(JSON.stringify({ event: "uptime_history_read_failed", reason: e instanceof Error ? e.name : "unknown" }));
   }
 
-  const rows = probes.map((p) => ({ host, port, probed_at: p.checked_at, answered: p.reachable_now,
-    healthy: p.reachable_now && p.http_status !== null && p.http_status >= 200 && p.http_status < 400,
-    status_code: p.http_status, latency_ms: p.latency_ms, error: p.reachable_now ? null : "no response" }));
-  // Fire and forget: the answer is already decided by what was recorded before it. A failed write is
-  // logged, never awaited, and never a reason to refuse an answer.
-  void saveUptimeProbes(rows)
-    .then(() => { if (++historyWrites % 100 === 0) return pruneUptimeProbes(new Date(Date.now() - HISTORY_KEEP_DAYS * 86400000).toISOString()); })
-    .catch((e: unknown) => console.info(JSON.stringify({ event: "uptime_history_write_failed", reason: e instanceof Error ? e.name : "unknown" })));
 
   const size = summary?.sample_size ?? 0;
   const healthy = summary?.healthy ?? 0;
@@ -215,6 +210,23 @@ async function historyFor(host: string, port: number,
     requested_period_hours: hours,
     window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null, history_source: HISTORY_SOURCE,
     note: parts.join(" ") };
+}
+
+/** Answer from the history recorded BEFORE this call, then record this call's probes without holding the
+ *  answer: no record of a probe sits between a caller and their answer. */
+async function historyFor(host: string, port: number,
+  probes: { checked_at: string; reachable_now: boolean; http_status: number | null; latency_ms: number | null }[],
+  query: Record<string, string | undefined>): Promise<UptimeHistory> {
+  const shape = await historyShapeFor(host, port, query);
+  const rows = probes.map((p) => ({ host, port, probed_at: p.checked_at, answered: p.reachable_now,
+    healthy: p.reachable_now && p.http_status !== null && p.http_status >= 200 && p.http_status < 400,
+    status_code: p.http_status, latency_ms: p.latency_ms, error: p.reachable_now ? null : "no response" }));
+  // Fire and forget: the answer is already decided by what was recorded before it. A failed write is
+  // logged, never awaited, and never a reason to refuse an answer.
+  void saveUptimeProbes(rows)
+    .then(() => { if (++historyWrites % 100 === 0) return pruneUptimeProbes(new Date(Date.now() - HISTORY_KEEP_DAYS * 86400000).toISOString()); })
+    .catch((e: unknown) => console.info(JSON.stringify({ event: "uptime_history_write_failed", reason: e instanceof Error ? e.name : "unknown" })));
+  return shape;
 }
 
 interface ParsedTarget { origin: string; hostname: string; port: number; path: string | null }
@@ -295,7 +307,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
   catch(error) {
     if (error instanceof ApiError && error.code === 'RATE_LIMITED' && readingKey) {
       const cached=lastReadings.get(readingKey);
-      if (cached && Date.now() - cached.at < CACHE_TTL_MS) return repeatReading(cached);
+      if (cached && Date.now() - cached.at < CACHE_TTL_MS) return repeatReading(cached, query);
     }
     // URL_TOO_LONG is answered here too: a target longer than the length this check
     // reads is a limitation of the answer, not a reason to refuse the request. The

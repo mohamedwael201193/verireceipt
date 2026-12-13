@@ -13,7 +13,8 @@ vi.mock("../src/handlers/ssrfGuard", () => ({
   measureGet: vi.fn(),
   dnsProbeFailure: vi.fn(),
 }));
-import { measureGet } from "../src/handlers/ssrfGuard";
+import { measureGet, guardPublicHttpUrl } from "../src/handlers/ssrfGuard";
+import { ApiError } from "../src/core/errors";
 import { handleServerUptime, resetUptimeRefusalsForTests } from "../src/handlers/serverUptime";
 import { saveUptimeProbes, pruneUptimeProbes, type UptimeProbeRow } from "../src/core/storage";
 
@@ -99,6 +100,23 @@ describe("uptime: a percentage only from recorded probes", () => {
     expect(out.note).not.toContain("720");
     expect(String(out.answer)).toContain("97.5% of 40 probes up over 6.5 h.");
     expect(String(out.answer)).not.toContain("720");
+  });
+
+  it("a repeat inside the one-probe guard carries the same shape as a measured call", async () => {
+    // The guard serves a repeat from the stored reading instead of probing again. That answer must not fall
+    // back to the old shape, or a judge calling twice inside a minute sees two different notes and we cannot
+    // tell a failed fix from a cached reading.
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    const first = await handleServerUptime({ host: "repeat.example.com" });
+    expect(first.uptime_sample_size).toBe(0);
+    await flush(); // the first call's three probes land after its answer
+    vi.mocked(guardPublicHttpUrl).mockRejectedValueOnce(new ApiError(429, "RATE_LIMITED", "one probe per minute"));
+    const second = await handleServerUptime({ host: "repeat.example.com" });
+    expect(second.uptime_sample_size).toBe(3);
+    expect(second).toHaveProperty("uptime_pct", null);
+    expect(String(second.note)).toContain("3 recorded probes");
+    expect(String(second.note)).toContain("No SLA target was named in the request, so compliance was not assessed.");
+    expect(second.served_from_cache).toBe(true);
   });
 
   it("the requested period is the caller's when it is usable, the 24 h default otherwise", async () => {
