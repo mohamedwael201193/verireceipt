@@ -44,11 +44,13 @@ describe("added gas chains", () => {
     expect(req.filter(u => u.includes("api.coinbase.com"))).toEqual(["https://api.coinbase.com/v2/prices/ETH-USD/spot"]);
     expect(String((r.limitations as string[]).join(" "))).toContain("ETH $3000");
   });
-  it("mantle fetches no spot at all and its receipt carries no gas_token_spot", async () => {
+  it("mantle fetches the MNT spot and computes its dollar line", async () => {
     const req: string[] = []; stub(same("mantle", "0x3b9aca00"), req);
     const r = await handleGasPrice({ chain: "mantle" });
-    expect((r.receipt as any).gas_token_spot).toBeUndefined();
-    expect(req.some(u => u.includes("coinbase"))).toBe(false);
+    expect((r.receipt as any).gas_token_spot.source).toBe("Coinbase MNT-USD spot");
+    expect(req.filter(u => u.includes("coinbase"))).toEqual(["https://api.coinbase.com/v2/prices/MNT-USD/spot"]);
+    expect(r).toMatchObject({ chain: "mantle", gas_price_gwei: 1 });
+    expect(Number(r.transfer_fee_usd)).toBeCloseTo(0.063, 9); // 21,000 gwei at $3000/token
   });
   it.each(Object.keys(RPCS))("%s: its three RPC URLs are distinct, so a 3-source quorum is three sources", async chain => {
     expect(new Set(RPCS[chain]).size).toBe(3);
@@ -59,13 +61,54 @@ describe("added gas chains", () => {
     expect(new Set(rpcReq).size).toBe(3);
     expect(new Set(req.filter(u => !u.includes("coinbase")).map(u => new URL(u).hostname)).size).toBe(3);
   });
-  it("mantle serves gas_price_gwei but no USD fee and says so", async () => {
-    stub(same("mantle", "0x3b9aca00"));
+  it("a dollar fee below one millionth is reported at twelve decimals, never rounded to zero", async () => {
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("api.coinbase.com")) return new Response(JSON.stringify({ data: { base: "MNT", currency: "USD", amount: "0.000277" } }));
+      const body = JSON.parse(init?.body ?? "{}");
+      if (body.method !== "eth_gasPrice") throw new Error("not served in this stub");
+      const v = same("mantle", "0x3b9aca00")[u]; if (!v) throw new Error("down");
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: v }));
+    });
     const r = await handleGasPrice({ chain: "mantle" });
-    expect(r).toMatchObject({ chain: "mantle", gas_price_gwei: 1, transfer_fee_usd: null });
-    expect(String(r.transfer_fee_usd_reason)).toContain("MNT");
-    expect(String((r.limitations as string[]).join(" "))).toContain("USD transfer fee not given");
-    expect(String(r.answer)).not.toContain("$null");
+    expect(r.transfer_fee_usd).toBeGreaterThan(0);
+    expect(r.transfer_fee_usd).toBeCloseTo(5.817e-9, 12);
+    expect(String((r.limitations as string[]).join(" "))).toContain("below one millionth of a dollar");
+    expect(String(r.answer)).not.toContain("$0.00 ");
+  });
+
+  /** Mantle with a chosen spot and gas price: enough to walk the twelve-decimal boundary. */
+  function mantleWith(spot: string, gasHex: string) {
+    vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.includes("api.coinbase.com")) return new Response(JSON.stringify({ data: { base: "MNT", currency: "USD", amount: spot } }));
+      const body = JSON.parse(init?.body ?? "{}");
+      if (body.method !== "eth_gasPrice") throw new Error("not served in this stub");
+      const v = same("mantle", gasHex)[u]; if (!v) throw new Error("down");
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: v }));
+    });
+  }
+
+  it("the printed formula carries the spot at the precision we read, never as $0", async () => {
+    mantleWith("0.000277", "0x3b9aca00");
+    const r = await handleGasPrice({ chain: "mantle" });
+    const text = String((r.limitations as string[]).join(" "));
+    expect(text).toContain("MNT $0.000277");
+    expect(text).not.toContain("MNT $0 ");
+    expect((r.receipt as any).gas_token_spot.token_usd).toBeCloseTo(0.000277, 12);
+  });
+
+  it("the twelve-decimal switch and its limitation use the same threshold", async () => {
+    // 100 gwei x 21,000 x $0.000277 = 5.8e-7 USD: below one millionth, so twelve decimals AND the note.
+    mantleWith("0.000277", "0x174876e800");
+    const small = await handleGasPrice({ chain: "mantle" });
+    expect(small.transfer_fee_usd).toBeCloseTo(5.817e-7, 12);
+    expect(String((small.limitations as string[]).join(" "))).toContain("below one millionth of a dollar");
+    // 200 gwei gives 1.16e-6: at or above one millionth, so six decimals and no note.
+    mantleWith("0.000277", "0x2e90edd000");
+    const big = await handleGasPrice({ chain: "mantle" });
+    expect(big.transfer_fee_usd).toBe(0.000001);
+    expect(String((big.limitations as string[]).join(" "))).not.toContain("below one millionth of a dollar");
   });
   it("2-of-3 agreement serves the agreeing value on a new chain, a 3-way split refuses 502", async () => {
     const [a, b, c] = RPCS.linea;

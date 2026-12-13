@@ -98,8 +98,9 @@ const GAS_ALIASES: Record<string, string> = {
 
 function gasRpcs(chain: string): string[] | undefined { return GAS_ONLY_RPCS[chain] ?? CHAIN_RPCS[chain]; }
 
-/** Chains whose gas token has no USD spot this handler can verify: transfer_fee_usd is null and disclosed. */
-const NO_USD_SPOT = new Set(["mantle", "gnosis"]);
+/** Chains whose gas token has no USD spot this handler can verify: transfer_fee_usd is null and disclosed.
+ *  Mantle is not one of them: Coinbase publishes MNT-USD, so its dollar line is computed. */
+const NO_USD_SPOT = new Set(["gnosis"]);
 
 /** Intent contract upper range bound for gas_price_gwei. */
 const MAX_GAS_GWEI = 100000;
@@ -136,6 +137,12 @@ export function transferFeeUsd(gwei: number, tokenUsd: number): number {
  * financial-data slice uses). Any failure REFUSES the whole answer
  * (502): transfer_fee_usd is a computed value and an unavailable input
  * is never estimated around. The response body is receipted. */
+/** The token spot exactly as read, with no cents rounding: a $0.000277 token must not print as "$0"
+ *  in a formula a reader can recompute from. Trailing zeros are trimmed, the value itself is not. */
+function spotText(usd: number): string {
+  const fixed = usd.toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
+  return fixed === "" ? "0" : fixed;
+}
 async function fetchGasTokenUsd(
   symbol: string,
   receiptBodies: string[],
@@ -344,7 +351,15 @@ async function handleGasPriceCore(
   const spotBodies: string[] = [];
   const noUsd = testnet || NO_USD_SPOT.has(chain);
   const tokenUsd = noUsd ? null : await fetchGasTokenUsd(tokenSymbol, spotBodies);
-  const usdFee = tokenUsd === null ? null : Math.round(transferFeeUsd(gasPriceGwei, tokenUsd) * 1e6) / 1e6;
+  // A cheap gas token can put the computed fee below one millionth of a dollar, where six decimals would
+  // print 0.000000 and read as a zero fee. Such a fee is reported at twelve decimals instead, never as 0.
+  const rawUsdFee = tokenUsd === null ? null : transferFeeUsd(gasPriceGwei, tokenUsd);
+  // One condition drives both the printed precision and the limitation that describes it, so the
+  // sentence can never claim a twelve-decimal figure that was actually printed at six.
+  const subCentUsdFee = rawUsdFee !== null && rawUsdFee > 0 && rawUsdFee < 1e-6;
+  const usdFee = rawUsdFee === null ? null
+    : subCentUsdFee ? Math.round(rawUsdFee * 1e12) / 1e12
+    : Math.round(rawUsdFee * 1e6) / 1e6;
   // G4b: a computed fee outside [0, 10000] USD for a plain transfer is
   // implausible on every supported chain — refuse, never serve it.
   if (usdFee !== null && !(usdFee >= 0 && usdFee <= 10000)) {
@@ -353,7 +368,7 @@ async function handleGasPriceCore(
       `computed transfer_fee_usd ${usdFee} USD is outside the plausible 0..10000 range; refusing to serve it`,
     );
   }
-  const formula = `${gasPriceGwei} gwei x 21,000 gas x ${tokenSymbol} $${Math.round((tokenUsd ?? 0) * 100) / 100} (Coinbase spot) / 1,000,000,000`;
+  const formula = `${gasPriceGwei} gwei x 21,000 gas x ${tokenSymbol} $${spotText(tokenUsd ?? 0)} (Coinbase spot) / 1,000,000,000`;
 
   const context = await feeContext(rpcs);
   const fields: Record<string, unknown> = {
@@ -409,7 +424,8 @@ async function handleGasPriceCore(
     limitations.push("Base fee, priority fee and block context unavailable; not estimated.");
   }
   if (!noUsd && tokenUsd !== null) {
-    limitations.push(`Transfer fee formula: ${plain(gasPriceGwei)} gwei x 21,000 gas x ${tokenSymbol} $${Math.round(tokenUsd * 100) / 100} (Coinbase spot) / 1,000,000,000.`);
+    limitations.push(`Transfer fee formula: ${plain(gasPriceGwei)} gwei x 21,000 gas x ${tokenSymbol} $${spotText(tokenUsd)} (Coinbase spot) / 1,000,000,000.`);
+    if (subCentUsdFee) limitations.push(`The computed transfer fee is below one millionth of a dollar and is reported at twelve decimals rather than rounded to zero.`);
   }
   // A fee below a millionth of a gwei is unreadable in gwei alone, so a sub-gwei chain states the wei
   // price first and says plainly that no USD fee is computed for its gas token.
