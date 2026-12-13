@@ -1,6 +1,6 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveUptimeProbes:vi.fn(async()=>{}),getUptimeProbeSummary:vi.fn(async()=>({sample_size:0,answered:0,healthy:0,first_at:null,last_at:null})),pruneUptimeProbes:vi.fn(async()=>0)}));
 import {saveReceipt} from '../src/core/storage';
 import {handleServerUptime,resetUptimeRefusalsForTests} from '../src/handlers/serverUptime';
 import {__setLookupForTests} from '../src/handlers/ssrfGuard';

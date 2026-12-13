@@ -1,5 +1,5 @@
 import {it,expect,vi,afterEach} from 'vitest';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveUptimeProbes:vi.fn(async()=>{}),getUptimeProbeSummary:vi.fn(async()=>({sample_size:0,answered:0,healthy:0,first_at:null,last_at:null})),pruneUptimeProbes:vi.fn(async()=>0)}));
 vi.mock('../src/handlers/ssrfGuard',()=>({guardPublicHttpUrl:vi.fn(async()=>({hostname:'example.com',port:443,url:'https://example.com/',addresses:['93.184.216.34']})),measureGet:vi.fn(),dnsProbeFailure:vi.fn()}));
 import {saveReceipt} from '../src/core/storage';import {guardPublicHttpUrl,measureGet} from '../src/handlers/ssrfGuard';import {handleServerUptime} from '../src/handlers/serverUptime';import {sha256Hex} from '../src/core/receipt';
 afterEach(()=>{vi.clearAllMocks();vi.useRealTimers();});

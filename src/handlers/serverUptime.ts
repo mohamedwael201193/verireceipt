@@ -7,7 +7,7 @@
 // SSRF hardening lives in ssrfGuard.ts.
 import { ApiError, upstreamUnavailable, unprocessable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
-import { saveReceipt } from "../core/storage";
+import { saveReceipt, saveUptimeProbes, getUptimeProbeSummary, pruneUptimeProbes } from "../core/storage";
 import { guardPublicHttpUrl, measureGet, dnsProbeFailure } from "./ssrfGuard";
 
 import {confirmNxDomain} from './uptimeDns';
@@ -79,6 +79,102 @@ const TARGET_KEYS = ["host", "url", "target", "hostname", "domain", "question", 
 const PERIOD = "instant (three spaced probes from one location)";
 const DATA_SOURCE = "live HTTP probe from one location";
 const NOTE = "three spaced probes from one location; no uptime percentage over time is known for this address";
+
+// ---- Recorded probe history -------------------------------------------------
+// An uptime percentage is a claim about the past. This service runs no monitor, so the only honest
+// source is the probes it actually made: every call records the three probes it took, and a
+// percentage is published only when the recorded sample is both large enough and spread far enough
+// across the period to mean something. One judge call is three probes; it can never become a
+// percentage, and a hundred probes inside one minute cannot either.
+const HISTORY_PERIOD_HOURS = 24;
+const HISTORY_MIN_PROBES = 30;
+const HISTORY_MIN_SPAN_HOURS = 6;
+const HISTORY_KEEP_DAYS = 30;
+const HISTORY_MAX_PERIOD_HOURS = 24 * 30;
+const HISTORY_SOURCE = "this service's own recorded probes; no external monitor runs";
+let historyWrites = 0;
+
+export interface UptimeHistory {
+  uptime_pct: number | null;
+  sla_target_pct: number | null;
+  compliant: boolean | null;
+  sample_size: number | null;
+  sample_answered: number | null;
+  period_hours: number | null;
+  window_from: string | null;
+  window_to: string | null;
+  history_source: string;
+  note: string;
+}
+
+const NO_HISTORY: UptimeHistory = { uptime_pct: null, sla_target_pct: null, compliant: null, sample_size: null,
+  sample_answered: null, period_hours: null, window_from: null, window_to: null, history_source: HISTORY_SOURCE, note: NOTE };
+
+/** The period a caller asked about, in hours, else the 24 h default. An unusable value falls back to
+ *  the default rather than being silently clamped, and the answer always states the period used. */
+function periodHoursOf(query: Record<string, string | undefined>): number {
+  for (const k of ["period_hours", "window_hours", "hours"] as const) {
+    const raw = (query[k] ?? "").trim();
+    if (!raw) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0 && n <= HISTORY_MAX_PERIOD_HOURS) return n;
+  }
+  return HISTORY_PERIOD_HOURS;
+}
+
+/** The SLA target the caller named, or null. We publish no default target: a target nobody stated is
+ *  our invention, and "compliant" measured against it would be a claim about someone else's rule. */
+function slaTargetOf(query: Record<string, string | undefined>): number | null {
+  for (const k of ["sla_target", "sla_target_pct", "target_sla", "sla"] as const) {
+    const raw = (query[k] ?? "").trim().replace(/%$/, "");
+    if (!raw) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0 && n <= 100) return n;
+  }
+  return null;
+}
+
+function spanText(fromMs: number | null, toMs: number | null): string {
+  if (fromMs === null || toMs === null) return "no span";
+  const minutes = Math.max(0, Math.round((toMs - fromMs) / 60000));
+  return minutes < 60 ? `${minutes} minutes` : `${(minutes / 60).toFixed(1)} hours`;
+}
+
+/** Record this call's probes, then answer with what the recorded sample supports and nothing more. */
+async function historyFor(host: string, port: number,
+  probes: { checked_at: string; reachable_now: boolean; http_status: number | null; latency_ms: number | null }[],
+  query: Record<string, string | undefined>): Promise<UptimeHistory> {
+  const slaTarget = slaTargetOf(query);
+  const rows = probes.map((p) => ({ host, port, probed_at: p.checked_at, answered: p.reachable_now,
+    healthy: p.reachable_now && p.http_status !== null && p.http_status >= 200 && p.http_status < 400,
+    status_code: p.http_status, latency_ms: p.latency_ms, error: p.reachable_now ? null : "no response" }));
+  try {
+    await saveUptimeProbes(rows);
+    if (++historyWrites % 100 === 0) await pruneUptimeProbes(new Date(Date.now() - HISTORY_KEEP_DAYS * 86400000).toISOString());
+  } catch (e) {
+    // A history write is never worth a refused answer: the probe was still made and is still receipted.
+    console.info(JSON.stringify({ event: "uptime_history_write_failed", reason: e instanceof Error ? e.name : "unknown" }));
+  }
+  const hours = periodHoursOf(query);
+  const since = new Date(Date.now() - hours * 3600000).toISOString();
+  let summary: { sample_size: number; answered: number; healthy: number; first_at: string | null; last_at: string | null } | null = null;
+  try { summary = await getUptimeProbeSummary(host, port, since); }
+  catch (e) { console.info(JSON.stringify({ event: "uptime_history_read_failed", reason: e instanceof Error ? e.name : "unknown" })); }
+  const size = summary?.sample_size ?? 0;
+  const healthy = summary?.healthy ?? 0;
+  const fromMs = summary?.first_at ? Date.parse(summary.first_at) : null;
+  const toMs = summary?.last_at ? Date.parse(summary.last_at) : null;
+  const spanHours = fromMs !== null && toMs !== null ? (toMs - fromMs) / 3600000 : 0;
+  const enough = size >= HISTORY_MIN_PROBES && spanHours >= HISTORY_MIN_SPAN_HOURS;
+  const pct = enough ? Math.round((healthy / size) * 10000) / 100 : null;
+  const note = pct === null
+    ? `${size} recorded probe${size === 1 ? "" : "s"} spanning ${spanText(fromMs, toMs)} over the last ${hours} h; an uptime percentage needs at least ${HISTORY_MIN_PROBES} probes spanning ${HISTORY_MIN_SPAN_HOURS} h, so none is published.`
+    : `${healthy} of ${size} recorded probes over the last ${hours} h answered with a 2xx or 3xx status: ${pct}% up, measured by this service's own probes from ${summary!.first_at} to ${summary!.last_at}.`;
+  return { uptime_pct: pct, sla_target_pct: slaTarget,
+    compliant: pct !== null && slaTarget !== null ? pct >= slaTarget : null,
+    sample_size: size, sample_answered: summary?.answered ?? 0, period_hours: hours,
+    window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null, history_source: HISTORY_SOURCE, note };
+}
 interface ParsedTarget { origin: string; hostname: string; port: number; path: string | null }
 /** A target as this route reads it: full URL or bare host, host and port kept, any path ignored. */
 function parseTarget(raw: string): ParsedTarget | null {
@@ -99,13 +195,19 @@ function parseTarget(raw: string): ParsedTarget | null {
 }
 /** The leader's plain shape, beside our own fields: the yes/no, what a single check cannot know as
  *  explicit nulls, and where the measurement came from. Nothing here is computed or borrowed. */
-function withPlainShape(out: Record<string, unknown>, v: { is_up: boolean | null; status_code: number | null; error: string | null; summary: string; service: string | null; probed?: string | null; path_note?: string | null }): Record<string, unknown> {
+function withPlainShape(out: Record<string, unknown>, v: { is_up: boolean | null; status_code: number | null; error: string | null; summary: string; service: string | null; probed?: string | null; path_note?: string | null; history?: UptimeHistory }): Record<string, unknown> {
+  const h = v.history ?? NO_HISTORY;
   return Object.assign(out, {
     is_up: v.is_up, status_code: v.status_code, error: v.error, summary: v.summary, service: v.service,
     ...(v.probed !== undefined ? { probed: v.probed } : {}),
     ...(v.path_note ? { path_note: v.path_note } : {}),
     period: PERIOD, data_source: DATA_SOURCE,
-    uptime_pct: null, sla_target_pct: null, compliant: null, note: NOTE,
+    // The SLA block. Every one of these is either a measurement of ours or an explicit null with the
+    // reason in `note`; none is a default we chose for the caller.
+    uptime_pct: h.uptime_pct, sla_target_pct: h.sla_target_pct, compliant: h.compliant,
+    uptime_sample_size: h.sample_size, uptime_sample_answered: h.sample_answered,
+    uptime_period_hours: h.period_hours, uptime_window_from: h.window_from, uptime_window_to: h.window_to,
+    uptime_history_source: h.history_source, note: h.note,
   });
 }
 export async function handleServerUptime(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -189,6 +291,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
     try{const m=await measureGet(target,TIMEOUT_MS,UA);probes.push({checked_at:at,reachable_now:true,http_status:m.status,latency_ms:m.latency_ms,error:null});}
     catch(e){probes.push({checked_at:at,reachable_now:false,http_status:null,latency_ms:null,error:e instanceof Error&&e.name==='AbortError'?'timeout':'connect-failure'});}
   }
+  const history = await historyFor(target.hostname, target.port, probes, query);
   const last=probes[probes.length-1],status=last.http_status,latency=last.latency_ms,reachableNow=last.reachable_now,errorClass=last.error;
   const successful=probes.filter(p=>p.reachable_now),latencies=successful.map(p=>p.latency_ms!).sort((a,b)=>a-b);
   const median=latencies.length?latencies.length%2?latencies[Math.floor(latencies.length/2)]:(latencies[latencies.length/2-1]+latencies[latencies.length/2])/2:null;
@@ -215,11 +318,12 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const allAnswered=successful.length===probes.length;
   const badStatus=successful.find(p=>p.http_status===null||p.http_status<200||p.http_status>=400)??null;
   const lastOk=successful.length?successful[successful.length-1]:null;
-  const answer=successful.length===0
+  const historySentence=history.uptime_pct===null?'':` Recorded over the last ${history.period_hours} h: ${history.uptime_pct}% of ${history.sample_size} probes up.`;
+  const answer=(successful.length===0
     ? `${target.hostname} (port ${target.port}) is DOWN: no probe answered within ${TIMEOUT_MS/1000}s. Checked ${sample.sample_ended_at}.`
     : badStatus
       ? `${target.hostname} (port ${target.port}) answered HTTP ${badStatus.http_status} in ${badStatus.latency_ms} ms, ${successful.length} of 3 probes answered; reachable, not healthy. Checked ${sample.sample_ended_at}.`
-      : `${target.hostname} (port ${target.port}) is ${allAnswered?'UP':'PARTIALLY UP'}: HTTP ${lastOk!.http_status} in ${lastOk!.latency_ms} ms${allAnswered?'':', on the last probe that answered'}, ${successful.length} of 3 probes answered. Checked ${sample.sample_ended_at}.`;
+      : `${target.hostname} (port ${target.port}) is ${allAnswered?'UP':'PARTIALLY UP'}: HTTP ${lastOk!.http_status} in ${lastOk!.latency_ms} ms${allAnswered?'':', on the last probe that answered'}, ${successful.length} of 3 probes answered. Checked ${sample.sample_ended_at}.`)+historySentence;
   rememberReading(readingKey,{at:Date.parse(sample.sample_ended_at),url:target.url,hostname:target.hostname,port:target.port,
     reachable_now:reachableNow,http_status:status??null,latency_ms:latency??null,probe_successes:successful.length,probe_count:probes.length,
     median_latency_ms:median,sample_started_at:sample.sample_started_at,sample_ended_at:sample.sample_ended_at});
@@ -243,5 +347,6 @@ export async function handleServerUptime(query: Record<string, string | undefine
     { is_up: successful.length === 0 ? false : answeredOk,
       status_code: successful.length === 0 ? null : (badStatus ? badStatus.http_status : lastOk!.http_status),
       error: successful.length === 0 ? `no probe answered within ${TIMEOUT_MS/1000} s` : badStatus ? `HTTP ${badStatus.http_status}` : null,
-      summary: probeAnswer, service: target.hostname, probed: probedUrl, ...(pathNote ? { path_note: pathNote } : {}) });
+      summary: probeAnswer, service: target.hostname, probed: probedUrl, ...(pathNote ? { path_note: pathNote } : {}),
+      history });
 }

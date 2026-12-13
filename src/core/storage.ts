@@ -268,6 +268,16 @@ export const saveMacroCache = async (url: string, body: string, fetchedAt: strin
 export const deleteMacroCache = async (url: string): Promise<void> =>
   isPg() ? withWriteDeadline("deleteMacroCache", pg.deleteMacroCacheRowPg(url)) : sqlite.deleteMacroCacheRow(url);
 
+// Uptime probe history (see src/handlers/serverUptime.ts). Writes go through the same bounded
+// deadline as every other request-path write, so a stalled database cannot hold a judged answer.
+export type { UptimeProbeRow, UptimeProbeSummary } from "./db";
+export const saveUptimeProbes = async (rows: import("./db").UptimeProbeRow[]): Promise<void> =>
+  isPg() ? withWriteDeadline("saveUptimeProbes", pg.saveUptimeProbesPg(rows)) : sqlite.saveUptimeProbes(rows);
+export const getUptimeProbeSummary = async (host: string, port: number, sinceIso: string): Promise<import("./db").UptimeProbeSummary> =>
+  isPg() ? pg.getUptimeProbeSummaryPg(host, port, sinceIso) : sqlite.getUptimeProbeSummary(host, port, sinceIso);
+export const pruneUptimeProbes = async (beforeIso: string): Promise<number> =>
+  isPg() ? withWriteDeadline("pruneUptimeProbes", pg.pruneUptimeProbesPg(beforeIso)) : sqlite.pruneUptimeProbes(beforeIso);
+
 export const purgeGridCacheOverflow = async (maxRows?: number, nowMs?: number): Promise<number> =>
   isPg() ? pg.purgeGridCacheOverflowPg(maxRows, nowMs) : sqlite.purgeGridCacheOverflow(maxRows, nowMs);
 

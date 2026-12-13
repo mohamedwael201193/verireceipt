@@ -805,6 +805,22 @@ export function getDb(): Database.Database {
       body TEXT NOT NULL,
       fetched_at TEXT NOT NULL
     );
+    -- Probe history for /v1/server-uptime: the observations this service actually
+    -- made, kept so an uptime percentage is computed from recorded probes and never
+    -- from a single call. answered = a response came back; healthy = that response
+    -- was 2xx/3xx. Nothing here is inferred.
+    CREATE TABLE IF NOT EXISTS uptime_probes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host TEXT NOT NULL,
+      port INTEGER NOT NULL,
+      probed_at TEXT NOT NULL,
+      answered INTEGER NOT NULL,
+      healthy INTEGER NOT NULL,
+      status_code INTEGER,
+      latency_ms INTEGER,
+      error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS uptime_probes_host_at ON uptime_probes (host, port, probed_at);
   `);
     // Migrate pre-existing grid_cache tables (created before ingested_at /
     // upstream_url existed): ADD COLUMN is idempotent via the PRAGMA check.
@@ -1675,6 +1691,51 @@ export function clearMacroCacheRows(): void {
 
 export function deleteMacroCacheRow(url: string): void {
   getDb().prepare("DELETE FROM macro_cache WHERE url = ?").run(url);
+}
+
+/** One recorded reachability observation. `probed_at` is when the probe was made, not when it was stored. */
+export interface UptimeProbeRow {
+  host: string;
+  port: number;
+  probed_at: string;
+  answered: boolean;
+  healthy: boolean;
+  status_code: number | null;
+  latency_ms: number | null;
+  error: string | null;
+}
+
+/** What the recorded probes say about one host over one period. Counts only, never a percentage. */
+export interface UptimeProbeSummary {
+  sample_size: number;
+  answered: number;
+  healthy: number;
+  first_at: string | null;
+  last_at: string | null;
+}
+
+export function saveUptimeProbes(rows: UptimeProbeRow[]): void {
+  if (rows.length === 0) return;
+  const stmt = getDb().prepare(
+    "INSERT INTO uptime_probes (host, port, probed_at, answered, healthy, status_code, latency_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const write = getDb().transaction((rs: UptimeProbeRow[]) => {
+    for (const r of rs) stmt.run(r.host, r.port, r.probed_at, r.answered ? 1 : 0, r.healthy ? 1 : 0, r.status_code, r.latency_ms, r.error);
+  });
+  write(rows);
+}
+
+export function getUptimeProbeSummary(host: string, port: number, sinceIso: string): UptimeProbeSummary {
+  const row = getDb().prepare(
+    `SELECT COUNT(*) AS sample_size, COALESCE(SUM(answered), 0) AS answered, COALESCE(SUM(healthy), 0) AS healthy,
+            MIN(probed_at) AS first_at, MAX(probed_at) AS last_at
+       FROM uptime_probes WHERE host = ? AND port = ? AND probed_at >= ?`).get(host, port, sinceIso) as UptimeProbeSummary;
+  return { sample_size: Number(row.sample_size), answered: Number(row.answered), healthy: Number(row.healthy),
+    first_at: row.first_at ?? null, last_at: row.last_at ?? null };
+}
+
+/** Keep the history bounded: probes older than the cutoff are removed. Returns rows deleted. */
+export function pruneUptimeProbes(beforeIso: string): number {
+  return getDb().prepare("DELETE FROM uptime_probes WHERE probed_at < ?").run(beforeIso).changes;
 }
 
 export interface GridRevalidateState {
