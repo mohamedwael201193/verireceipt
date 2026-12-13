@@ -162,8 +162,12 @@ describe("SSRF follow-ups (reviewer)", () => {
     const target=await guardPublicHttpUrl("https://[2606:4700:4700::1111]", "url");
     expect(target.addresses).toEqual(["2606:4700:4700::1111"]);
   });
-  it("route query ambiguity fails before a connection",async()=>{
-    const app=buildServer();try{for(const url of ["/v1/api-health?url=example.com&url=example.org","/v1/server-uptime?host=example.com&extra=1"]){expect((await app.inject({method:"GET",url})).statusCode).toBe(400);}}finally{await app.close();}
+  it("a repeated recognised parameter fails before a connection; an unread one is disclosed, not refused",async()=>{
+    const app=buildServer();try{
+      expect((await app.inject({method:"GET",url:"/v1/api-health?url=example.com&url=example.org"})).statusCode).toBe(400);
+      const r=await app.inject({method:"GET",url:"/v1/server-uptime?host=localhost&extra=1"});
+      expect(r.statusCode).toBe(200);expect(r.json()).toMatchObject({ignored_parameters:['extra'],ignored_parameter_count:1,guard_code:'PRIVATE_HOST'});
+    }finally{await app.close();}
   });
   it("a trailing-dot hostname shares the rate-limit key with its plain form", async () => {
     __clearRateLimitsForTests();
@@ -224,9 +228,30 @@ it.each(['localhost','127.0.0.1','https://example.com:22','metadata.example.com'
   const receipt=result.receipt as any;const stored=await getReceiptEvidence(receipt.receipt_id);expect(sha256Hex(stored.evidence!)).toBe(receipt.raw_response_sha256);expect(JSON.parse(stored.evidence!.toString())).toMatchObject({http_attempted:false,reachable_now:null});expect(JSON.parse(stored.evidence!.toString()).scope).toContain('guard decision only');expect(Object.keys(JSON.parse(stored.evidence!.toString())).sort()).toEqual(['checked_at','guard_code','http_attempted','http_status','latency_ms','reachable_now','requested_target_sha256','scope'].sort());expect(stored.evidence!.toString()).not.toContain(host);expect(JSON.stringify(result)).not.toContain(host);expect(JSON.stringify(log.mock.calls)).not.toContain(host);
  }finally{log.mockRestore();}
 });
-it('uptime malformed/missing input and rate limits remain refusals, not successful probes',async()=>{
+it('uptime malformed/missing input remain refusals; a repeat target is answered from the reading just taken, not refused',async()=>{
  await expect(handleServerUptime({})).rejects.toMatchObject({code:'MISSING_PARAM'});await expect(handleServerUptime({host:'ftp://example.com'})).rejects.toMatchObject({code:'BAD_SCHEME'});
- fakeDns({'example.com':['93.184.216.34']});stubFetch(200);await handleServerUptime({host:'example.com'});await expect(handleServerUptime({host:'example.com'})).rejects.toMatchObject({code:'RATE_LIMITED'});
+ fakeDns({'example.com':['93.184.216.34']});stubFetch(200);
+ const first=await handleServerUptime({host:'example.com'});const probes=vi.mocked(httpsRequest).mock.calls.length;
+ const again=await handleServerUptime({host:'example.com'});
+ expect(vi.mocked(httpsRequest).mock.calls.length).toBe(probes);
+ expect(again).toMatchObject({served_from_cache:true,http_status:200,reachable_now:true,status:'reachable',probe_successes:3});
+ expect(again.age_seconds).toBeGreaterThanOrEqual(0);
+ expect(String(again.answer)).toMatch(/^example\.com \(port 443\) is UP: HTTP 200 in \d+ ms, 3 of 3 probes answered, checked \d+s ago\. This repeats that reading; no new probe was made\.$/);
+ expect((again.receipt as any).receipt_id).not.toBe((first.receipt as any).receipt_id);
+ const stored=await getReceiptEvidence((again.receipt as any).receipt_id);
+ expect(JSON.parse(stored.evidence!.toString())).toMatchObject({served_from_cache:true,no_new_probe:true});
+});
+it('a repeat after the one-minute window probes again instead of repeating the old reading',async()=>{
+ vi.useFakeTimers({shouldAdvanceTime:true});
+ try{
+  fakeDns({'example.net':['93.184.216.34']});stubFetch(200);
+  const first=await handleServerUptime({host:'example.net'});const probes=vi.mocked(httpsRequest).mock.calls.length;
+  expect(first.served_from_cache).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(61000);
+  const second=await handleServerUptime({host:'example.net'});
+  expect(vi.mocked(httpsRequest).mock.calls.length).toBeGreaterThan(probes);
+  expect(second.served_from_cache).toBeUndefined();
+ }finally{vi.useRealTimers();}
 });
 
 it('blocked uptime route returns an honest200unknown envelope without probing',async()=>{
