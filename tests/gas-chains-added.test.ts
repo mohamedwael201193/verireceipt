@@ -31,7 +31,7 @@ describe("added gas chains", () => {
     const req: string[] = []; stub(same(chain, "0x3b9aca00"), req);
     const r = await handleGasPrice({ chain });
     expect(r).toMatchObject({ chain, gas_price_gwei: 1, transfer_fee_usd: 0.063 });
-    expect(String(r.answer)).toContain(`on ${chain}`); expect(String((r.limitations as string[]).join(" "))).toContain("3/3 sources agreed");
+    expect(String(r.answer)).toContain(`on ${chain}`); expect(String((r.limitations as string[]).join(" "))).toContain("Gas price: 3 of 3 sources agreed");
     expect(req.filter(u => !u.includes("coinbase")).every(u => RPCS[chain].includes(u))).toBe(true);
     expect(req.some(u => RPCS[chain].includes(u))).toBe(true);
   });

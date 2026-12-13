@@ -30,10 +30,10 @@ it('recorded Sepolia two-success403 states actual quorum in answer and receipt, 
   recordedReplay('sepolia');
   const out = await handleGasPrice({ chain: 'sepolia' });
   expect(out.gas_price_wei).toBe('19');
-  expect(String((out.limitations as string[]).join(' '))).toContain('2/3 sources agreed');
-  expect(String((out.limitations as string[]).join(' '))).not.toContain('3/3');
+  expect(String((out.limitations as string[]).join(' '))).toContain('Gas price: 2 of 3 sources agreed');
+  expect(String((out.limitations as string[]).join(' '))).not.toContain('3 of 3');
   expect((out.receipt as any).quorum_votes).toBe('2/3 sources agreed');
-  expect(JSON.stringify(out.receipt)).not.toContain('3/3');
+  expect(JSON.stringify(out.receipt)).not.toContain('3 of 3');
   expect(vi.mocked(saveReceipt).mock.calls[0][1]).toBe(raw);
 });
 it('recorded Base one-success403 refuses no-quorum after repoll', async () => {

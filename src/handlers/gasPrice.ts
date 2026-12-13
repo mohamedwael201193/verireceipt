@@ -382,13 +382,14 @@ async function handleGasPriceCore(
   const defaultNote = !chainRaw ? "no chain given; defaulted to ethereum" : "";
   const usdClause = usdFee === null ? "" : `, so a 21,000-gas transfer costs about $${plain(usdFee)}`;
   const limitations: string[] = [
-    `${votes}.`,
+    `Gas price: ${votes.replace(/^(\d+)\/(\d+)/, "$1 of $2")}.`,
     "Not a quote for a future transaction; the price moves block to block.",
   ];
   if (!testnet && noUsd) limitations.push(`USD transfer fee not given: no verified USD spot for ${tokenSymbol} is used and nothing is estimated.`);
   if (testnet) limitations.push("Testnet gas is near zero; this is the real quorum value, and the testnet gas token has no mainnet USD valuation.");
   if (context) {
-    limitations.push(`Base fee ${plain(Number(fields.base_fee_gwei))} gwei and suggested priority fee ${fields.priority_fee_gwei === null ? "unavailable (no agreeing suggestion)" : `${plain(Number(fields.priority_fee_gwei))} gwei`} are a separate fixed-block read at block ${fields.block_number}, not the block this gas price came from; priority is a contemporaneous node suggestion, not a block-bound or future quote.`);
+    const feeWords = String(fields.fee_context_quorum ?? "").replace(/^(\d+)\/(\d+)/, "$1 of $2");
+    limitations.push(`Base fee ${plain(Number(fields.base_fee_gwei))} gwei and suggested priority fee ${fields.priority_fee_gwei === null ? "unavailable (no agreeing suggestion)" : `${plain(Number(fields.priority_fee_gwei))} gwei`} are a separate fixed-block read at block ${fields.block_number}, not the block this gas price came from${feeWords ? `; fee context (base fee at block ${fields.block_number}): ${feeWords}` : ""}; priority is a contemporaneous node suggestion, not a block-bound or future quote.`);
   } else {
     limitations.push("Base fee, priority fee and block context unavailable; not estimated.");
   }
@@ -402,6 +403,6 @@ async function handleGasPriceCore(
     answer,
     verdict: "verified",
     confidence: pair.count === total ? 1.0 : 0.9,
-    source: `EVM RPC quorum (${chain}, 2-of-${total})`,
+    source: `quorum rule: 2 of ${total} agreeing; EVM RPC reads on ${chain}`,
   });
 }
