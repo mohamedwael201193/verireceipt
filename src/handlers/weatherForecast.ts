@@ -154,22 +154,47 @@ function weatherSeverity(code: number): number {
   return 0;
 }
 
-/** The window's condition: the most significant class present, then the highest hour count inside it,
- *  then the higher code. Hours are the tie-break inside a class, never the deciding vote across classes,
- *  so a frequent mild hour cannot outvote a significant one. Returns the counts it decided from so the
- *  answer can publish the same hours it used. */
+/** Sky-only codes: what the sky was doing, with no precipitation in it. */
+const SKY_CODES = new Set([0, 1, 2, 3, 45, 48]);
+
+/** The window's condition, stated as a sky word and, when it rained or snowed at all, a precipitation
+ *  qualifier.
+ *
+ *  The rule this replaces ranked every code by severity first, so one hour of snow outvoted twenty hours
+ *  of overcast and the answer told a reader "slight snow" about a day that was overcast from end to end.
+ *  That is false about the day, whatever any reader does with it. The dominant sky code now sets the
+ *  condition, because it is the thing that was true for most of the window, and precipitation is stated as
+ *  what happened at times inside it: "overcast, with slight snow at times". Hours decide inside each
+ *  group; severity only breaks a tie, so the answer never depends on the order the codes arrived in.
+ *
+ *  A window with no sky code at all (every hour raining) is answered by its precipitation alone, exactly
+ *  as before. Returns the counts it decided from so the answer publishes the same hours it used. */
 function dominantCondition(codes: number[]): { label: string; code: number; hours: number; total: number; byCode: Record<string, number> } {
   const counts = new Map<number, number>();
   for (const c of codes) counts.set(c, (counts.get(c) ?? 0) + 1);
-  let best = codes[0], bestN = 0;
-  for (const [code, n] of counts) {
-    const better = weatherSeverity(code) > weatherSeverity(best)
-      || (weatherSeverity(code) === weatherSeverity(best) && (n > bestN || (n === bestN && code > best)));
-    if (better) { best = code; bestN = n; }
-  }
   const byCode: Record<string, number> = {};
   for (const [code, n] of [...counts.entries()].sort((a, b) => a[0] - b[0])) byCode[String(code)] = n;
-  return { label: WMO_CONDITIONS[best] ?? `WMO weather code ${best}`, code: best, hours: counts.get(best) ?? 0, total: codes.length, byCode };
+  const mostFrequent = (inGroup: (code: number) => boolean): number | null => {
+    let best: number | null = null, bestN = -1;
+    for (const [code, n] of counts) {
+      if (!inGroup(code)) continue;
+      const better = n > bestN
+        || (n === bestN && best !== null && (weatherSeverity(code) > weatherSeverity(best)
+          || (weatherSeverity(code) === weatherSeverity(best) && code > best)));
+      if (best === null || better) { best = code; bestN = n; }
+    }
+    return best;
+  };
+  const sky = mostFrequent((c) => SKY_CODES.has(c));
+  const precip = mostFrequent((c) => !SKY_CODES.has(c));
+  const label = (code: number) => WMO_CONDITIONS[code] ?? `WMO weather code ${code}`;
+  // A sky word plus the precipitation that happened inside it, or the precipitation alone when the window
+  // had no sky code at all.
+  const base = sky ?? precip ?? codes[0];
+  const text = sky !== null && precip !== null
+    ? `${label(sky)}, with ${label(precip)} at times`
+    : label(base);
+  return { label: text, code: base, hours: counts.get(base) ?? 0, total: codes.length, byCode };
 }
 
 function forecastMalformed(message:string):ApiError{logWeatherStage('forecast','parse');return upstreamUnavailable('FORECAST_MALFORMED',message);}
