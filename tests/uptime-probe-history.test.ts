@@ -13,17 +13,19 @@ vi.mock("../src/handlers/ssrfGuard", () => ({
   measureGet: vi.fn(),
   dnsProbeFailure: vi.fn(),
 }));
+vi.mock("../src/core/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/core/storage")>();
+  return { ...actual, getUptimeProbeSummary: vi.fn(actual.getUptimeProbeSummary) };
+});
 import { measureGet } from "../src/handlers/ssrfGuard";
 import { handleServerUptime, resetUptimeRefusalsForTests } from "../src/handlers/serverUptime";
-import { saveUptimeProbes, pruneUptimeProbes, type UptimeProbeRow } from "../src/core/storage";
+import { saveUptimeProbes, getUptimeProbeSummary, type UptimeProbeRow } from "../src/core/storage";
+import { buildServer } from "../src/server";
 
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { vi.clearAllMocks(); resetUptimeRefusalsForTests(); });
 
 const PORT = 443;
-/** The answer is built from history recorded BEFORE the call, so the write from the previous call has
- *  to land before the next one reads. */
-const flush = () => new Promise((r) => setTimeout(r, 40));
 
 function seed(host: string, count: number, healthyCount: number, spanHours: number, endMs = Date.now()): void {
   const rows: UptimeProbeRow[] = [];
@@ -35,84 +37,116 @@ function seed(host: string, count: number, healthyCount: number, spanHours: numb
   saveUptimeProbes(rows);
 }
 
-describe("uptime: a percentage only from recorded probes", () => {
-  it("a first call has no history behind it and says so, and names the missing SLA target", async () => {
+describe("uptime: receipted probe totals, never a percentage of elapsed time", () => {
+  it("a first call has nothing recorded and says the sampling is demand-driven", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
     const out = await handleServerUptime({ host: "first.example.com" });
     expect(out).toMatchObject({
       uptime_pct: null, sla_target_pct: null, compliant: null,
-      uptime_sample_size: 0, uptime_sample_answered: 0,
-      uptime_period_hours: null, uptime_requested_period_hours: 24,
+      uptime_sample_size: 0, uptime_sample_answered: 0, uptime_sample_healthy: 0,
+      uptime_requested_period_hours: 24,
       uptime_history_source: "this service's own recorded probes; no external monitor runs",
     });
-    expect(out.note).toBe("0 recorded probes spanning no span before this call; an uptime percentage needs at least 30 probes spanning at least 6.0 hours, so none is published. No SLA target was named in the request, so compliance was not assessed.");
-    expect(String(out.answer)).not.toMatch(/% of \d+ probes up/);
+    expect(out.note).toContain("No probe of this address has been recorded in the last 24 hours");
+    expect(out.note).toContain("demand-driven: a probe is recorded only when this route is called");
+    expect(out.note).toContain("No SLA target was named in the request");
   });
 
-  it("a sample spread over eight hours is a percentage, and compliance needs a target the caller named", async () => {
+  it("publishes the receipted counts and the span, and states that a named target was not compared", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
-    seed("spread.example.com", 37, 35, 8); // 35 of 37 healthy = 94.59%
-    const out = await handleServerUptime({ host: "spread.example.com", sla_target: "90" });
-    expect(out).toMatchObject({ uptime_pct: 94.59, uptime_sample_size: 37, uptime_sample_answered: 37, sla_target_pct: 90, compliant: true });
+    seed("totals.example.com", 37, 35, 8);
+    const out = await handleServerUptime({ host: "totals.example.com", sla_target: "90" });
+    expect(out).toMatchObject({
+      uptime_pct: null, compliant: null, sla_target_pct: 90,
+      uptime_sample_size: 37, uptime_sample_answered: 37, uptime_sample_healthy: 35,
+    });
     expect(out.uptime_period_hours).toBe(8);
-    expect(out.note).toContain("35 of 37 recorded probes spanning 8.0 hours");
-    expect(out.note).toContain("Meets the named SLA target of 90%.");
-    expect(String(out.answer)).toContain(" Recorded history: 94.59% of 37 probes up over 8 h.");
-
-    await flush(); // this call's three probes land, so the next call sees 40, of which 38 healthy
-    const strict = await handleServerUptime({ host: "spread.example.com", sla_target: "99.9" });
-    expect(strict).toMatchObject({ uptime_pct: 95, uptime_sample_size: 40, sla_target_pct: 99.9, compliant: false });
-    expect(strict.note).toContain("Does not meet the named SLA target of 99.9%.");
-
-    const noTarget = await handleServerUptime({ host: "spread.example.com" });
-    expect(noTarget).toMatchObject({ sla_target_pct: null, compliant: null });
-    expect(noTarget.uptime_pct).not.toBeNull();
-    expect(noTarget.note).toContain("No SLA target was named in the request, so compliance was not assessed.");
+    expect(out.note).toContain("37 recorded probes of this address in the last 24 hours, spanning 8.0 hours");
+    expect(out.note).toContain("35 healthy (2xx or 3xx), 2 answered without a healthy status, 0 not answered at all");
+    expect(out.note).toContain("A named SLA target of 90% was not compared");
+    expect(String(out.answer)).not.toMatch(/% uptime|% up/);
   });
 
-  it("a big sample crammed into two minutes is still not a percentage, and a named target is not compared", async () => {
+  it("an unusable target is named as unusable, never reported as absent", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
-    seed("crammed.example.com", 40, 40, 0.033); // forty probes inside two minutes
-    const out = await handleServerUptime({ host: "crammed.example.com", sla_target: "99.9" });
-    expect(out.uptime_pct).toBeNull();
-    expect(out).toMatchObject({ uptime_sample_size: 40, sla_target_pct: 99.9, compliant: null });
-    expect(out.note).toBe("40 recorded probes spanning 2 minutes before this call; an uptime percentage needs at least 30 probes spanning at least 6.0 hours, so none is published. The named SLA target of 99.9% was not compared, because no percentage could be published.");
+    const out = await handleServerUptime({ host: "badtarget.example.com", sla_target: "abc" });
+    expect(out.sla_target_pct).toBeNull();
+    expect(out.note).toContain('The SLA target "abc" is not a percentage this route can read');
+    expect(out.note).not.toContain("No SLA target was named");
   });
 
-  it("a short period is answered from a dense sample, because the span gate scales to the period asked for", async () => {
+  it("a target with more than two decimals is refused rather than rounded", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
-    seed("short.example.com", 40, 40, 0.5); // forty probes across half an hour
-    const twoHours = await handleServerUptime({ host: "short.example.com", period_hours: "2" });
-    expect(twoHours).toMatchObject({ uptime_pct: 100, uptime_sample_size: 40, uptime_period_hours: 0.5, uptime_requested_period_hours: 2 });
-
-    const day = await handleServerUptime({ host: "short.example.com" });
-    expect(day).toMatchObject({ uptime_pct: null, uptime_requested_period_hours: 24 });
-    expect(day.note).toContain("spanning at least 6.0 hours");
+    const out = await handleServerUptime({ host: "precise.example.com", sla_target: "99.975" });
+    expect(out.sla_target_pct).toBeNull();
+    expect(out.note).toContain('The SLA target "99.975" is not a percentage this route can read');
   });
 
-  it("a long period names the span actually measured, never the period requested", async () => {
+  it("two different targets under two aliases abstain instead of picking one", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
-    seed("long.example.com", 40, 39, 6.5); // a 6.5 hour sample, asked about as 720 hours
-    const out = await handleServerUptime({ host: "long.example.com", period_hours: "720" });
-    expect(out).toMatchObject({ uptime_pct: 97.5, uptime_sample_size: 40, uptime_period_hours: 6.5, uptime_requested_period_hours: 720 });
-    expect(out.note).toContain("spanning 6.5 hours");
-    expect(out.note).not.toContain("720");
-    expect(String(out.answer)).toContain("97.5% of 40 probes up over 6.5 h.");
-    expect(String(out.answer)).not.toContain("720");
+    const out = await handleServerUptime({ host: "twotargets.example.com", sla_target: "99.97", sla: "98" });
+    expect(out.sla_target_pct).toBeNull();
+    expect(out.note).toContain("Two different SLA targets were named (99.97, 98)");
   });
 
-  it("the requested period is the caller's when it is usable, the 24 h default otherwise", async () => {
+  it("the same target under two aliases is one target", async () => {
     vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
-    const seven = await handleServerUptime({ host: "period.example.com", period_hours: "168" });
-    expect(seven.uptime_requested_period_hours).toBe(168);
-    const nonsense = await handleServerUptime({ host: "period2.example.com", period_hours: "-4" });
-    expect(nonsense.uptime_requested_period_hours).toBe(24);
+    const out = await handleServerUptime({ host: "sametarget.example.com", sla_target: "99.9", sla: "99.90" });
+    expect(out.sla_target_pct).toBe(99.9);
+    expect(out.note).toContain("A named SLA target of 99.9% was not compared");
   });
 
-  it("history is bounded: prune removes only probes older than the cutoff", async () => {
-    const old = new Date(Date.now() - 40 * 86400000).toISOString();
-    saveUptimeProbes([{ host: "old.example.com", port: PORT, probed_at: old, answered: true, healthy: true, status_code: 200, latency_ms: 5, error: null }]);
-    const removed = await pruneUptimeProbes(new Date(Date.now() - 30 * 86400000).toISOString());
-    expect(removed).toBe(1);
+  it("an unusable period says so instead of reporting the default as the request", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    const out = await handleServerUptime({ host: "badperiod.example.com", period_hours: "soon" });
+    expect(out.uptime_requested_period_hours).toBe(24);
+    expect(out.note).toContain('The period "soon" is not a usable number of hours, so the last 24 hours was used instead');
+  });
+
+  it("two different periods abstain rather than picking one", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    const out = await handleServerUptime({ host: "twoperiods.example.com", period_hours: "2", hours: "48" });
+    expect(out.uptime_requested_period_hours).toBe(24);
+    expect(out.note).toContain("Two different periods were named (2, 48)");
+  });
+
+  it("a usable period is the one read, and the answer names it", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    seed("shortperiod.example.com", 12, 12, 1);
+    const out = await handleServerUptime({ host: "shortperiod.example.com", period_hours: "2" });
+    expect(out.uptime_requested_period_hours).toBe(2);
+    expect(out.note).toContain("in the last 2 hours");
+  });
+
+  it("a failed history read leaves the counts unknown, not zero", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    vi.mocked(getUptimeProbeSummary).mockRejectedValueOnce(new Error("read failed"));
+    const out = await handleServerUptime({ host: "readfailed.example.com" });
+    expect(out).toMatchObject({ uptime_sample_size: null, uptime_sample_answered: null, uptime_sample_healthy: null, uptime_pct: null, compliant: null });
+    expect(out.note).toContain("The recorded probe history could not be read, so no probe totals are published");
+    expect(out.note).not.toContain("No probe of this address has been recorded");
+  });
+
+  it("the counts in the sentence are the counts in the fields", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    seed("oneartefact.example.com", 11, 10, 3);
+    const out = await handleServerUptime({ host: "oneartefact.example.com" });
+    expect(out.note).toContain(`${out.uptime_sample_size} recorded probes`);
+    expect(out.note).toContain(`${out.uptime_sample_healthy} healthy (2xx or 3xx)`);
+    expect(out.note).toContain(`${Number(out.uptime_sample_size) - Number(out.uptime_sample_healthy)} answered without a healthy status`);
+  });
+
+  it("the route passes the SLA target and the period to the handler", async () => {
+    vi.mocked(measureGet).mockResolvedValue({ status: 200, latency_ms: 10 });
+    const app = buildServer();
+    try {
+      const res = await app.inject({ method: "GET", url: "/v1/server-uptime?host=route.example.com&sla_target=99.9&period_hours=2" });
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body);
+      expect(body.sla_target_pct).toBe(99.9);
+      expect(body.uptime_requested_period_hours).toBe(2);
+      expect(body.uptime_pct).toBeNull();
+      expect(body.compliant).toBeNull();
+    } finally { await app.close(); }
   });
 });

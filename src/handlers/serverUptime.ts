@@ -81,62 +81,94 @@ const DATA_SOURCE = "live HTTP probe from one location";
 const NOTE = "three spaced probes from one location; no uptime percentage over time is known for this address";
 
 // ---- Recorded probe history -------------------------------------------------
-// An uptime percentage is a claim about the past. This service runs no monitor, so the only honest
-// source is the probes it actually made: every call records the three probes it took, and a
-// percentage is published only when the recorded sample is both large enough and spread far enough
-// across the period to mean something. One judge call is three probes; it can never become a
-// percentage, and a hundred probes inside one minute cannot either.
+// This service runs no monitor. Every probe row it holds was recorded because somebody called this
+// route, so the history is a demand-driven sample and the gaps between probes are unobserved. That makes
+// a share of ELAPSED time unprovable however many rows there are, so this route publishes no uptime
+// percentage and no compliance verdict at all: it publishes the receipted counts of the probes it
+// actually recorded, the span they cover, and a sentence saying what they are and are not.
+// A time-based claim needs a sampling and coverage contract first - the schedule, how monitor gaps are
+// detected, the health rule, and how missed intervals are treated - and only then does scheduling probes
+// support one. A cron alone does not make an SLA claim valid. That is a design project, not this route.
 const HISTORY_PERIOD_HOURS = 24;
-const HISTORY_MIN_PROBES = 30;
-const HISTORY_MIN_SPAN_HOURS = 6;
-/** The span gate is the smaller of six hours and a quarter of the period the caller asked about, so a
- *  short period can still be answered from a dense sample while a long one is never answered from a
- *  sliver of it. */
-const minSpanHoursFor = (periodHours: number): number => Math.min(HISTORY_MIN_SPAN_HOURS, periodHours / 4);
 const HISTORY_KEEP_DAYS = 30;
 const HISTORY_MAX_PERIOD_HOURS = 24 * 30;
 const HISTORY_SOURCE = "this service's own recorded probes; no external monitor runs";
+const SAMPLING = "demand-driven: a probe is recorded only when this route is called, so the gaps between probes are unobserved";
+const SLA_TARGET_KEYS = ["sla_target", "sla_target_pct", "target_sla", "sla"] as const;
+const PERIOD_KEYS = ["period_hours", "window_hours", "hours"] as const;
+/** Every query key this route reads. The route whitelist spreads this list, so a key the handler reads
+ *  can never be dropped at the edge: a dropped sla_target is a caller's question answered without it. */
+export const UPTIME_HISTORY_PARAMS = [...SLA_TARGET_KEYS, ...PERIOD_KEYS];
 let historyWrites = 0;
 
 export interface UptimeHistory {
-  uptime_pct: number | null;
+  uptime_pct: null;
   sla_target_pct: number | null;
-  compliant: boolean | null;
+  compliant: null;
   sample_size: number | null;
   sample_answered: number | null;
+  sample_healthy: number | null;
   period_hours: number | null;
   requested_period_hours: number | null;
   window_from: string | null;
   window_to: string | null;
+  sampling: string;
   history_source: string;
   note: string;
 }
 
 const NO_HISTORY: UptimeHistory = { uptime_pct: null, sla_target_pct: null, compliant: null, sample_size: null,
-  sample_answered: null, period_hours: null, requested_period_hours: null, window_from: null, window_to: null, history_source: HISTORY_SOURCE, note: NOTE };
+  sample_answered: null, sample_healthy: null, period_hours: null, requested_period_hours: null,
+  window_from: null, window_to: null, sampling: SAMPLING, history_source: HISTORY_SOURCE, note: NOTE };
 
-/** The period a caller asked about, in hours, else the 24 h default. An unusable value falls back to
- *  the default rather than being silently clamped, and the answer always states the period used. */
-function periodHoursOf(query: Record<string, string | undefined>): number {
-  for (const k of ["period_hours", "window_hours", "hours"] as const) {
+/** A parameter as the caller sent it. Absent, unusable, and two different values under different aliases
+ *  are three different situations and the answer says which one happened. Picking one by argument order
+ *  would turn an ambiguous request into a confident answer, which is the failure this route exists to
+ *  avoid: abstaining on ambiguity is the point, not a limitation. */
+type ParamRead<T> =
+  | { state: "absent" }
+  | { state: "invalid"; raw: string }
+  | { state: "conflicting"; raws: string[] }
+  | { state: "ok"; raw: string; value: T };
+
+function readParam<T>(query: Record<string, string | undefined>, keys: readonly string[],
+  parse: (raw: string) => T | null): ParamRead<T> {
+  const seen: { raw: string; value: T | null }[] = [];
+  for (const k of keys) {
     const raw = (query[k] ?? "").trim();
-    if (!raw) continue;
-    const n = Number(raw);
-    if (Number.isFinite(n) && n > 0 && n <= HISTORY_MAX_PERIOD_HOURS) return n;
+    if (raw) seen.push({ raw, value: parse(raw) });
   }
-  return HISTORY_PERIOD_HOURS;
+  if (seen.length === 0) return { state: "absent" };
+  const distinct = new Set(seen.map((x) => (x.value === null ? `unusable:${x.raw}` : String(x.value))));
+  if (distinct.size > 1) return { state: "conflicting", raws: [...new Set(seen.map((x) => x.raw))] };
+  const first = seen[0];
+  if (first.value === null) return { state: "invalid", raw: first.raw };
+  return { state: "ok", raw: first.raw, value: first.value };
 }
 
-/** The SLA target the caller named, or null. We publish no default target: a target nobody stated is
- *  our invention, and "compliant" measured against it would be a claim about someone else's rule. */
-function slaTargetOf(query: Record<string, string | undefined>): number | null {
-  for (const k of ["sla_target", "sla_target_pct", "target_sla", "sla"] as const) {
-    const raw = (query[k] ?? "").trim().replace(/%$/, "");
-    if (!raw) continue;
-    const n = Number(raw);
-    if (Number.isFinite(n) && n > 0 && n <= 100) return n;
-  }
-  return null;
+/** An SLA target as an integer number of hundredths of a percent, read from the decimal string so the
+ *  caller's figure never passes through binary floating point (57.5 has no exact binary form, and a
+ *  target that silently becomes 57.49999999999999 changes an answer). More than two decimals is refused
+ *  rather than rounded: 99.975 is neither 99.97 nor 99.98, and rounding the caller's target to make the
+ *  arithmetic convenient is inventing their rule. */
+function parseSlaTarget(raw: string): number | null {
+  const m = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(raw.replace(/%$/, "").trim());
+  if (!m) return null;
+  const hundredths = Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
+  return hundredths > 0 && hundredths <= 10000 ? hundredths : null;
+}
+
+/** A percentage the caller named, printed back the way they would write it: 9997 -> "99.97". */
+function percentText(hundredths: number): string {
+  return (hundredths / 100).toFixed(2).replace(/\.?0+$/, "");
+}
+
+/** The period a caller asked about, in hours. An unusable or ambiguous value falls back to the default
+ *  and the answer states that it did, rather than reporting the default as the period that was asked for. */
+function parsePeriodHours(raw: string): number | null {
+  if (!/^\d{1,4}(?:\.\d{1,4})?$/.test(raw.trim())) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 && n <= HISTORY_MAX_PERIOD_HOURS ? n : null;
 }
 
 function spanText(fromMs: number | null, toMs: number | null): string {
@@ -163,8 +195,9 @@ async function readWithDeadline<T>(p: Promise<T>, ms: number): Promise<{ value: 
 async function historyFor(host: string, port: number,
   probes: { checked_at: string; reachable_now: boolean; http_status: number | null; latency_ms: number | null }[],
   query: Record<string, string | undefined>): Promise<UptimeHistory> {
-  const slaTarget = slaTargetOf(query);
-  const hours = periodHoursOf(query);
+  const target = readParam(query, SLA_TARGET_KEYS, parseSlaTarget);
+  const period = readParam(query, PERIOD_KEYS, parsePeriodHours);
+  const hours = period.state === "ok" ? period.value : HISTORY_PERIOD_HOURS;
   const since = new Date(Date.now() - hours * 3600000).toISOString();
 
   let summary: { sample_size: number; answered: number; healthy: number; first_at: string | null; last_at: string | null } | null = null;
@@ -185,35 +218,45 @@ async function historyFor(host: string, port: number,
     .then(() => { if (++historyWrites % 100 === 0) return pruneUptimeProbes(new Date(Date.now() - HISTORY_KEEP_DAYS * 86400000).toISOString()); })
     .catch((e: unknown) => console.info(JSON.stringify({ event: "uptime_history_write_failed", reason: e instanceof Error ? e.name : "unknown" })));
 
+  // A read that failed or timed out leaves the counts UNKNOWN, never zero: a false zero reads as "no
+  // probe was ever unhealthy" and is the one wrong answer this route can give that looks like good news.
+  const known = !readTimedOut && summary !== null;
   const size = summary?.sample_size ?? 0;
   const healthy = summary?.healthy ?? 0;
+  const answered = summary?.answered ?? 0;
   const fromMs = summary?.first_at ? Date.parse(summary.first_at) : null;
   const toMs = summary?.last_at ? Date.parse(summary.last_at) : null;
   const spanHours = fromMs !== null && toMs !== null ? (toMs - fromMs) / 3600000 : 0;
-  const neededSpanHours = minSpanHoursFor(hours);
-  const enough = size >= HISTORY_MIN_PROBES && spanHours >= neededSpanHours;
-  const pct = enough ? Math.round((healthy / size) * 10000) / 100 : null;
   const span = spanText(fromMs, toMs);
+  const periodText = `${hours} hours`;
 
   const parts: string[] = [];
-  if (readTimedOut) {
-    parts.push(`The recorded probe history could not be read within ${HISTORY_READ_DEADLINE_MS} ms, so no uptime percentage is published for this answer.`);
-  } else if (pct === null) {
-    parts.push(`${size} recorded probe${size === 1 ? "" : "s"} spanning ${span} before this call; an uptime percentage needs at least ${HISTORY_MIN_PROBES} probes spanning at least ${spanText(0, neededSpanHours * 3600000)}, so none is published.`);
+  // What was recorded, and nothing that claims a share of elapsed time.
+  if (!known) {
+    parts.push(`The recorded probe history could not be read${readTimedOut ? ` within ${HISTORY_READ_DEADLINE_MS} ms` : ""}, so no probe totals are published for this answer.`);
+  } else if (size === 0) {
+    parts.push(`No probe of this address has been recorded in the last ${periodText}, so there are no totals to publish.`);
   } else {
-    parts.push(`${healthy} of ${size} recorded probes spanning ${span} (${summary!.first_at} to ${summary!.last_at}) answered with a 2xx or 3xx status: ${pct}% up, measured by this service's own probes before this call.`);
+    parts.push(`${size} recorded probe${size === 1 ? "" : "s"} of this address in the last ${periodText}, spanning ${span} (${summary!.first_at} to ${summary!.last_at}): ${healthy} healthy (2xx or 3xx), ${answered - healthy} answered without a healthy status, ${size - answered} not answered at all.`);
   }
-  if (slaTarget === null) parts.push("No SLA target was named in the request, so compliance was not assessed.");
-  else if (pct === null) parts.push(`The named SLA target of ${slaTarget}% was not compared, because no percentage could be published.`);
-  else parts.push(`${pct >= slaTarget ? "Meets" : "Does not meet"} the named SLA target of ${slaTarget}%.`);
+  parts.push(`Sampling is ${SAMPLING}. These are counts of the probes this service recorded, not a share of elapsed time.`);
+  if (target.state === "absent") parts.push("No SLA target was named in the request, so nothing was compared against one.");
+  else if (target.state === "invalid") parts.push(`The SLA target "${target.raw}" is not a percentage this route can read (0 to 100, at most two decimals), so nothing was compared against it.`);
+  else if (target.state === "conflicting") parts.push(`Two different SLA targets were named (${target.raws.join(", ")}), so nothing was compared: which one the caller meant is not ours to pick.`);
+  else parts.push(`A named SLA target of ${percentText(target.value)}% was not compared: compliance is a claim about elapsed time, and a demand-driven sample cannot support one.`);
+  if (period.state === "invalid") parts.push(`The period "${period.raw}" is not a usable number of hours, so the last ${HISTORY_PERIOD_HOURS} hours was used instead.`);
+  else if (period.state === "conflicting") parts.push(`Two different periods were named (${period.raws.join(", ")}), so the last ${HISTORY_PERIOD_HOURS} hours was used rather than picking one.`);
+  else if (period.state === "absent") parts.push(`The period was not named, so the last ${HISTORY_PERIOD_HOURS} hours was used.`);
 
-  return { uptime_pct: pct, sla_target_pct: slaTarget,
-    compliant: pct !== null && slaTarget !== null ? pct >= slaTarget : null,
-    sample_size: size, sample_answered: summary?.answered ?? 0,
+  return { uptime_pct: null,
+    sla_target_pct: target.state === "ok" ? target.value / 100 : null,
+    compliant: null,
+    sample_size: known ? size : null, sample_answered: known ? answered : null, sample_healthy: known ? healthy : null,
     // What was measured, and separately what was asked for. The measured span is the one named.
-    period_hours: fromMs !== null && toMs !== null ? Math.round(spanHours * 100) / 100 : null,
+    period_hours: known && fromMs !== null && toMs !== null ? Math.round(spanHours * 100) / 100 : null,
     requested_period_hours: hours,
-    window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null, history_source: HISTORY_SOURCE,
+    window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null,
+    sampling: SAMPLING, history_source: HISTORY_SOURCE,
     note: parts.join(" ") };
 }
 
@@ -247,7 +290,8 @@ function withPlainShape(out: Record<string, unknown>, v: { is_up: boolean | null
     // The SLA block. Every one of these is either a measurement of ours or an explicit null with the
     // reason in `note`; none is a default we chose for the caller.
     uptime_pct: h.uptime_pct, sla_target_pct: h.sla_target_pct, compliant: h.compliant,
-    uptime_sample_size: h.sample_size, uptime_sample_answered: h.sample_answered,
+    uptime_sample_size: h.sample_size, uptime_sample_answered: h.sample_answered, uptime_sample_healthy: h.sample_healthy,
+    uptime_sampling: h.sampling,
     uptime_period_hours: h.period_hours, uptime_requested_period_hours: h.requested_period_hours,
     uptime_window_from: h.window_from, uptime_window_to: h.window_to,
     uptime_history_source: h.history_source, note: h.note,
