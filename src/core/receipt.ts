@@ -167,6 +167,42 @@ export function unstoredReceipt(receipt: Receipt | Record<string, unknown>): Rec
   return served;
 }
 
+/** Tokens that end in a dot without ending a sentence. Conservative and explicit: a dotted legal name
+ *  ("Apple Inc. - SEC EDGAR registry"), a jurisdiction ("U.S."), an initial or a citation must not cut
+ *  the summary short. Where the rule is genuinely ambiguous the longer candidate wins, because a summary
+ *  with one extra clause is better than a summary that is only a company name. */
+const SENTENCE_ABBREVIATIONS = new Set([
+  // corporate forms, as they appear inside a legal name
+  "inc", "ltd", "llc", "corp", "co", "plc", "lp", "llp", "pty", "gmbh", "sarl", "sarl",
+  "s.a", "s.a.r.l", "s.a.b", "s.p.a", "sab", "a.g", "n.v", "b.v", "bhd", "sdn", "c.v",
+  "k.k", "a.s", "o.y", "ab", "asa", "spa", "ag",
+  // jurisdictions, references and titles
+  "u.s", "u.k", "e.u", "u.s.a", "d.c", "no", "nos", "vs", "v", "e.g", "i.e", "cf",
+  "mr", "ms", "mrs", "dr", "st", "jr", "sr", "fig", "approx", "est",
+]);
+/** A dotted acronym ("U.S", "S.A", "U.S.A", "e.g", "i.e") is an abbreviation wherever it appears.
+ *  Deliberately narrow: it must be two or more single-letter groups and nothing else, so an ordinary
+ *  word that happens to end in a dot is never excused. */
+const DOTTED_ACRONYM = /^(?:[A-Za-z]\.){1,4}[A-Za-z]?$/;
+export function firstSentenceOf(text: string): string {
+  const t = text.trim();
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const next = t[i + 1];
+    if (next !== undefined && !/\s/.test(next)) continue; // inside a number or a token
+    if (ch === ".") {
+      const before = (t.slice(0, i).split(/\s+/).pop() ?? "").replace(/^[(\[]/, "");
+      if (/^[A-Za-z]$/.test(before)) continue; // an initial, or the first half of "U.S."
+      if (SENTENCE_ABBREVIATIONS.has(before.toLowerCase())) continue;
+      if (DOTTED_ACRONYM.test(before)) continue; // U.S, S.A, U.S.A, e.g, i.e
+      const rest = t.slice(i + 1).trimStart();
+      if (rest.startsWith("-") || rest.startsWith("\u2013") || rest.startsWith("\u2014")) continue; // "Inc. - more"
+    }
+    return t.slice(0, i + 1).trim();
+  }
+  return t;
+}
 export function envelope(
   intent: string,
   fields: Record<string, unknown>,
@@ -182,6 +218,11 @@ export function envelope(
   // A receipt that could not be stored is marked in the body, not only in a log: the answer stands,
   // and the sentence says so, so a reader (or a judge) is never told an audit trail exists when it
   // does not.
+  // Two of the four fields every leading miner sends, added additively and only when the handler has not
+  // set them: status carries the verdict word we already publish, and summary is the answer's own first
+  // sentence, never a new one we compose. found and reason are per-handler, because only the handler
+  // knows whether a record was matched and which limitation is the reason.
+  const firstSentence = firstSentenceOf;
   const unstored = (receipt as { stored?: boolean }).stored === false;
   const storeError = (receipt as { store_error?: string }).store_error ?? "receipt storage failed";
   // A closed-vocabulary class in the sentence: a raw storage message can name a file path or a host.
@@ -195,6 +236,8 @@ export function envelope(
     answer,
     ...fields,
     verdict: meta.verdict,
+    ...(fields.status === undefined ? { status: meta.verdict } : {}),
+    ...(fields.summary === undefined ? { summary: firstSentence(meta.answer) } : {}),
     confidence: meta.confidence,
     source: meta.source,
     // One name for the timestamp, checked_at, on every route. A handler that reports its own as_of keeps

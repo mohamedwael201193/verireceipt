@@ -113,7 +113,23 @@ for (const item of cases) describe(item.name, () => {
     const result = await call(item);
     const { receipt: returnedReceipt, ...fields } = result;
     // checked_at is this execution clock, not the original SQLite elapsed time.
-    expect(fields).toEqual({ ...item.captured.expected_fields, checked_at: item.captured.clock, ...(item.route === "/v1/macro" ? { fetched_at: item.captured.clock, stale: false } : {}) });
+    // status and summary are the envelope's additive fields: status carries the verdict word and
+    // summary is the captured answer's own first sentence, so they are named here rather than the
+    // exact-match guard being loosened to a subset.
+    // Literal expectations, not a reimplementation of the rule: if the sentence rule ever regresses,
+    // these fail instead of agreeing with the bug.
+    const LITERAL_SUMMARIES: Record<string, string> = {
+      "macro latest published": "Mapping: unemployment rate -> World Bank SL.UEM.TOTL.ZS.",
+      "macro explicit year": "Mapping: unemployment rate -> World Bank SL.UEM.TOTL.ZS.",
+      "token supply quorum": "DAI total supply on ethereum: 4360447151.513438 (finalized block, 2/3 sources agreed).",
+      "gas quorum": "Base fee, priority fee and block context unavailable; not estimated.",
+      "native wallet balance": "0x881d40237659c251811cec9c364ef91dc08d300c holds 0 ETH on ethereum (fixed block 26497442, selected below observed finalized heads, 3/3 sources agreed).",
+      "ERC20 wallet balance": "0x881d40237659c251811cec9c364ef91dc08d300c holds 475.040409 DAI on ethereum (fixed block 26497442, selected below observed finalized heads, 3/3 sources agreed).",
+    };
+    const captured = item.captured.expected_fields as { answer: string; verdict: string };
+    expect(fields).toEqual({ ...item.captured.expected_fields, checked_at: item.captured.clock,
+      status: captured.verdict, summary: LITERAL_SUMMARIES[item.name] ?? captured.answer,
+      ...(item.route === "/v1/macro" ? { fetched_at: item.captured.clock, stale: false } : {}) });
     expect(saveReceipt).toHaveBeenCalledTimes(1);
     const [receipt, raw] = vi.mocked(saveReceipt).mock.calls[0];
     expect(returnedReceipt).toEqual(receipt); expect(raw).toBe(item.captured.expected_raw_text);
