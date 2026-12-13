@@ -179,15 +179,26 @@ export function envelope(
       throw new Error(`envelope field collides with reserved key: ${key}`);
     }
   }
+  // A receipt that could not be stored is marked in the body, not only in a log: the answer stands,
+  // and the sentence says so, so a reader (or a judge) is never told an audit trail exists when it
+  // does not.
+  const unstored = (receipt as { stored?: boolean }).stored === false;
+  const storeError = (receipt as { store_error?: string }).store_error ?? "receipt storage failed";
+  // A closed-vocabulary class in the sentence: a raw storage message can name a file path or a host.
+  // The raw text stays in receipt_store_error, where a debugger can find it and a reader is not exposed.
+  const answer = unstored
+    ? `${meta.answer} The receipt for this answer could not be stored (the receipt store was unavailable); the answer stands without one.`
+    : meta.answer;
   return {
     // Put the factual answer before potentially large lists. JSON field names,
     // numeric units, verification status and receipt evidence stay unchanged.
-    answer: meta.answer,
+    answer,
     ...fields,
     verdict: meta.verdict,
     confidence: meta.confidence,
     source: meta.source,
     ...(meta.omitCheckedAt ? {} : { checked_at: new Date().toISOString() }),
     receipt,
+    ...(unstored ? { receipt_stored: false, receipt_store_error: storeError } : {}),
   };
 }

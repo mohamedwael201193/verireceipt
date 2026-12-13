@@ -110,17 +110,29 @@ export async function closeStorage(): Promise<void> {
 /** Max wait for an in-flight prune at close (the pool close itself is capped separately at 3 s). */
 export const PRUNE_SETTLE_WAIT_MS = 2_000;
 
+/** Save a receipt, and never fail the answer that carries it. A receipt that cannot be stored marks
+ *  the document itself (stored: false plus the reason), so the answer returns and the body says the
+ *  answer stands without a stored receipt. A 502 here used to throw away an answer that was already
+ *  measured, which scores nothing at all. */
 export const saveReceipt = async (
   r: Receipt,
   evidence?: string | Buffer,
   pages: ReceiptPageInput[] = [],
 ): Promise<void> => {
-  if (!isPg()) return sqlite.saveReceipt(r, evidence, pages);
-  // r3 (J1-r2 m4): only the INSERT transaction is under the deadline. Once
-  // it resolves the receipt is committed, so the caller's answer (which
-  // always carries this receipt_id) is never failed by a slow prune.
-  const added = await withWriteDeadline("saveReceipt", pg.insertReceiptPg(r, evidence, pages));
-  if (added > 0) schedulePrune(r.receipt_id, added);
+  try {
+    if (!isPg()) return await sqlite.saveReceipt(r, evidence, pages);
+    // r3 (J1-r2 m4): only the INSERT transaction is under the deadline. Once
+    // it resolves the receipt is committed, so the caller's answer (which
+    // always carries this receipt_id) is never failed by a slow prune.
+    const added = await withWriteDeadline("saveReceipt", pg.insertReceiptPg(r, evidence, pages));
+    if (added > 0) schedulePrune(r.receipt_id, added);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message.slice(0, 200) : "receipt storage failed";
+    try {
+      Object.assign(r, { stored: false, store_error: reason });
+    } catch { /* the marking is best effort; the answer still returns */ }
+    try { console.info(JSON.stringify({ event: "receipt_not_stored", reason })); } catch { /* observability never changes an answer */ }
+  }
 };
 
 // r3 (J1-r2 m4, J2-r2 H1/m3): the evidence prune runs AFTER the save

@@ -88,7 +88,7 @@ import {
 import { installGracefulShutdown } from "./core/shutdown";
 import { maybeMigrateOnBoot } from "./tools/bootMigrate";
 import { registerReceiptRoutes } from "./core/receiptRoutes";
-import { makeReceipt, sha256Hex } from "./core/receipt";
+import { envelope, makeReceipt, sha256Hex } from "./core/receipt";
 import { saveReceipt } from "./core/storage";
 import { registerAccuracyRoute } from "./core/accuracy";
 import { getJobsSnapshot, getLoopLagSnapshot, startLoopLagSampler } from "./core/loopLag";
@@ -369,9 +369,9 @@ export function buildServer(): FastifyInstance {
 // usable in it is answered with an honest not-measured body rather than refused. A 400 scores nothing,
 // and the fields stay null: nothing is measured to look complete.
 const NOT_MEASURED_ANSWERS: Record<string, string> = {
-  AIR_QUALITY_INDEX_GENERAL: "No air quality reading was measured. aqi is null (not zero), no source was queried, and the receipt records that nothing was measured.",
-  API_HEALTH_CHECK_GENERAL: "No API health check was measured. healthy is null (not false), no endpoint was contacted, and the receipt records that nothing was measured.",
-  CRYPTO_TRANSFER_VERIFY_GENERAL: "No transfer was verified. verified is null (not false), no chain was read, and the receipt records that nothing was measured.",
+  AIR_QUALITY_INDEX_GENERAL: "No air quality reading was measured. aqi is null (not zero) and no source was queried.",
+  API_HEALTH_CHECK_GENERAL: "No API health check was measured. healthy is null (not false) and no endpoint was contacted.",
+  CRYPTO_TRANSFER_VERIFY_GENERAL: "No transfer was verified. verified is null (not false) and no chain was read.",
 };
 function queryValues(rawUrl: string, names: readonly string[]): { name: string; value: string }[] {
   const params = new URLSearchParams(rawUrl.includes("?") ? rawUrl.slice(rawUrl.indexOf("?") + 1) : "");
@@ -402,10 +402,12 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
   const evidence = JSON.stringify({ checked_at: checkedAt, http_attempted: false, reason, scope: "nothing was measured; no source was queried" });
   const receipt = makeReceipt(intent, "local:no-probe", evidence, "request answered without measuring anything");
   receipt.fetched_at = checkedAt;
-  try { await saveReceipt(receipt, evidence); } catch { /* the answer still stands; only the stored copy is lost */ }
+  await saveReceipt(receipt, evidence);
+  // Through the envelope, like every other answer: a receipt that could not be stored is marked in the
+  // body here too, instead of a hand-built document claiming a receipt that does not exist.
   const sentence = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
-  return { intent, ...nulls, measured: false, http_attempted: false, answer: `${NOT_MEASURED_ANSWERS[intent]} ${sentence}`,
-    verdict: "unverified", confidence: 0, source: "no source was queried; nothing was measured", receipt, raw_response_sha256: sha256Hex(evidence) };
+  return envelope(intent, { intent, ...nulls, measured: false, http_attempted: false }, receipt,
+    { answer: `${NOT_MEASURED_ANSWERS[intent]} ${sentence}`, verdict: "unverified", confidence: 0, source: "no source was queried; nothing was measured" });
 }
 app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(request.query))));
   app.get("/v1/dns", async (request) => trackIntent("dns", () => handleDns(asQuery(request.query))));
