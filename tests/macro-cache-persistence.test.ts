@@ -22,13 +22,18 @@ const ok = () => vi.stubGlobal("fetch", async () => new Response(BODY, { status:
 const down = () => vi.stubGlobal("fetch", async () => { throw new Error("synthetic upstream outage"); });
 
 describe("a restart does not erase the stale-fallback doctrine", () => {
-  it("serves a stored row younger than 24h when the upstream fails, flagged stale", async () => {
+  it("serves a stored row younger than 24h without waiting when the upstream fails, then flags stale", async () => {
     saveMacroCacheRow(URL, BODY, ago(1 * HOUR));
     resetMacroSourceCacheForTests(); // the restart: memory is empty, the table is not
     down();
     const obs = await macroObservation(URL, Date.now() + 5_000, () => true);
     expect(obs.body).toBe(BODY);
-    expect(obs.stale).toBe(true);
+    expect(obs.stale).toBeUndefined();
+    expect(obs.cacheAgeSeconds).toBeGreaterThanOrEqual(3_590);
+    await new Promise((r) => setTimeout(r, 20));
+    const next = await macroObservation(URL, Date.now() + 5_000, () => true);
+    expect(next.body).toBe(BODY);
+    expect(next.stale).toBe(true);
   });
 
   it("ignores and deletes a stored row at or past 24h, and fails as before", async () => {
@@ -50,13 +55,29 @@ describe("a restart does not erase the stale-fallback doctrine", () => {
     expect(Date.now() - Date.parse(row!.fetched_at)).toBeLessThan(60_000);
   });
 
-  it("an invalid body is served but never becomes a stored observation", async () => {
+  it("a stored row that fails validation is deleted on hydrate, never served", async () => {
+    resetMacroSourceCacheForTests();
+    saveMacroCacheRow(URL, "SYNTHETIC row from an earlier build", ago(2 * HOUR));
+    vi.stubGlobal("fetch", async () => new Response(BODY, { status: 200 }));
+    const validate = (b: string) => b === BODY;
+    const obs = await macroObservation(URL, Date.now() + 5_000, validate);
+    expect(obs.body).toBe(BODY);
+    expect(getMacroCacheRow(URL)?.body).toBe(BODY);
+  });
+
+  it("an invalid body never replaces a stored observation and the stored row keeps answering", async () => {
     resetMacroSourceCacheForTests();
     saveMacroCacheRow(URL, BODY, ago(2 * HOUR));
     vi.stubGlobal("fetch", async () => new Response("SYNTHETIC invalid body", { status: 200 }));
-    const obs = await macroObservation(URL, Date.now() + 5_000, () => false);
-    expect(obs.body).toBe("SYNTHETIC invalid body");
+    // The stored body is valid; the synthetic upstream body is not.
+    const validate = (b: string) => b === BODY;
+    const obs = await macroObservation(URL, Date.now() + 5_000, validate);
+    expect(obs.body).toBe(BODY);
+    await new Promise((r) => setTimeout(r, 20));
     expect(getMacroCacheRow(URL)?.body).toBe(BODY);
+    const again = await macroObservation(URL, Date.now() + 5_000, validate);
+    expect(again.body).toBe(BODY);
+    expect(again.stale).toBe(true);
   });
 });
 

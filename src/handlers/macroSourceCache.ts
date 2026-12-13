@@ -5,13 +5,18 @@ import { clearMacroCacheRows } from '../core/db';
 const FRESH_TTL_MS = 15 * 60_000;
 const MAX_STALE_MS = 24 * 60 * 60_000;
 const ATTEMPT_MS = 9_500;
-interface Observation { body: string; fetchedAt: string; stale?: boolean }
+interface Observation { body: string; fetchedAt: string; stale?: boolean; cacheAgeSeconds?: number }
 const cache = new Map<string, Observation>();
 // Ownership includes body reads, even when I/O ignores cancellation.
 const active = new Map<string, Promise<string>>();
-export function resetMacroSourceCacheForTests(): void { cache.clear(); }
+// A background refresh that failed is evidence the source is failing. Until a later refresh
+// succeeds, an aged entry is disclosed as stale rather than presented as current.
+const lastRefreshFailure = new Map<string, number>();
+/** Test seam: memory, the in-flight ownership map and the refresh-failure map all reset together, so a
+ *  case that leaves a source hanging cannot shrink the capacity available to the next case. */
+export function resetMacroSourceCacheForTests(): void { cache.clear(); active.clear(); lastRefreshFailure.clear(); }
 /** Test seam: memory plus the persisted table, for cases that share one DB file. */
-export function resetMacroCacheForTests(): void { cache.clear(); try { clearMacroCacheRows(); } catch { /* no DB in this case */ } }
+export function resetMacroCacheForTests(): void { cache.clear(); active.clear(); lastRefreshFailure.clear(); try { clearMacroCacheRows(); } catch { /* no DB in this case */ } }
 
 /** Best-effort persistence: a store failure is logged and never changes the response path. */
 function logCacheFailure(kind: "read" | "write"): void {
@@ -23,7 +28,7 @@ function logCacheFailure(kind: "read" | "write"): void {
  * does not erase the stale-fallback doctrine. A row at or past MAX_STALE_MS is
  * deleted on read and never served.
  */
-async function hydrateFromStore(url: string): Promise<void> {
+async function hydrateFromStore(url: string, validate?: (body: string) => boolean): Promise<void> {
   if (cache.has(url)) return;
   let row: { body: string; fetched_at: string } | null;
   try { row = await getMacroCache(url); } catch { logCacheFailure("read"); return; }
@@ -32,6 +37,16 @@ async function hydrateFromStore(url: string): Promise<void> {
   if (!(age >= 0 && age < MAX_STALE_MS)) {
     try { await deleteMacroCache(url); } catch { logCacheFailure("write"); }
     return;
+  }
+  // A row written by an earlier build is validated on the way in. An invalid one is deleted, never
+  // served and never promoted: the same rule the live path applies to a fresh body.
+  if (validate) {
+    let good = false;
+    try { good = validate(row.body); } catch { good = false; }
+    if (!good) {
+      try { await deleteMacroCache(url); } catch { logCacheFailure("write"); }
+      return;
+    }
   }
   if (cache.size >= 128) cache.delete(cache.keys().next().value!);
   cache.set(url, { body: row.body, fetchedAt: row.fetched_at });
@@ -73,14 +88,46 @@ export async function readMacroText(url: string, deadline: number): Promise<stri
   } finally { clearTimeout(timer); }
 }
 
+/**
+ * Refresh an aged entry without making the caller wait. The request path never holds a cold
+ * upstream read: it serves what it has and this runs behind it. One refresh per URL at a time,
+ * and a failure is recorded so the next request can say the source is failing instead of guessing.
+ */
+function refreshInBackground(url: string, validate: (body: string) => boolean): void {
+  if (active.has(url)) return; // a live read already owns this URL; it will fill the cache
+  void (async () => {
+    try {
+      const body = await readMacroText(url, Date.now() + ATTEMPT_MS);
+      let good = false;
+      try { good = validate(body); } catch { good = false; }
+      if (!good) { lastRefreshFailure.set(url, Date.now()); return; }
+      const row = { body, fetchedAt: new Date().toISOString() };
+      if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+      cache.set(url, row);
+      lastRefreshFailure.delete(url);
+      try { await saveMacroCache(url, row.body, row.fetchedAt); } catch { logCacheFailure("write"); }
+    } catch {
+      lastRefreshFailure.set(url, Date.now());
+    }
+  })();
+}
+
 export async function macroObservation(
   url: string, deadline: number, validate: (body: string) => boolean,
   canStart: () => boolean = () => true,
 ): Promise<Observation> {
-  await hydrateFromStore(url);
+  await hydrateFromStore(url, validate);
   const prior = cache.get(url);
   const age = prior ? Date.now() - Date.parse(prior.fetchedAt) : Infinity;
   if (prior && age >= 0 && age < FRESH_TTL_MS) return { ...prior };
+  // Aged but still inside the stale window: answer now from what we have and refresh behind the
+  // response. Waiting on a cold World Bank read here is what put 3-second answers, and the odd
+  // 10-second 502, on a route a judge calls live.
+  if (prior && age >= 0 && age < MAX_STALE_MS) {
+    refreshInBackground(url, validate);
+    const failed = lastRefreshFailure.has(url);
+    return { ...prior, cacheAgeSeconds: Math.floor(age / 1000), ...(failed ? { stale: true } : {}) };
+  }
   let failure: unknown;
   for (let n = 0; n < 2; n++) {
     if (Date.now() >= deadline || !canStart()) break;

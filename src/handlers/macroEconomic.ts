@@ -287,11 +287,16 @@ interface WbCountry {
 let catalogCache: { at: number; countries: WbCountry[] } | null = null;
 /** True only when the catalog served in this request came from the stored body. */
 let catalogStale = false;
+/** Age, in seconds, of an aged in-memory catalog served while a refresh runs behind the response. */
+let catalogAgeSeconds: number | undefined;
+let catalogRefreshInFlight = false;
 
 /** Test seam: drop the cached catalog between cases. */
 export function resetMacroCachesForTests(): void {
   catalogCache = null;
   catalogStale = false;
+  catalogAgeSeconds = undefined;
+  catalogRefreshInFlight = false;
   resetMacroDiscoveryForTests();
   resetMacroCacheForTests();
 }
@@ -337,10 +342,37 @@ async function storedCatalog(): Promise<WbCountry[] | null> {
   try { return parseCatalog(row.body); } catch { return null; }
 }
 
+/**
+ * Refresh the catalog behind the response. Same doctrine as the observation cache: a request never
+ * waits on this, one refresh runs at a time, and a failure leaves the served copy in place with its
+ * age disclosed rather than replacing it with a guess.
+ */
+function refreshCatalogInBackground(): void {
+  if (catalogRefreshInFlight) return;
+  catalogRefreshInFlight = true;
+  void (async () => {
+    try {
+      const raw = await readMacroText(CATALOG_URL, Date.now() + 9500);
+      const countries = parseCatalog(raw);
+      catalogCache = { at: Date.now(), countries };
+      try { await saveMacroCache(CATALOG_URL, raw, new Date().toISOString()); } catch { /* best effort */ }
+    } catch { /* the served copy stands, with its age disclosed */ }
+    finally { catalogRefreshInFlight = false; }
+  })();
+}
+
 async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Promise<WbCountry[]> {
   // Per request provenance: a stale serve must never leak into a later live answer.
   catalogStale = false;
+  catalogAgeSeconds = undefined;
   if (catalogCache && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
+    return catalogCache.countries;
+  }
+  // Past the hour, an in-memory copy answers immediately and the refresh runs behind the response.
+  // Waiting here is what put a live catalog read, and its retry, on the request path once an hour.
+  if (catalogCache) {
+    catalogAgeSeconds = Math.floor((Date.now() - catalogCache.at) / 1000);
+    refreshCatalogInBackground();
     return catalogCache.countries;
   }
   let raw: string;
@@ -632,8 +664,14 @@ export async function handleMacro(
   }
 
   let countries: WbCountry[];
+  // Captured on the statement after the await: the module-level provenance is shared, and a
+  // concurrent request taking the fresh path would otherwise wipe this request's disclosure.
+  let catalogAge: number | undefined;
+  let catalogWasStale = false;
   try {
     countries = await loadCatalog(deadline);
+    catalogAge = catalogAgeSeconds;
+    catalogWasStale = catalogStale;
   } catch (err) {
     if (err instanceof Error && err.name === "ApiError" && (err as { code?: string }).code !== "WORLD_BANK_UNAVAILABLE") throw err;
     // A catalog ApiError already logged its own stage inside parseCatalog; logging
@@ -703,7 +741,7 @@ export async function handleMacro(
   const selector = requestedYear === undefined ? "mrnev=1" : `date=${requestedYear}`;
   const url = `${WB_BASE}/country/${encodeURIComponent(iso)}/indicator/${series.id}?${selector}&format=json&per_page=100`;
   let rawText: string;
-  let observation: { fetchedAt: string; stale?: boolean };
+  let observation: { fetchedAt: string; stale?: boolean; cacheAgeSeconds?: number };
   let servedPersisted = false;
   const seriesKey = macroSeriesKey(country.iso3 || country.id, series.id, requestedYear);
   const wbFields = {
@@ -804,7 +842,11 @@ export async function handleMacro(
     year,
     year_resolution: requestedYear === undefined ? (servedPersisted ? "persisted_observation" : "latest_published_nonempty") : "requested_year",
     as_of: asOf, fetched_at:asOf, ...(observation.stale ? { data_as_of: asOf } : {}), stale:Boolean(observation.stale),
-    ...(catalogStale ? { catalog_stale: true } : {}),
+    ...(catalogWasStale ? { catalog_stale: true } : {}),
+    ...(catalogAge === undefined ? {} : { catalog_age_seconds: catalogAge, catalog_revalidating: true }),
+    // Additive, and only when the answer came from an aged cache entry: the reader can see how old
+    // the source read is and that a refresh is already running behind the response.
+    ...(observation.cacheAgeSeconds === undefined ? {} : { source_cache_age_seconds: observation.cacheAgeSeconds, source_revalidating: true }),
   };
 
   const receiptDoc: Receipt = makeReceipt(INTENT, url, rawText, "1/1 authoritative source (World Bank)");
