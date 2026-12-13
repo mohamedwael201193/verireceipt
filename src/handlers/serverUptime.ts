@@ -89,6 +89,10 @@ const NOTE = "three spaced probes from one location; no uptime percentage over t
 const HISTORY_PERIOD_HOURS = 24;
 const HISTORY_MIN_PROBES = 30;
 const HISTORY_MIN_SPAN_HOURS = 6;
+/** The span gate is the smaller of six hours and a quarter of the period the caller asked about, so a
+ *  short period can still be answered from a dense sample while a long one is never answered from a
+ *  sliver of it. */
+const minSpanHoursFor = (periodHours: number): number => Math.min(HISTORY_MIN_SPAN_HOURS, periodHours / 4);
 const HISTORY_KEEP_DAYS = 30;
 const HISTORY_MAX_PERIOD_HOURS = 24 * 30;
 const HISTORY_SOURCE = "this service's own recorded probes; no external monitor runs";
@@ -101,6 +105,7 @@ export interface UptimeHistory {
   sample_size: number | null;
   sample_answered: number | null;
   period_hours: number | null;
+  requested_period_hours: number | null;
   window_from: string | null;
   window_to: string | null;
   history_source: string;
@@ -108,7 +113,7 @@ export interface UptimeHistory {
 }
 
 const NO_HISTORY: UptimeHistory = { uptime_pct: null, sla_target_pct: null, compliant: null, sample_size: null,
-  sample_answered: null, period_hours: null, window_from: null, window_to: null, history_source: HISTORY_SOURCE, note: NOTE };
+  sample_answered: null, period_hours: null, requested_period_hours: null, window_from: null, window_to: null, history_source: HISTORY_SOURCE, note: NOTE };
 
 /** The period a caller asked about, in hours, else the 24 h default. An unusable value falls back to
  *  the default rather than being silently clamped, and the answer always states the period used. */
@@ -140,41 +145,78 @@ function spanText(fromMs: number | null, toMs: number | null): string {
   return minutes < 60 ? `${minutes} minutes` : `${(minutes / 60).toFixed(1)} hours`;
 }
 
-/** Record this call's probes, then answer with what the recorded sample supports and nothing more. */
+/** A read of the recorded history never sits between a caller and their answer for longer than this.
+ *  The query itself may finish later; its result is simply not used for this answer. */
+const HISTORY_READ_DEADLINE_MS = 800;
+async function readWithDeadline<T>(p: Promise<T>, ms: number): Promise<{ value: T } | { timedOut: true }> {
+  let timer: NodeJS.Timeout | undefined;
+  const guard = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+  try { return await Promise.race([p.then((value) => ({ value })), guard]); }
+  finally { if (timer) clearTimeout(timer); }
+}
+
+/** Answer from the history recorded BEFORE this call, then record this call's probes without holding
+ *  the answer: no record of a probe sits between a caller and their answer. */
 async function historyFor(host: string, port: number,
   probes: { checked_at: string; reachable_now: boolean; http_status: number | null; latency_ms: number | null }[],
   query: Record<string, string | undefined>): Promise<UptimeHistory> {
   const slaTarget = slaTargetOf(query);
+  const hours = periodHoursOf(query);
+  const since = new Date(Date.now() - hours * 3600000).toISOString();
+
+  let summary: { sample_size: number; answered: number; healthy: number; first_at: string | null; last_at: string | null } | null = null;
+  let readTimedOut = false;
+  try {
+    const read = await readWithDeadline(getUptimeProbeSummary(host, port, since), HISTORY_READ_DEADLINE_MS);
+    if ("timedOut" in read) readTimedOut = true; else summary = read.value;
+  } catch (e) {
+    console.info(JSON.stringify({ event: "uptime_history_read_failed", reason: e instanceof Error ? e.name : "unknown" }));
+  }
+
   const rows = probes.map((p) => ({ host, port, probed_at: p.checked_at, answered: p.reachable_now,
     healthy: p.reachable_now && p.http_status !== null && p.http_status >= 200 && p.http_status < 400,
     status_code: p.http_status, latency_ms: p.latency_ms, error: p.reachable_now ? null : "no response" }));
-  try {
-    await saveUptimeProbes(rows);
-    if (++historyWrites % 100 === 0) await pruneUptimeProbes(new Date(Date.now() - HISTORY_KEEP_DAYS * 86400000).toISOString());
-  } catch (e) {
-    // A history write is never worth a refused answer: the probe was still made and is still receipted.
-    console.info(JSON.stringify({ event: "uptime_history_write_failed", reason: e instanceof Error ? e.name : "unknown" }));
-  }
-  const hours = periodHoursOf(query);
-  const since = new Date(Date.now() - hours * 3600000).toISOString();
-  let summary: { sample_size: number; answered: number; healthy: number; first_at: string | null; last_at: string | null } | null = null;
-  try { summary = await getUptimeProbeSummary(host, port, since); }
-  catch (e) { console.info(JSON.stringify({ event: "uptime_history_read_failed", reason: e instanceof Error ? e.name : "unknown" })); }
+  // Fire and forget: the answer is already decided by what was recorded before it. A failed write is
+  // logged, never awaited, and never a reason to refuse an answer.
+  void saveUptimeProbes(rows)
+    .then(() => { if (++historyWrites % 100 === 0) return pruneUptimeProbes(new Date(Date.now() - HISTORY_KEEP_DAYS * 86400000).toISOString()); })
+    .catch((e: unknown) => console.info(JSON.stringify({ event: "uptime_history_write_failed", reason: e instanceof Error ? e.name : "unknown" })));
+
   const size = summary?.sample_size ?? 0;
   const healthy = summary?.healthy ?? 0;
   const fromMs = summary?.first_at ? Date.parse(summary.first_at) : null;
   const toMs = summary?.last_at ? Date.parse(summary.last_at) : null;
   const spanHours = fromMs !== null && toMs !== null ? (toMs - fromMs) / 3600000 : 0;
-  const enough = size >= HISTORY_MIN_PROBES && spanHours >= HISTORY_MIN_SPAN_HOURS;
+  const neededSpanHours = minSpanHoursFor(hours);
+  const enough = size >= HISTORY_MIN_PROBES && spanHours >= neededSpanHours;
   const pct = enough ? Math.round((healthy / size) * 10000) / 100 : null;
-  const note = pct === null
-    ? `${size} recorded probe${size === 1 ? "" : "s"} spanning ${spanText(fromMs, toMs)} over the last ${hours} h; an uptime percentage needs at least ${HISTORY_MIN_PROBES} probes spanning ${HISTORY_MIN_SPAN_HOURS} h, so none is published.`
-    : `${healthy} of ${size} recorded probes over the last ${hours} h answered with a 2xx or 3xx status: ${pct}% up, measured by this service's own probes from ${summary!.first_at} to ${summary!.last_at}.`;
+  const span = spanText(fromMs, toMs);
+
+  const parts: string[] = [];
+  if (readTimedOut) {
+    parts.push(`The recorded probe history could not be read within ${HISTORY_READ_DEADLINE_MS} ms, so no uptime percentage is published for this answer.`);
+  } else if (pct === null) {
+    parts.push(`${size} recorded probe${size === 1 ? "" : "s"} spanning ${span} before this call; an uptime percentage needs at least ${HISTORY_MIN_PROBES} probes spanning at least ${spanText(0, neededSpanHours * 3600000)}, so none is published.`);
+  } else {
+    parts.push(`${healthy} of ${size} recorded probes spanning ${span} (${summary!.first_at} to ${summary!.last_at}) answered with a 2xx or 3xx status: ${pct}% up, measured by this service's own probes before this call.`);
+  }
+  if (slaTarget === null) parts.push("No SLA target was named in the request, so compliance was not assessed.");
+  else if (pct === null) parts.push(`The named SLA target of ${slaTarget}% was not compared, because no percentage could be published.`);
+  else parts.push(`${pct >= slaTarget ? "Meets" : "Does not meet"} the named SLA target of ${slaTarget}%.`);
+
   return { uptime_pct: pct, sla_target_pct: slaTarget,
     compliant: pct !== null && slaTarget !== null ? pct >= slaTarget : null,
-    sample_size: size, sample_answered: summary?.answered ?? 0, period_hours: hours,
-    window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null, history_source: HISTORY_SOURCE, note };
+    sample_size: size, sample_answered: summary?.answered ?? 0,
+    // What was measured, and separately what was asked for. The measured span is the one named.
+    period_hours: fromMs !== null && toMs !== null ? Math.round(spanHours * 100) / 100 : null,
+    requested_period_hours: hours,
+    window_from: summary?.first_at ?? null, window_to: summary?.last_at ?? null, history_source: HISTORY_SOURCE,
+    note: parts.join(" ") };
 }
+
 interface ParsedTarget { origin: string; hostname: string; port: number; path: string | null }
 /** A target as this route reads it: full URL or bare host, host and port kept, any path ignored. */
 function parseTarget(raw: string): ParsedTarget | null {
@@ -206,7 +248,8 @@ function withPlainShape(out: Record<string, unknown>, v: { is_up: boolean | null
     // reason in `note`; none is a default we chose for the caller.
     uptime_pct: h.uptime_pct, sla_target_pct: h.sla_target_pct, compliant: h.compliant,
     uptime_sample_size: h.sample_size, uptime_sample_answered: h.sample_answered,
-    uptime_period_hours: h.period_hours, uptime_window_from: h.window_from, uptime_window_to: h.window_to,
+    uptime_period_hours: h.period_hours, uptime_requested_period_hours: h.requested_period_hours,
+    uptime_window_from: h.window_from, uptime_window_to: h.window_to,
     uptime_history_source: h.history_source, note: h.note,
   });
 }
@@ -318,7 +361,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const allAnswered=successful.length===probes.length;
   const badStatus=successful.find(p=>p.http_status===null||p.http_status<200||p.http_status>=400)??null;
   const lastOk=successful.length?successful[successful.length-1]:null;
-  const historySentence=history.uptime_pct===null?'':` Recorded over the last ${history.period_hours} h: ${history.uptime_pct}% of ${history.sample_size} probes up.`;
+  const historySentence=history.uptime_pct===null?'':` Recorded history: ${history.uptime_pct}% of ${history.sample_size} probes up over ${history.period_hours} h.`;
   const answer=(successful.length===0
     ? `${target.hostname} (port ${target.port}) is DOWN: no probe answered within ${TIMEOUT_MS/1000}s. Checked ${sample.sample_ended_at}.`
     : badStatus
