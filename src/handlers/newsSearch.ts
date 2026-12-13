@@ -51,13 +51,40 @@ function realDate(i:NewsItem,year:boolean):string{
  return `${d.getUTCDate()} ${MON[d.getUTCMonth()]}${year?' '+d.getUTCFullYear():''}`;
 }
 // Contract: one plain sentence, at most 80 characters, answer first.
+/** The answer to the request in one plain sentence of at most 80 characters: the count, then the
+ *  newest headline in its own words. The headline is quoted verbatim (whitespace collapsed), so the
+ *  sentence claims nothing the items do not say; the host, the date and the span already live in the
+ *  results and in their own fields, so they are not repeated here. A headline that has to be trimmed
+ *  is cut at a word boundary and ends with one ellipsis, never mid-word. */
+function fitWords(text:string,max:number):string{
+ const c=cp(text);if(c.length<=max)return text;
+ const cut=c.slice(0,Math.max(0,max-1)).join(''),space=cut.lastIndexOf(' ');
+ return (space>0?cut.slice(0,space):cut).trimEnd()+'\u2026';
+}
+/** Feeds append the publisher to the headline ("Title - The Guardian", "Title | GameGPU"). That tail is
+ *  attribution, not substance, so it is dropped before the sentence is trimmed; a tail that looks like
+ *  part of the headline (long, many words, or ending in punctuation) is kept. The untrimmed string stays
+ *  in results[].title either way. */
+function stripPublisher(title:string):string{
+ let out=title;
+ for(let pass=0;pass<3;pass++){
+  let cut='';
+  for(const sep of [' | ',' - ']){
+   const at=out.lastIndexOf(sep);
+   if(at<=0)continue;
+   const tail=out.slice(at+sep.length).trim();
+   if(tail.length>0&&tail.length<=40&&tail.split(/\s+/).length<=6&&!/[.!?:;,]$/.test(tail)){cut=out.slice(0,at).trim();break;}
+  }
+  if(!cut)break;
+  out=cut;
+ }
+ return out;
+}
 export function makeBrief(selected:NewsItem[],_exact:NewsItem[],q:string):string{
  const top=selected[0];
  if(!top){const lead='No recent news found for "',tail='".';return lead+fitText(q.replace(/\s+/g,' ').trim(),80-cp(lead+tail).length)+tail;}
- const host=hostOf(top.url),date=realDate(top,false),suffix=[host,date].filter(Boolean).join(' '),title=top.title.replace(/\s+/g,' ').trim();
- if(!suffix)return fitText(title,80);
- const sep=', ',avail=80-cp(sep+suffix).length;
- return avail<2?fitText(title+sep+suffix,80):fitText(title,avail)+sep+suffix;
+ const lead=`${selected.length} result${selected.length===1?'':'s'}: `;
+ return lead+fitWords(stripPublisher(top.title.replace(/\s+/g,' ').trim()),80-cp(lead).length);
 }
 function leadSentence(selected:NewsItem[],exact:NewsItem[],q:string):string{
  const top=selected[0];if(!top)return `No recent news found for "${q}".`;
