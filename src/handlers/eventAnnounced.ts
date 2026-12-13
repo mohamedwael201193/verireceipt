@@ -92,14 +92,25 @@ export function announcedOutcome(summary: Record<string, unknown>, want: Announc
   // something else must never lend its winner to this question.
   const head = normalize(want.subject).split(" ").filter((w) => w.length > 3);
   const sentences = text.split(/(?<=[.!?])\s+/);
-  // The article is already proven to be about this exact title, so its recipient sentence is allowed to
-  // open with a pronoun ("It was awarded to ...") rather than repeating the subject. A sentence that
-  // neither names the subject nor refers back to it is not this article's statement about it.
-  const PRONOUN_START = /^(?:it|this|the\s+(?:prize|award|event|race|title|championship|election|competition))\b/i;
-  for (const sentence of sentences) {
+  const namesSubject = (sentence: string) => {
     const n = normalize(sentence);
-    const namesSubject = head.length > 0 && head.every((w) => n.includes(w));
-    if (!namesSubject && !PRONOUN_START.test(sentence.trim())) continue;
+    return head.length > 0 && head.every((w) => n.includes(w));
+  };
+  // A sentence that carries a year other than the one asked about is about a different instalment of
+  // this award ("the 2019 prize was awarded to ..."), so it can never answer this question.
+  const namesOtherYear = (sentence: string) =>
+    (sentence.match(/\b(?:19|20)\d{2}\b/g) ?? []).some((y) => Number(y) !== want.year);
+  const PRONOUN_START = /^(?:it|this|the\s+(?:prize|award|event|race|title|championship|election|competition))\b/i;
+  for (let i = 0; i < sentences.length; i++) {
+    const sentence = sentences[i];
+    if (namesOtherYear(sentence)) continue;
+    // The recipient clause is bound to the requested award, not merely present somewhere in the
+    // article. Either this sentence names the award itself, or it opens with a pronoun and the
+    // sentence immediately before it names the award ("The 2024 Nobel Peace Prize ... It was awarded
+    // to ..."). Any other sentence in the article states something else, so it cannot answer this
+    // question however clearly it names a recipient.
+    const bound = namesSubject(sentence) || (i > 0 && PRONOUN_START.test(sentence.trim()) && namesSubject(sentences[i - 1]));
+    if (!bound) continue;
     // A sentence hedged as conditional or expected states no outcome, whatever else it contains.
     if (/\b(?:would|could|might|may|expected|projected|if|unless|not|never|no)\b/i.test(sentence)) continue;
     for (const pattern of RECIPIENT_PATTERNS) {

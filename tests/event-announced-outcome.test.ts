@@ -59,6 +59,55 @@ describe("announcedOutcome: only what the article says in its own words", () => 
     expect(() => announcedOutcome(noRecipient, want)).toThrow(/does not state an announced recipient/);
   });
 
+  // ---- The reviewer's blockers, one case each. These are the cases that must abstain before this
+  // ---- resolver is allowed anywhere near a scored question.
+  it("blocker 1: refuses a clause whose object is another prize at the same ceremony", () => {
+    const other = { ...JSON.parse(SUMMARY), extract: "The 2024 Nobel Peace Prize ceremony also awarded the Booker Prize to Percival Everett." };
+    expect(() => announcedOutcome(other, want)).toThrow(/does not state an announced recipient/);
+  });
+
+  it("blocker 1: refuses a pronoun that refers back to an intervening other prize", () => {
+    const other = { ...JSON.parse(SUMMARY), extract: "The 2024 Nobel Peace Prize was announced in October. The Booker Prize was awarded to Percival Everett. It was awarded to the judges favourite." };
+    expect(() => announcedOutcome(other, want)).toThrow(/does not state an announced recipient/);
+  });
+
+  it("blocker 1: refuses a falsely reported award", () => {
+    const other = { ...JSON.parse(SUMMARY), extract: "The 2024 Nobel Peace Prize was falsely reported to have been awarded to Jane Doe." };
+    expect(() => announcedOutcome(other, want)).toThrow(/does not state an announced recipient/);
+  });
+
+  it("blocker 1: refuses a directly stated winner of a different year", () => {
+    const other = { ...JSON.parse(SUMMARY), extract: "The 2023 Nobel Peace Prize was awarded to Narges Mohammadi." };
+    expect(() => announcedOutcome(other, want)).toThrow(/does not state an announced recipient/);
+  });
+
+  it("blocker 1: refuses an unnamed recipient", () => {
+    const other = { ...JSON.parse(SUMMARY), extract: "The 2024 Nobel Peace Prize was awarded to a survivor of the bombings." };
+    expect(() => announcedOutcome(other, want)).toThrow(/does not state an announced recipient/);
+  });
+
+  it("blocker 2: keeps the subject's own words when building the title", () => {
+    const want2 = announcedTitle("Resolve the outcome of the Order of the British Empire for 2024 announced on January 1, 2024.");
+    expect(want2?.subject).toBe("Order of the British Empire");
+    expect(want2?.titles[0]).toBe("2024 Order of the British Empire");
+  });
+
+  it("blocker 2: refuses a proposition that names two different years", () => {
+    expect(announcedTitle("Resolve the outcome of the Nobel Peace Prize for 2024, awarded alongside the 2025 Nobel Literature Prize.")).toBeNull();
+  });
+
+  it("refuses a pronoun sentence that no preceding sentence binds to the award", () => {
+    // "It" refers back to the previous sentence, and that sentence names no award: the recipient belongs
+    // to something the article does not identify, so it is not this question's outcome.
+    const unbound = { ...JSON.parse(SUMMARY), extract: "The prize was announced in Oslo. It was awarded to Someone Else Entirely." };
+    expect(() => announcedOutcome(unbound, want)).toThrow(/does not state an announced recipient/);
+  });
+
+  it("refuses a sentence about a different year's instalment of the same award", () => {
+    const otherYear = { ...JSON.parse(SUMMARY), extract: "The 2024 Nobel Peace Prize was announced in October. The 2019 Nobel Peace Prize was awarded to Abiy Ahmed." };
+    expect(() => announcedOutcome(otherYear, want)).toThrow(/does not state an announced recipient/);
+  });
+
   it("refuses a recipient sentence that belongs to something else", () => {
     const unrelated = { ...JSON.parse(SUMMARY), extract: "The 2024 Nobel Peace Prize was announced in October. The Booker Prize was awarded to Percival Everett that year." };
     expect(() => announcedOutcome(unrelated, want)).toThrow(/does not state an announced recipient/);
@@ -78,6 +127,28 @@ describe("announcedEventOutcome: end to end on the captured bodies", () => {
 
   it("abstains without making a request when the proposition names no single subject and year", async () => {
     await expect(announcedEventOutcome("Bank of Japan monetary policy meeting on March 19, 2024 regarding Negative Interest Rate Policy (NIRP)", "{}", "https://example.invalid/"))
+      .rejects.toMatchObject({ code: "EVENT_NOT_FOUND" });
+    expect(eventBody).not.toHaveBeenCalled();
+  });
+
+  it("blocker 3: a null entry in the search body abstains instead of failing the request", async () => {
+    vi.mocked(eventBody).mockResolvedValue({ raw: JSON.stringify({ pages: [null, { key: "Nobel_Peace_Prize", title: "Nobel Peace Prize" }] }), fetchedAt: "2026-12-13T10:20:00.000Z" } as never);
+    await expect(announcedEventOutcome("Resolve the outcome of the Nobel Peace Prize for 2024 announced on October 11, 2024.", "{}", "https://example.invalid/"))
+      .rejects.toMatchObject({ code: "EVENT_NOT_FOUND" });
+  });
+
+  it("blocker 3: a null summary abstains instead of failing the request", async () => {
+    vi.mocked(eventBody).mockImplementation(async (url: string) => {
+      const raw = url.includes("rest.php/v1/search/page") ? SEARCH : "null";
+      return { raw, fetchedAt: "2026-12-13T10:20:00.000Z" } as never;
+    });
+    await expect(announcedEventOutcome("Resolve the outcome of the Nobel Peace Prize for 2024 announced on October 11, 2024.", "{}", "https://example.invalid/"))
+      .rejects.toMatchObject({ code: "EVENT_NOT_FOUND" });
+  });
+
+  it("does not start a lookup it cannot finish inside the budget it was given", async () => {
+    // The route hands this resolver a capped deadline so it cannot starve the paths that ran before it.
+    await expect(announcedEventOutcome("Resolve the outcome of the Nobel Peace Prize for 2024 announced on October 11, 2024.", "{}", "https://example.invalid/", Date.now() + 500))
       .rejects.toMatchObject({ code: "EVENT_NOT_FOUND" });
     expect(eventBody).not.toHaveBeenCalled();
   });

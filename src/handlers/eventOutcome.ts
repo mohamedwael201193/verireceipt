@@ -41,6 +41,10 @@ function sourceName(code: string): string {
   return 'the event sources';
 }
 /** Upstream read failures that answer as a named limitation instead of a 5xx. */
+/** The announced-outcome lookup runs after every existing path and gets at most this much of what is
+ *  left, so it cannot consume the budget a resolution already on this route depends on. */
+const ANNOUNCED_BUDGET_MS=700;
+const ANNOUNCED_MIN_MS=600;
 const UPSTREAM_READ_CODES = new Set(['EVENT_SOURCE_TIMEOUT','EVENT_SOURCE_UNAVAILABLE','EVENT_SOURCE_CAPACITY','POLYMARKET_UNREADABLE','POLYMARKET_BAD_PAYLOAD','WIKIPEDIA_BAD_PAYLOAD','WIKIDATA_BAD_PAYLOAD']);
 
 export interface PmMarket {
@@ -303,21 +307,18 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       else if(error instanceof ApiError&&error.status===502&&error.code!=='RECEIPT_PERSIST_FAILED'){unavailable??=error;unavailableSources.push('Wikipedia');}
       else throw error;
     }
-    // An announced award or decision names a subject and a year, and the encyclopedia's article for
-    // that exact year and subject states the recipient. Tried only after the election fallback has
-    // genuinely missed, and it abstains the same way: a title that does not exist exactly, or an
-    // article that does not state a recipient in its own words, leaves this answer unresolved.
-    // This attempt is additive: it can only turn an unresolved answer into a resolved one, never the
-    // other way round. A miss, or a source it could not read, leaves the rest of the chain exactly as it
-    // was - the election fallback has already reported Wikipedia's reachability for this request, and a
-    // second report would change the shape of answers this route already gives.
-    try{return disclose(await announcedEventOutcome(event,body,url,deadlineAt));}catch(error){
-      // Every ApiError here is an abstention: a miss, a source it could not read, a body it could not
-      // parse. None of them may change the answer this route already gives, so all are swallowed and
-      // only a non-ApiError (a real bug) escapes.
-      if(!(error instanceof ApiError))throw error;
-    }
     const result=await wikidataEventOutcome(event,body,url,deadlineAt);if(result)return disclose(result);
+    // An announced award or decision names a subject and a year, and the encyclopedia's article for that
+    // exact year and subject states the recipient. It runs LAST, after every existing path has had the
+    // route's budget, and inside a cap of its own, so it can never starve a resolution this route already
+    // gives. It is additive in both directions: a miss or an unreadable source leaves the answer exactly
+    // as it was, and only exact evidence turns unresolved into resolved.
+    const announcedDeadline=Math.min(deadlineAt,Date.now()+ANNOUNCED_BUDGET_MS);
+    if(announcedDeadline-Date.now()>=ANNOUNCED_MIN_MS){
+      try{return disclose(await announcedEventOutcome(event,body,url,announcedDeadline));}catch(error){
+        if(!(error instanceof ApiError))throw error;
+      }
+    }
     if(unavailable)return eventLimitation(event,`${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
     const answer='No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.';
     return withAnswerClass({answer,event,outcome:'unresolved',resolved_yes:false,sources:[],verdict:'unresolved',confidence:0,source:'none',checked_at:new Date().toISOString()},INTENT,{outcome:'unresolved',source:'none'});
