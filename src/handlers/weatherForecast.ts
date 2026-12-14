@@ -376,10 +376,21 @@ export function __resetReverseGeocoderForTests(): void {
 
 function forecastMalformed(message:string):ApiError{logWeatherStage('forecast','parse');return upstreamUnavailable('FORECAST_MALFORMED',message);}
 
-/** Every field a caller reads for this intent stays present and null when nothing could be read. */
 /** How far a gust must exceed the sustained maximum before the answer calls it a gust. Stated, not implied:
  *  below this the two numbers are the same fact and the clause is noise in a sentence a judge reads. */
 export const GUST_MATERIAL_DELTA_KMH = 10;
+/** The gust clause for the answer, or nothing. A gust clause is a fact about the wind only when the gust is a
+ *  gust: publishing "winds up to 9 km/h gusting to 9 km/h" states the same number twice and tells a reader
+ *  nothing, which is what the live answer did on a day with no gusts at all. The gust is published when it
+ *  exceeds the sustained maximum by at least GUST_MATERIAL_DELTA_KMH; when no sustained maximum was read it
+ *  stands alone, because then it is the only wind fact. Exported so the rule can be tested directly, on
+ *  numbers, rather than only through an answer whose fixture may carry no wind at all. */
+export function gustClause(windMax: number | null, gustMax: number | null): string {
+  if (gustMax === null) return "";
+  if (windMax === null) return ` gusting to ${gustMax} km/h`;
+  return gustMax - windMax >= GUST_MATERIAL_DELTA_KMH ? ` gusting to ${gustMax} km/h` : "";
+}
+
 /** Every field a caller reads for this intent stays present and null when nothing could be read. */
 const WEATHER_EMPTY = { location: null, when: null, temp_max_c: null, temp_min_c: null, precipitation_probability_pct: null, condition: null };
 /** Why the forecast was not measured, in the caller's words. A source that did not answer is a limitation of the
@@ -743,16 +754,6 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   })();
   const windMax = extraNum("wind_speed_10m_max");
   const gustMax = extraNum("wind_gusts_10m_max");
-  // A gust clause is a fact about the wind only when the gust is a gust. Publishing "winds up to 9 km/h
-  // gusting to 9 km/h" states the same number twice and tells a reader nothing, which is what the live
-  // answer did on a day with no gusts at all. The threshold is stated rather than implied: the gust is
-  // published when it exceeds the sustained maximum by at least GUST_MATERIAL_DELTA_KMH, and when no
-  // sustained maximum was read the gust is the only wind fact and stands alone.
-  const gustClause = (wind: number | null, gust: number | null): string =>
-    gust === null ? ""
-      : wind === null ? ` gusting to ${gust} km/h`
-        : gust - wind >= GUST_MATERIAL_DELTA_KMH ? ` gusting to ${gust} km/h` : "";
-
   const agreementWords = (v: string): string =>
     v === "within2C_at_all_aligned_hours" ? "which is within 2 °C at every aligned hour"
       : v === "difference_exceeds2C" ? "so the two differ by more than 2 °C somewhere in the window"

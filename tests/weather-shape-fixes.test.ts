@@ -10,7 +10,7 @@ const scratch = mkdtempSync("/tmp/weather-shape-fixes-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-import { dominantCondition, placeLabel, samePlaceComponent, reversePlace, reverseLabelFromBody, handleWeatherForecast, GUST_MATERIAL_DELTA_KMH, __resetReverseGeocoderForTests } from "../src/handlers/weatherForecast";
+import { dominantCondition, placeLabel, samePlaceComponent, reversePlace, reverseLabelFromBody, handleWeatherForecast, gustClause, GUST_MATERIAL_DELTA_KMH, __resetReverseGeocoderForTests } from "../src/handlers/weatherForecast";
 import { resetNominatimStartForTests } from "../src/handlers/nominatimPolicy";
 import { resetForecastSourcesForTests } from "../src/handlers/forecastSourceCache";
 import { getReceiptEvidence } from "../src/core/storage";
@@ -88,6 +88,52 @@ describe("the window condition is the modal condition over the whole window, wit
     const pick = dominantCondition([61, 61, 95]);
     expect(pick.code).toBe(61);
     expect(pick.hours).toBe(2);
+  });
+});
+
+describe("the gust clause states a gust, not the same number twice", () => {
+  // The first version of this test ran on the Cairo fixture, which carries no wind arrays at all: both
+  // maxima computed to null, the expectation computed to false, and the assertion reduced to "an answer
+  // with no gust clause does not contain gusting to". Deleting the clause entirely still passed. So the rule
+  // is now tested on numbers, and separately end to end against a body that really carries wind and units.
+  it("publishes the gust at the threshold and above, drops it below, and handles a missing side", () => {
+    expect(gustClause(9, 19)).toBe(" gusting to 19 km/h");   // +10 is material
+    expect(gustClause(9, 18)).toBe("");                      // +9 is not
+    expect(gustClause(9, 9)).toBe("");                       // the live defect: the same number twice
+    expect(gustClause(null, 19)).toBe(" gusting to 19 km/h"); // the only wind fact there is
+    expect(gustClause(9, null)).toBe("");                    // nothing to say
+  });
+
+  const withWind = (gust: number): string => {
+    const d = JSON.parse(FC_CAIRO);
+    const n = d.hourly.time.length;
+    d.hourly.wind_speed_10m = Array(n).fill(9);
+    d.hourly.wind_gusts_10m = Array(n).fill(gust);
+    d.hourly_units.wind_speed_10m = "km/h";
+    d.hourly_units.wind_gusts_10m = "km/h";
+    return JSON.stringify(d);
+  };
+  const answerWith = async (gust: number): Promise<string> => {
+    vi.useFakeTimers({ now: new Date(FROZEN_UTC).getTime() });
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("api.open-meteo.com")) return new Response(withWind(gust), { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ location: "30.0626,31.2497" }) as Record<string, unknown>;
+    return String(out.answer);
+  };
+
+  it("states the gust in the answer when it exceeds the sustained wind by ten", async () => {
+    const answer = await answerWith(19);
+    expect(answer).toContain("winds up to 9 km/h gusting to 19 km/h");
+  });
+
+  it("drops the gust from the answer when it exceeds the sustained wind by nine", async () => {
+    const answer = await answerWith(18);
+    expect(answer).toContain("winds up to 9 km/h");
+    expect(answer).not.toContain("gusting to");
   });
 });
 
