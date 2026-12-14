@@ -49,12 +49,18 @@ afterAll(async () => {
 });
 
 const calls: string[] = [];
-function stub(status: number): typeof fetch {
+/** DeFiLlama's own body for a slug it does not serve is the plain text "Protocol not found" (verified live
+ *  2026-12-14 for /protocol/kamino-finance and /tvl/kamino-finance, both HTTP 400). */
+function stub(status: number, opts: { tvlStatus?: number; listStatus?: number } = {}): typeof fetch {
   return async (input) => {
     const url = String(input);
     calls.push(url);
-    if (url.includes('/protocols') || url.includes('/v2/chains')) return new Response('[]', { status: 200 });
-    return new Response('', { status });
+    if (url.includes('/protocols') || url.includes('/v2/chains')) {
+      return new Response('[]', { status: opts.listStatus ?? 200 });
+    }
+    const status_ = url.includes('/tvl/') ? (opts.tvlStatus ?? status) : status;
+    const refused = status_ === 400 || status_ === 404 || status_ === 422;
+    return new Response(refused ? 'Protocol not found' : '', { status: status_ });
   };
 }
 
@@ -67,12 +73,14 @@ describe('a DeFiLlama slug it does not carry is answered, not turned into a 502'
     expect(out.tvl_usd).toBeNull();
     expect(out.reason_code).toBe('PROTOCOL_ENDPOINT_NOT_SERVED');
     expect(out.measured).toBe(false);
-    const children = out.catalogue_children as { slug: string; tvl_usd: number | null }[];
-    expect(children.map((c) => c.slug).sort()).toEqual(['kamino-institutional-yield', 'kamino-lend', 'kamino-liquidity']);
-    expect(children[0].slug).toBe('kamino-lend');
-    expect(children[0].tvl_usd).toBeCloseTo(899369862.1652646, 3);
-    expect(String(out.answer)).toContain('No single TVL figure is claimed for kamino-finance');
+    const matches = out.catalogue_matches as { slug: string; name: string }[];
+    expect(matches.map((c) => c.slug)).toEqual(['kamino-institutional-yield', 'kamino-lend', 'kamino-liquidity']);
+    // Names only: no figure is published for a catalogue number the receipt does not hash.
+    expect(JSON.stringify(out)).not.toContain('899369862');
+    expect(JSON.stringify(out)).not.toContain('51957178');
+    expect(String(out.answer)).toContain('No TVL figure is claimed for kamino-finance');
     expect(String(out.reason)).toContain('HTTP 400');
+    expect(String(out.reason)).toContain('kamino-lend, kamino-liquidity');
     expect(JSON.stringify(out)).not.toContain('DEFILLAMA_UNAVAILABLE');
   });
 
@@ -94,6 +102,32 @@ describe('a DeFiLlama slug it does not carry is answered, not turned into a 502'
     expect(String(out.reason)).not.toContain('lists nothing under that name');
   });
 
+
+  it('does not call a total unpublished when the totals route was unavailable', async () => {
+    // /tvl fails with an outage, then /protocol refuses the slug. The totals route could not be read, so
+    // "DeFiLlama publishes no total" is not something this request can establish.
+    const out = await handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: stub(400, { tvlStatus: 503 }) });
+    expect(String(out.reason)).toContain('no total was verified');
+    expect(String(out.reason)).not.toContain('does not publish');
+  });
+
+  it('keeps a refused list endpoint an outage', async () => {
+    // Cold cache: the lists read is the one that fails, and a refused list is an outage of that read.
+    __clearTvlCachesForTests();
+    // Any 502 is acceptable here: the point is that a refused list is an outage, never a missing-name answer.
+    await expect(handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: stub(400, { listStatus: 404 }) }))
+      .rejects.toMatchObject({ status: 502 });
+  });
+
+  it('treats a 400 with no identifier wording as an outage, not a missing name', async () => {
+    const gateway: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/protocols') || url.includes('/v2/chains')) return new Response('[]', { status: 200 });
+      return new Response('<html>403 blocked by policy</html>', { status: 400 });
+    };
+    await expect(handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: gateway }))
+      .rejects.toMatchObject({ status: 502, code: 'DEFILLAMA_UNAVAILABLE' });
+  });
   it('keeps a genuine upstream outage a 502', async () => {
     calls.length = 0;
     await expect(handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: stub(503) }))

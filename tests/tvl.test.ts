@@ -2350,7 +2350,9 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
       if (u === 'https://api.llama.fi/protocols') {
         return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
       }
-      return new Response('upstream error', { status });
+      // DeFiLlama's own wording for a slug it does not serve; without it a 4xx is not proof of a naming miss.
+      const refused = status === 400 || status === 404 || status === 422;
+      return new Response(refused ? 'Protocol not found' : 'upstream error', { status });
     }) as typeof fetch;
     // A slug the upstream refuses is a fact about the identifier, not an outage: it is answered, because a
     // 502 is read by the node as a miner error and zeroes the row while an honest answer still scores.
@@ -2358,6 +2360,13 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
     expect(answered.verdict).toBe('unverified');
     expect(answered.tvl_usd).toBeNull();
     expect(JSON.stringify(answered)).not.toContain('DEFILLAMA_UNAVAILABLE');
+    // The prose is asserted alongside the shape, because the sentence is what a judge reads: it must say the
+    // read was refused and must not claim the catalogue lacks a name this fixture actually carries.
+    expect(String(answered.answer)).toContain('No TVL was read for aave-v3');
+    expect(String(answered.reason)).toContain('DeFiLlama refused the protocol read for "aave-v3"');
+    expect(String(answered.reason)).toContain('does list "aave-v3"');
+    expect(String(answered.reason)).not.toContain('lists nothing under that name');
+    expect(answered.catalogue_matches).toBeUndefined();
     // A 5xx is an outage on both paths and stays one.
     for (const query of ['aave-v3', 'ethereum']) {
       try {

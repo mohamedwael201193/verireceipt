@@ -1988,29 +1988,42 @@ async function uncarriedSlugAnswer(
   protocols: ProtocolEntry[],
   upstreamUrl: string,
   upstreamStatus: number,
+  totalsRouteFailure: string | null,
 ): Promise<Record<string, unknown>> {
+  // Names only. The children's figures are catalogue numbers that the receipt does not hash and that move
+  // between reads, and the intent does not declare catalogue_children as a scored field: shipping figures we
+  // cannot preserve buys no score and risks a wrong number. Names cannot be wrong in that way.
   const parentId = target.parentId ?? `parent#${target.slug}`;
-  const children = protocols
+  const matches = protocols
     .filter((p) => p.parentProtocol === parentId || p.parentProtocol === `parent#${target.slug}`)
-    .map((p) => ({ slug: p.slug, name: p.name, tvl_usd: typeof p.tvl === 'number' ? p.tvl : null }))
-    .sort((a, b) => (b.tvl_usd ?? -1) - (a.tvl_usd ?? -1));
-  if (children.length > 0) {
+    .map((p) => ({ slug: p.slug, name: p.name }))
+    .sort((a, b) => a.slug.localeCompare(b.slug));
+  // What the totals route did decides what can be said about a total. If it failed, the honest statement is
+  // that no total was verified - not that none is published, which the unavailable route cannot establish.
+  // A refusal on the totals route is a different fact from an outage on it, and the sentence says which.
+  const totalsRefused = totalsRouteFailure !== null && /IDENTIFIER_NOT_CARRIED/.test(totalsRouteFailure);
+  const totalClause = totalsRouteFailure === null
+    ? 'DeFiLlama serves no total for that id and adding the children up would be a number it does not publish, so no total is claimed'
+    : totalsRefused
+      ? 'the totals route refused the same name, so no total was read'
+      : `the totals route for it was unavailable in this request (${totalsRouteFailure}), so no total was verified`;
+  if (matches.length > 0) {
     return unmeasuredAnswer(
       INTENT,
       'PROTOCOL_ENDPOINT_NOT_SERVED',
-      `DeFiLlama serves no protocol endpoint for "${target.slug}" (HTTP ${upstreamStatus}), and it publishes no single total for it; the ${children.length} protocol${children.length === 1 ? '' : 's'} the catalogue carries under it ${children.length === 1 ? 'is' : 'are'} listed with their own catalogue figures, and no combined figure is claimed because adding them up would be a number DeFiLlama does not publish`,
+      `DeFiLlama refused the protocol read for "${target.slug}" (HTTP ${upstreamStatus}) and the catalogue this deployment holds carries ${matches.length} protocol${matches.length === 1 ? '' : 's'} under that name: ${matches.map((m) => m.slug).join(', ')}. ${totalClause}.`,
       {
         protocol_or_chain: target.slug,
         tvl_usd: null,
         chain_tvl_usd: null,
         as_of: null,
-        catalogue_children: children,
+        catalogue_matches: matches,
         upstream_url: upstreamUrl,
         upstream_status: upstreamStatus,
       },
       {
-        answerPrefix: `No single TVL figure is claimed for ${target.slug}`,
-        scope: `the catalogue lists ${children.length} protocol${children.length === 1 ? '' : 's'} under this name and the upstream does not serve a total for it`,
+        answerPrefix: `No TVL figure is claimed for ${target.slug}`,
+        scope: `the upstream refused the read and the catalogue lists ${matches.length} protocol${matches.length === 1 ? '' : 's'} under this name`,
       },
     );
   }
@@ -2021,15 +2034,17 @@ async function uncarriedSlugAnswer(
   );
   const catalogueClause = held
     ? `the catalogue this deployment holds does list "${held.slug}", and DeFiLlama refused the read anyway, so no TVL was read from it`
-    : 'and the catalogue this deployment holds lists nothing under that name either';
+    : 'the catalogue this deployment holds lists nothing under that name either';
   return unmeasuredAnswer(
     INTENT,
     'PROTOCOL_NOT_CARRIED',
-    `DeFiLlama returned HTTP ${upstreamStatus} for "${target.slug}", so it does not serve that protocol read, ${catalogueClause}`,
+    `DeFiLlama refused the protocol read for "${target.slug}" (HTTP ${upstreamStatus}) and ${catalogueClause}. ${totalClause}.`,
     { protocol_or_chain: target.slug, tvl_usd: null, chain_tvl_usd: null, as_of: null,
       upstream_url: upstreamUrl, upstream_status: upstreamStatus },
     { answerPrefix: `No TVL was read for ${target.slug}`,
-      scope: 'the upstream does not carry the identifier and the catalogue has no entry under it' },
+      scope: held
+        ? 'the upstream refused a read for a name the catalogue lists'
+        : 'the upstream refused the read and the catalogue has no entry under that name' },
   );
 }
 
@@ -2057,11 +2072,18 @@ async function fetchText(
       // is confident and wrong, which is worse than the zero this replaces.
       const identifierRefused = res.status === 400 || res.status === 404 || res.status === 422;
       if (identifierRefused && /\/(?:protocol|tvl)\//.test(url)) {
-        throw upstreamRejectedIdentifier(
-          'DEFILLAMA_IDENTIFIER_NOT_CARRIED',
-          `DeFiLlama returned HTTP ${res.status} for ${url}: it does not carry this identifier`,
-          res.status,
-        );
+        // URL plus status is not proof of a naming miss: a gateway, a policy refusal or a proxy can answer
+        // 400/404/422 too. Only the provider's own identifier-specific wording counts, read from a bounded
+        // slice of the error body inside the same budget. Anything else stays an outage.
+        let evidence = '';
+        try { evidence = (await res.text()).slice(0, 512); } catch { evidence = ''; }
+        if (/protocol not found|unknown protocol|no such protocol/i.test(evidence)) {
+          throw upstreamRejectedIdentifier(
+            'DEFILLAMA_IDENTIFIER_NOT_CARRIED',
+            `DeFiLlama answered "${evidence.trim()}" (HTTP ${res.status}) for ${url}: it does not carry this identifier`,
+            res.status,
+          );
+        }
       }
       // 5xx is transient (stale reuse allowed); other 4xx is not (no stale reuse).
       throw markTransient(
@@ -2906,6 +2928,9 @@ export async function handleTvl(
     };
     let primaryTvlUsd: number | null = null;
     let primaryRawBody: string | null = null;
+    // The /tvl (totals) read's own failure, kept so a later protocol refusal cannot be described as
+    // "DeFiLlama publishes no total" when the totals route was simply unavailable.
+    let tvlFailure: string | null = null;
     try {
       const rawBody = await fetchTvlWithRetry();
       const tvlUsd = parseTvlValue(rawBody);
@@ -2920,6 +2945,7 @@ export async function handleTvl(
       }
     } catch (err) {
       if (isFetchTimeout(err)) throw err;
+      tvlFailure = err instanceof ApiError ? `${err.code}: ${err.message}` : String(err);
       // Definitive /tvl failure (HTTP status, transport error, malformed
       // body) — fall through to the /protocol fallback below. Only if
       // BOTH fail does the request 502. The fallback's own errors
@@ -3001,7 +3027,7 @@ export async function handleTvl(
     } catch (err) {
       if (!isUpstreamRejectedIdentifier(err)) throw err;
       const upstreamStatus = (err as unknown as { __upstreamStatus?: number }).__upstreamStatus ?? 404;
-      return uncarriedSlugAnswer(target as ProtocolSlugTarget, protocols, upstreamUrl, upstreamStatus);
+      return uncarriedSlugAnswer(target as ProtocolSlugTarget, protocols, upstreamUrl, upstreamStatus, tvlFailure);
     }
     let payload: ProtocolPayload;
     try {
