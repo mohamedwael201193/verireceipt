@@ -52,8 +52,10 @@ export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutM
   let retryBucket:RetryAfterBucket|undefined,scope:LimitScope|undefined,retryMs:number|undefined;
   try {
     const response = await fetch(url, { signal: controller.signal, redirect, headers: { accept, 'user-agent': userAgent } });
-    // Manual mode: a 301 or 308 is handed to the caller as a typed refusal carrying its location, never followed here.
-    if (redirect === 'manual' && (response.status === 301 || response.status === 308)) {
+    // Manual mode: ANY 3xx is handed to the caller as a typed refusal carrying its location and its exact status,
+    // never followed here. Which statuses a caller may follow is the caller's decision, not this reader's: a 302,
+    // 303 or 307 is a real answer from the site and must never be reported as a page we read and found empty.
+    if (redirect === 'manual' && response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location') ?? '';
       try { await response.body?.cancel(); } catch {}
       const hop = upstreamUnavailable('PUBLIC_SOURCE_REDIRECT', `public source redirected with HTTP ${response.status}`);

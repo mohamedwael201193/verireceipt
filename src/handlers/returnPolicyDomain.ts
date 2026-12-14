@@ -99,12 +99,21 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
    catch(error){
     const target=redirectTargetOf(error);
     if(!target)throw error;
-    if(!redirectAllowed(url,target)){refusedHop=true;throw error;}
+    // Only 301 and 308 are followed. A 302, 303 or 307 is a real answer from the site - a bot wall, a consent
+    // hop - and following it would be following a different claim; refusing it is a limit of our read, so it is
+    // recorded as a refused hop rather than turned into "the site has no policy section".
+    const hopStatus=publicSourceStatus(error);
+    if(!redirectAllowed(url,target)||(hopStatus!==301&&hopStatus!==308)){refusedHop=true;throw error;}
     attempted.push(target);readUrl=target;
     // The hop itself is read with redirects refused as well, so a second redirect is detected and refused rather
     // than followed: one hop only, and a chain is a limit of our read, not a fact about the site.
     try{body=await readOnce(target,'manual');}
-    catch(second){if(redirectTargetOf(second)!==undefined)refusedHop=true;throw second;}
+    catch(second){
+     // A further redirect, or a hop the guard refuses before any request is made, means we never read the page the
+     // site pointed us at: a refused hop, not a statement that the site has no policy page.
+     if(redirectTargetOf(second)!==undefined||publicSourceStatus(second)===undefined)refusedHop=true;
+     throw second;
+    }
    }
    raw=body.raw;fetchedAt=body.fetchedAt;
   }catch(error){

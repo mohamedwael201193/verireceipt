@@ -79,6 +79,31 @@ describe('the one redirect hop the domain path follows',()=>{
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
   expect(urls).not.toContain(OTHER);expect(r.return_window_days).toBeNull();
  });
+ it('a 302 at the first hop is a real answer from the site and is not followed',async()=>{
+  const urls=stub({[APEX]:{status:302,location:WWW},[WWW]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(WWW);expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('the walmart shape: apex 301 to www, then a 307 to a bot wall, is a refused hop not an empty page',async()=>{
+  const WALL='https://www.thepihut.com/blocked?url=%2Fpolicies%2Frefund-policy';
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:307,location:WALL},[WALL]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(WALL);
+  expect(r.return_window_days).toBeNull();
+  expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a hop the SSRF guard refuses keeps the refusal at source_unavailable even when the other path answers',async()=>{
+  // The apex resolves public and redirects to www, which resolves to a link-local address: the guard must refuse
+  // the hop before any request is made, and that refusal must not be reported as the site having no policy page.
+  __setLookupForTests((async(host:string)=>[{address:String(host).startsWith('www.')?'169.254.169.254':'93.184.216.34',family:4}]) as any);
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(WWW);
+  expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
  it('the policy itself: host, scheme, port and path are all checked',()=>{
   expect(redirectAllowed(APEX,WWW)).toBe(true);
   expect(redirectAllowed(WWW,APEX)).toBe(true);
