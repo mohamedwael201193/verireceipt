@@ -40,7 +40,7 @@ describe('handleReturnPolicy with a bare domain',()=>{
     expect(r.policy_quotes).toHaveLength(1);expect(r.policy_quotes[0]).toContain('within 7 working days of receipt');expect(r.policy_quotes[0]).toContain('you have 28 calendar days to do so');
     expect(r.conditions).toHaveLength(1);expect(r.conditions[0]).toContain('28 calendar days');expect(r.conditions[0]).toContain('after informing');
     // Answer register: the window and its condition in one line, no raw URL (the URL stays in sources).
-    expect(r.answer).toBe('thepihut.com: to return an item you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back, at your own expense.');
+    expect(r.answer).toBe('thepihut.com: for a change-of-mind return you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back, at your own expense.');
     expect(r.answer).not.toContain('http');
     expect(r.page_sha256).toBe(sha(page));expect(r.source_url).toBe(REFUND);expect(typeof r.fetched_at).toBe('string');
     expect(r.receipt.raw_response_sha256).toBe(sha(page));
@@ -104,9 +104,22 @@ describe('handleReturnPolicy with a bare domain',()=>{
    expect(r.return_window_days).toBeNull();
    expect(r.verified).toBe(false);
   });
-  it('a redirect is not followed (same-host or not): honest no-section answer',async()=>{
+  it('a redirect is not followed, and no response means source_unavailable, never a claim about the site',async()=>{
     vi.stubGlobal('fetch',async()=>{throw new TypeError('redirect mode is set to error');});
-    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('no_policy_section');
+    const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();
+    expect(r.data_status).toBe('source_unavailable');
+    expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
+  });
+  it('a 404 on both paths is a response, so the site is read and has no policy page: no_policy_section',async()=>{
+    stub({});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('no_policy_section');
+  });
+  it('SYNTHETIC EDIT: a qualified expense clause is dropped, never published unqualified',async()=>{
+    const qual=page.replace('you have 28 calendar days to do so, at your own expense.','you have 28 calendar days to do so, at your own expense unless the item is faulty.');expect(qual).not.toBe(page);
+    stub({[REFUND]:new Response(qual)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(r.return_window_days).toBe(7);
+    expect(r.answer).not.toContain('at your own expense');
+    expect(r.answer).toBe('thepihut.com: for a change-of-mind return you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back.');
   });
   it('a page with no return or refund section gives null, never an invented window',async()=>{
     stub({[REFUND]:new Response('<html><body><h2>About us</h2><p>We ship in 3 days.</p></body></html>'),[RETURN]:new Response('<html><body><p>nothing</p></body></html>')});

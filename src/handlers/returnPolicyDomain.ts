@@ -3,7 +3,7 @@
 // No search engines, no third parties, no sign-up. A 403 or 429 is an honest refusal, never a bypass.
 import {createHash} from 'node:crypto';
 import {upstreamUnavailable} from '../core/errors';
-import {readPublicBody,publicSourceFailure} from '../core/publicSource';
+import {readPublicBody,publicSourceFailure,publicSourceStatus} from '../core/publicSource';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {guardPublicHttpUrl} from './ssrfGuard';
@@ -62,6 +62,9 @@ async function refusal(domain:string,status:'source_unavailable'|'source_blocked
 }
 export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>boolean):Promise<Record<string,unknown>>{
  const attempted:string[]=[];let blocked=false;
+ // A limit of our lookup is not a statement about the site: only a real HTTP response can say the site has no
+ // policy page. Every attempt that fails before a response leaves this false and the refusal says so.
+ let answered=false;
  for(const path of PATHS){
   const url=`https://${domain}${path}`;attempted.push(url);
   let raw:string,fetchedAt:string;
@@ -72,9 +75,11 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
    try{const b=await Promise.race([readPublicBody(url,1500000,3500,undefined,'text/html'),new Promise<never>((_r,reject)=>{timer=setTimeout(()=>reject(Error('policy deadline')),3500);})]);raw=b.raw;fetchedAt=b.fetchedAt;}finally{clearTimeout(timer);}
   }catch(error){
    if(error&&typeof error==='object'&&(error as {code?:string}).code==='POLICY_BUDGET')throw error;
+   if(publicSourceStatus(error)!==undefined)answered=true;
    if(['http_403','http_429'].includes(publicSourceFailure(error))){blocked=true;break;}
    continue;
   }
+  answered=true;
   const picked=pickSection(policySections(raw));
   if(!picked)continue;
   const {section,kind}=picked,values=windowValues(section.body),single=values.length===1;
@@ -86,11 +91,13 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   // The sentence a reference answer would take: the window first, then the condition that qualifies it, in
   // one line. No raw URL (it stays in sources), no "to inform them" phrasing, and no process clause when a
   // number cannot be extracted - the unverified case is one line and stops.
-  const ownExpense=rw&&/at your own expense/i.test(rw.other.sentence)?', at your own expense':'';
-  const answer=rw?`${domain}: to return an item you must tell them within ${rw.inform.phrase}${/\breceipt\b/i.test(rw.inform.sentence)?' of receipt':''}, and you then have ${rw.other.phrase} to send it back${ownExpense}.`:single?`${domain}: the ${label} is ${days} days.`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days).`:`${domain}: the return window could not be verified.`;
+  // The expense clause is published only when the section states it as the sentence's terminal clause: a
+  // qualified statement ("unless the item is faulty") drops the clause rather than losing the qualifier.
+  const ownExpense=rw&&/,\s*at your own expense\s*[.!]?\s*$/i.test(rw.other.sentence)?', at your own expense':'';
+  const answer=rw?`${domain}: for a change-of-mind return you must tell them within ${rw.inform.phrase}${/\breceipt\b/i.test(rw.inform.sentence)?' of receipt':''}, and you then have ${rw.other.phrase} to send it back${ownExpense}.`:single?`${domain}: the ${label} is ${days} days.`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days).`:`${domain}: the return window could not be verified.`;
   return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:rw?[`Send-back window after informing the retailer: ${rw.other.phrase} (stated in the section as: "${rw.other.sentence}")`]:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:(single||rw!==null)&&kind==='change_of_mind',sources:[url],source_url:url,fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{omitCheckedAt:true,answer,verdict:(single||rw!==null)&&kind==='change_of_mind'?'verified':'unverified',confidence:(single||rw!==null)&&kind==='change_of_mind'?0.8:0,source:`${url}; live official page fetched ${fetchedAt}`});
  }
  // One line, in the register of a fact. Why the window is unknown stays in the status and the receipt.
  return blocked?refusal(domain,'source_blocked_no_bypass',attempted,'the return window could not be verified.')
-  :refusal(domain,attempted.length?'no_policy_section':'source_unavailable',attempted,'the return window could not be verified.');
+  :refusal(domain,answered?'no_policy_section':'source_unavailable',attempted,'the return window could not be verified.');
 }
