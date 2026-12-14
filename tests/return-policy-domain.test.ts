@@ -39,7 +39,9 @@ describe('handleReturnPolicy with a bare domain',()=>{
     expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);expect(r.verdict).toBe('verified');expect(r.confidence).toBe(0.8);expect(r.window_values_in_section).toEqual([7,28]);
     expect(r.policy_quotes).toHaveLength(1);expect(r.policy_quotes[0]).toContain('within 7 working days of receipt');expect(r.policy_quotes[0]).toContain('you have 28 calendar days to do so');
     expect(r.conditions).toHaveLength(1);expect(r.conditions[0]).toContain('28 calendar days');expect(r.conditions[0]).toContain('after informing');
-    expect(r.answer).toBe('thepihut.com: change-of-mind return window is 7 working days from receipt to inform them; 28 calendar days to send the item back after informing (https://thepihut.com/policies/refund-policy).');
+    // Answer register: the window and its condition in one line, no raw URL (the URL stays in sources).
+    expect(r.answer).toBe('thepihut.com: to return an item you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back, at your own expense.');
+    expect(r.answer).not.toContain('http');
     expect(r.page_sha256).toBe(sha(page));expect(r.source_url).toBe(REFUND);expect(typeof r.fetched_at).toBe('string');
     expect(r.receipt.raw_response_sha256).toBe(sha(page));
     const ev=await getReceiptEvidence(r.receipt.receipt_id);expect(sha(ev.evidence!.toString())).toBe(sha(page));
@@ -53,7 +55,7 @@ describe('handleReturnPolicy with a bare domain',()=>{
     const both=page.replace('you have 28 calendar days to do so','you must tell us your decision and return within 28 calendar days');expect(both).not.toBe(page);
     stub({[REFUND]:new Response(both)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
     expect(r.return_window_days).toBeNull();expect(r.verified).toBe(false);expect(r.conditions).toEqual([]);
-    expect(r.answer).toBe('thepihut.com: the change-of-mind section states several different windows (7, 28 days); no single return window is asserted (https://thepihut.com/policies/refund-policy).');
+    expect(r.answer).toBe('thepihut.com: the change-of-mind section states several different windows (7, 28 days).');
   });
   it('SYNTHETIC EDIT: neither sentence inform-role stays null',async()=>{
     const none=page.replace('provided you inform us of your decision within 7 working days of receipt','within 7 working days of receipt');expect(none).not.toBe(page);
@@ -80,7 +82,7 @@ describe('handleReturnPolicy with a bare domain',()=>{
     const edited2=edited.replace(/you have 28 calendar days to do so/,'you must do so promptly');expect(edited2).not.toBe(edited);
     const one=edited2.replace('within the stated period of receipt','within 14 days of receipt');
     stub({[REFUND]:new Response(one)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-    expect(r.return_window_days).toBe(14);expect(r.verified).toBe(true);expect(r.answer).toBe('thepihut.com: change-of-mind return window is 14 days (https://thepihut.com/policies/refund-policy).');
+    expect(r.return_window_days).toBe(14);expect(r.verified).toBe(true);expect(r.answer).toBe('thepihut.com: the change-of-mind return window is 14 days.');
   });
   it('falls through to the return-policy page when the refund page has no usable section',async()=>{
     const urls=stub({[REFUND]:new Response('not found',{status:404}),[RETURN]:new Response(page)});
@@ -94,6 +96,13 @@ describe('handleReturnPolicy with a bare domain',()=>{
   it('429 is the same honest refusal',async()=>{
     const urls=stub({[REFUND]:new Response('slow down',{status:429})});
     const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(urls).toHaveLength(1);expect(r.data_status).toBe('source_blocked_no_bypass');
+  });
+  it('an unreadable domain answers the one unverified line and nothing else',async()=>{
+   vi.stubGlobal('fetch',async()=>new Response('<html>nothing here</html>'));
+   const r:any=await handleReturnPolicy({retailer:'example-shop.com'});
+   expect(r.answer).toBe('example-shop.com: the return window could not be verified.');
+   expect(r.return_window_days).toBeNull();
+   expect(r.verified).toBe(false);
   });
   it('a redirect is not followed (same-host or not): honest no-section answer',async()=>{
     vi.stubGlobal('fetch',async()=>{throw new TypeError('redirect mode is set to error');});
