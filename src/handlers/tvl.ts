@@ -49,7 +49,7 @@ import { plainDecimal } from "../core/plainDecimal";
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
-import { ApiError, badRequest, upstreamUnavailable } from '../core/errors';
+import { ApiError, badRequest, isUpstreamRejectedIdentifier, upstreamRejectedIdentifier, upstreamUnavailable } from '../core/errors';
 import { missingParamAnswer } from '../core/params';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
 import { unmeasuredAnswer } from '../core/params';
@@ -1970,6 +1970,61 @@ function isTransientListError(err: unknown): boolean {
   return true;
 }
 
+/**
+ * DeFiLlama refused the slug itself (400/404/422): it does not serve a protocol endpoint for it. That is
+ * a fact about the identifier, not an outage, so the answer comes from the catalogue this deployment
+ * already holds rather than from a 502 - which the node reads as a miner error and zeroes.
+ *
+ * The common case is a PARENT protocol id: the catalogue carries kamino-lend, kamino-liquidity and
+ * kamino-institutional-yield under parent#kamino-finance, and no endpoint for the parent itself. We
+ * publish the children with their catalogue figures and claim no single total, because DeFiLlama
+ * publishes no parent total and adding children up would be a synthetic number.
+ */
+/** The protocol-shaped members of the target union; a chain target has no slug to be refused. */
+type ProtocolSlugTarget = Extract<TvlTarget, { slug: string }>;
+
+async function uncarriedSlugAnswer(
+  target: ProtocolSlugTarget,
+  protocols: ProtocolEntry[],
+  upstreamUrl: string,
+  upstreamStatus: number,
+): Promise<Record<string, unknown>> {
+  const parentId = target.parentId ?? `parent#${target.slug}`;
+  const children = protocols
+    .filter((p) => p.parentProtocol === parentId || p.parentProtocol === `parent#${target.slug}`)
+    .map((p) => ({ slug: p.slug, name: p.name, tvl_usd: typeof p.tvl === 'number' ? p.tvl : null }))
+    .sort((a, b) => (b.tvl_usd ?? -1) - (a.tvl_usd ?? -1));
+  if (children.length > 0) {
+    return unmeasuredAnswer(
+      INTENT,
+      'PROTOCOL_ENDPOINT_NOT_SERVED',
+      `DeFiLlama serves no protocol endpoint for "${target.slug}" (HTTP ${upstreamStatus}), and it publishes no single total for it; the ${children.length} protocol${children.length === 1 ? '' : 's'} the catalogue carries under it ${children.length === 1 ? 'is' : 'are'} listed with their own catalogue figures, and no combined figure is claimed because adding them up would be a number DeFiLlama does not publish`,
+      {
+        protocol_or_chain: target.slug,
+        tvl_usd: null,
+        chain_tvl_usd: null,
+        as_of: null,
+        catalogue_children: children,
+        upstream_url: upstreamUrl,
+        upstream_status: upstreamStatus,
+      },
+      {
+        answerPrefix: `No single TVL figure is claimed for ${target.slug}`,
+        scope: `the catalogue lists ${children.length} protocol${children.length === 1 ? '' : 's'} under this name and the upstream does not serve a total for it`,
+      },
+    );
+  }
+  return unmeasuredAnswer(
+    INTENT,
+    'PROTOCOL_NOT_CARRIED',
+    `DeFiLlama returned HTTP ${upstreamStatus} for "${target.slug}", so it does not carry that protocol, and the catalogue this deployment holds lists nothing under that name either`,
+    { protocol_or_chain: target.slug, tvl_usd: null, chain_tvl_usd: null, as_of: null,
+      upstream_url: upstreamUrl, upstream_status: upstreamStatus },
+    { answerPrefix: `No TVL was read for ${target.slug}`,
+      scope: 'the upstream does not carry the identifier and the catalogue has no entry under it' },
+  );
+}
+
 async function fetchText(
   url: string,
   fetchImpl: typeof fetch,
@@ -1983,7 +2038,20 @@ async function fetchText(
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) {
-      // 5xx is transient (stale reuse allowed); 4xx is not (no stale reuse).
+      // A 4xx that means "I do not carry this slug/path" is a fact about the identifier, not an
+      // outage. It is raised as a rejected identifier so the caller can answer from the catalogue it
+      // already holds instead of returning 502, which the node reads as a miner error and zeroes.
+      // 429 is a rate limit rather than a rejection and keeps the outage class.
+      // Only the per-identifier endpoints (/protocol/<slug>, /tvl/<slug>) can be refused as an identifier;
+      // a refused LIST endpoint (/protocols, /v2/chains) is an outage of that read, not a missing name.
+      if (res.status >= 400 && res.status < 500 && res.status !== 429 && /\/(?:protocol|tvl)\//.test(url)) {
+        throw upstreamRejectedIdentifier(
+          'DEFILLAMA_IDENTIFIER_NOT_CARRIED',
+          `DeFiLlama returned HTTP ${res.status} for ${url}: it does not carry this identifier`,
+          res.status,
+        );
+      }
+      // 5xx is transient (stale reuse allowed); other 4xx is not (no stale reuse).
       throw markTransient(
         upstreamUnavailable(
           'DEFILLAMA_UNAVAILABLE',
@@ -2915,7 +2983,14 @@ export async function handleTvl(
       );
     }
     const upstreamUrl = PROTOCOL_URL(target.slug);
-    const rawBody = await fetchText(upstreamUrl, fetchImpl, fetchBudgetMs());
+    let rawBody: string;
+    try {
+      rawBody = await fetchText(upstreamUrl, fetchImpl, fetchBudgetMs());
+    } catch (err) {
+      if (!isUpstreamRejectedIdentifier(err)) throw err;
+      const upstreamStatus = (err as unknown as { __upstreamStatus?: number }).__upstreamStatus ?? 404;
+      return uncarriedSlugAnswer(target as ProtocolSlugTarget, protocols, upstreamUrl, upstreamStatus);
+    }
     let payload: ProtocolPayload;
     try {
       payload = JSON.parse(rawBody) as ProtocolPayload;

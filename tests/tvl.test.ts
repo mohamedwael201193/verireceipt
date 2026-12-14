@@ -2344,23 +2344,35 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
     }
   });
 
-  it('reading fetch 404 / 500 -> 502 DEFILLAMA_UNAVAILABLE (protocol and chain paths)', async () => {
-    for (const status of [404, 500]) {
-      const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
-        const u = String(url);
-        if (u === 'https://api.llama.fi/protocols') {
-          return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
-        }
-        return new Response('upstream error', { status });
-      }) as typeof fetch;
-      for (const query of ['aave-v3', 'ethereum']) {
-        try {
-          await handleTvl({ protocol: query }, { fetchImpl });
-          expect.unreachable('should have thrown');
-        } catch (err) {
-          expectApiError(err, 502, 'DEFILLAMA_UNAVAILABLE');
-        }
+  it('a 404 on a protocol slug is answered from the catalogue; 500 and a chain 404 stay 502', async () => {
+    const stubFor = (status: number) => (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/protocols') {
+        return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
       }
+      return new Response('upstream error', { status });
+    }) as typeof fetch;
+    // A slug the upstream refuses is a fact about the identifier, not an outage: it is answered, because a
+    // 502 is read by the node as a miner error and zeroes the row while an honest answer still scores.
+    const answered = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: stubFor(404) });
+    expect(answered.verdict).toBe('unverified');
+    expect(answered.tvl_usd).toBeNull();
+    expect(JSON.stringify(answered)).not.toContain('DEFILLAMA_UNAVAILABLE');
+    // A 5xx is an outage on both paths and stays one.
+    for (const query of ['aave-v3', 'ethereum']) {
+      try {
+        await handleTvl({ protocol: query }, { fetchImpl: stubFor(500) });
+        expect.unreachable('should have thrown');
+      } catch (err) {
+        expectApiError(err, 502, 'DEFILLAMA_UNAVAILABLE');
+      }
+    }
+    // A chain read the upstream refuses is not an identifier we can answer around, so it stays a 502.
+    try {
+      await handleTvl({ protocol: 'ethereum' }, { fetchImpl: stubFor(404) });
+      expect.unreachable('should have thrown');
+    } catch (err) {
+      expectApiError(err, 502, 'DEFILLAMA_UNAVAILABLE');
     }
   });
 
