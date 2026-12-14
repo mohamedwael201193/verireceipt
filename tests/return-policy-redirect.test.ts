@@ -60,12 +60,27 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
- it('a two-hop chain is not followed past the first hop',async()=>{
-  // Both hosts are ones the policy would allow on their own, so this isolates the chain bound from the host rule:
-  // apex redirects to www, and www redirects back. Exactly one hop is taken and the page is never reached.
+ it('a three-hop chain stops at the second hop and reports the refusal',async()=>{
+  // Every host here is one the rule allows on its own, so this isolates the chain bound from the host rule:
+  // apex to www to apex to www. Two hops are taken, the third is refused, and the page is never reached.
   const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:301,location:APEX}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-  expect(urls.filter(u=>u===WWW)).toHaveLength(1);
+  expect(urls.slice(0,3)).toEqual([APEX,WWW,APEX]);
+  expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a second hop to a different registrable domain is refused',async()=>{
+  const MID='https://www.thepihut.com/policies/refund-policy',EVIL='https://evil.example/policies/refund-policy';
+  const urls=stub({[APEX]:{status:301,location:MID},[MID]:{status:301,location:EVIL},[EVIL]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(EVIL);expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a second hop that downgrades to a different host is refused',async()=>{
+  const MID='https://www.thepihut.com/policies/refund-policy',PLAIN='http://elsewhere.example/policies/refund-policy';
+  const urls=stub({[APEX]:{status:301,location:MID},[MID]:{status:301,location:PLAIN}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(PLAIN);expect(urls).not.toContain('https://elsewhere.example/policies/refund-policy');
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
@@ -123,6 +138,15 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(urls.filter(u=>u===WWW)).toHaveLength(1);
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a 404 at the end of a followed hop is the site answering, not a refused hop',async()=>{
+  // apex redirects to www, and www answers 404 on both our paths: the site answered, so the label is the site's
+  // (no policy section) rather than a limit of our read.
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:404}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).toContain(WWW);
+  expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('no_policy_section');
  });
  it('the policy itself: host, scheme, port and path are all checked',()=>{
   expect(redirectAllowed(APEX,WWW)).toBe(true);

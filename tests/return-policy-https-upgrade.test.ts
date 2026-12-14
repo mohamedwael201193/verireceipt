@@ -49,18 +49,20 @@ describe('a hop refused only for downgrading the scheme is retried once as https
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
- it('the homedepot shape: a downgrade that also changes the path is retried as https, and the 403 is the label',async()=>{
-  // homedepot.com/returns 301s to http://www.homedepot.com/c/Return_Policy - a scheme downgrade AND a new path.
-  // The https form is requested once; here it answers 403, so the honest label is blocked rather than a statement
-  // that the site publishes no policy page.
+ it('the homedepot shape, two hops: apex to www, then www to a downgraded policy path, and the 403 is the label',async()=>{
+  // homedepot.com/returns 301s to https://www.homedepot.com/returns, that 301s to
+  // http://www.homedepot.com/c/Return_Policy, and only that third URL answers 403. Two hops, the second corrected
+  // to https, and the refusal is what the site gets called rather than "no policy page".
   const PLAIN='http://www.thepihut.com/c/Return_Policy';
   const NEW='https://www.thepihut.com/c/Return_Policy';
-  const urls=stub({[APEX]:{status:301,location:PLAIN},[NEW]:{status:403}});
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:301,location:PLAIN},[NEW]:{status:403}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-  expect(urls).toContain(NEW);expect(urls).not.toContain(PLAIN);
+  expect(urls).toContain(WWW);expect(urls).toContain(NEW);expect(urls).not.toContain(PLAIN);
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_blocked_no_bypass');
   expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
+  // A refusal carries the chain it tried rather than a source_url, because there is no page it could name.
+  expect(r.attempted_sources).toEqual([APEX,WWW,NEW]);
  });
  it('the rule itself: only an https asked URL and an http target that is otherwise identical',()=>{
   expect(httpsUpgradeOf(APEX,'http://thepihut.com/policies/refund-policy')).toBe(APEX);

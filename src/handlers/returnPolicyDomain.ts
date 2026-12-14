@@ -11,6 +11,7 @@ import {policyText} from './returnPolicy';
 
 const INTENT='RETURN_POLICY_VERIFY_GENERAL';
 const PATHS=['/policies/refund-policy','/policies/return-policy'];
+const MAX_HOPS=2;
 export const DOMAIN_INPUT=/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
 const CHANGE_OF_MIND=/\b(?:change[ds]?\s+(?:of\s+|your\s+)?mind|no\s+longer\s+(?:want|need)|unwanted)\b/i;
 const RETURN_REFUND=/\b(?:return|returns|refund|refunds)\b/i;
@@ -108,28 +109,30 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   };
   try{
    let body;
-   try{body=await readOnce(url,'manual');}
-   catch(error){
-    const target=redirectTargetOf(error);
-    if(!target)throw error;
-    // Only 301 and 308 are followed. A 302, 303 or 307 is a real answer from the site - a bot wall, a consent
-    // hop - and following it would be following a different claim; refusing it is a limit of our read, so it is
-    // recorded as a refused hop rather than turned into "the site has no policy section".
-    const hopStatus=publicSourceStatus(error);
-    if(hopStatus!==301&&hopStatus!==308){refusedHop=true;throw error;}
-    // A hop refused only because it downgrades the scheme is retried once as the same https URL. Anything else
-    // that redirectAllowed refuses - a different host, a different path, a port change - is refused for good.
-    const hop=redirectAllowed(url,target)?target:httpsUpgradeOf(url,target);
-    if(!hop){refusedHop=true;throw error;}
-    attempted.push(hop);readUrl=hop;
-    // The hop itself is read with redirects refused as well, so a second redirect is detected and refused rather
-    // than followed: one hop only, and a chain is a limit of our read, not a fact about the site.
-    try{body=await readOnce(hop,'manual');}
-    catch(second){
-     // A further redirect, or a hop the guard refuses before any request is made, means we never read the page the
-     // site pointed us at: a refused hop, not a statement that the site has no policy page.
-     if(redirectTargetOf(second)!==undefined||publicSourceStatus(second)===undefined)refusedHop=true;
-     throw second;
+   // A bounded chain: up to MAX_HOPS redirects, every one of them held to the same rule against the host we asked
+   // for, with the guard run on each target before its request and every read spending from the same budget. One
+   // hop was arbitrary rather than principled - a browser would follow many - and two covers the shapes seen in
+   // retail: apex to www, then www to the policy page. A hop beyond the second stops the read as our own limit.
+   let current=url,hops=0;
+   for(;;){
+    try{body=await readOnce(current,'manual');break;}
+    catch(error){
+     const target=redirectTargetOf(error);
+     if(!target){
+      // A hop that produced no response at all - guard rejection, transport failure - means we never read the page
+      // the site pointed us at. A 404 on that page is the site answering, so it is not a refused hop.
+      if(hops>0&&publicSourceStatus(error)===undefined)refusedHop=true;
+      throw error;
+     }
+     // Only 301 and 308 are followed. A 302, 303 or 307 is a real answer from the site - a bot wall, a consent
+     // hop - and following it would be following a different claim; refusing it is a limit of our read.
+     const hopStatus=publicSourceStatus(error);
+     if((hopStatus!==301&&hopStatus!==308)||hops>=MAX_HOPS){refusedHop=true;throw error;}
+     // A hop refused only because it downgrades the scheme is retried as the same URL over https. Anything else
+     // the rule refuses - a different host, a non-www subdomain, a port change - is refused for good.
+     const hop=redirectAllowed(url,target)?target:httpsUpgradeOf(url,target);
+     if(!hop){refusedHop=true;throw error;}
+     hops++;attempted.push(hop);readUrl=hop;current=hop;
     }
    }
    raw=body.raw;fetchedAt=body.fetchedAt;
@@ -148,7 +151,7 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   const {section,kind}=picked,values=windowValues(section.body),single=values.length===1;
   const rw=!single&&kind==='change_of_mind'&&values.length===2?roleWindows(section.body):null;
   const days=single?values[0]:rw?rw.inform.days:null;
-  const receipt=makeReceipt(INTENT,readUrl,raw,'single official retailer policy page; exact raw bytes; unreviewed deterministic section extraction');receipt.fetched_at=fetchedAt;
+  const receipt=makeReceipt(INTENT,readUrl,raw,`single official retailer policy page; exact raw bytes; unreviewed deterministic section extraction${attempted.length>1?`; chain ${attempted.join(' -> ')}`:''}`);receipt.fetched_at=fetchedAt;
   try{await saveReceipt(receipt,raw);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
   // verified means what it says: we read the retailer's own section, it states a window, and the bytes are
   // attested by hash and fetch time. The section's category is published as its own field (policy_section_kind)
@@ -162,7 +165,7 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   // qualified statement ("unless the item is faulty") drops the clause rather than losing the qualifier.
   const ownExpense=rw&&/,\s*at your own expense\s*[.!]?\s*$/i.test(rw.other.sentence)?', at your own expense':'';
   const answer=rw?`${domain}: for a change-of-mind return you must tell them within ${rw.inform.phrase}${/\breceipt\b/i.test(rw.inform.sentence)?' of receipt':''}, and you then have ${rw.other.phrase} to send it back${ownExpense}.`:single?`${domain}: the ${label} is ${days} days.`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days).`:`${domain}: the return window could not be verified.`;
-  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:rw?[`Send-back window after informing the retailer: ${rw.other.phrase} (stated in the section as: "${rw.other.sentence}")`]:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:single||rw!==null,policy_section_kind:kind,sources:[readUrl],source_url:readUrl,...(readUrl!==url?{requested_url:url}:{}),fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{omitCheckedAt:true,answer,verdict:(single||rw!==null)?'verified':'unverified',confidence:(single||rw!==null)?0.8:0,source:`${readUrl}; live official page fetched ${fetchedAt}`});
+  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:rw?[`Send-back window after informing the retailer: ${rw.other.phrase} (stated in the section as: "${rw.other.sentence}")`]:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:single||rw!==null,policy_section_kind:kind,sources:[readUrl],source_url:readUrl,...(readUrl!==url?{requested_url:url,redirect_chain:attempted.slice()}:{}),fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{omitCheckedAt:true,answer,verdict:(single||rw!==null)?'verified':'unverified',confidence:(single||rw!==null)?0.8:0,source:`${readUrl}; live official page fetched ${fetchedAt}`});
  }
  // One line, in the register of a fact. Why the window is unknown stays in the status and the receipt.
  return blocked?refusal(domain,'source_blocked_no_bypass',attempted,'the return window could not be verified.')
