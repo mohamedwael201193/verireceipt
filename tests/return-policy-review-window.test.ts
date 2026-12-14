@@ -47,8 +47,13 @@ describe('the lead time is a real check, not a description',()=>{
   // their bindings carried their own dates. Keyed calls must read the registry and nothing else.
   const after=Date.parse(REVIEW_VALID_UNTIL)+1;
   for(const key of ['apple','costco','ikea','target','purism','etsy'])expect(reviewState({key},after).active).toBe(false);
-  // and a binding object that still carries dates of its own cannot override the registry
-  expect(reviewState({key:'target',reviewedOn:REVIEWED_ON,validUntil:REVIEW_VALID_UNTIL},after).active).toBe(false);
+  // And a binding object that still carries dates of its own cannot override the registry. The supplied expiry
+  // is deliberately LATER than the registry's: with the same date the two rules are indistinguishable, and the
+  // reviewer reintroduced the override while this test stayed green. Later, plus one millisecond past the
+  // REGISTRY expiry, means only a registry-first runtime can pass.
+  const laterThanRegistry=new Date(Date.parse(REVIEW_VALID_UNTIL)+86400000).toISOString();
+  expect(reviewState({key:'target',reviewedOn:REVIEWED_ON,validUntil:laterThanRegistry},after).active).toBe(false);
+  expect(reviewState({key:'target',reviewedOn:REVIEWED_ON,validUntil:laterThanRegistry},Date.now()).active).toBe(true);
   expect(reviewState({key:'target'},Date.now()).active).toBe(true);
  });
  it('treats a binding with no review at all as due and inactive',()=>{
