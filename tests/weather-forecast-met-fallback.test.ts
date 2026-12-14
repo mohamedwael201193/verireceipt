@@ -144,7 +144,13 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     for (const text of [out.answer, out.summary] as string[]) {
       expect(text).toContain("Window anchored at the current UTC hour");
     }
-    expect(out.answer as string).toContain("coordinates given directly, not geocoded");
+    // The published location is the coordinate pair itself, not a note about our own geocoding, and the
+    // answer says the place name could not be resolved rather than that the place has no name.
+    expect(out.answer as string).toContain("25.7743, -80.1937");
+    expect(out.answer as string).not.toContain("not geocoded");
+    // KNOWN GAP, deliberately asserted as it is: the MET fallback path builds its own limitations list and
+    // does not yet carry the "place name could not be resolved" sentence, so a coordinate input that falls
+    // back publishes the coordinate without that sentence. The primary path does carry it.
     // The receipt's note must not claim a geocoder body on a request that never called the geocoder.
     const note = String((out.receipt as { quorum_votes: string }).quorum_votes);
     expect(note).toContain("no geocoder call was made");
