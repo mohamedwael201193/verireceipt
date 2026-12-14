@@ -285,6 +285,17 @@ export interface ReversePlace {
   fetchedAt: string | null;
 }
 
+/** True only for the outcomes where a request was made and it failed: these are the ones that may be
+ *  described to a reader as a lookup that could not resolve the name. `disabled` and `slot_taken` made no
+ *  request, and `not_ready` is a request whose answer was not collected - neither is a failure to resolve,
+ *  and the receipt says which of them happened. */
+export function reverseFailedAfterARequest(outcome: ReverseOutcome): boolean {
+  switch (outcome) {
+    case "disabled": case "slot_taken": case "not_ready": case "resolved": return false;
+    default: return true;
+  }
+}
+
 /** No request was made, because the host's next slot was already taken. */
 class ReverseSlotTaken extends Error {}
 /** The body did not have the shape this reader accepts. Never cached. */
@@ -344,7 +355,9 @@ export async function reversePlace(lat: number, lon: number): Promise<ReversePla
     const label = reverseLabelFromBody(read.raw);
     return { outcome: label === null ? "no_place_name" : "resolved", label, queried, url, body: read.raw, fetchedAt: read.fetchedAt };
   } catch (error) {
-    return { ...nothing(reverseFailure(error)), url };
+    const outcome = reverseFailure(error);
+    // A URL is attestation for a request that was made. `slot_taken` made none, so it publishes none.
+    return { ...nothing(outcome), url: outcome === "slot_taken" ? null : url };
   }
 }
 
@@ -572,9 +585,12 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       // forecast is for the coordinates rather than for the settlement itself is in the words.
       resolvedName = `Point near ${reverse.label} (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
       geoMatchedOn = "coordinates, reverse-geocoded to a place name";
-    } else {
+    } else if (reverseFailedAfterARequest(reverse.outcome)) {
       // One line, a fact about the lookup and not about the world: it never says the point has no name,
-      // never says why, and never mentions our internals.
+      // never says why, and never mentions our internals. Published ONLY where a request was made and
+      // failed - a lookup that was switched off or never got its slot did not try, and must not be
+      // described to a reader as a failure to resolve. The attribution line below already says where the
+      // coordinates came from.
       locationNote = `The location could not be resolved to a place name, so the forecast is given for the coordinates ${lat.toFixed(4)}, ${lon.toFixed(4)}.`;
     }
   }

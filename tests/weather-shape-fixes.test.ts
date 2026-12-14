@@ -267,6 +267,39 @@ describe("a coordinate answer attests the page its place name came from", () => 
     expect(ev.geocode_upstream).toContain("see reverse_geocode_upstream");
   });
 
+  it("says nothing about failing to resolve when no request was made or the answer was discarded", async () => {
+    // The reviewer's finding: with the feature off by default, every coordinate answer carried "could not be
+    // resolved" while the receipt on the same response said no call was made. One of the two had to be wrong.
+    delete process.env.WEATHER_REVERSE_GEOCODE;
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("nominatim.openstreetmap.org/reverse")) throw new Error("no request should be made");
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ location: "30.0444,31.2357" }) as Record<string, unknown>;
+    const limitations = (out.limitations as string[]).join(" ");
+    expect(limitations).not.toContain("could not be resolved");
+    expect(limitations).toContain("Location: the coordinates given in the request.");
+    const receipt = out.receipt as { receipt_id: string; quorum_votes: string };
+    expect(receipt.quorum_votes).toContain("no reverse geocoder call was made (the lookup is switched off)");
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    expect(JSON.parse(stored.evidence!.toString()).reverse_geocode_upstream).toMatchObject({ outcome: "disabled", url: null, raw_body: null });
+    process.env.WEATHER_REVERSE_GEOCODE = "on";
+  });
+
+  it("publishes no URL for a slot it never used, and no failure line either", async () => {
+    process.env.WEATHER_REVERSE_GEOCODE = "on";
+    const first = nominatim({ address: { city: "Kerman", country: "United States" } });
+    vi.stubGlobal("fetch", first);
+    expect((await reversePlace(36.72, -120.06)).outcome).toBe("resolved");
+    const second = await reversePlace(36.73, -120.07);
+    expect(second.outcome).toBe("slot_taken");
+    expect(second.url).toBeNull();
+    expect(second.body).toBeNull();
+  });
+
   it("a Nominatim body of JSON null cannot take a valid forecast away", async () => {
     // The reviewer's adversarial replay: a well-formed JSON null from the geocoder with valid forecast bytes
     // used to end in FORECAST_UNAVAILABLE. A geocoder must never be able to suppress the forecast.
