@@ -856,7 +856,10 @@ describe('handleTvl with fixture transport', () => {
     expect(Math.abs(Date.now() - asOfMs)).toBeLessThan(60_000);
     const today = new Date().toISOString().slice(0, 10);
     expect((out.as_of as string).slice(0, 10)).toBe(today);
-    expect(out.answer).toBe(`Aave V3 has a total value locked of $15.12B ($15121752429) as of ${today}.`);
+    // The register: the number first, the source and the slug in the same breath, the read time, nothing else.
+    expect(out.answer).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toContain(`read live at ${today}`);
+    expect(String(out.answer)).not.toContain('$15.12B');
     expect(out.verdict).toBe('verified');
     expect(out.confidence).toBe(1.0);
     expect(out.source).toBe('DeFiLlama API (https://api.llama.fi/tvl/aave-v3)');
@@ -951,7 +954,9 @@ describe('handleTvl with fixture transport', () => {
       expect(second.tvl_usd).toBe(35974180659);
       // The history point's own date, not the expired fresh fetch time.
       expect(second.as_of).toBe(LATEST_ISO);
-      expect(String(second.answer)).toContain('(degraded:');
+      // The degradation is a status now, not a caveat inside the sentence.
+      expect(second.data_status).toBe('latest_history_point_degraded');
+      expect(String(second.answer)).not.toContain('degraded');
       expect(second.source).toBe(
         'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Ethereum), latest history point (degraded: no usable live chains value)',
       );
@@ -969,10 +974,8 @@ describe('handleTvl with fixture transport', () => {
     expect(out.protocol_or_chain).toBe('Tezos');
     expect(out.tvl_usd).toBe(123456);
     expect(out.as_of).toBe(LATEST_ISO);
-    expect(out.answer).toBe(
-      `Tezos has a total value locked of $123456 as of ${LATEST_DATE}.` +
-        ' Served from the latest history point (degraded: the live chains read carried no usable current value).',
-    );
+    expect(String(out.answer)).toMatch(/^Tezos has \$123,456 USD of total value locked \(TVL\) according to DefiLlama \(chain Tezos\), latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(out.data_status).toBe('latest_history_point_degraded');
     expect(out.source).toBe(
       'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Tezos), latest history point (degraded: no usable live chains value)',
     );
@@ -1080,9 +1083,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBe(12931958948.41916);
     expect(out.scoped_chain).toBe('Ethereum');
     const today = new Date().toISOString().slice(0, 10);
-    expect(out.answer).toBe(
-      `Aave V3 has a total value locked of $15.12B ($15121752429) as of ${today}, of which $12.93B ($12931958948.41916) is on Ethereum.`,
-    );
+    expect(out.answer).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), of which \$12,931,958,948 USD is on Ethereum, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
     expect(out.verdict).toBe('verified');
     const receipt = out.receipt as Record<string, unknown>;
     expect((receipt.receipt_id as string).startsWith('rcpt_')).toBe(true);
@@ -1096,9 +1097,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBe(415494303.8637);
     expect(out.scoped_chain).toBe('Arbitrum');
     const today = new Date().toISOString().slice(0, 10);
-    expect(out.answer).toBe(
-      `Aave V3 has a total value locked of $15.12B ($15121752429) as of ${today}, of which $415.49M ($415494303.8637) is on Arbitrum.`,
-    );
+    expect(String(out.answer)).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), of which \$415,494,304 USD is on Arbitrum, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
   });
 
   it('multi-word chain: "aave v3 on op mainnet" resolves the chain, refuses with no TVL there', async () => {
@@ -1200,7 +1199,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
     expect(out.tvl_usd).toBe(boundary);
     const today = new Date().toISOString().slice(0, 10);
-    expect(out.answer).toBe(`Aave V3 has a total value locked of $1B ($999999999) as of ${today}.`);
+    expect(out.answer).toMatch(/^Aave V3 has \$999,999,999 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
   });
 
   it('whole-query resolution wins: "sushi on base" is the protocol sushi-on-base (reviewer pin)', async () => {
@@ -1352,10 +1351,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.protocol_or_chain).toBe('aave-v3');
     expect(out.chain_tvl_usd).toBe(415494303.8637);
     expect(out.scoped_chain).toBe('Arbitrum');
-    const today = new Date().toISOString().slice(0, 10);
-    expect(out.answer).toBe(
-      `Aave V3 has a total value locked of $15.12B ($15121752429) as of ${today}, of which $415.49M ($415494303.8637) is on Arbitrum.`,
-    );
+    expect(String(out.answer)).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), of which \$415,494,304 USD is on Arbitrum, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
   });
 
   it('suffix retry end-to-end: an unresolvable suffixed phrase keeps the ordinary 422', async () => {
@@ -1456,7 +1452,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBe(12931958948.41916);
     expect(out.scoped_chain).toBe('Ethereum');
     expect(out.source).toBe('DeFiLlama API (https://api.llama.fi/protocol/aave-v3)');
-    expect(String(out.answer)).toContain('of which $12.93B ($12931958948.41916) is on Ethereum.');
+    expect(String(out.answer)).toContain('of which $12,931,958,948 USD is on Ethereum');
   });
 
   it('fallback path answers the total with a null chain share when the payload split has no TVL on the named chain', async () => {
@@ -2229,10 +2225,8 @@ describe('handleTvl round-3 end-to-end (B1/B2 tickers and names)', () => {
     expect(out.tvl_usd).toBe(0);
     expect(out.as_of).toBe(LATEST_ISO);
     expect(out.verdict).toBe('verified');
-    expect(out.answer).toBe(
-      `BounceBit has a total value locked of $0 as of ${LATEST_DATE}.` +
-        ' Served from the latest history point (degraded: the live chains read carried no usable current value).',
-    );
+    expect(String(out.answer)).toMatch(/^BounceBit has \$0 USD of total value locked \(TVL\) according to DefiLlama \(chain BounceBit\), latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(out.data_status).toBe('latest_history_point_degraded');
   });
 
   it('"Polygon zkEVM" reports a genuine $0 (latest point $0 today; stale $330,113 from 136d back is NOT served)', async () => {
@@ -3632,7 +3626,7 @@ describe('handleTvl round-4 (answer carries the as_of date)', () => {
       return fixtureFetch(payload)(u);
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'lido' }, { fetchImpl });
-    expect(out.answer).toBe(`Lido has a total value locked of $123.46M ($123456789) as of ${dateStr}.`);
+    expect(String(out.answer)).toContain(`Lido has $123,456,789 USD of total value locked (TVL) according to DefiLlama (slug lido), read live at ${dateStr}`);
     expect(out.as_of).toBe(new Date(threeDaysAgo * 1000).toISOString());
   });
 
@@ -3690,10 +3684,8 @@ describe('handleTvl round-4 (answer carries the as_of date)', () => {
       return new Response('not found', { status: 404 });
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl });
-    expect(out.answer).toBe(
-      `Ethereum has a total value locked of $35.97B ($35974180659) as of ${dateStr}.` +
-        ' Served from the latest history point (degraded: the live chains read carried no usable current value).',
-    );
+    expect(String(out.answer)).toMatch(/^Ethereum has \$35,974,180,659 USD of total value locked \(TVL\) according to DefiLlama \(chain Ethereum\), latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(out.data_status).toBe('latest_history_point_degraded');
     expect(out.source).toBe(
       'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Ethereum), latest history point (degraded: no usable live chains value)',
     );
@@ -3743,6 +3735,46 @@ describe('handleTvl live (real DeFiLlama)', () => {
     expect(out.tvl_usd).toBeNull();
     expect(out.chain_tvl_usd).toBeNull();
     expect(out.protocol_or_chain).toBeNull();
+  });
+});
+
+describe('TVL answer register and the unread case', () => {
+  beforeEach(() => { __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE); });
+
+  it('an unresolvable name is one line, with the reason in the status and the receipt', async () => {
+    const out = await handleTvl({ protocol: 'nonexistent finance zzz' }, { fetchImpl: fixtureFetch() });
+    expect(out.answer).toBe('the total could not be verified for that protocol.');
+    expect(out.data_status).toBe('protocol_not_resolved');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+  });
+
+  it('the provider saying it carries no such protocol is the one absence claim, and it is still one line', async () => {
+    const transport = (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
+      if (u === 'https://api.llama.fi/v2/chains') return new Response(JSON.stringify(CHAINS_FIXTURE), { status: 200 });
+      if (u === 'https://api.llama.fi/tvl/aave-v3') return new Response('Protocol not found', { status: 404 });
+      if (u === 'https://api.llama.fi/protocol/aave-v3') return new Response('Protocol not found', { status: 404 });
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+    const out = await handleTvl({ protocol: 'aave v3' }, { fetchImpl: transport });
+    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    expect(out.data_status).toBe('protocol_not_carried_by_provider');
+    expect(out.reason_code).toBe('DEFILLAMA_ABSENT');
+    expect(String(out.reason)).toContain('does not carry this identifier');
+  });
+
+  it("a 404 that is not the provider's wording stays an outage, never an absence claim", async () => {
+    const transport = (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
+      if (u === 'https://api.llama.fi/v2/chains') return new Response(JSON.stringify(CHAINS_FIXTURE), { status: 200 });
+      return new Response('<html><body>502 Bad Gateway</body></html>', { status: 404 });
+    }) as typeof fetch;
+    await expect(handleTvl({ protocol: 'aave v3' }, { fetchImpl: transport })).rejects.toMatchObject({
+      code: 'DEFILLAMA_UNAVAILABLE',
+    });
   });
 });
 
@@ -5055,8 +5087,9 @@ describe('catalog parent protocol resolution (epoch-35 Curve Finance regression)
     expect(out.protocol_or_chain).toBe('curve-finance');
     expect(out.tvl_usd).toBe(Number(total));
     expect(out.tvl_usd).not.toBe(curve.find((p: { slug: string }) => p.slug === 'curve-dex').tvl);
-    expect(out.answer).toContain('Parent protocol aggregate');
-    expect(out.answer).toContain('no timestamp or catalog parent-total cross-check');
+    // The parent-aggregate fact is a status now, not a trailing sentence in the answer.
+    expect(out.data_status).toBe('parent_aggregate_from_own_endpoint');
+    expect(out.answer).not.toContain('Parent protocol aggregate');
     expect(out.receipt).toMatchObject({ upstream_url: 'https://api.llama.fi/tvl/curve-finance' });
     expect(calls).not.toContain('https://api.llama.fi/tvl/curve-dex');
     expect(calls).not.toContain('https://api.llama.fi/protocols');
@@ -5237,5 +5270,57 @@ describe('verified MakerDAO legacy identity', () => {
   it('preserves exact current-name and version scope', () => {
     expect(resolveTvlTarget('sky-lending', [sky], [])).toMatchObject({ slug: 'sky-lending', confidence: 1 });
     expect(resolveTvlTarget('MakerDAO V3', [sky], [])).toBeNull();
+  });
+});
+
+describe('the answer never claims liveness it does not have', () => {
+  // The degraded path serves a number observed at a history point's own time. Calling that "read live at" describes a
+  // stale point as a live read, so the two paths are pinned apart: neither wording can drift into the other.
+  const chainsDown = (async (url: string | URL | Request): Promise<Response> => {
+    const u = String(url);
+    if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
+    if (u === 'https://api.llama.fi/v2/chains') return new Response('unavailable', { status: 503 });
+    if (u.startsWith('https://api.llama.fi/v2/historicalChainTvl/')) {
+      return new Response(JSON.stringify([{ date: PREV_S, tvl: 35974180659 }]), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  it('a history-point reading says "latest history point at", never "read live at"', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl: chainsDown });
+    expect(out.data_status).toBe('latest_history_point_degraded');
+    expect(String(out.answer)).toContain('latest history point at');
+    expect(String(out.answer)).not.toContain('read live at');
+    await __awaitTvlProtocolFillForTests();
+  });
+
+  it('a live reading says "read live at", never "latest history point at"', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: fixtureFetch() });
+    expect(out.data_status).toBeUndefined();
+    expect(String(out.answer)).toContain('read live at');
+    expect(String(out.answer)).not.toContain('latest history point at');
+    await __awaitTvlProtocolFillForTests();
+  });
+});
+
+describe('the absence claim is stored, not just asserted', () => {
+  it('stores the receipt so the provider wording can be checked afterwards', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
+      if (u === 'https://api.llama.fi/v2/chains') return new Response(JSON.stringify(CHAINS_FIXTURE), { status: 200 });
+      return new Response('{"error":"Protocol not found"}', { status: 404 });
+    }) as typeof fetch;
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
+    // The provider's own wording is the whole justification for saying it does not carry this identifier, so the
+    // receipt is stored: an absence claim nobody can check afterwards is the thing we stopped doing today.
+    expect(out.data_status).toBe('protocol_not_carried_by_provider');
+    expect(out.receipt_stored).toBe(true);
+    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    expect(out.receipt).toBeTruthy();
+    await __awaitTvlProtocolFillForTests();
   });
 });

@@ -53,6 +53,7 @@ import { ApiError, badRequest, upstreamUnavailable } from '../core/errors';
 import { missingParamAnswer } from '../core/params';
 import { envelope, makeReceipt, stableStringify } from '../core/receipt';
 import { unmeasuredAnswer } from '../core/params';
+import { unstoredReceipt } from '../core/receipt';
 import { handleTokenPoolLiquidity, tokenLiquidityRequest } from './tokenPoolLiquidity';
 import { saveReceipt } from '../core/storage';
 
@@ -581,7 +582,9 @@ export function resolveTvlTarget(
     const id = parentMatches[0];
     const slug = id.slice('parent#'.length);
     return {
-      kind: 'protocol', slug, displayName: slug.replace(/-/g, ' '),
+      // The answer names the protocol, so a name derived from the slug is title-cased: "aave" reads as a slug in a
+      // sentence, and the register states a name.
+      kind: 'protocol', slug, displayName: slug.replace(/-/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase()),
       confidence: 0.95, parentId: id,
     };
   }
@@ -1970,6 +1973,42 @@ function isTransientListError(err: unknown): boolean {
   return true;
 }
 
+/**
+ * The unread case, in the register of the success case: one line, no process, no caveat. Why it is unknown is a
+ * status and a receipt, never a second sentence. The one absence claim this intent can make is DEFILLAMA_ABSENT,
+ * and it is only reachable when the provider's own wording said so.
+ */
+async function tvlUnverified(
+  displayName: string | null,
+  reasonCode: string,
+  dataStatus: string,
+  reason: string,
+  fields: Record<string, unknown>,
+  store = false,
+): Promise<Record<string, unknown>> {
+  const answer = `${displayName ? `${displayName}: ` : ''}the total could not be verified for that protocol.`;
+  const evidence = JSON.stringify({ reason_code: reasonCode, data_status: dataStatus, reason, checked_at: new Date().toISOString() });
+  const receipt = makeReceipt(INTENT, `local:${reasonCode.toLowerCase()}`, evidence, reason);
+  // An absence claim rests entirely on the provider's own wording, so that wording is stored with the receipt: a
+  // claim nobody can check afterwards is the kind of thing this intent stopped making today. A store failure does
+  // not turn the answer into an error; it is published as receipt_stored false.
+  let stored = false;
+  if (store) {
+    try {
+      await saveReceipt(receipt, evidence);
+      stored = true;
+    } catch {
+      stored = false;
+    }
+  }
+  return envelope(
+    INTENT,
+    { ...fields, measured: false, reason_code: reasonCode, data_status: dataStatus, reason, receipt_stored: stored },
+    (stored ? receipt : unstoredReceipt(receipt)) as unknown as typeof receipt,
+    { answer, verdict: 'unverified', confidence: 0, source: `no verified value; ${dataStatus} at ${new Date().toISOString()}` },
+  );
+}
+
 async function fetchText(
   url: string,
   fetchImpl: typeof fetch,
@@ -1983,6 +2022,20 @@ async function fetchText(
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) {
+      // A 4xx on a per-identifier endpoint that carries the provider's own "not found" wording is a fact about the
+      // identifier, not an outage: the answer says the total could not be verified for that protocol and the
+      // receipt carries the wording. A gateway, a policy refusal or a proxy can answer 4xx too, so only the
+      // provider's own wording counts as an absence claim; anything else stays an outage.
+      if ((res.status === 400 || res.status === 404 || res.status === 422) && /\/(?:protocol|tvl)\//.test(url)) {
+        let evidence = '';
+        try { evidence = (await res.text()).slice(0, 512); } catch { evidence = ''; }
+        if (/protocol not found|unknown protocol|no such protocol/i.test(evidence)) {
+          throw upstreamUnavailable(
+            'DEFILLAMA_IDENTIFIER_NOT_CARRIED',
+            `DeFiLlama does not carry this identifier (HTTP ${res.status}): ${evidence.replace(/\s+/g, ' ').trim().slice(0, 200)}`,
+          );
+        }
+      }
       // 5xx is transient (stale reuse allowed); 4xx is not (no stale reuse).
       throw markTransient(
         upstreamUnavailable(
@@ -2609,29 +2662,55 @@ function formatUsd(value: number): string {
 }
 
 /**
- * Natural-language answer (round 4 / B2a honesty): the answer always
- * carries the reading's as_of DATE (YYYY-MM-DD), so a served reading is
- * never presented as current without its date — the envelope already
- * carries the full as_of timestamp, and the answer now matches it.
+ * The register a reference answer uses: the number first, the source and the identifier it resolved to named in the
+ * same breath, and the time it was read. No float, no caveat, no process. Whatever the read could not establish is
+ * published as a status and in the receipt, never as a second sentence in the answer.
  */
-function formatAnswer(displayName: string, tvlUsd: number, asOf: string): string {
-  return `${displayName} has a total value locked of ${formatUsd(tvlUsd)} as of ${asOf.slice(0, 10)}.`;
+function wholeUsd(value: number): string {
+  const n = Math.round(Math.abs(value)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return value < 0 ? `-$${n}` : `$${n}`;
+}
+
+/** The read time as the answer states it: UTC, to the second, unambiguous. */
+function readLiveAt(asOf: string): string {
+  const t = asOf.replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '').trim();
+  return `${t} UTC`;
+}
+
+/** The identifier the number is attested to: the slug we resolved, or the chain for a chain target. */
+function tvlIdentifier(target: TvlTarget): string {
+  return 'slug' in target ? `slug ${target.slug}` : `chain ${target.chain}`;
+}
+
+/** How the answer describes when the number was true. Only a live read may say "read live at". */
+const READ_LIVE_AT = 'read live at';
+const LATEST_HISTORY_POINT_AT = 'latest history point at';
+
+function formatAnswer(
+  displayName: string,
+  tvlUsd: number,
+  identifier: string,
+  asOf: string,
+  timePhrase: string = READ_LIVE_AT,
+): string {
+  return `${displayName} has ${wholeUsd(tvlUsd)} USD of total value locked (TVL) according to DefiLlama (${identifier}), ${timePhrase} ${readLiveAt(asOf)}.`;
 }
 
 /**
- * Chain-scoped answer ("X on Y"): the total PLUS the named chain's share,
- * both full-precision. The chain value is always a real number here — the
- * no-TVL and split-unavailable cases are honest refusals thrown before an
- * answer is ever formatted.
+ * Chain-scoped answer ("X on Y"): the total and the named chain's share, both whole dollars, both attributed to the
+ * same read. The chain value is always a real number here — the no-TVL and split-unavailable cases are answered
+ * before an answer is ever formatted.
  */
 function formatScopedAnswer(
   displayName: string,
   tvlUsd: number,
+  identifier: string,
   chainDisplayName: string,
   chainTvlUsd: number,
   asOf: string,
+  timePhrase: string = READ_LIVE_AT,
 ): string {
-  return `${displayName} has a total value locked of ${formatUsd(tvlUsd)} as of ${asOf.slice(0, 10)}, of which ${formatUsd(chainTvlUsd)} is on ${chainDisplayName}.`;
+  return `${displayName} has ${wholeUsd(tvlUsd)} USD of total value locked (TVL) according to DefiLlama (${identifier}), of which ${wholeUsd(chainTvlUsd)} USD is on ${chainDisplayName}, ${timePhrase} ${readLiveAt(asOf)}.`;
 }
 
 /**
@@ -2745,9 +2824,13 @@ export async function handleTvl(
   if (target === null) {
     // A protocol we cannot resolve is answered, not refused: no TVL is claimed, the fields stay null, and the
     // sentence says the name matched nothing in the lists this deployment holds. The caller's text is not echoed.
-    return unmeasuredAnswer(INTENT, 'PROTOCOL_NOT_FOUND',
+    return await tvlUnverified(
+      null,
+      'PROTOCOL_NOT_FOUND',
+      'protocol_not_resolved',
       'the protocol named does not match any protocol or chain in the DeFiLlama lists this deployment holds, so no TVL was read',
-      { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null });
+      { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null },
+    );
   }
 
   // --- Protocol path: PRIMARY reading from GET /tvl/{slug} (A5-fix,
@@ -2892,16 +2975,17 @@ export async function handleTvl(
             ? { scoped_chain: target.chainDisplayName }
             : {}),
           as_of: asOf,
+          // A parent-protocol aggregate is its own endpoint's number, not a child total: a fact about the read, so it
+          // is published as a status rather than appended to the sentence.
+          ...(target.parentId ? { data_status: 'parent_aggregate_from_own_endpoint' } : {}),
         },
         receipt,
         {
-          answer: (target.kind === 'protocol_on_chain'
+          answer: target.kind === 'protocol_on_chain'
             ? chainTvlUsd === null
-              ? `${formatAnswer(target.displayName, tvlUsd, asOf)} ${chainSplit.unresolved}`
-              : formatScopedAnswer(target.displayName, tvlUsd, target.chainDisplayName, chainTvlUsd, asOf)
-            : formatAnswer(target.displayName, tvlUsd, asOf)) + (target.parentId
-            ? ' Parent protocol aggregate from its own endpoint, not a child total; observed at fetch time (upstream supplies no timestamp or catalog parent-total cross-check).'
-            : ''),
+              ? `${formatAnswer(target.displayName, tvlUsd, tvlIdentifier(target), asOf)} ${chainSplit.unresolved}`
+              : formatScopedAnswer(target.displayName, tvlUsd, tvlIdentifier(target), target.chainDisplayName, chainTvlUsd, asOf)
+            : formatAnswer(target.displayName, tvlUsd, tvlIdentifier(target), asOf),
           verdict: 'verified',
           confidence: target.confidence,
           source: `DeFiLlama API (${tvlUrl})`,
@@ -2915,7 +2999,24 @@ export async function handleTvl(
       );
     }
     const upstreamUrl = PROTOCOL_URL(target.slug);
-    const rawBody = await fetchText(upstreamUrl, fetchImpl, fetchBudgetMs());
+    let rawBody: string;
+    try {
+      rawBody = await fetchText(upstreamUrl, fetchImpl, fetchBudgetMs());
+    } catch (err) {
+      // The provider said, in its own words, that it carries no such identifier. That is the one absence claim this
+      // intent may make, and it is still one line: the wording goes into the reason and the receipt.
+      if (!(err instanceof ApiError) || err.code !== 'DEFILLAMA_IDENTIFIER_NOT_CARRIED') throw err;
+      return await tvlUnverified(
+        target.displayName,
+        'DEFILLAMA_ABSENT',
+        'protocol_not_carried_by_provider',
+        err.message,
+        { protocol_or_chain: target.slug, tvl_usd: null, chain_tvl_usd: null, as_of: null },
+        // The provider's own wording is the entire justification for saying it does not carry this identifier, so it
+        // is stored rather than described.
+        true,
+      );
+    }
     let payload: ProtocolPayload;
     try {
       payload = JSON.parse(rawBody) as ProtocolPayload;
@@ -3023,9 +3124,9 @@ export async function handleTvl(
       {
         answer: target.kind === 'protocol_on_chain'
           ? chainTvlUsd === null
-            ? `${formatAnswer(target.displayName, reading.tvlUsd, reading.asOf)} ${chainTvlUnresolved}`
-            : formatScopedAnswer(target.displayName, reading.tvlUsd, target.chainDisplayName, chainTvlUsd, reading.asOf)
-          : formatAnswer(target.displayName, reading.tvlUsd, reading.asOf),
+            ? `${formatAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), reading.asOf)} ${chainTvlUnresolved}`
+            : formatScopedAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), target.chainDisplayName, chainTvlUsd, reading.asOf)
+          : formatAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), reading.asOf),
         verdict: 'verified',
         confidence: target.confidence,
         source: `DeFiLlama API (${upstreamUrl})`,
@@ -3089,7 +3190,7 @@ export async function handleTvl(
       },
       receipt,
       {
-        answer: formatAnswer(target.displayName, freshTvl, asOf),
+        answer: formatAnswer(target.displayName, freshTvl, tvlIdentifier(target), asOf),
         verdict: 'verified',
         confidence: target.confidence,
         source: `DeFiLlama API (${CHAINS_URL})`,
@@ -3136,12 +3237,14 @@ export async function handleTvl(
       tvl_usd: reading.tvlUsd,
       chain_tvl_usd: reading.tvlUsd,
       as_of: reading.asOf,
+      data_status: 'latest_history_point_degraded',
     },
     receipt,
     {
-      answer:
-        formatAnswer(target.displayName, reading.tvlUsd, reading.asOf) +
-        ' Served from the latest history point (degraded: the live chains read carried no usable current value).',
+      // The degradation is a fact about the read, published as a status; the sentence states the number and its time.
+      // The sentence must not assert liveness it does not have: this number was observed at the history point's own
+      // time, so it says so rather than describing a stale point as a live read.
+      answer: formatAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), reading.asOf, LATEST_HISTORY_POINT_AT),
       verdict: 'verified',
       confidence: target.confidence,
       source: `DeFiLlama API (${upstreamUrl}), latest history point (degraded: no usable live chains value)`,
