@@ -44,6 +44,7 @@ import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import {resolveRoutePlace,ROUTE_GEOCODE_BUDGET_MS,ROUTE_GEOCODER_ATTRIBUTION,foldPlaceName,type RouteCandidate} from "./routeGeocoder";
 import {airportByCode,isAirportCodeShape,AIRPORT_TABLE_SOURCE,type AirportCodeEntry} from "../data/airportCodes";
+import {nominatimWaitMs,reserveNominatimStart,resetNominatimStartForTests} from "./nominatimPolicy";
 
 const SOURCE_TIMEOUT_MS = 6000;
 // Assumed response budget (the contract publishes none): geocoding may use up to ROUTE_GEOCODE_BUDGET_MS, the route read gets what is left (at least 1.5 s, because geocode reads end by 7.5 s), so the worst case is 9 s.
@@ -246,6 +247,8 @@ export function chooseClosestPair(o:ResolvedPoint,d:ResolvedPoint):{o:ResolvedPo
 // between those centroids. It is route-local on purpose: the shared geocoder, its providers and its ordering are untouched.
 // A lookup that does not answer changes nothing, and the answer says so.
 export const CENTROID_READ_TIMEOUT_MS = 2000;
+/** The host's pacing, kept here as the value this reader used before the clock became process-wide: the
+ * actual gap lives in nominatimPolicy.ts, shared with every other reader of the same host. */
 export const CENTROID_MIN_GAP_MS = 1100;
 const NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search";
 /** Settlement-level administrative areas only: a province, state, region or county is a different place from the city the
@@ -255,8 +258,7 @@ const NOMINATIM_SEARCH = "https://nominatim.openstreetmap.org/search";
  * place_rank 14, the same rank the Kerman city row carries, so rank cannot separate them either. Its centroid would be a
  * point in a place the city geocoder did not name, so it is refused rather than routed. */
 const SETTLEMENT_TYPES = new Set(["city", "town", "village", "hamlet"]);
-let lastCentroidReadAt = 0;
-export function resetCentroidLookupForTests() { lastCentroidReadAt = 0; }
+export function resetCentroidLookupForTests() { resetNominatimStartForTests(); }
 
 export interface CentroidLookup {
   status: "resolved" | "skipped" | "unavailable" | "refused";
@@ -293,17 +295,21 @@ async function readCentroidBody(url: string, timeoutMs: number): Promise<string>
 }
 
 /** One read of the OSM geocoder for the administrative area of a place the city geocoder already chose. The host is paced at
- * one read per CENTROID_MIN_GAP_MS, and a read whose slot would not fit the geocode budget is skipped rather than waited for. */
+ * one read per CENTROID_MIN_GAP_MS across every reader in this process, and a read whose slot would not fit the geocode
+ * budget is skipped rather than waited for. */
 export async function resolveAdminCentroid(label: string, deadlineAt: number): Promise<CentroidLookup> {
   const query = placeNameFromLabel(label);
   if (!query) return { status: "skipped", note: "the resolved place carried no name to look up" };
   const now = Date.now();
-  const wait = Math.max(0, lastCentroidReadAt + CENTROID_MIN_GAP_MS - now);
+  const wait = nominatimWaitMs(now);
   const timeoutMs = Math.min(CENTROID_READ_TIMEOUT_MS, Math.max(400, deadlineAt - now));
   if (wait + timeoutMs > deadlineAt - now)
     return { status: "skipped", query, note: "the OSM geocoder's one-read-per-second slot would not fit the remaining geocode budget, so the city geocoder's own point was routed" };
   if (wait) await new Promise((r) => setTimeout(r, wait));
-  lastCentroidReadAt = Date.now();
+  // The slot is taken from the process-wide clock after the wait, so a read another handler started while this
+  // one waited is respected instead of being overlapped.
+  if (!reserveNominatimStart(0).reserved)
+    return { status: "skipped", query, note: "the OSM geocoder's one-read-per-second slot was taken by another lookup in this process, so the city geocoder's own point was routed" };
   const url = `${NOMINATIM_SEARCH}?q=${encodeURIComponent(query)}&format=jsonv2&limit=1`;
   let body: string;
   try { body = await readCentroidBody(url, Math.min(timeoutMs, Math.max(400, deadlineAt - Date.now()))); }

@@ -1,91 +1,328 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dominantCondition, placeLabel, reversePlaceName, __resetReverseGeocoderForTests } from '../src/handlers/weatherForecast';
+// The four findings the reviewer raised against weather-shape-fixes, each pinned by the behaviour it
+// changed rather than by the shape of the code: the reverse geocoder's provenance, its cache key and
+// bounds, the condition picker's rule, and place-component repeats. Every assertion here was written
+// after running the handler, and the end-to-end cases assert the served answer, the envelope's source
+// and the stored evidence, because that is where the last branch's claims turned out to be wrong.
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+const scratch = mkdtempSync("/tmp/weather-shape-fixes-");
+process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-afterEach(() => { vi.unstubAllGlobals(); __resetReverseGeocoderForTests(); vi.useRealTimers(); });
+import { dominantCondition, placeLabel, samePlaceComponent, reversePlace, reverseLabelFromBody, handleWeatherForecast, __resetReverseGeocoderForTests } from "../src/handlers/weatherForecast";
+import { resetNominatimStartForTests } from "../src/handlers/nominatimPolicy";
+import { resetForecastSourcesForTests } from "../src/handlers/forecastSourceCache";
+import { getReceiptEvidence } from "../src/core/storage";
+import { sha256Hex } from "../src/core/receipt";
 
-describe('the window condition is the modal sky state with precipitation as a qualifier', () => {
-  it('names the fog as a qualifier, not as the headline, on four clear hours and one fog hour', () => {
-    const pick = dominantCondition([0, 0, 0, 0, 1, 45]);
-    expect(pick.label).toBe('clear sky, with fog at times');
-    expect(pick.code).toBe(0);
-    expect(pick.hours).toBe(4);
-    expect(pick.qualifier).toMatchObject({ code: 45, label: 'fog', hours: 1 });
-    expect(pick.byCode).toEqual({ '0': 4, '1': 1, '45': 1 });
+const FX = join(__dirname, "fixtures/weather-forecast");
+const FC_CAIRO = readFileSync(join(FX, "forecast-cairo.json"), "utf8");
+const FROZEN_UTC = "2026-11-23T10:00:00Z";
+
+const nominatim = (body: unknown, status = 200) => vi.fn(async () =>
+  new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+
+beforeEach(() => { resetForecastSourcesForTests(); __resetReverseGeocoderForTests(); process.env.WEATHER_REVERSE_GEOCODE = "on"; });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); __resetReverseGeocoderForTests(); delete process.env.WEATHER_REVERSE_GEOCODE; });
+
+describe("the window condition is the modal condition over the whole window, with the worst hazard named after it", () => {
+  it("counts every hour, not only the sky hours: five slight-rain hours and one clear hour are a slight-rain window", () => {
+    // The reviewer's replay: "one clear plus five slight-rain hours gives 'clear sky with rain at times'".
+    const pick = dominantCondition([0, 61, 61, 61, 61, 61]);
+    expect(pick.code).toBe(61);
+    expect(pick.hours).toBe(5);
+    expect(pick.qualifier).toBeNull();
+    expect(pick.label).toBe("slight rain");
   });
 
-  it('does not let one drizzle hour outvote twenty-one overcast hours', () => {
+  it("names a thunderstorm hour even when drizzle has more hours", () => {
+    // The reviewer's replay: "three overcast plus two drizzle plus one thunderstorm gives 'overcast with
+    // drizzle at times' and drops the thunderstorm entirely".
+    const pick = dominantCondition([3, 3, 3, 51, 51, 95]);
+    expect(pick.code).toBe(3);
+    expect(pick.label).toBe("overcast, with thunderstorms at times");
+    expect(pick.qualifier).toMatchObject({ code: 95, label: "thunderstorm", hours: 1 });
+  });
+
+  it("keeps the four-clear-hour Kerman case: the modal sky state, fog named as the qualifier", () => {
+    const pick = dominantCondition([0, 0, 0, 0, 1, 45]);
+    expect(pick.label).toBe("clear sky, with fog at times");
+    expect(pick.code).toBe(0);
+    expect(pick.hours).toBe(4);
+    expect(pick.qualifier).toMatchObject({ code: 45, label: "fog", hours: 1 });
+    expect(pick.byCode).toEqual({ "0": 4, "1": 1, "45": 1 });
+  });
+
+  it("does not let one drizzle hour outvote twenty-one overcast hours", () => {
     const pick = dominantCondition([1, ...Array(21).fill(3), 51, 53]);
-    expect(pick.label).toBe('overcast, with light drizzle at times');
+    expect(pick.label).toBe("overcast, with light drizzle at times");
     expect(pick.code).toBe(3);
     expect(pick.hours).toBe(21);
   });
 
-  it('does not let one snow hour outvote twenty overcast hours', () => {
-    const pick = dominantCondition([...Array(20).fill(3), 71]);
-    expect(pick.label).toBe('overcast, with slight snow at times');
+  it("names the lighter of two equal-count drizzle hours rather than overstating the window", () => {
+    const pick = dominantCondition([...Array(20).fill(3), 51, 53]);
+    expect(pick.qualifier).toMatchObject({ code: 51, label: "light drizzle", hours: 1 });
   });
 
-  it('publishes the sky state alone when no precipitation hour appears', () => {
+  it("does not let one snow hour outvote twenty overcast hours", () => {
+    const pick = dominantCondition([...Array(20).fill(3), 71]);
+    expect(pick.label).toBe("overcast, with slight snow at times");
+  });
+
+  it("publishes the sky state alone when no precipitation hour appears", () => {
     const pick = dominantCondition([...Array(22).fill(0), 1, 3]);
-    expect(pick.label).toBe('clear sky');
+    expect(pick.label).toBe("clear sky");
     expect(pick.qualifier).toBeNull();
   });
 
-  it('names the most significant qualifier when several appear', () => {
-    const pick = dominantCondition([...Array(6).fill(3), 51, 95]);
-    expect(pick.label).toBe('overcast, with thunderstorm at times');
+  it("keeps a thunderstorm that is outnumbered inside the same precipitation class", () => {
+    const pick = dominantCondition([61, 61, 95]);
+    expect(pick.code).toBe(61);
+    expect(pick.label).toBe("slight rain, with thunderstorms at times");
     expect(pick.qualifier).toMatchObject({ code: 95 });
   });
 
-  it('falls back to the most significant class when every hour is precipitation', () => {
+  it("falls back to the modal code when every hour is precipitation", () => {
     const pick = dominantCondition([61, 61, 95]);
     expect(pick.code).toBe(61);
-    expect(pick.qualifier).toBeNull();
+    expect(pick.hours).toBe(2);
   });
 });
 
-describe('a place name never repeats a component', () => {
-  it('drops a region that repeats the city', () => {
-    expect(placeLabel(['Istanbul', 'Istanbul', 'Türkiye'])).toBe('Istanbul, Türkiye');
+describe("a place name never repeats a component, and never deletes a real one", () => {
+  it("drops a region that repeats the city", () => {
+    expect(placeLabel(["Istanbul", "Istanbul", "Türkiye"])).toBe("Istanbul, Türkiye");
   });
 
-  it('drops a component contained in one already named', () => {
-    expect(placeLabel(['New York', 'New York', 'United States'])).toBe('New York, United States');
+  it("keeps a jurisdiction whose name merely contains the city's name", () => {
+    // The reviewer's replay: York plus North Yorkshire became "York, United Kingdom" through a substring test.
+    expect(placeLabel(["York", "North Yorkshire", "United Kingdom"])).toBe("York, North Yorkshire, United Kingdom");
+    expect(samePlaceComponent("York", "North Yorkshire")).toBe(false);
   });
 
-  it('keeps distinct components in order', () => {
-    expect(placeLabel(['Kerman', 'California', 'United States'])).toBe('Kerman, California, United States');
+  it("keeps distinct components in order", () => {
+    expect(placeLabel(["Kerman", "California", "United States"])).toBe("Kerman, California, United States");
+    expect(samePlaceComponent("Kerman", "Kermanshah")).toBe(false);
   });
 
-  it('returns null when nothing usable was given', () => {
-    expect(placeLabel([null, '  ', undefined])).toBeNull();
+  it("treats an administrative suffix as the same place, which is a relation it can prove", () => {
+    expect(placeLabel(["Kerman", "Kerman Province", "Iran"])).toBe("Kerman, Iran");
+    expect(samePlaceComponent("Istanbul", "Istanbul Province")).toBe(true);
+  });
+
+  it("returns null when nothing usable was given", () => {
+    expect(placeLabel([null, "  ", undefined])).toBeNull();
   });
 });
 
-describe('reverse geocoding a coordinate input', () => {
-  const nominatim = (body: unknown, status = 200) => vi.fn(async () =>
-    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
-
-  it('names the place from the provider and dedupes its own repeats', async () => {
-    vi.stubGlobal('fetch', nominatim({ name: 'Kerman', address: { county: 'Kings County', state: 'California', country: 'United States' } }));
-    await expect(reversePlaceName(36.7236, -120.0599)).resolves.toBe('Kings County, California, United States');
+describe("the reverse lookup keeps the page behind the name", () => {
+  it("returns the exact coordinate queried, the URL, the body and when it was read", async () => {
+    const body = { name: "Kerman", address: { county: "Kings County", state: "California", country: "United States" } };
+    vi.stubGlobal("fetch", nominatim(body));
+    const r = await reversePlace(36.7236, -120.0599);
+    expect(r.outcome).toBe("resolved");
+    expect(r.label).toBe("Kings County, California, United States");
+    expect(r.queried).toEqual({ latitude: 36.7236, longitude: -120.0599 });
+    expect(r.url).toBe("https://nominatim.openstreetmap.org/reverse?lat=36.7236&lon=-120.0599&format=jsonv2&zoom=10&addressdetails=1");
+    expect(r.body).toBe(JSON.stringify(body));
+    expect(typeof r.fetchedAt).toBe("string");
   });
 
-  it('answers null rather than waiting when the one-per-second budget is spent', async () => {
-    const f = nominatim({ address: { city: 'Kerman', state: 'California', country: 'United States' } });
-    vi.stubGlobal('fetch', f);
-    await expect(reversePlaceName(36.72, -120.06)).resolves.toBe('Kerman, California, United States');
-    await expect(reversePlaceName(51.5074, -0.1278)).resolves.toBeNull();
+  it("keys the cache on the exact coordinate pair, so a nearby point is a different place", async () => {
+    const f = nominatim({ address: { city: "Kerman", state: "California", country: "United States" } });
+    vi.stubGlobal("fetch", f);
+    await reversePlace(36.7236, -120.0599);
+    await reversePlace(36.7236, -120.0599);
+    expect(f).toHaveBeenCalledTimes(1); // the same pair is served from the cache
+    resetNominatimStartForTests();
+    await reversePlace(36.7241, -120.0602); // same two-decimal key, different point
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips rather than waits when the one-per-second slot is taken, and says so", async () => {
+    const f = nominatim({ address: { city: "Kerman", country: "United States" } });
+    vi.stubGlobal("fetch", f);
+    await reversePlace(36.72, -120.06);
+    const second = await reversePlace(51.5074, -0.1278);
+    expect(second.outcome).toBe("slot_taken");
+    expect(second.label).toBeNull();
     expect(f).toHaveBeenCalledTimes(1);
   });
 
-  it('answers null when the provider fails, and does not claim the place does not exist', async () => {
-    vi.stubGlobal('fetch', nominatim({}, 500));
-    await expect(reversePlaceName(-33.8688, 151.2093)).resolves.toBeNull();
+  it("refuses a body larger than its bound instead of parsing it", async () => {
+    vi.stubGlobal("fetch", nominatim("x".repeat(70_000)));
+    const r = await reversePlace(-33.8688, 151.2093);
+    expect(r.outcome).toBe("too_large");
+    expect(r.label).toBeNull();
   });
 
-  it('answers null when the request throws', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('network down'); }));
-    await expect(reversePlaceName(40.7128, -74.006)).resolves.toBeNull();
+  it("reports a provider failure as a closed reason and never as a claim about the place", async () => {
+    vi.stubGlobal("fetch", nominatim({}, 500));
+    const r = await reversePlace(-33.8688, 151.2093);
+    expect(r.outcome).toBe("http_5xx");
+    expect(r.label).toBeNull();
+    expect(r.url).toContain("nominatim.openstreetmap.org/reverse");
+  });
+
+  it("reports an unreadable body as unparseable", async () => {
+    vi.stubGlobal("fetch", nominatim("not json at all"));
+    const r = await reversePlace(40.7128, -74.006);
+    expect(r.outcome).toBe("unparseable");
+  });
+
+  it("reports a thrown request as transport", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("network down"); }));
+    const r = await reversePlace(40.7128, -74.006);
+    expect(r.outcome).toBe("transport");
+  });
+
+  it("is off by default, and off when switched off, and makes no call either way", async () => {
+    const f = nominatim({ address: { city: "Kerman", country: "United States" } });
+    vi.stubGlobal("fetch", f);
+    delete process.env.WEATHER_REVERSE_GEOCODE;
+    expect((await reversePlace(36.72, -120.06)).outcome).toBe("disabled");
+    process.env.WEATHER_REVERSE_GEOCODE = "off";
+    expect((await reversePlace(36.72, -120.06)).outcome).toBe("disabled");
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it("never starts inside the one-second window: a slot already taken is a skip, not a dispatch", async () => {
+    const f = nominatim({ address: { city: "Kerman", country: "United States" } });
+    vi.stubGlobal("fetch", f);
+    await reversePlace(36.72, -120.06);
+    const second = await reversePlace(36.73, -120.07);
+    expect(second.outcome).toBe("slot_taken");
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache a body it refused, so the next request reads the page again", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls++;
+      return calls === 1
+        ? new Response("null", { status: 200 })
+        : new Response(JSON.stringify({ address: { city: "Kerman", state: "California", country: "United States" } }), { status: 200 });
+    }));
+    expect((await reversePlace(36.72, -120.06)).outcome).toBe("unparseable");
+    resetNominatimStartForTests();
+    const second = await reversePlace(36.72, -120.06);
+    expect(second.outcome).toBe("resolved");
+    expect(second.label).toBe("Kerman, California, United States");
+    expect(calls).toBe(2);
+  });
+
+  it("refuses a body that is JSON null, a bare string or an address that is not an object", () => {
+    expect(() => reverseLabelFromBody("null")).toThrow();
+    expect(() => reverseLabelFromBody('"Kerman"')).toThrow();
+    expect(() => reverseLabelFromBody('{"address":"Kerman"}')).toThrow();
+    expect(reverseLabelFromBody('{"address":{"city":42}}')).toBeNull();
+    expect(reverseLabelFromBody('{"address":{"city":"Kerman","country":"United States"}}')).toBe("Kerman, United States");
+  });
+});
+
+describe("a coordinate answer attests the page its place name came from", () => {
+  const reverseBody = JSON.stringify({ name: "Cairo", address: { city: "Cairo", state: "Cairo Governorate", country: "Egypt" } });
+  function stubUpstreams() {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      requested.push(u);
+      if (u.includes("nominatim.openstreetmap.org/reverse")) return new Response(reverseBody, { status: 200 });
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    return requested;
+  }
+
+  beforeEach(() => { process.env.WEATHER_REVERSE_GEOCODE = "on"; vi.useFakeTimers({ now: new Date(FROZEN_UTC).getTime() }); });
+
+  it("names the place, credits OSM, and stores the reverse body with its sha256 and fetch time", async () => {
+    stubUpstreams();
+    const out = await handleWeatherForecast({ location: "30.0444,31.2357" }) as Record<string, unknown>;
+    expect(String(out.answer)).toContain("Point near Cairo, Egypt (30.0444, 31.2357), next 24 hours (2026-11-23T12:00 to 2026-11-24T12:00 GMT+2)");
+    expect(String(out.location)).toBe("Point near Cairo, Egypt (30.0444, 31.2357)");
+    expect(String(out.window_label)).toContain("next 24 hours");
+    expect(String(out.source)).toContain("OpenStreetMap Nominatim reverse geocode https://nominatim.openstreetmap.org/reverse?lat=30.0444&lon=31.2357");
+    expect(String(out.source)).not.toContain("coordinates given directly");
+    const limitations = (out.limitations as string[]).join(" ");
+    expect(limitations).toContain("© OpenStreetMap contributors");
+    expect(limitations).not.toContain("Open-Meteo / GeoNames");
+    expect(limitations).not.toContain("could not be resolved");
+    const receipt = out.receipt as { receipt_id: string; quorum_votes: string };
+    expect(receipt.quorum_votes).toContain("reverse geocoder body retained");
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    const ev = JSON.parse(stored.evidence!.toString());
+    expect(ev.reverse_geocode_upstream).toMatchObject({
+      provider: "OpenStreetMap Nominatim reverse (ODbL 1.0)",
+      queried: { latitude: 30.0444, longitude: 31.2357 },
+      url: "https://nominatim.openstreetmap.org/reverse?lat=30.0444&lon=31.2357&format=jsonv2&zoom=10&addressdetails=1",
+      outcome: "resolved",
+      raw_body: reverseBody,
+      sha256: sha256Hex(Buffer.from(reverseBody, "utf8")),
+    });
+    expect(typeof ev.reverse_geocode_upstream.fetched_at).toBe("string");
+    expect(ev.geocode_upstream).toContain("see reverse_geocode_upstream");
+  });
+
+  it("a Nominatim body of JSON null cannot take a valid forecast away", async () => {
+    // The reviewer's adversarial replay: a well-formed JSON null from the geocoder with valid forecast bytes
+    // used to end in FORECAST_UNAVAILABLE. A geocoder must never be able to suppress the forecast.
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("nominatim.openstreetmap.org/reverse")) return new Response("null", { status: 200 });
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ location: "30.0444,31.2357" }) as Record<string, unknown>;
+    expect(out.temp_max_c).not.toBeNull();
+    expect(String(out.location)).toBe("30.0444, 31.2357");
+    expect(String(out.answer)).toContain("30.0444, 31.2357, next 24 hours");
+    const receipt = out.receipt as { receipt_id: string; quorum_votes: string };
+    expect(receipt.quorum_votes).toContain("a reverse geocoder request was made and no place name was resolved");
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    expect(JSON.parse(stored.evidence!.toString()).reverse_geocode_upstream).toMatchObject({ outcome: "unparseable", raw_body: null });
+  });
+
+  it("a geocoder that never answers cannot delay the forecast", async () => {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("nominatim.openstreetmap.org/reverse")) return new Promise<Response>(() => { /* never settles */ });
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const pending = handleWeatherForecast({ location: "30.0444,31.2357" }).then((v) => ({ ok: v }), (e) => ({ err: e }));
+    await vi.advanceTimersByTimeAsync(5);
+    const r = await pending as { ok?: Record<string, unknown> };
+    expect(r.ok).toBeTruthy();
+    expect(r.ok!.temp_max_c).not.toBeNull();
+    expect((r.ok!.receipt as { quorum_votes: string }).quorum_votes).toContain("had not answered");
+  });
+
+  it("keeps the coordinate and says one line when the name is unresolved, and never claims no geocoder call", async () => {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("nominatim.openstreetmap.org/reverse")) throw new Error("network down");
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ location: "30.0444,31.2357" }) as Record<string, unknown>;
+    expect(String(out.location)).toBe("30.0444, 31.2357");
+    const limitations = (out.limitations as string[]).join(" ");
+    expect(limitations).toContain("The location could not be resolved to a place name");
+    expect(limitations).not.toContain("does not exist");
+    expect(limitations).not.toContain("Open-Meteo / GeoNames");
+    const receipt = out.receipt as { receipt_id: string; quorum_votes: string };
+    expect(receipt.quorum_votes).toContain("a reverse geocoder request was made and no place name was resolved");
+    expect(receipt.quorum_votes).not.toContain("no geocoder call was made");
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    const ev = JSON.parse(stored.evidence!.toString());
+    expect(ev.reverse_geocode_upstream).toMatchObject({ outcome: "transport", raw_body: null, sha256: null });
+    expect(String(out.source)).toContain("coordinates given directly");
   });
 });

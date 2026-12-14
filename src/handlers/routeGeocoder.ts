@@ -1,6 +1,7 @@
 import {unprocessable,upstreamUnavailable} from '../core/errors';
 import {qualifierMatches} from './openMeteoArchive';
 import {readPublicBody,publicSourceFailure,PublicBodyCache,StartBudget} from '../core/publicSource';
+import {nominatimNextStartMs,resetNominatimStartForTests,setNominatimNextStart} from './nominatimPolicy';
 export interface RankedLocation {latitude:number;longitude:number;label:string;count:number;rank:1;provider:string;/** Set only for a qualified "City, Country" hit: the provider's own 1-based row position and the qualifier that decided it. */qualified?:{providerRank:number;qualifier:string;head:string}}
 export function parseRankedLocation(raw:string,provider:'Open-Meteo'|'Photon'):RankedLocation|null {
  const j=JSON.parse(raw);const rows=provider==='Open-Meteo'?(j.results===undefined&&!j.error?[]:j.results):j.features;
@@ -112,13 +113,19 @@ export function transportCause(e:unknown):TransportCause|null{
 }
 class GeocoderBusy extends Error{constructor(readonly waitMs=0){super('geocoder queue would exceed the response budget');}}
 let cache=new PublicBodyCache(1000,86400000),budget=new StartBudget(100,86400000),nextStart:Record<'Photon'|'Open-Meteo'|'Nominatim',number>={'Open-Meteo':0,Photon:0,Nominatim:0},haltedUntil:Record<'Photon'|'Open-Meteo'|'Nominatim',number>={Photon:0,'Open-Meteo':0,Nominatim:0};
+/** Nominatim's start slot is not this module's: the host is shared with the Route ETA centroid search and the
+ * weather forecast's reverse lookup, and the policy it asks for is one request a second per application. So
+ * this module reads and writes that host's slot in the process-wide clock in nominatimPolicy.ts, and the
+ * record above keeps the other two providers. */
+const startSlotOf=(provider:'Photon'|'Open-Meteo'|'Nominatim'):number=>provider==='Nominatim'?nominatimNextStartMs():nextStart[provider];
+const reserveStartSlot=(provider:'Photon'|'Open-Meteo'|'Nominatim',at:number):void=>{if(provider==='Nominatim')setNominatimNextStart(at);else nextStart[provider]=at;};
 /** A failed Photon read stops further Photon reads for this long (a timeout: a short pause, so a slow read does not turn the next requests into instant refusals). Open-Meteo halts for the same time only on an explicit
  * refusal (HTTP 403 or 429), never on a timeout or 5xx. Each halt is per provider, so a Photon outage never stops
  * Open-Meteo city pairs. No retry, no bypass. */
 export const PROVIDER_HALT_MS=300000;
 /** A Photon timeout or other non-refusal failure halts Photon only this long (a refusal, HTTP 403 or 429, keeps PROVIDER_HALT_MS). */
 export const PHOTON_TIMEOUT_HALT_MS=2000;
-export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart={'Open-Meteo':0,Photon:0,Nominatim:0};haltedUntil={Photon:0,'Open-Meteo':0,Nominatim:0};
+export function resetRouteGeocoderForTests():void {cache=new PublicBodyCache(1000,86400000);budget=new StartBudget(100,86400000);nextStart={'Open-Meteo':0,Photon:0,Nominatim:0};haltedUntil={Photon:0,'Open-Meteo':0,Nominatim:0};resetNominatimStartForTests();
  // Every host starts warm here: a test that wants the first-read allowance asks for it with markProvidersColdForTests.
  for(const p of ['Open-Meteo','Photon','Nominatim'] as const)coldSeen[p]=true;}
 /** The one wording for a request whose reads could not be given a start slot inside its budget. */
@@ -142,7 +149,7 @@ async function read(url:string,deadlineAt:number) {
   // Queue: each read reserves its host's next 1.1 s start slot. It waits for it only if the read can finish inside this request's budget.
   // Pacing is per host: no host is read more than once per 1.1 s, which is what every provider's policy actually asks for, and a read
   // on one host never waits behind a slot reserved for another. The hosts are paced independently and never share a slot.
-  const wait=Math.max(0,nextStart[provider]-Date.now());
+  const wait=Math.max(0,startSlotOf(provider)-Date.now());
   // Admit against the timeout this read will actually use, so admission and the read agree. A host's first read never
   // waits on a slot, so this only matters for a cold read that would otherwise be refused as busy; it is a consistency
   // choice, not a separately observable one.
@@ -152,7 +159,7 @@ async function read(url:string,deadlineAt:number) {
    throw new GeocoderBusy(wait);
   }
   if(!budget.take())throw new Error('geocoder conservative budget exhausted');
-  nextStart[provider]=Date.now()+wait+1100;
+  reserveStartSlot(provider,Date.now()+wait+1100);
   if(wait)await new Promise(r=>setTimeout(r,wait));if(isHalted())throw new Error('geocoder reads halted');
   let timer:ReturnType<typeof setTimeout>;const startedAt=Date.now();
   try{const body=await Promise.race([readPublicBody(url,1000000,rt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('geocoder deadline')),rt);})]).finally(()=>clearTimeout(timer!));
