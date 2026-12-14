@@ -2014,10 +2014,18 @@ async function uncarriedSlugAnswer(
       },
     );
   }
+  // The sentence must say what the catalogue actually holds. Asserting "no entry" without looking is the
+  // same class of defect as publishing a note to ourselves: a claim about our own state that we did not check.
+  const held = protocols.find(
+    (p) => p.slug === target.slug || p.name.toLowerCase() === target.displayName.toLowerCase(),
+  );
+  const catalogueClause = held
+    ? `the catalogue this deployment holds does list "${held.slug}", and DeFiLlama refused the read anyway, so no TVL was read from it`
+    : 'and the catalogue this deployment holds lists nothing under that name either';
   return unmeasuredAnswer(
     INTENT,
     'PROTOCOL_NOT_CARRIED',
-    `DeFiLlama returned HTTP ${upstreamStatus} for "${target.slug}", so it does not carry that protocol, and the catalogue this deployment holds lists nothing under that name either`,
+    `DeFiLlama returned HTTP ${upstreamStatus} for "${target.slug}", so it does not serve that protocol read, ${catalogueClause}`,
     { protocol_or_chain: target.slug, tvl_usd: null, chain_tvl_usd: null, as_of: null,
       upstream_url: upstreamUrl, upstream_status: upstreamStatus },
     { answerPrefix: `No TVL was read for ${target.slug}`,
@@ -2044,7 +2052,11 @@ async function fetchText(
       // 429 is a rate limit rather than a rejection and keeps the outage class.
       // Only the per-identifier endpoints (/protocol/<slug>, /tvl/<slug>) can be refused as an identifier;
       // a refused LIST endpoint (/protocols, /v2/chains) is an outage of that read, not a missing name.
-      if (res.status >= 400 && res.status < 500 && res.status !== 429 && /\/(?:protocol|tvl)\//.test(url)) {
+      // 400/404/422 are the statuses that mean 'that identifier is not in my catalogue'. 401/403 (access
+      // refusal) and 408 (timeout) are OUTAGES: answering 'we do not carry that name' to an access refusal
+      // is confident and wrong, which is worse than the zero this replaces.
+      const identifierRefused = res.status === 400 || res.status === 404 || res.status === 422;
+      if (identifierRefused && /\/(?:protocol|tvl)\//.test(url)) {
         throw upstreamRejectedIdentifier(
           'DEFILLAMA_IDENTIFIER_NOT_CARRIED',
           `DeFiLlama returned HTTP ${res.status} for ${url}: it does not carry this identifier`,

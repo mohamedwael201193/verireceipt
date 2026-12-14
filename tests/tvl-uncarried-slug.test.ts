@@ -76,6 +76,24 @@ describe('a DeFiLlama slug it does not carry is answered, not turned into a 502'
     expect(JSON.stringify(out)).not.toContain('DEFILLAMA_UNAVAILABLE');
   });
 
+  it('keeps an access refusal an outage, not a missing name', async () => {
+    calls.length = 0;
+    await expect(handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: stub(403) }))
+      .rejects.toMatchObject({ status: 502, code: 'DEFILLAMA_UNAVAILABLE' });
+    await expect(handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: stub(401) }))
+      .rejects.toMatchObject({ status: 502, code: 'DEFILLAMA_UNAVAILABLE' });
+  });
+
+  it('does not claim the catalogue lacks a slug it actually holds', async () => {
+    // The catalogue carries this exact slug; the upstream refuses the read anyway. The sentence must say
+    // what the catalogue holds rather than asserting an absence we never checked.
+    __seedTvlCachesForTests([{ slug: 'aave-v3', name: 'Aave V3', tvl: 1000, chains: [], chainTvls: {} }] as never, [] as never);
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: stub(400) });
+    expect(out.reason_code).toBe('PROTOCOL_NOT_CARRIED');
+    expect(String(out.reason)).toContain('does list "aave-v3"');
+    expect(String(out.reason)).not.toContain('lists nothing under that name');
+  });
+
   it('keeps a genuine upstream outage a 502', async () => {
     calls.length = 0;
     await expect(handleTvl({ protocol: 'kamino-finance' }, { fetchImpl: stub(503) }))
