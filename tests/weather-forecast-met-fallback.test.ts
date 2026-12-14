@@ -125,6 +125,7 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
   });
 
   it("(f) coordinates given directly: primary 429, MET answers — disclosed UTC-anchored fallback, no geocoder call", async () => {
+    process.env.WEATHER_REVERSE_GEOCODE = "on";
     const requested = stubMiami();
     const r = await run({ location: "25.77427,-80.19366", window_hours: "24" }) as { ok?: Record<string, unknown> };
     expect(r.ok).toBeTruthy();
@@ -142,25 +143,28 @@ describe("WEATHER_FORECAST_GENERAL MET Norway fallback", () => {
     expect(out.forecast_source).toBe("met.no locationforecast 2.0 complete (fallback; primary Open-Meteo unavailable)");
     expect(String((out.limitations as string[]).join(" "))).toContain("no precipitation probability available from this source");
     for (const text of [out.answer, out.summary] as string[]) {
-      expect(text).toContain("Window anchored at the current UTC hour");
+      expect(text).toContain("All times are UTC.");
     }
     // The published location is the coordinate pair itself, not a note about our own geocoding, and the
     // answer says the place name could not be resolved rather than that the place has no name.
     expect(out.answer as string).toContain("25.7743, -80.1937");
     expect(out.answer as string).not.toContain("not geocoded");
-    // KNOWN GAP, deliberately asserted as it is: the MET fallback path builds its own limitations list and
-    // does not yet carry the "place name could not be resolved" sentence, so a coordinate input that falls
-    // back publishes the coordinate without that sentence. The primary path does carry it.
-    // The receipt's note must not claim a geocoder body on a request that never called the geocoder.
+    // The fallback path now carries the same one-line location note and the same reverse attestation as the
+    // primary path. This assertion used to record the opposite as a known gap.
+    expect(String((out.limitations as string[]).join(" "))).toContain("The location could not be resolved to a place name");
+    // The receipt's note must not claim no geocoder was called on a request that did call one.
     const note = String((out.receipt as { quorum_votes: string }).quorum_votes);
-    expect(note).toContain("no geocoder call was made");
-    expect(note).not.toContain("geocoder retained");
-    // Coordinates bypass the geocoder entirely: nothing is invented from a place name.
+    expect(note).toContain("a reverse geocoder request was made and no place name was resolved");
+    expect(note).not.toContain("no geocoder call was made");
+    // The forward place-name geocoder is still bypassed: nothing is invented from a place name.
     expect(requested.some((u) => u.includes("geocoding-api.open-meteo.com"))).toBe(false);
+    // The reverse lookup was attempted (this stub throws for it) and is attested with its closed reason.
+    expect(requested.some((u) => u.includes("nominatim.openstreetmap.org/reverse"))).toBe(true);
     const stored = await getReceiptEvidence((out.receipt as { receipt_id: string }).receipt_id);
     const ev = JSON.parse(stored.evidence!.toString());
     expect(ev.timezone_anchor).toBe("utc");
-    expect(ev.geocode_upstream).toBe("not used (coordinates given directly, not geocoded)");
+    expect(ev.geocode_upstream).toContain("see reverse_geocode_upstream");
+    expect(ev.reverse_geocode_upstream).toMatchObject({ outcome: "transport", raw_body: null, sha256: null });
     expect(ev.forecast_upstream.raw_body).toBe(MET_MIAMI);
     expect(ev.forecast_upstream.sha256).toBe(sha256Hex(Buffer.from(MET_MIAMI, "utf8")));
     expect(ev.forecast_upstream.url).toMatch(/^https:\/\/api\.met\.no\/weatherapi\/locationforecast\/2\.0\/complete\?lat=25\.7743&lon=-80\.1937$/);
