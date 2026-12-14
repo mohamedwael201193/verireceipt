@@ -104,6 +104,18 @@ describe('handleReturnPolicy with a bare domain',()=>{
    expect(r.return_window_days).toBeNull();
    expect(r.verified).toBe(false);
   });
+  it('a return-or-refund section with a stated window is a verified read, and its category is its own field',async()=>{
+    // The allbirds shape: the section is not a change-of-mind section, but we read it, it states a window, and the
+    // bytes are hashed and timestamped. verified must say so, and the category must not be able to demote it.
+    stub({['https://allbirds.com/policies/refund-policy']:new Response('<html><body><h2>Returns and refunds</h2><p>You may return any item within 15 days from the date your order was delivered.</p></body></html>')});
+    const r:any=await handleReturnPolicy({retailer:'allbirds.com'});
+    expect(r.return_window_days).toBe(15);
+    expect(r.verified).toBe(true);
+    expect(r.verdict).toBe('verified');
+    expect(r.policy_section_kind).toBe('return_refund');
+    expect(typeof r.page_sha256).toBe('string');
+    expect(typeof r.fetched_at).toBe('string');
+  });
   it('a redirect is not followed, and no response means source_unavailable, never a claim about the site',async()=>{
     vi.stubGlobal('fetch',async()=>{throw new TypeError('redirect mode is set to error');});
     const r:any=await handleReturnPolicy({retailer:'thepihut.com'});expect(r.return_window_days).toBeNull();
