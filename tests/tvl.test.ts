@@ -5324,3 +5324,52 @@ describe('the absence claim is stored, not just asserted', () => {
     await __awaitTvlProtocolFillForTests();
   });
 });
+
+describe('family resolution: a bare name of a versioned family means the current version', () => {
+  // Live catalog rows for parent#aave and parent#lido, fetched 2026-12-14 19:47Z. No invented values.
+  const FAMILY = [
+    { slug: 'aave-v3', name: 'Aave V3', symbol: 'AAVE', tvl: 12372911059.260744, category: 'Lending', parentProtocol: 'parent#aave' },
+    { slug: 'aave-v4', name: 'Aave V4', symbol: 'AAVE', tvl: 922275220.6177927, category: 'Lending', parentProtocol: 'parent#aave' },
+    { slug: 'aave-horizon-rwa', name: 'Aave Horizon RWA', symbol: 'AAVE', tvl: 225466918.1375907, category: 'RWA', parentProtocol: 'parent#aave' },
+    { slug: 'aave-v2', name: 'Aave V2', symbol: 'AAVE', tvl: 71185863.51711443, category: 'Lending', parentProtocol: 'parent#aave' },
+    { slug: 'lido-liquid-staking', name: 'Lido Liquid Staking', symbol: 'LDO', tvl: 13935202010.11219, category: 'Liquid Staking', parentProtocol: 'parent#lido' },
+    { slug: 'lido-lend', name: 'Lido Lend', symbol: 'LDO', tvl: 2220545.425012641, category: 'Lending', parentProtocol: 'parent#lido' },
+    { slug: 'tie-a-v1', name: 'Tie A V1', symbol: 'TIE', tvl: 500, category: 'Lending', parentProtocol: 'parent#tie-a' },
+    { slug: 'tie-a-v2', name: 'Tie A V2', symbol: 'TIE', tvl: 500, category: 'Lending', parentProtocol: 'parent#tie-a' },
+  ] as never[];
+
+  for (const input of ['Aave', 'aave', '  AAVE  ']) {
+    it(`resolves ${JSON.stringify(input)} to the dominant version, Aave V3`, () => {
+      expect(resolveTvlTarget(input, FAMILY, [])).toMatchObject({ kind: 'protocol', slug: 'aave-v3' });
+    });
+  }
+  it('does not label a version read as a parent aggregate', () => {
+    const target = resolveTvlTarget('Aave', FAMILY, []);
+    expect(target).not.toHaveProperty('parentId');
+  });
+  it('keeps the aggregate when the family has no version-named dominant child', () => {
+    // Lido's dominant child is a product name, not a version, so the bare name stays the family total.
+    expect(resolveTvlTarget('Lido', FAMILY, [])).toMatchObject({ slug: 'lido', parentId: 'parent#lido' });
+  });
+  it('keeps the aggregate when two versions tie for the top', () => {
+    expect(resolveTvlTarget('Tie A', FAMILY, [])).toMatchObject({ slug: 'tie-a', parentId: 'parent#tie-a' });
+  });
+  it('answers a bare family name with the version slug it measured', async () => {
+    __seedTvlCachesForTests(FAMILY, CHAINS_FIXTURE);
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const u = String(url); calls.push(u);
+      return u === 'https://api.llama.fi/tvl/aave-v3'
+        ? new Response('12372911059.260744') : new Response('unavailable in recorded transport', { status: 503 });
+    }) as typeof fetch;
+    const out = await handleTvl({ protocol: 'Aave' }, { fetchImpl });
+    expect(out.protocol_or_chain).toBe('aave-v3');
+    expect(out.tvl_usd).toBe(12372911059.260744);
+    expect(out.data_status).not.toBe('parent_aggregate_from_own_endpoint');
+    expect(out.answer).toMatch(/^Aave V3 has \$12,372,911,059 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(calls).toContain('https://api.llama.fi/tvl/aave-v3');
+    expect(calls).not.toContain('https://api.llama.fi/tvl/aave');
+    await __awaitTvlProtocolFillForTests();
+  });
+});
+

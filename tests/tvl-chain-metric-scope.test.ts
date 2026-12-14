@@ -116,18 +116,29 @@ for (const mode of ['primary', 'fallback', 'fallback-then-primary'] as const) it
 });
 for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as const) it(`${kind}: keeps the captured principal identity, amount and receipt intact`, async () => {
   seed(); const chain = kind === 'named-chain', record = chain ? source.chain_record : source.primary_records[kind];
+  // Deliberate change with the resolution rule: "zyberswap" is a bare name of a versioned family, so it resolves to
+  // the version that carries the family's TVL (zyberswap-v3, 33,686.53 of the family's 65,166.51) rather than the
+  // parent aggregate. This case pinned the aggregate until that rule landed; it now pins the resolution, and the
+  // captured parent payload stays in the fixture as the record of the old contract. The principal asserted is the
+  // captured child value, not a recomputed one.
+  const versionRecord = source.primary_records['version-specific'];
   const fetchImpl: typeof fetch = async input => {
     const url = String(input);
     if (url === record.evidence_upstream_url || url === record.upstream_url)
       return new Response(chain ? JSON.stringify(source.chain_history) : record.raw_body, { status: 200 });
+    if (url === versionRecord.evidence_upstream_url || url === versionRecord.upstream_url)
+      return new Response(versionRecord.raw_body, { status: 200 });
     if (url === `https://api.llama.fi/protocol/${source.parent_family.parent_id.slice('parent#'.length)}`)
       return new Response(JSON.stringify(source.parent_payload), { status: 200 });
     throw new Error('Unexpected source in healthy captured-scope control');
   };
   const out = await handleTvl(record.query, { fetchImpl });
-  const version = family.find(p => p.slug === record.target.slug);
+  const resolvedSlug = kind === 'parent-aggregate' ? versionRecord.target.slug : record.target.slug;
+  const version = family.find(p => p.slug === resolvedSlug);
   const context = chain ? record.expected_principal : version ? expectedNamed(version.chainTvls, version.chains) : null;
-  const pinned = await verifyStored(out, record.expected_principal, context);
-  expect(out.protocol_or_chain).toBe(record.target.slug ?? record.target.chain);
-  if (kind === 'parent-aggregate') expect(pinned.resolution.parent_id).toBe(source.parent_family.parent_id);
+  const principal = kind === 'parent-aggregate' ? versionRecord.expected_principal : record.expected_principal;
+  const pinned = await verifyStored(out, principal, context);
+  expect(out.protocol_or_chain).toBe(kind === 'parent-aggregate' ? versionRecord.target.slug : record.target.slug ?? record.target.chain);
+  // No aggregate is measured on that path any more, so no parent id may be claimed for it.
+  if (kind === 'parent-aggregate') expect(pinned.resolution?.parent_id).toBeUndefined();
 });

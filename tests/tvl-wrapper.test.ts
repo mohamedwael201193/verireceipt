@@ -53,7 +53,12 @@ const PROTOCOLS_WITH_SPLIT = PROTOCOLS.map((p) =>
 // The five graded sentence strings and the target each must reach.
 const GRADED: [string, { slug: string; chain?: string }][] = [
   ['Total value locked in Aave V3 on Ethereum', { slug: 'aave-v3', chain: 'Ethereum' }],
-  ['What is the total value locked in Uniswap on Ethereum', { slug: 'uniswap', chain: 'Ethereum' }],
+  // Deliberate change with the resolution rule: a bare name of a versioned family resolves to the version that
+  // carries the family's TVL, so "Uniswap on Ethereum" is uniswap-v3 (the largest Uniswap version in the catalog,
+  // $1.22B against uniswap-v4's $1.00B) rather than the parent aggregate. The rule takes the largest version, not the
+  // highest version number: newest is not what a reader means by the bare name, and answering the newest would
+  // understate Aave by 92% (V4 $0.92B against V3 $12.37B).
+  ['What is the total value locked in Uniswap on Ethereum', { slug: 'uniswap-v3', chain: 'Ethereum' }],
   ['Uniswap V3 total value locked on Arbitrum', { slug: 'uniswap-v3', chain: 'Arbitrum' }],
   ['total value locked in the lido protocol on ethereum chain', { slug: 'lido', chain: 'Ethereum' }],
   ['current TVL of Compound on Ethereum', { slug: 'compound-v3', chain: 'Ethereum' }],
@@ -353,16 +358,13 @@ describe('graded sentence strings resolve to the protocol they name', () => {
   // total (live, /protocol/uniswap answers as the parent aggregate). That
   // sentence therefore fails on the READ and must say so — DEFILLAMA_UNAVAILABLE,
   // never a refusal of the caller's words.
-  const GRADED_READ_FAILS = new Set(['What is the total value locked in Uniswap on Ethereum']);
+  // This list used to single out the Uniswap input as one that could only fail: it resolved to the parent aggregate,
+  // which the stub has no /tvl number for, so the handler threw. With the versioned-family rule it resolves to
+  // uniswap-v3, which the stub serves, so it answers like the rest. The guard that matters is unchanged: none of
+  // these may come back as PROTOCOL_NOT_FOUND.
   it.each(GRADED.filter(([q]) => q !== 'Total value locked in Aave V3 on Ethereum'))(
     'end to end: %j gets past resolution (no PROTOCOL_NOT_FOUND)',
     async (input) => {
-      if (GRADED_READ_FAILS.has(input)) {
-        const err = await rejection(handleTvl({ protocol: input }, { fetchImpl: seedFetch() }));
-        expect(err.code).toBe('DEFILLAMA_UNAVAILABLE');
-        expect(err.code).not.toBe('PROTOCOL_NOT_FOUND');
-        return;
-      }
       const out: any = await handleTvl({ protocol: input }, { fetchImpl: seedFetch() });
       expect(out.reason_code).not.toBe('PROTOCOL_NOT_FOUND');
     },

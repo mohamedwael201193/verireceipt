@@ -581,6 +581,27 @@ export function resolveTvlTarget(
   if (parentMatches.length === 1) {
     const id = parentMatches[0];
     const slug = id.slice('parent#'.length);
+    // A bare name that names a VERSIONED family ("aave" -> Aave V3) means the version that carries the family's TVL,
+    // not the sum of every version ever shipped: the aggregate answers a different question. When the dominant child
+    // is the parent's own name plus a version marker, resolve to it, and the answer states the slug it measured so the
+    // choice is never silent.
+    //
+    // It is the LARGEST version, not the highest version number, and that is deliberate. Newest is not what a reader
+    // means by the bare name: Aave V4 exists in the catalog and holds $0.92B against V3's $12.37B, so answering the
+    // newest would understate Aave by 92% and turn a $12.4B answer into a $0.9B one. The dominant deployment is the
+    // protocol as it is actually used. A family whose dominant child is a differently-named product ("Curve Finance"
+    // -> Curve DEX) keeps the parent, which is the documented resolution for that case, and so does a tie for the top.
+    const children = protocols.filter(
+      (p) => p.parentProtocol === id && !isTvlLessPlaceholder(p) && typeof p.tvl === 'number' && p.tvl > 0,
+    );
+    const ranked = [...children].sort((a, b) => (b.tvl as number) - (a.tvl as number));
+    const familyName = slug.replace(/-/g, '[\\s-]');
+    const versioned = ranked.length > 0 && new RegExp(`^${familyName}\\s+v\\d+$`, 'i').test(ranked[0].name);
+    // No parentId on the child: the number comes from the child's own endpoint, so nothing downstream may label the
+    // answer a parent aggregate. Only the aggregate branch carries that status.
+    if (versioned && (ranked.length === 1 || (ranked[0].tvl as number) > (ranked[1].tvl as number))) {
+      return { kind: 'protocol', slug: ranked[0].slug, displayName: ranked[0].name, confidence: 0.9 };
+    }
     return {
       // The answer names the protocol, so a name derived from the slug is title-cased: "aave" reads as a slug in a
       // sentence, and the register states a name.
