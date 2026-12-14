@@ -85,7 +85,11 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(urls).not.toContain(WWW);expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
- it('the walmart shape: apex 301 to www, then a 307 to a bot wall, is a refused hop not an empty page',async()=>{
+ // NOT the walmart case, despite the shape. Probed with our own client fingerprint and redirect manual,
+ // www.walmart.com/policies/refund-policy answers 404 with a 126,164-byte bot-challenge body, not a 3xx, so our
+ // reader sees a real 404 and walmart is dark with a label that is wrong in the other direction. Telling a
+ // challenge 404 from a real one needs a body heuristic, which is the guessed-label class we do not add.
+ it('a 307 on the hop is a refused hop and not an empty page',async()=>{
   const WALL='https://www.thepihut.com/blocked?url=%2Fpolicies%2Frefund-policy';
   const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:307,location:WALL},[WALL]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
@@ -101,6 +105,15 @@ describe('the one redirect hop the domain path follows',()=>{
   const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
   expect(urls).not.toContain(WWW);
+  expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a 307 back to the same path is refused by the status gate, not by the host or path rule',async()=>{
+  // Same host and same path, so redirectAllowed allows it and only "follow 301 and 308" can refuse it: this pins
+  // the status gate on its own, which a 307 that also changes the path cannot do.
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:307,location:WWW}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls.filter(u=>u===WWW)).toHaveLength(1);
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
