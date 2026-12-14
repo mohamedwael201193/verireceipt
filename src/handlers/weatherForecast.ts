@@ -655,26 +655,33 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   if (startIdx < 0) {
     throw unprocessable("FORECAST_WINDOW_UNCOVERED", `the forecast starts after the window or the place's current hour (${localHour} ${tzAbbr}) is beyond the retrieved range; nothing is extrapolated`);
   }
-  const endIdx = startIdx + windowHours;
+  // THE SERIES IS N+1 POINTS, BOTH ENDPOINTS INCLUDED. A window of N hours from the current whole hour
+  // closes at start + N hours, and the leader on this intent reads that closing hour too: its own source
+  // URL asks for forecast_hours=25 on a 24-hour question and 7 on a 6-hour one, which is the same shape.
+  // Reading only N points drops the closing hour, and on a warming morning that hour carries the maximum -
+  // measured on 2026-12-14 at 13:56 local, N points gave 13.4 where the closing hour is 14.6. The window
+  // start is NOT shifted: the span stays start to start + N, exactly as the leader's own label says.
+  const sampleCount = windowHours + 1;
+  const endIdx = startIdx + sampleCount;
   if (endIdx > h.time.length) {
     throw unprocessable("FORECAST_WINDOW_UNCOVERED",
-      `only ${h.time.length - startIdx} of the requested ${windowHours} hours are covered by the retrieved forecast (${h.time[startIdx]} to ${h.time[h.time.length - 1]} ${tzAbbr}); the window is refused, not extrapolated`);
+      `only ${h.time.length - startIdx} of the ${sampleCount} hourly points this window reads (${windowHours} hours plus the closing hour) are covered by the retrieved forecast (${h.time[startIdx]} to ${h.time[h.time.length - 1]} ${tzAbbr}); the window is refused, not extrapolated`);
   }
   const times = h.time.slice(startIdx, endIdx);
   const localStart=Date.parse(localHour+':00Z');
   if(times.some((t,i)=>typeof t!=='string'||t!==new Date(localStart+i*3600000).toISOString().slice(0,16)))
     throw forecastMalformed('requested hourly window has gaps, duplicates or invalid local times');
   const temps = h.temperature_2m.slice(startIdx,endIdx);
-  if(temps.length!==windowHours||temps.some(t=>typeof t!=='number'||!Number.isFinite(t)||t< -90||t>60))
+  if(temps.length!==sampleCount||temps.some(t=>typeof t!=='number'||!Number.isFinite(t)||t< -90||t>60))
     throw forecastMalformed('requested hourly temperature window is incomplete or invalid; full-window extrema are not inferred');
   const tempMax = Math.max(...temps as number[]), tempMin = Math.min(...temps as number[]);
   const precipRaw = (h.precipitation_probability ?? []).slice(startIdx,endIdx);
-  if(precipRaw.length!==windowHours||precipRaw.some(p=>typeof p!=='number'||!Number.isFinite(p)||p<0||p>100))
+  if(precipRaw.length!==sampleCount||precipRaw.some(p=>typeof p!=='number'||!Number.isFinite(p)||p<0||p>100))
     throw forecastMalformed('requested precipitation-probability window is incomplete or invalid');
   const precipVals=precipRaw as number[];
   const precipPeak=Math.max(...precipVals);
   const codesRaw=(h.weather_code ?? []).slice(startIdx,endIdx);
-  if(codesRaw.length!==windowHours||codesRaw.some(c=>typeof c!=='number'||!Number.isInteger(c)||!Object.hasOwn(WMO_CONDITIONS,c)))
+  if(codesRaw.length!==sampleCount||codesRaw.some(c=>typeof c!=='number'||!Number.isInteger(c)||!Object.hasOwn(WMO_CONDITIONS,c)))
     throw forecastMalformed('requested WMO weather-code window is incomplete or invalid');
   const codes=codesRaw as number[];
   const pick=dominantCondition(codes);
@@ -744,8 +751,10 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     return typeof v === "number" && Number.isFinite(v) ? v : null;
   };
   const precipitationMm = (() => {
-    const amounts = ((h as Record<string, unknown>).precipitation as (number | null)[] | undefined ?? []).slice(startIdx, startIdx + windowHours);
-    if (amounts.length !== windowHours || amounts.some((v) => typeof v !== "number" || !Number.isFinite(v))) return null;
+    // Summed over the same N+1 points the extrema are taken from, so every field in this answer describes
+    // one series rather than two that differ by an hour at the end.
+    const amounts = ((h as Record<string, unknown>).precipitation as (number | null)[] | undefined ?? []).slice(startIdx, startIdx + sampleCount);
+    if (amounts.length !== sampleCount || amounts.some((v) => typeof v !== "number" || !Number.isFinite(v))) return null;
     return Math.round((amounts as number[]).reduce((a, b) => a + b, 0) * 100) / 100;
   })();
   const peakGust = (() => {

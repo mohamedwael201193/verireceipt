@@ -91,6 +91,79 @@ describe("the window condition is the modal condition over the whole window, wit
   });
 });
 
+describe("the window reads N+1 hourly points, both endpoints included", () => {
+  // The leader on this intent asks its own source for forecast_hours=25 on a 24-hour question and 7 on a
+  // 6-hour one: a window of N hours from the current whole hour closes at start + N, and the closing hour
+  // is read. These two tests fail on the old code (N points) and the first one also fails if the start is
+  // shifted to the next whole hour instead, which is the other mechanism that fits today's numbers.
+  const seriesBody = (values: number[], startLocal = "2026-12-14T13:00", tz = "America/Los_Angeles", abbr = "GMT-8", offsetSec = -28800) => {
+    const startMs = Date.parse(startLocal + ":00Z");
+    const time = values.map((_, i) => new Date(startMs + i * 3600000).toISOString().slice(0, 16));
+    return JSON.stringify({
+      latitude: 36.72104, longitude: -120.070114, utc_offset_seconds: offsetSec, timezone: tz, timezone_abbreviation: abbr,
+      hourly_units: { time: "iso8601", temperature_2m: "°C", precipitation_probability: "%", weather_code: "wmo code" },
+      hourly: { time, temperature_2m: values, precipitation_probability: values.map(() => 0), weather_code: values.map(() => 0) },
+    });
+  };
+  const run = async (body: string, windowHours: number) => {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("api.open-meteo.com")) return new Response(body, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    return await handleWeatherForecast({ location: "36.7236,-120.0599", window_hours: String(windowHours) }) as Record<string, unknown>;
+  };
+
+  it("separates all three mechanisms: a hot start hour and a cold closing hour", async () => {
+    // 13:00 is hot (20.0), the 23 hours between are flat (5.0), and the closing hour at 13:00 next day is
+    // cold (1.0). N+1 from the start reads both edges: max 20.0, min 1.0. A next-whole-hour start would
+    // miss the hot first hour (max 5.0); reading only N points would miss the cold closing hour (min 5.0).
+    vi.useFakeTimers({ now: new Date("2026-12-14T21:56:00Z").getTime() });
+    const values = [20.0, ...Array(23).fill(5.0), 1.0];
+    const out = await run(seriesBody(values), 24);
+    expect(out.temp_max_c).toBe(20);
+    expect(out.temp_min_c).toBe(1);
+    expect(String(out.temp_max_at)).toBe("2026-12-14T21:00:00Z");
+  });
+
+  it("lets the closing hour reach the prose, not just the numbers: its code and its gust", async () => {
+    // The extra hour can carry a different weather code and a different gust. If it were read for the
+    // extrema but dropped from the condition and wind fields, the number would improve while the sentence
+    // went quiet about the only severe hour in the window.
+    vi.useFakeTimers({ now: new Date("2026-12-14T21:56:00Z").getTime() });
+    const body = JSON.parse(seriesBody(Array(25).fill(5.0)));
+    body.hourly.weather_code = [...Array(24).fill(0), 95];   // the closing hour is a thunderstorm
+    body.hourly.wind_speed_10m = [...Array(25).fill(5)];
+    body.hourly.wind_gusts_10m = [...Array(24).fill(5), 40]; // and it gusts to 40
+    body.hourly_units.wind_speed_10m = "km/h";
+    body.hourly_units.wind_gusts_10m = "km/h";
+    const out = await run(JSON.stringify(body), 24);
+    expect(String(out.condition)).toContain("thunderstorms");
+    expect(out.peak_gust_kmh).toBe(40);
+    expect(String(out.answer)).toContain("gusting to 40 km/h");
+  });
+
+  it("reproduces the leader on the live 2026-12-14 series: 24 hours 14.6, and 6 hours min 6.7 with the max unmoved", async () => {
+    // The live Open-Meteo best_match series for 36.7236,-120.0599 at 13:56 local, hour by hour from 13:00,
+    // captured 2026-12-14T21:56Z. The closing hour of the 24-hour window is 14.6, which is the leader's
+    // published max; the closing hour of the 6-hour window is 6.7, which is the leader's published min.
+    vi.useFakeTimers({ now: new Date("2026-12-14T21:56:00Z").getTime() });
+    const live = [12.3, 13.2, 13.4, 12.8, 9.9, 8.2, 6.7, 5.8, 4.7, 3.9, 3.3, 2.4, 2.0, 1.4, 0.9, 1.1, 1.0, 0.8, -0.6, -0.3, 1.6, 6.8, 10.3, 13.0, 14.6, 15.6];
+    const day = await run(seriesBody(live), 24);
+    expect(day.temp_max_c).toBe(14.6);
+    expect(day.temp_min_c).toBe(-0.6);
+    expect(String(day.temp_max_at)).toBe("2026-12-15T21:00:00Z");
+    expect(String(day.when)).toBe("2026-12-14T21:00:00Z/2026-12-15T21:00:00Z");
+    expect(String(day.window_label)).toBe("2026-12-14T13:00 to 2026-12-15T13:00 GMT-8 (next 24 hours)");
+
+    const short = await run(seriesBody(live), 6);
+    expect(short.temp_max_c).toBe(13.4);
+    expect(short.temp_min_c).toBe(6.7);
+    expect(String(short.when)).toBe("2026-12-14T21:00:00Z/2026-12-15T03:00:00Z");
+  });
+});
+
 describe("the gust clause states a gust, not the same number twice", () => {
   // The first version of this test ran on the Cairo fixture, which carries no wind arrays at all: both
   // maxima computed to null, the expectation computed to false, and the assertion reduced to "an answer
