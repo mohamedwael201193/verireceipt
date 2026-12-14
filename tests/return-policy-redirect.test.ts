@@ -108,12 +108,14 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
- it('a 307 back to the same path is refused by the status gate, not by the host or path rule',async()=>{
-  // Same host and same path, so redirectAllowed allows it and only "follow 301 and 308" can refuse it: this pins
-  // the status gate on its own, which a 307 that also changes the path cannot do.
-  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:307,location:WWW}});
+ it('a FIRST-hop 307 to an allowed host is refused by the status gate, with a real page behind it',async()=>{
+  // The previous version of this test put the 307 on the second hop, where the one-hop bound refuses it before the
+  // status rule is ever consulted - it passed for the wrong reason. Here the 307 is the FIRST hop, the target is
+  // allowed by host and path, and the page behind it is a real 200 carrying the window: the only thing that can
+  // refuse it is "follow 301 and 308". Proven by mutation - allowing 307 to be followed reads the page and fails.
+  const urls=stub({[APEX]:{status:307,location:WWW},[WWW]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-  expect(urls.filter(u=>u===WWW)).toHaveLength(1);
+  expect(urls).not.toContain(WWW);
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
