@@ -3,7 +3,7 @@
 // No search engines, no third parties, no sign-up. A 403 or 429 is an honest refusal, never a bypass.
 import {createHash} from 'node:crypto';
 import {upstreamUnavailable} from '../core/errors';
-import {readPublicBody,publicSourceFailure,publicSourceStatus} from '../core/publicSource';
+import {readPublicBody,publicSourceFailure,publicSourceStatus,redirectTargetOf} from '../core/publicSource';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {guardPublicHttpUrl} from './ssrfGuard';
@@ -60,22 +60,56 @@ async function refusal(domain:string,status:'source_unavailable'|'source_blocked
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  return envelope(INTENT,{retailer:domain,return_window_days:null,conditions:[note],verified:false,sources:[],attempted_sources:attempted,data_status:status},receipt,{omitCheckedAt:true,answer:`${domain}: ${note}`,verdict:'unverified',confidence:0,source:'urn:verireceipt:local-policy-coverage'});
 }
+// Apex to www is the one hop this reader will follow, and only for the same page. The host must be the host we
+// asked for or its www variant, the scheme must stay https, the port and the path must not change, and there is
+// exactly one hop: the second read is made with redirects refused, so a chain stops. Everything else stays a
+// limit of our lookup and is labelled source_unavailable rather than a fact about the site.
+export function redirectAllowed(asked:string,target:string):boolean{
+ try{
+  const a=new URL(asked),t=new URL(target);
+  if(a.protocol!=='https:'||t.protocol!=='https:')return false;
+  if(a.port!==''||t.port!=='')return false;
+  if(t.pathname!==a.pathname||t.search!==a.search)return false;
+  const ah=a.hostname.toLowerCase(),th=t.hostname.toLowerCase();
+  return th===ah||th===`www.${ah}`||ah===`www.${th}`;
+ }catch{return false;}
+}
 export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>boolean):Promise<Record<string,unknown>>{
  const attempted:string[]=[];let blocked=false;
  // A limit of our lookup is not a statement about the site: only a real HTTP response can say the site has no
  // policy page. Every attempt that fails before a response leaves this false and the refusal says so.
  let answered=false;
+ // A hop we refused to follow is a limit of our own read, so it keeps the refusal at source_unavailable even
+ // when another path answered. It is never turned into a statement that the site has no policy page.
+ let refusedHop=false;
  for(const path of PATHS){
   const url=`https://${domain}${path}`;attempted.push(url);
-  let raw:string,fetchedAt:string;
-  try{
-   await guardPublicHttpUrl(url,'retailer',false,true); // SSRF checks only; the shared start budget below bounds request volume
+  let raw:string,fetchedAt:string,readUrl=url;
+  // One guarded, budgeted read. Manual mode reports a 301 or 308 instead of following it, so the hop can be
+  // validated here; the second read of a followed hop refuses redirects, which is what bounds the chain to one.
+  const readOnce=async(u:string,redirect:'error'|'manual')=>{
+   await guardPublicHttpUrl(u,'retailer',false,true); // SSRF checks only; the shared start budget below bounds request volume
    if(!takeBudget())throw upstreamUnavailable('POLICY_BUDGET','official policy request budget reached');
    let timer:ReturnType<typeof setTimeout>|undefined;
-   try{const b=await Promise.race([readPublicBody(url,1500000,3500,undefined,'text/html'),new Promise<never>((_r,reject)=>{timer=setTimeout(()=>reject(Error('policy deadline')),3500);})]);raw=b.raw;fetchedAt=b.fetchedAt;}finally{clearTimeout(timer);}
+   try{return await Promise.race([readPublicBody(u,1500000,3500,undefined,'text/html',redirect),new Promise<never>((_r,reject)=>{timer=setTimeout(()=>reject(Error('policy deadline')),3500);})]);}finally{clearTimeout(timer);}
+  };
+  try{
+   let body;
+   try{body=await readOnce(url,'manual');}
+   catch(error){
+    const target=redirectTargetOf(error);
+    if(!target)throw error;
+    if(!redirectAllowed(url,target)){refusedHop=true;throw error;}
+    attempted.push(target);readUrl=target;
+    // The hop itself is read with redirects refused as well, so a second redirect is detected and refused rather
+    // than followed: one hop only, and a chain is a limit of our read, not a fact about the site.
+    try{body=await readOnce(target,'manual');}
+    catch(second){if(redirectTargetOf(second)!==undefined)refusedHop=true;throw second;}
+   }
+   raw=body.raw;fetchedAt=body.fetchedAt;
   }catch(error){
    if(error&&typeof error==='object'&&(error as {code?:string}).code==='POLICY_BUDGET')throw error;
-   if(publicSourceStatus(error)!==undefined)answered=true;
+   if(publicSourceStatus(error)!==undefined&&redirectTargetOf(error)===undefined)answered=true;
    if(['http_403','http_429'].includes(publicSourceFailure(error))){blocked=true;break;}
    continue;
   }
@@ -85,7 +119,7 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   const {section,kind}=picked,values=windowValues(section.body),single=values.length===1;
   const rw=!single&&kind==='change_of_mind'&&values.length===2?roleWindows(section.body):null;
   const days=single?values[0]:rw?rw.inform.days:null;
-  const receipt=makeReceipt(INTENT,url,raw,'single official retailer policy page; exact raw bytes; unreviewed deterministic section extraction');receipt.fetched_at=fetchedAt;
+  const receipt=makeReceipt(INTENT,readUrl,raw,'single official retailer policy page; exact raw bytes; unreviewed deterministic section extraction');receipt.fetched_at=fetchedAt;
   try{await saveReceipt(receipt,raw);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
   const label=kind==='change_of_mind'?'change-of-mind return window':'return or refund window';
   // The sentence a reference answer would take: the window first, then the condition that qualifies it, in
@@ -95,9 +129,9 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
   // qualified statement ("unless the item is faulty") drops the clause rather than losing the qualifier.
   const ownExpense=rw&&/,\s*at your own expense\s*[.!]?\s*$/i.test(rw.other.sentence)?', at your own expense':'';
   const answer=rw?`${domain}: for a change-of-mind return you must tell them within ${rw.inform.phrase}${/\breceipt\b/i.test(rw.inform.sentence)?' of receipt':''}, and you then have ${rw.other.phrase} to send it back${ownExpense}.`:single?`${domain}: the ${label} is ${days} days.`:values.length>1?`${domain}: the ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section states several different windows (${values.join(', ')} days).`:`${domain}: the return window could not be verified.`;
-  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:rw?[`Send-back window after informing the retailer: ${rw.other.phrase} (stated in the section as: "${rw.other.sentence}")`]:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:(single||rw!==null)&&kind==='change_of_mind',sources:[url],source_url:url,fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{omitCheckedAt:true,answer,verdict:(single||rw!==null)&&kind==='change_of_mind'?'verified':'unverified',confidence:(single||rw!==null)&&kind==='change_of_mind'?0.8:0,source:`${url}; live official page fetched ${fetchedAt}`});
+  return envelope(INTENT,{retailer:domain,return_window_days:days,window_basis:`unreviewed extraction from the retailer's own page, ${kind==='change_of_mind'?'change-of-mind':'return or refund'} section "${section.heading}"; one section only, windows are never combined across sections`,conditions:rw?[`Send-back window after informing the retailer: ${rw.other.phrase} (stated in the section as: "${rw.other.sentence}")`]:[],policy_quotes:[section.body],policy_section_heading:section.heading,window_values_in_section:values,verified:(single||rw!==null)&&kind==='change_of_mind',sources:[readUrl],source_url:readUrl,...(readUrl!==url?{requested_url:url}:{}),fetched_at:fetchedAt,page_sha256:createHash('sha256').update(raw).digest('hex'),data_status:'domain_page_extraction',scope:'Retailer policy page as published; not a decision about a particular item, order or refund.'},receipt,{omitCheckedAt:true,answer,verdict:(single||rw!==null)&&kind==='change_of_mind'?'verified':'unverified',confidence:(single||rw!==null)&&kind==='change_of_mind'?0.8:0,source:`${readUrl}; live official page fetched ${fetchedAt}`});
  }
  // One line, in the register of a fact. Why the window is unknown stays in the status and the receipt.
  return blocked?refusal(domain,'source_blocked_no_bypass',attempted,'the return window could not be verified.')
-  :refusal(domain,answered?'no_policy_section':'source_unavailable',attempted,'the return window could not be verified.');
+  :refusal(domain,answered&&!refusedHop?'no_policy_section':'source_unavailable',attempted,'the return window could not be verified.');
 }

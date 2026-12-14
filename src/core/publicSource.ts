@@ -6,6 +6,10 @@ export function publicSourceFailure(error:unknown):string {try{return error!==nu
 // Retry-After on a 429, reduced to a fixed bucket. The header value itself is never stored or logged.
 // Exact HTTP status of a failed read, kept privately for callers that must tell 401 from 404. Never logged.
 const publicStatuses=new WeakMap<object,number>();
+// A redirect this reader refused to follow, kept privately so a caller can decide whether the hop is allowed.
+// The location is never logged or stored in evidence by this module; only a caller that validates it may use it.
+const redirectTargets=new WeakMap<object,string>();
+export function redirectTargetOf(error:unknown):string|undefined {try{return error!==null&&typeof error==='object'?redirectTargets.get(error):undefined;}catch{return undefined;}}
 export function publicSourceStatus(error:unknown):number|undefined {try{return error!==null&&typeof error==='object'?publicStatuses.get(error):undefined;}catch{return undefined;}}
 export type RetryAfterBucket='absent'|'le_60s'|'le_900s'|'gt_900s'|'unparseable';
 const retryAfterBuckets=new WeakMap<object,RetryAfterBucket>();
@@ -41,13 +45,21 @@ async function readLimitScope(response:Response):Promise<LimitScope>{
 }
 /** Small bounded public-source reader. URLs are constructed by adapters, never user URLs. */
 export interface PublicBody { url: string; raw: string; fetchedAt: string }
-export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutMs = 4000, userAgent = 'VeriReceipt/2.0 public-source observer', accept = 'application/json'): Promise<PublicBody> {
+export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutMs = 4000, userAgent = 'VeriReceipt/2.0 public-source observer', accept = 'application/json', redirect: 'error'|'manual' = 'error'): Promise<PublicBody> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let failure="transport";
   let retryBucket:RetryAfterBucket|undefined,scope:LimitScope|undefined,retryMs:number|undefined;
   try {
-    const response = await fetch(url, { signal: controller.signal, redirect: 'error', headers: { accept, 'user-agent': userAgent } });
+    const response = await fetch(url, { signal: controller.signal, redirect, headers: { accept, 'user-agent': userAgent } });
+    // Manual mode: a 301 or 308 is handed to the caller as a typed refusal carrying its location, never followed here.
+    if (redirect === 'manual' && (response.status === 301 || response.status === 308)) {
+      const location = response.headers.get('location') ?? '';
+      try { await response.body?.cancel(); } catch {}
+      const hop = upstreamUnavailable('PUBLIC_SOURCE_REDIRECT', `public source redirected with HTTP ${response.status}`);
+      try { publicStatuses.set(hop, response.status); redirectTargets.set(hop, location); } catch {}
+      throw hop;
+    }
     if (!response.ok) { if(response.status===429||response.status===503){const ra=response.headers.get('retry-after');if(ra!==null&&/^\d{1,6}$/.test(ra.trim()))retryMs=Number(ra.trim())*1000;}if(response.status===429){retryBucket=retryAfterBucketOf(response.headers.get('retry-after'));scope=await readLimitScope(response);} failure=response.status===403?'http_403':response.status===429?'http_429':response.status>=400&&response.status<500?'http_4xx':response.status>=500?'http_5xx':'http_other'; const failed=upstreamUnavailable('PUBLIC_SOURCE_HTTP', `public source returned HTTP ${response.status}`); try{publicStatuses.set(failed,response.status);}catch{} throw failed; }
     failure="body_read";
     const size = response.headers.get('content-length');

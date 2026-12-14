@@ -1,0 +1,93 @@
+import {afterAll,afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';import {join} from 'node:path';
+const dir=mkdtempSync('/tmp/return-policy-redirect-');process.env.SQLITE_PATH=join(dir,'receipts.db');
+import {handleReturnPolicy,resetReturnPolicyBudgetForTests} from '../src/handlers/returnPolicy';
+import {redirectAllowed} from '../src/handlers/returnPolicyDomain';
+import {__setLookupForTests} from '../src/handlers/ssrfGuard';
+// REAL BYTES: the same retained thepihut.com refund page the domain tests use. INJECTED: DNS is stubbed to a
+// documentation address so the SSRF guard runs without the network; fetch is stubbed per URL and HONOURS the
+// redirect mode the way the platform does, so a 301 with redirect:'error' throws and with 'manual' is returned.
+const page=readFileSync(join(__dirname,'fixtures/return-policy/thepihut-refund-policy-2026-12-03.html'),'utf8');
+const APEX='https://thepihut.com/policies/refund-policy',WWW='https://www.thepihut.com/policies/refund-policy';
+type Entry={status:number;location?:string;body?:string};
+afterAll(()=>rmSync(dir,{recursive:true,force:true}));
+beforeEach(()=>{resetReturnPolicyBudgetForTests();__setLookupForTests((async()=>[{address:'93.184.216.34',family:4}]) as any);});
+afterEach(()=>{vi.unstubAllGlobals();__setLookupForTests(null);});
+const stub=(map:Record<string,Entry>)=>{
+ const urls:string[]=[];
+ vi.stubGlobal('fetch',async(u:unknown,init:unknown)=>{
+  const url=String(u);urls.push(url);
+  const e=map[url];
+  if(!e)return new Response('not found',{status:404});
+  const mode=(init as {redirect?:string}|undefined)?.redirect;
+  if(e.location){if(mode==='error')throw new TypeError('unexpected redirect');return new Response('',{status:e.status,headers:{location:e.location}});}
+  return new Response(e.body??'',{status:e.status});
+ });
+ return urls;
+};
+describe('the one redirect hop the domain path follows',()=>{
+ it('apex to www is followed and the page read there is what the number is attested to',async()=>{
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(r.answer).toBe('thepihut.com: for a change-of-mind return you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back, at your own expense.');
+  expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);
+  expect(r.source_url).toBe(WWW);
+  expect(r.requested_url).toBe(APEX);
+  expect(r.receipt.upstream_url).toBe(WWW);
+  expect(urls).toEqual([APEX,WWW]);
+ });
+ it('www to apex is followed the same way',async()=>{
+  const W='https://www.example-shop.com/policies/refund-policy',A='https://example-shop.com/policies/refund-policy';
+  const urls=stub({[W]:{status:308,location:A},[A]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'www.example-shop.com'});
+  expect(r.return_window_days).toBe(7);expect(r.source_url).toBe(A);expect(urls).toEqual([W,A]);
+ });
+ it('a redirect to a different registrable domain is not followed, and the answer is the one unverified line',async()=>{
+  const EVIL='https://evil.example/policies/refund-policy';
+  const urls=stub({[APEX]:{status:301,location:EVIL},[EVIL]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(EVIL);
+  expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
+  expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('source_unavailable');
+ });
+ it('an http downgrade is not followed',async()=>{
+  const PLAIN='http://www.thepihut.com/policies/refund-policy';
+  const urls=stub({[APEX]:{status:301,location:PLAIN},[PLAIN]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(PLAIN);expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a two-hop chain is not followed past the first hop',async()=>{
+  // Both hosts are ones the policy would allow on their own, so this isolates the chain bound from the host rule:
+  // apex redirects to www, and www redirects back. Exactly one hop is taken and the page is never reached.
+  const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:301,location:APEX}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls.filter(u=>u===WWW)).toHaveLength(1);
+  expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a redirect to a non-www subdomain of the same site is refused',async()=>{
+  const CHECKOUT='https://us.checkout.thepihut.com/policies/refund-policy';
+  const urls=stub({[APEX]:{status:301,location:CHECKOUT},[CHECKOUT]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(CHECKOUT);expect(r.return_window_days).toBeNull();
+  expect(r.data_status).toBe('source_unavailable');
+ });
+ it('a redirect that changes the path is not followed',async()=>{
+  const OTHER='https://www.thepihut.com/pages/refund-policy';
+  const urls=stub({[APEX]:{status:301,location:OTHER},[OTHER]:{status:200,body:page}});
+  const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+  expect(urls).not.toContain(OTHER);expect(r.return_window_days).toBeNull();
+ });
+ it('the policy itself: host, scheme, port and path are all checked',()=>{
+  expect(redirectAllowed(APEX,WWW)).toBe(true);
+  expect(redirectAllowed(WWW,APEX)).toBe(true);
+  expect(redirectAllowed(APEX,APEX)).toBe(true);
+  expect(redirectAllowed(APEX,'https://evil.example/policies/refund-policy')).toBe(false);
+  expect(redirectAllowed(APEX,'http://www.thepihut.com/policies/refund-policy')).toBe(false);
+  expect(redirectAllowed(APEX,'https://www.thepihut.com:8443/policies/refund-policy')).toBe(false);
+  expect(redirectAllowed(APEX,'https://www.thepihut.com/other')).toBe(false);
+  expect(redirectAllowed(APEX,'https://us.checkout.thepihut.com/policies/refund-policy')).toBe(false);
+  expect(redirectAllowed(APEX,'not a url')).toBe(false);
+ });
+});
