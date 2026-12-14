@@ -60,16 +60,17 @@ async function refusal(domain:string,status:'source_unavailable'|'source_blocked
  try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  return envelope(INTENT,{retailer:domain,return_window_days:null,conditions:[note],verified:false,sources:[],attempted_sources:attempted,data_status:status},receipt,{omitCheckedAt:true,answer:`${domain}: ${note}`,verdict:'unverified',confidence:0,source:'urn:verireceipt:local-policy-coverage'});
 }
-// Apex to www is the one hop this reader will follow, and only for the same page. The host must be the host we
-// asked for or its www variant, the scheme must stay https, the port and the path must not change, and there is
-// exactly one hop: the second read is made with redirects refused, so a chain stops. Everything else stays a
-// limit of our lookup and is labelled source_unavailable rather than a fact about the site.
+// The one hop this reader will follow. What makes a hop safe is the host and the scheme, not the path: the guard
+// runs on the target host, the host is constrained to the one we asked for or its www/apex variant, the port must
+// not change and the scheme must stay https. The path and query may change freely, because a site redirecting
+// /returns to /c/Return_Policy is doing what any normal client follows. There is exactly one hop: the second read
+// reports redirects instead of following them, so a chain stops. Everything else stays a limit of our lookup and
+// is labelled source_unavailable rather than a fact about the site.
 export function redirectAllowed(asked:string,target:string):boolean{
  try{
   const a=new URL(asked),t=new URL(target);
   if(a.protocol!=='https:'||t.protocol!=='https:')return false;
   if(a.port!==''||t.port!=='')return false;
-  if(t.pathname!==a.pathname||t.search!==a.search)return false;
   const ah=a.hostname.toLowerCase(),th=t.hostname.toLowerCase();
   return th===ah||th===`www.${ah}`||ah===`www.${th}`;
  }catch{return false;}

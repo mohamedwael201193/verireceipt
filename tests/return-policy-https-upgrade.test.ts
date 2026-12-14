@@ -49,22 +49,24 @@ describe('a hop refused only for downgrading the scheme is retried once as https
   expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
- it('a downgrade that ALSO changes the path is not retried: nothing is substituted for a path we did not choose',async()=>{
-  // The homedepot shape is exactly this: /returns 301s to http://www.homedepot.com/c/Return_Policy, which differs
-  // in scheme AND path. Only the scheme is corrected here, so this hop is refused for good and the read stays a
-  // limit of ours (source_unavailable) rather than becoming a claim about the site.
+ it('the homedepot shape: a downgrade that also changes the path is retried as https, and the 403 is the label',async()=>{
+  // homedepot.com/returns 301s to http://www.homedepot.com/c/Return_Policy - a scheme downgrade AND a new path.
+  // The https form is requested once; here it answers 403, so the honest label is blocked rather than a statement
+  // that the site publishes no policy page.
   const PLAIN='http://www.thepihut.com/c/Return_Policy';
-  const urls=stub({[APEX]:{status:301,location:PLAIN},['https://www.thepihut.com/c/Return_Policy']:{status:403}});
+  const NEW='https://www.thepihut.com/c/Return_Policy';
+  const urls=stub({[APEX]:{status:301,location:PLAIN},[NEW]:{status:403}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-  expect(urls).not.toContain('https://www.thepihut.com/c/Return_Policy');
+  expect(urls).toContain(NEW);expect(urls).not.toContain(PLAIN);
   expect(r.return_window_days).toBeNull();
-  expect(r.data_status).toBe('source_unavailable');
+  expect(r.data_status).toBe('source_blocked_no_bypass');
+  expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
  });
  it('the rule itself: only an https asked URL and an http target that is otherwise identical',()=>{
   expect(httpsUpgradeOf(APEX,'http://thepihut.com/policies/refund-policy')).toBe(APEX);
   expect(httpsUpgradeOf(APEX,'http://www.thepihut.com/policies/refund-policy')).toBe(WWW);
   expect(httpsUpgradeOf(APEX,'http://elsewhere.example/policies/refund-policy')).toBeNull();
-  expect(httpsUpgradeOf(APEX,'http://www.thepihut.com/c/Return_Policy')).toBeNull();
+  expect(httpsUpgradeOf(APEX,'http://www.thepihut.com/c/Return_Policy')).toBe('https://www.thepihut.com/c/Return_Policy');
   expect(httpsUpgradeOf(APEX,'https://www.thepihut.com/policies/refund-policy')).toBeNull();
  });
 });

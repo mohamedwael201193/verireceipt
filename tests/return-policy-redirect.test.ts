@@ -76,11 +76,15 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(urls).not.toContain(CHECKOUT);expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
- it('a redirect that changes the path is not followed',async()=>{
+ it('a redirect that changes the path on the same host follows and reads, and the receipt names the page read',async()=>{
   const OTHER='https://www.thepihut.com/pages/refund-policy';
   const urls=stub({[APEX]:{status:301,location:OTHER},[OTHER]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-  expect(urls).not.toContain(OTHER);expect(r.return_window_days).toBeNull();
+  expect(urls).toContain(OTHER);
+  expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);
+  expect(r.source_url).toBe(OTHER);
+  expect(r.requested_url).toBe(APEX);
+  expect(r.receipt.upstream_url).toBe(OTHER);
  });
  it('a 302 at the first hop is a real answer from the site and is not followed',async()=>{
   const urls=stub({[APEX]:{status:302,location:WWW},[WWW]:{status:200,body:page}});
@@ -127,7 +131,8 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(redirectAllowed(APEX,'https://evil.example/policies/refund-policy')).toBe(false);
   expect(redirectAllowed(APEX,'http://www.thepihut.com/policies/refund-policy')).toBe(false);
   expect(redirectAllowed(APEX,'https://www.thepihut.com:8443/policies/refund-policy')).toBe(false);
-  expect(redirectAllowed(APEX,'https://www.thepihut.com/other')).toBe(false);
+  expect(redirectAllowed(APEX,'https://www.thepihut.com/other')).toBe(true);
+  expect(redirectAllowed(APEX,'https://evil.example/policies/refund-policy')).toBe(false);
   expect(redirectAllowed(APEX,'https://us.checkout.thepihut.com/policies/refund-policy')).toBe(false);
   expect(redirectAllowed(APEX,'not a url')).toBe(false);
  });
