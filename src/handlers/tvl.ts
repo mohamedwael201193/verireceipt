@@ -2771,7 +2771,65 @@ function scopedChainTvl(
   };
 }
 
+/** Attach the identity we resolved to an outage on its way out, so the answer can name the protocol it was about. */
+function markTargetDisplay(err: unknown, target: { slug: string; displayName?: string | null }): unknown {
+  if (err && typeof err === 'object') {
+    const carrier = err as unknown as { __tvlDisplayName?: string | null; __tvlSlug?: string };
+    if (target.displayName) carrier.__tvlDisplayName = target.displayName;
+    carrier.__tvlSlug = target.slug;
+  }
+  return err;
+}
+
+/**
+ * An upstream outage, read as a fact about the read: which kind of failure it was and the provider's own wording.
+ * A transport failure, a timeout and an HTTP 5xx are different facts to whoever retries, so the kind travels with
+ * the answer instead of being flattened into "error".
+ */
+function upstreamFailure(err: unknown): { failure: string; message: string } | null {
+  if (!(err instanceof ApiError) || err.code !== 'DEFILLAMA_UNAVAILABLE') return null;
+  const http = /returned HTTP (\d{3})/.exec(err.message);
+  const failure = http ? `http_${http[1]}` : /timed out/.test(err.message) ? 'timeout' : 'transport_error';
+  return { failure, message: err.message };
+}
+
+/**
+ * The row carries an answer, not an error. An unreadable provider is one line in the same register as a read
+ * number, with `data_status: upstream_unavailable`; the kind of failure (transport, timeout, HTTP 5xx) is published
+ * as a status and in the receipt, so nothing about it has to be inferred from an HTTP code.
+ */
 export async function handleTvl(
+  query: Record<string, string | undefined>,
+  deps: TvlDeps = {},
+): Promise<Record<string, unknown>> {
+  try {
+    return await handleTvlRead(query, deps);
+  } catch (err) {
+    const outage = upstreamFailure(err);
+    if (outage === null) throw err;
+    const asked = typeof query?.protocol === 'string' && query.protocol.trim() !== '' ? query.protocol.trim() : null;
+    // The unread answer speaks in the same register as the absence answer: the protocol we actually resolved, not the
+    // text the caller typed.
+    const carrier = (err ?? {}) as unknown as { __tvlDisplayName?: string | null; __tvlSlug?: string };
+    const named = carrier.__tvlDisplayName ?? asked;
+    const identified = carrier.__tvlSlug ?? asked;
+    return await tvlUnverified(
+      named,
+      `DEFILLAMA_UNAVAILABLE_${outage.failure.toUpperCase()}`,
+      'upstream_unavailable',
+      outage.message,
+      {
+        protocol_or_chain: identified,
+        tvl_usd: null,
+        chain_tvl_usd: null,
+        as_of: null,
+        upstream_failure: outage.failure,
+      },
+    );
+  }
+}
+
+async function handleTvlRead(
   query: Record<string, string | undefined>,
   deps: TvlDeps = {},
 ): Promise<Record<string, unknown>> {
@@ -2918,12 +2976,12 @@ export async function handleTvl(
       try {
         return await fetchText(tvlUrl, fetchImpl, fetchBudgetMs());
       } catch (err) {
-        if (!isFetchTimeout(err)) throw err;
+        if (!isFetchTimeout(err)) throw markTargetDisplay(err, target);
         if (remainingMs() <= 0) {
-          throw upstreamUnavailable(
+          throw markTargetDisplay(upstreamUnavailable(
             'DEFILLAMA_UNAVAILABLE',
             `DeFiLlama /tvl read for "${target.slug}" timed out twice within the ${wallBudgetMs}ms request wall budget; no /protocol fallback attempted after a timeout`,
-          );
+          ), target);
         }
         return await fetchText(tvlUrl, fetchImpl, fetchBudgetMs());
       }
@@ -2943,7 +3001,7 @@ export async function handleTvl(
         primaryRawBody = rawBody;
       }
     } catch (err) {
-      if (isFetchTimeout(err)) throw err;
+      if (isFetchTimeout(err)) throw markTargetDisplay(err, target);
       // Definitive /tvl failure (HTTP status, transport error, malformed
       // body) — fall through to the /protocol fallback below. Only if
       // BOTH fail does the request 502. The fallback's own errors
@@ -3026,7 +3084,7 @@ export async function handleTvl(
     } catch (err) {
       // The provider said, in its own words, that it carries no such identifier. That is the one absence claim this
       // intent may make, and it is still one line: the wording goes into the reason and the receipt.
-      if (!(err instanceof ApiError) || err.code !== 'DEFILLAMA_IDENTIFIER_NOT_CARRIED') throw err;
+      if (!(err instanceof ApiError) || err.code !== 'DEFILLAMA_IDENTIFIER_NOT_CARRIED') throw markTargetDisplay(err, target);
       return await tvlUnverified(
         target.displayName,
         'DEFILLAMA_ABSENT',
@@ -3262,9 +3320,8 @@ export async function handleTvl(
     },
     receipt,
     {
-      // The degradation is a fact about the read, published as a status; the sentence states the number and its time.
-      // The sentence must not assert liveness it does not have: this number was observed at the history point's own
-      // time, so it says so rather than describing a stale point as a live read.
+      // The degradation is a fact about the read, published as a status - and the sentence must not assert liveness
+      // it does not have: this number was observed at the history point's own time, so it says so.
       answer: formatAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), reading.asOf, LATEST_HISTORY_POINT_AT),
       verdict: 'verified',
       confidence: target.confidence,

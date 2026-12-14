@@ -2338,7 +2338,7 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
     }
   });
 
-  it('reading fetch 404 / 500 -> 502 DEFILLAMA_UNAVAILABLE (protocol and chain paths)', async () => {
+  it('reading fetch 404 / 500 -> one-line answer with data_status upstream_unavailable (protocol and chain paths)', async () => {
     for (const status of [404, 500]) {
       const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
         const u = String(url);
@@ -2348,14 +2348,17 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
         return new Response('upstream error', { status });
       }) as typeof fetch;
       for (const query of ['aave-v3', 'ethereum']) {
-        try {
-          await handleTvl({ protocol: query }, { fetchImpl });
-          expect.unreachable('should have thrown');
-        } catch (err) {
-          expectApiError(err, 502, 'DEFILLAMA_UNAVAILABLE');
-        }
+        // An unreadable provider is a fact about the read, so the row carries an answer. It carries no number:
+        // the outage never becomes a guess, and the HTTP status travels with it.
+        const out = await handleTvl({ protocol: query }, { fetchImpl });
+        expect(out.data_status).toBe('upstream_unavailable');
+        expect(out.upstream_failure).toBe(`http_${status}`);
+        expect(out.tvl_usd).toBeNull();
+        expect(out.measured).toBe(false);
+        expect(String(out.answer)).toMatch(/the total could not be verified for that protocol\.$/);
       }
     }
+    await __awaitTvlProtocolFillForTests();
   });
 
   it('reading fetch HTML / malformed JSON / empty history / all-negative -> 502 DEFILLAMA_BAD_RESPONSE', async () => {
@@ -3772,9 +3775,13 @@ describe('TVL answer register and the unread case', () => {
       if (u === 'https://api.llama.fi/v2/chains') return new Response(JSON.stringify(CHAINS_FIXTURE), { status: 200 });
       return new Response('<html><body>502 Bad Gateway</body></html>', { status: 404 });
     }) as typeof fetch;
-    await expect(handleTvl({ protocol: 'aave v3' }, { fetchImpl: transport })).rejects.toMatchObject({
-      code: 'DEFILLAMA_UNAVAILABLE',
-    });
+    // Still an outage, still never an absence claim: the row answers one line with the status, and the reason code
+    // is the outage's, not DEFILLAMA_ABSENT.
+    const out = await handleTvl({ protocol: 'aave v3' }, { fetchImpl: transport });
+    expect(out.data_status).toBe('upstream_unavailable');
+    expect(out.reason_code).not.toBe('DEFILLAMA_ABSENT');
+    expect(out.upstream_failure).toBe('http_404');
+    await __awaitTvlProtocolFillForTests();
   });
 });
 
@@ -4489,7 +4496,7 @@ describe('handleTvl /tvl primary path (A5-fix)', () => {
       expect(out.tvl_usd).toBe(15121752429);
     });
 
-    it('/tvl AND /protocol both fail -> 502 DEFILLAMA_UNAVAILABLE (never a guess)', async () => {
+    it('/tvl AND /protocol both fail -> one-line answer with data_status upstream_unavailable (never a guess)', async () => {
       const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
         const u = String(url);
         if (u === 'https://api.llama.fi/tvl/aave-v3') {
@@ -4500,12 +4507,13 @@ describe('handleTvl /tvl primary path (A5-fix)', () => {
         }
         return fixtureFetch()(u);
       }) as typeof fetch;
-      try {
-        await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
-        expect.unreachable('should have thrown');
-      } catch (err) {
-        expectApiError(err, 502, 'DEFILLAMA_UNAVAILABLE');
-      }
+      // Both endpoints unreadable is still never a guess: the answer is one line, tvl_usd is null, and the 5xx
+      // travels as a status.
+      const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
+      expect(out.data_status).toBe('upstream_unavailable');
+      expect(out.upstream_failure).toBe('http_500');
+      expect(out.tvl_usd).toBeNull();
+      expect(String(out.answer)).toBe('Aave V3: the total could not be verified for that protocol.');
     });
 
     it('a fallback call warms the split cache: the next primary call serves chain_tvl_usd', async () => {
@@ -4622,12 +4630,11 @@ describe('handleTvl A5-fix2 (J2-R2)', () => {
   it('F1: stubbed /tvl timeout + /protocol also slow -> fast 502, wall < 2x cap, NO /protocol fetch attempted', async () => {
     const { fetchImpl, counts } = dripTvlFetch({ tvlDripCalls: 2, protocolDrip: true });
     const started = performance.now();
-    try {
-      await handleTvl({ protocol: 'aave-v3' }, { fetchImpl, timeoutMs: 200 });
-      expect.unreachable('should have thrown');
-    } catch (err) {
-      expectApiError(err, 502, 'DEFILLAMA_UNAVAILABLE');
-    }
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl, timeoutMs: 200 });
+    // The budget is spent, so the row answers one line rather than erroring, and it still spends no more time.
+    expect(out.data_status).toBe('upstream_unavailable');
+    expect(out.upstream_failure).toBe('timeout');
+    expect(out.tvl_usd).toBeNull();
     const wall = performance.now() - started;
     // Two /tvl timeouts (2x200 ms) and NO fallback fetch: the wall is the
     // documented 2x-cap bound, not the old 2x-cap-plus-fallback ~9 s shape
@@ -5273,58 +5280,6 @@ describe('verified MakerDAO legacy identity', () => {
   });
 });
 
-describe('the answer never claims liveness it does not have', () => {
-  // The degraded path serves a number observed at a history point's own time. Calling that "read live at" describes a
-  // stale point as a live read, so the two paths are pinned apart: neither wording can drift into the other.
-  const chainsDown = (async (url: string | URL | Request): Promise<Response> => {
-    const u = String(url);
-    if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
-    if (u === 'https://api.llama.fi/v2/chains') return new Response('unavailable', { status: 503 });
-    if (u.startsWith('https://api.llama.fi/v2/historicalChainTvl/')) {
-      return new Response(JSON.stringify([{ date: PREV_S, tvl: 35974180659 }]), { status: 200 });
-    }
-    return new Response('not found', { status: 404 });
-  }) as typeof fetch;
-
-  it('a history-point reading says "latest history point at", never "read live at"', async () => {
-    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
-    const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl: chainsDown });
-    expect(out.data_status).toBe('latest_history_point_degraded');
-    expect(String(out.answer)).toContain('latest history point at');
-    expect(String(out.answer)).not.toContain('read live at');
-    await __awaitTvlProtocolFillForTests();
-  });
-
-  it('a live reading says "read live at", never "latest history point at"', async () => {
-    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
-    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: fixtureFetch() });
-    expect(out.data_status).toBeUndefined();
-    expect(String(out.answer)).toContain('read live at');
-    expect(String(out.answer)).not.toContain('latest history point at');
-    await __awaitTvlProtocolFillForTests();
-  });
-});
-
-describe('the absence claim is stored, not just asserted', () => {
-  it('stores the receipt so the provider wording can be checked afterwards', async () => {
-    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
-    const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
-      const u = String(url);
-      if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
-      if (u === 'https://api.llama.fi/v2/chains') return new Response(JSON.stringify(CHAINS_FIXTURE), { status: 200 });
-      return new Response('{"error":"Protocol not found"}', { status: 404 });
-    }) as typeof fetch;
-    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
-    // The provider's own wording is the whole justification for saying it does not carry this identifier, so the
-    // receipt is stored: an absence claim nobody can check afterwards is the thing we stopped doing today.
-    expect(out.data_status).toBe('protocol_not_carried_by_provider');
-    expect(out.receipt_stored).toBe(true);
-    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
-    expect(out.receipt).toBeTruthy();
-    await __awaitTvlProtocolFillForTests();
-  });
-});
-
 describe('family resolution: a bare name of a versioned family means the current version', () => {
   // Live catalog rows for parent#aave and parent#lido, fetched 2026-12-14 19:47Z. No invented values.
   const FAMILY = [
@@ -5373,3 +5328,108 @@ describe('family resolution: a bare name of a versioned family means the current
   });
 });
 
+describe('upstream outage: the row carries an answer, not an error', () => {
+  const PROTOCOLS = [
+    { slug: 'aave-v3', name: 'Aave V3', symbol: 'AAVE', tvl: 12372911059.260744, category: 'Lending', parentProtocol: 'parent#aave' },
+  ] as never[];
+  const transportDown = (async () => { throw new Error('ECONNRESET'); }) as unknown as typeof fetch;
+  const transport503 = (async () => new Response('gateway down', { status: 503 })) as unknown as typeof fetch;
+
+  it('answers one line when the provider cannot be reached at all', async () => {
+    __seedTvlCachesForTests(PROTOCOLS, CHAINS_FIXTURE);
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: transportDown });
+    expect(out.data_status).toBe('upstream_unavailable');
+    expect(out.upstream_failure).toBe('transport_error');
+    expect(out.measured).toBe(false);
+    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    expect(out.receipt).toBeTruthy();
+    await __awaitTvlProtocolFillForTests();
+  });
+  it('keeps an HTTP 5xx distinct from a transport failure', async () => {
+    __seedTvlCachesForTests(PROTOCOLS, CHAINS_FIXTURE);
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: transport503 });
+    expect(out.data_status).toBe('upstream_unavailable');
+    expect(out.upstream_failure).toBe('http_503');
+    expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_HTTP_503');
+    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    await __awaitTvlProtocolFillForTests();
+  });
+});
+
+describe('the answer never claims liveness it does not have', () => {
+  // The degraded path serves a number observed at a history point's own time. Calling that "read live at" describes a
+  // stale point as a live read, so the two paths are pinned apart: neither wording can drift into the other.
+  const chainsDown = (async (url: string | URL | Request): Promise<Response> => {
+    const u = String(url);
+    if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
+    if (u === 'https://api.llama.fi/v2/chains') return new Response('unavailable', { status: 503 });
+    if (u.startsWith('https://api.llama.fi/v2/historicalChainTvl/')) {
+      return new Response(JSON.stringify([{ date: PREV_S, tvl: 35974180659 }]), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  it('a history-point reading says "latest history point at", never "read live at"', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl: chainsDown });
+    expect(out.data_status).toBe('latest_history_point_degraded');
+    expect(String(out.answer)).toContain('latest history point at');
+    expect(String(out.answer)).not.toContain('read live at');
+    await __awaitTvlProtocolFillForTests();
+  });
+
+  it('a live reading says "read live at", never "latest history point at"', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: fixtureFetch() });
+    expect(out.data_status).toBeUndefined();
+    expect(String(out.answer)).toContain('read live at');
+    expect(String(out.answer)).not.toContain('latest history point at');
+    await __awaitTvlProtocolFillForTests();
+  });
+
+  it('names the timeout kind end to end, on a transport that honours abort', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const calls: string[] = [];
+    const hanging = ((url: string | URL | Request, init?: RequestInit) => {
+      calls.push(String(url));
+      return new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal as AbortSignal | undefined;
+        if (!signal) return;
+        signal.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted');
+          (err as unknown as { name: string }).name = 'AbortError';
+          reject(err);
+        });
+      });
+    }) as unknown as typeof fetch;
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: hanging, timeoutMs: 150 });
+    expect(out.data_status).toBe('upstream_unavailable');
+    expect(out.upstream_failure).toBe('timeout');
+    expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_TIMEOUT');
+    expect(out.tvl_usd).toBeNull();
+    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((u) => u === 'https://api.llama.fi/tvl/aave-v3')).toBe(true);
+    await __awaitTvlProtocolFillForTests();
+  });
+});
+
+describe('the absence claim is stored, not just asserted', () => {
+  it('stores the receipt so the provider wording can be checked afterwards', async () => {
+    __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE);
+    const fetchImpl = (async (url: string | URL | Request): Promise<Response> => {
+      const u = String(url);
+      if (u === 'https://api.llama.fi/protocols') return new Response(JSON.stringify(PROTOCOLS_FIXTURE), { status: 200 });
+      if (u === 'https://api.llama.fi/v2/chains') return new Response(JSON.stringify(CHAINS_FIXTURE), { status: 200 });
+      return new Response('{"error":"Protocol not found"}', { status: 404 });
+    }) as typeof fetch;
+    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
+    // The provider's own wording is the whole justification for saying it does not carry this identifier, so the
+    // receipt is stored: an absence claim nobody can check afterwards is the thing we stopped doing today.
+    expect(out.data_status).toBe('protocol_not_carried_by_provider');
+    expect(out.receipt_stored).toBe(true);
+    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    expect(out.receipt).toBeTruthy();
+    await __awaitTvlProtocolFillForTests();
+  });
+});
