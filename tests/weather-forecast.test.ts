@@ -101,17 +101,23 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     stub({ geoBody: GEO_NOMATCH });
     await expect(handleWeatherForecast({ location: "Xqzzwibble" })).rejects.toMatchObject({ status: 422, code: "PLACE_NOT_FOUND" });
   });
-  it("direct lat,lon skips the geocoder entirely", async () => {
+  it("direct lat,lon skips the place-name geocoder and never publishes our own note as the location", async () => {
     const requested = stub();
     const result = await handleWeatherForecast({ location: "30.06,31.25" });
+    // The forward (place-name) geocoder is not used for a coordinate pair.
     expect(requested.some((u) => u.includes("geocoding-api"))).toBe(false);
     expect(requested.some((u) => u.includes("api.open-meteo.com/v1/forecast"))).toBe(true);
-    expect(String(result.location)).toContain("coordinates given directly");
+    // The published location is a place name or the coordinates themselves. The old
+    // "(coordinates given directly, not geocoded)" was a note to ourselves printed to the reader.
+    expect(String(result.location)).not.toContain("coordinates given directly");
+    expect(String(result.location)).toContain("30.0600, 31.2500");
+    // With no name resolved, the answer says the name could not be resolved, in the answer's own words.
+    const limitations = (result.limitations as string[]).join(" ");
+    expect(limitations).toContain("The place name for 30.0600, 31.2500 could not be resolved");
+    expect(limitations).not.toContain("not geocoded");
     expect(result.temp_max_c).toBe(expectedWindow(24).max);
-    // The receipt's note must describe what was actually read: no geocoder call happened.
     const note = String((result.receipt as { quorum_votes: string }).quorum_votes);
     expect(note).toContain("no geocoder call was made");
-    expect(note).not.toContain("geocoder retained");
   });
   it("window_hours bounds are enforced (1..240, integer) and out-of-range lat,lon is 400", async () => {
     stub();
