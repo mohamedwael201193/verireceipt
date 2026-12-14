@@ -10,7 +10,7 @@ const scratch = mkdtempSync("/tmp/weather-shape-fixes-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-import { dominantCondition, placeLabel, samePlaceComponent, reversePlace, reverseLabelFromBody, handleWeatherForecast, __resetReverseGeocoderForTests } from "../src/handlers/weatherForecast";
+import { dominantCondition, placeLabel, samePlaceComponent, reversePlace, reverseLabelFromBody, handleWeatherForecast, GUST_MATERIAL_DELTA_KMH, __resetReverseGeocoderForTests } from "../src/handlers/weatherForecast";
 import { resetNominatimStartForTests } from "../src/handlers/nominatimPolicy";
 import { resetForecastSourcesForTests } from "../src/handlers/forecastSourceCache";
 import { getReceiptEvidence } from "../src/core/storage";
@@ -88,6 +88,27 @@ describe("the window condition is the modal condition over the whole window, wit
     const pick = dominantCondition([61, 61, 95]);
     expect(pick.code).toBe(61);
     expect(pick.hours).toBe(2);
+  });
+});
+
+describe("the gust clause states a gust, not the same number twice", () => {
+  it("publishes the gust only when it materially exceeds the sustained maximum", async () => {
+    // Live, before this: "winds up to 9 km/h gusting to 9 km/h" on a day with no gusts at all.
+    vi.useFakeTimers({ now: new Date(FROZEN_UTC).getTime() });
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("api.open-meteo.com")) return new Response(FC_CAIRO, { status: 200 });
+      if (u.includes("api.met.no")) return new Response("{}", { status: 503 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = await handleWeatherForecast({ location: "30.0626,31.2497" }) as Record<string, unknown>;
+    // The extras are spread into the envelope, so the wind fields sit at the top level.
+    const wind = typeof out.wind_speed_10m_max === "number" ? out.wind_speed_10m_max : null;
+    const gust = typeof out.wind_gusts_10m_max === "number" ? out.wind_gusts_10m_max : null;
+    const expected = gust !== null && (wind === null || gust - wind >= GUST_MATERIAL_DELTA_KMH);
+    expect(String(out.answer).includes("gusting to")).toBe(expected);
+    // The sustained wind is still stated whenever it was read: dropping the gust clause loses no wind fact.
+    if (wind !== null) expect(String(out.answer)).toContain(`winds up to ${wind} km/h`);
   });
 });
 
