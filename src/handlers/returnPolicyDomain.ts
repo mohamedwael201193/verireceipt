@@ -74,6 +74,18 @@ export function redirectAllowed(asked:string,target:string):boolean{
   return th===ah||th===`www.${ah}`||ah===`www.${th}`;
  }catch{return false;}
 }
+/** The https form of a hop we refused only because it downgrades the scheme, or null when the refusal is about
+ *  anything else. A site that redirects to http is not asking us to bypass anything: the same host, the same path
+ *  and the same query are available over https, and whatever that answers is the honest status. A different host
+ *  or a different path is a different claim and is never substituted here. */
+export function httpsUpgradeOf(asked:string,target:string):string|null{
+ try{
+  const a=new URL(asked),t=new URL(target);
+  if(a.protocol!=='https:'||t.protocol!=='http:')return null;
+  const upgraded=new URL(t.toString());upgraded.protocol='https:';
+  return redirectAllowed(asked,upgraded.toString())?upgraded.toString():null;
+ }catch{return null;}
+}
 export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>boolean):Promise<Record<string,unknown>>{
  const attempted:string[]=[];let blocked=false;
  // A limit of our lookup is not a statement about the site: only a real HTTP response can say the site has no
@@ -103,11 +115,15 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
     // hop - and following it would be following a different claim; refusing it is a limit of our read, so it is
     // recorded as a refused hop rather than turned into "the site has no policy section".
     const hopStatus=publicSourceStatus(error);
-    if(!redirectAllowed(url,target)||(hopStatus!==301&&hopStatus!==308)){refusedHop=true;throw error;}
-    attempted.push(target);readUrl=target;
+    if(hopStatus!==301&&hopStatus!==308){refusedHop=true;throw error;}
+    // A hop refused only because it downgrades the scheme is retried once as the same https URL. Anything else
+    // that redirectAllowed refuses - a different host, a different path, a port change - is refused for good.
+    const hop=redirectAllowed(url,target)?target:httpsUpgradeOf(url,target);
+    if(!hop){refusedHop=true;throw error;}
+    attempted.push(hop);readUrl=hop;
     // The hop itself is read with redirects refused as well, so a second redirect is detected and refused rather
     // than followed: one hop only, and a chain is a limit of our read, not a fact about the site.
-    try{body=await readOnce(target,'manual');}
+    try{body=await readOnce(hop,'manual');}
     catch(second){
      // A further redirect, or a hop the guard refuses before any request is made, means we never read the page the
      // site pointed us at: a refused hop, not a statement that the site has no policy page.

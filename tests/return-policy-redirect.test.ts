@@ -50,11 +50,14 @@ describe('the one redirect hop the domain path follows',()=>{
   expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
   expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('source_unavailable');
  });
- it('an http downgrade is not followed',async()=>{
-  const PLAIN='http://www.thepihut.com/policies/refund-policy';
+ it('an http downgrade is never requested, and one that also changes the host is refused outright',async()=>{
+  // A same-host downgrade is retried once as the https form of the same URL, which is covered in the https-upgrade
+  // suite. This case is a downgrade to a host we never asked for, so nothing is substituted and nothing is fetched.
+  const PLAIN='http://elsewhere.example/policies/refund-policy';
   const urls=stub({[APEX]:{status:301,location:PLAIN},[PLAIN]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-  expect(urls).not.toContain(PLAIN);expect(r.return_window_days).toBeNull();
+  expect(urls).not.toContain(PLAIN);expect(urls).not.toContain('https://elsewhere.example/policies/refund-policy');
+  expect(r.return_window_days).toBeNull();
   expect(r.data_status).toBe('source_unavailable');
  });
  it('a two-hop chain is not followed past the first hop',async()=>{
