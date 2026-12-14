@@ -1,0 +1,25 @@
+{
+  "reviewed_on": "2026-12-14T00:00:00Z",
+  "valid_until": "2027-01-13T23:59:59Z",
+  "lead_days": 7,
+  "window_days": 30,
+  "reviewed": [
+    "apple",
+    "costco",
+    "ikea",
+    "target",
+    "etsy",
+    "ebay",
+    "purism",
+    "framework",
+    "samsung",
+    "gamestop",
+    "walgreens"
+  ],
+  "dark": {
+    "walmart": "the official page answered with a bot challenge on 2026-12-14, so its pinned section could not be confirmed. Re-pin candidate: the same URL served 445558 bytes to our observer UA at 2026-12-14T11:28Z and states 90 days after purchase or upon receipt; the old start marker is gone and 'Not 100% Satisfied? We Are Happy to Help.' .. 'Seafood Policy' yields a 26238-character section, sha256 5cf2ae7c2632cabbb33f003ed9fdaa6f4da6429b5fe73b205475ac1ef2dc2311. Reactivation needs a fresh reviewed read, a new start/end, hash and headline, and reactivation-specific tests, including the per-category windows (30-day electronics, wireless phones, major appliances) that are currently covered only as inactivity.",
+    "best buy": "the official page answered nothing at all on 2026-12-14 (HTTP/2 stream error, and 000 over HTTP/1.1), so its pinned section could not be confirmed. Reactivation needs a fresh reviewed read plus tests for its 15-day and 60-day windows and the phone-activation cases, which are currently covered only as inactivity.",
+    "macy's": "the official page answered 403 on 2026-12-14 and its customer-service subdomain does not resolve. Reactivation needs a fresh reviewed read plus tests for its 30-day conditions, which are currently covered only as inactivity.",
+    "llbean": "the official page serves a 2115-byte stub to our observer user-agent on 2026-12-14; we do not change the user-agent to obtain content a site withholds. Reactivation needs a page that serves the section to our own user-agent, then a fresh reviewed read plus tests for the one-year behaviour, which is currently covered only as inactivity."
+  }
+}

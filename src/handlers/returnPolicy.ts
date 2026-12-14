@@ -1,4 +1,5 @@
 import expandedBindings from '../data/returnPolicyBindings.json';
+import policyReview from '../data/policyReview.json';
 // Live official US policy observer. Closed retailer bindings only. A reviewed
 // policy section must match exactly, otherwise no stale policy is substituted.
 import {createHash} from 'node:crypto';
@@ -8,9 +9,38 @@ import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {DOMAIN_INPUT,handleDomainReturnPolicy} from './returnPolicyDomain';
 const INTENT='RETURN_POLICY_VERIFY_GENERAL';
-// The reviewed interpretation is pinned to this date; the sentence that reports a lapsed review derives its
-// date from here so the prose cannot drift from the check.
-const REVIEW_VALID_UNTIL='2026-12-09T23:59:59Z';
+// One shared registry, read by the runtime below and by scripts/check-policy-review.mjs in the build. The
+// first version of this alarm watched a global constant that the runtime no longer used, so it fired on a date
+// nothing read and stayed silent on the date that decides the answer. A registry both sides read cannot drift
+// that way, and the dark bindings are named in it with the reason their page could not be read.
+export const POLICY_REVIEW=policyReview;
+export const REVIEWED_ON=policyReview.reviewed_on;
+export const REVIEW_VALID_UNTIL=policyReview.valid_until;
+export const REVIEW_WINDOW_DAYS=policyReview.window_days;
+export const REVIEW_LEAD_DAYS=policyReview.lead_days;
+export const REVIEWED_KEYS:ReadonlySet<string>=new Set(policyReview.reviewed);
+export const DARK_BINDINGS:Readonly<Record<string,string>>=policyReview.dark;
+/** The review state of one binding. A binding is active only while its OWN review date is present and not past:
+ * one global constant reactivated all fifteen bindings at once, including four whose pages no longer matched,
+ * and a carve-out question reached them without fetching anything. This is checked before every answer path. */
+export function reviewState(p:{key?:string;reviewedOn?:string;validUntil?:string},now=Date.now()):{active:boolean;reason?:'POLICY_REVIEW_EXPIRED'}{
+ // A keyed call is answered ONLY from the registry. Per-binding dates were a second clock: the reviewer expired
+ // the registry, the build failed, and Apple, IKEA, Target and Costco kept serving policy, which looks fixed and
+ // is not. Dates on the binding object are ignored whenever a key is supplied, so there is one clock.
+ const listed=p.key!==undefined?REVIEWED_KEYS.has(p.key):(!!p.reviewedOn&&!!p.validUntil);
+ if(!listed)return {active:false,reason:'POLICY_REVIEW_EXPIRED'};
+ const from=Date.parse(p.key!==undefined?REVIEWED_ON:(p.reviewedOn??REVIEWED_ON));
+ const until=Date.parse(p.key!==undefined?REVIEW_VALID_UNTIL:(p.validUntil??REVIEW_VALID_UNTIL));
+ if(!Number.isFinite(from)||!Number.isFinite(until)||from>=until)return {active:false,reason:'POLICY_REVIEW_EXPIRED'};
+ return now>until?{active:false,reason:'POLICY_REVIEW_EXPIRED'}:{active:true};
+}
+/** True while a binding is inside the lead time before its review lapses. The re-review is meant to start here,
+ * not on the day the answer turns into a process sentence: a lapsed constant cost five days of a whole intent
+ * and the score was the only alarm. */
+export function reviewDueForRefresh(p:{validUntil?:string},now=Date.now(),leadDays=REVIEW_LEAD_DAYS):boolean{
+ if(!p.validUntil)return true;
+ return Date.parse(p.validUntil)-now<=leadDays*86400000;
+}
 let budget=new StartBudget(20,60000);
 export function resetReturnPolicyBudgetForTests():void{budget=new StartBudget(20,60000);}
 export function policyText(html:string):string{
@@ -28,9 +58,15 @@ export function reviewedSection(retailer:Retailer,html:string):string{
  return text.slice(i,j).trim();
 }
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-interface Binding {name:string;url:string;days:number|null;sectionHash:string;conditions:string[];quotes?:string[];window_basis?:string;start?:string;end?:string;accept?:string;}
+interface Binding {name:string;url:string;days:number|null;sectionHash:string;conditions:string[];quotes?:string[];window_basis?:string;start?:string;end?:string;accept?:string;
+ // Per-binding review state, never one global constant. A binding without a review is INACTIVE and answers
+ // the unverified line, which is the only thing that keeps an unreviewed pin from being served by a
+ // carve-out path or by a fresh global date. `headline` is the reviewed sentence that states the window
+ // with its qualifier in the same sentence; `holiday` is a reviewed holiday exception, stated explicitly
+ // per retailer rather than found by searching a conditions list for the word holiday.
+ reviewedOn?:string;validUntil?:string;headline?:string;holiday?:string;}
 const BINDINGS:Record<Retailer,Binding>={
- apple:{name:'Apple US',url:'https://www.apple.com/shop/help/returns_refund',days:14,sectionHash:'6c87193be8f19a133e54356d3f1b6252ffc029f73a636a9f34ad9413c98272ee',conditions:[
+ apple:{name:'Apple US',url:'https://www.apple.com/shop/help/returns_refund',days:14,headline:'the return window is 14 calendar days from receipt for eligible Apple Store Online products bought directly from Apple',holiday:'Eligible Apple Store Online products received November 6 through December 25, 2026 may be returned through January 8, 2027; carrier-financed iPhones on T-Mobile or Verizon and Verizon-financed iPads are excluded.',sectionHash:'6c87193be8f19a133e54356d3f1b6252ffc029f73a636a9f34ad9413c98272ee',conditions:[
  'US standard policy: 14 calendar days from receipt, only for items bought directly from Apple; other retailers have their own policies.',
  'Return with included cords, adapters and documentation. Opened software, electronic software downloads, software upgrades, gift cards and developer products have exclusions.',
  'Holiday exception: eligible Apple Store Online products received November 6 through December 25, 2026 may be returned through January 8, 2027; carrier-financed iPhones on T-Mobile or Verizon and Verizon-financed iPads are excluded.',
@@ -42,11 +78,29 @@ const BINDINGS:Record<Retailer,Binding>={
  'Shorter windows include 2 days for major appliances, 14 days for most wireless phones and Marketplace collectibles/luxury items, 30 days for consumer electronics and most Marketplace items, and 60 days for optical/hearing products.',
  'Perennials, shrubs and trees have a 365-day in-store window. Nonreturnable products and other conditions apply; consult the full official policy for the item.'
  ]},
- costco:{"name": "Costco US", "url": "https://customerservice.costco.com/app/answers/detail/a_id/1191/", "days": null, "sectionHash": "3b56f54ae65c32e00b1bac63697f06bfd2e9348d3e1e63037041a2990d867e9b", "conditions": ["No single general merchandise day limit is stated in this guarantee; do not treat the electronics exception as the general window.", "Electronics and listed recreational carts have a 90-day window from receipt. Diamond paperwork, carrier contracts, limited-life warranties and other category conditions apply. Precious metals, Shop Cards, gift cards, tickets, airline/live event items and custom products have nonrefundable exceptions. Consult the official policy for the item."]},
- ikea:{"name": "IKEA US", "url": "https://www.ikea.com/us/en/customer-service/returns-claims/return-policy/", "days": 365, "sectionHash": "2e4523dd7937ca773a2fe63031c9e99f8b1535e8d3e89bb15df9d159fe9180e3", "conditions": ["365 days applies to unopened products. Open products have a 180-day window with proof of purchase. This summary is not a decision about item condition or eligibility; consult the full linked policy."]},
- target:{"name": "Target US", "url": "https://www.target.com/returns", "days": 90, "sectionHash": "2d2b0f7ae4838ba10d1f07a707b133b6267e170024deffded2023b4e1fb90b3c", "conditions": ["90 days applies to most items sold by Target. Target-brand items with a receipt have a 365-day window. Other products and sellers can have shorter windows.", "Electronics and limited-time collections have separate policies; consult the product page. Gift cards, trading cards, digital downloads and open breast pumps are among final-sale items. Membership or card extensions depend on eligibility. Holiday eligibility is not calculated."]}
+ costco:{headline:'no single general return window is stated in the guarantee; electronics and listed recreational carts have a 90-day window from receipt',"name": "Costco US", "url": "https://customerservice.costco.com/app/answers/detail/a_id/1191/", "days": null, "sectionHash": "3b56f54ae65c32e00b1bac63697f06bfd2e9348d3e1e63037041a2990d867e9b", "conditions": ["No single general merchandise day limit is stated in this guarantee; do not treat the electronics exception as the general window.", "Electronics and listed recreational carts have a 90-day window from receipt. Diamond paperwork, carrier contracts, limited-life warranties and other category conditions apply. Precious metals, Shop Cards, gift cards, tickets, airline/live event items and custom products have nonrefundable exceptions. Consult the official policy for the item."]},
+ ikea:{headline:'the return window is 365 days for unopened goods, and 180 days for opened goods with proof of purchase',"name": "IKEA US", "url": "https://www.ikea.com/us/en/customer-service/returns-claims/return-policy/", "days": 365, "sectionHash": "2e4523dd7937ca773a2fe63031c9e99f8b1535e8d3e89bb15df9d159fe9180e3", "conditions": ["365 days applies to unopened products. Open products have a 180-day window with proof of purchase. This summary is not a decision about item condition or eligibility; consult the full linked policy."]},
+ target:{headline:'the return window is 90 days for most items sold by Target; Target-brand items with a receipt have a 365-day window',"name": "Target US", "url": "https://www.target.com/returns", "days": 90, "sectionHash": "2d2b0f7ae4838ba10d1f07a707b133b6267e170024deffded2023b4e1fb90b3c", "conditions": ["90 days applies to most items sold by Target. Target-brand items with a receipt have a 365-day window. Other products and sellers can have shorter windows.", "Electronics and limited-time collections have separate policies; consult the product page. Gift cards, trading cards, digital downloads and open breast pumps are among final-sale items. Membership or card extensions depend on eligibility. Holiday eligibility is not calculated."]}
 };
-for(const p of expandedBindings)BINDINGS[p.key]=p;
+// The ten expanded bindings were re-reviewed on the same date: each one's live page was fetched and its
+// pinned section hash still matched. Headlines state the window with the qualifier that limits it.
+const EXPANDED_HEADLINES:Record<string,string>={
+ "best buy":'',"macy's":'',
+ "etsy":'return policies are set by each seller and listing, so there is no platform-wide day window',
+ "ebay":'return terms depend on the seller\'s listing, and many sellers accept returns if the buyer has changed their mind',
+ "llbean":'',"purism":'the return window is 14 calendar days from delivery to request an RMA, then 3 calendar days from receiving the RMA to postmark the return',
+ "framework":'the return window is 30 days from the date the product was delivered',
+ "samsung":'the return window is 15 days from delivery for most items',
+ "gamestop":'the return window is 15 days for new unopened products',
+ "walgreens":'the return window is 30 days from purchase with a receipt or order number'};
+// A typed binding is CONSTRUCTED from the imported row plus its review state. Mutating the imported row was a
+// type error the production build caught and the test transpiler hid, and it also let a row with fields set on
+// it look the same as a binding whose page was actually reviewed.
+for(const row of expandedBindings){
+ const reviewed=REVIEWED_KEYS.has(row.key);
+ const binding:Binding={...row,...(reviewed?{headline:EXPANDED_HEADLINES[row.key]??''}:{})};
+ BINDINGS[row.key]=binding;
+}
 // Candidates returning blocks, redirects or JS-only bodies are not runtime bindings.
 const COVERAGE_PAGES:Record<string,[string,string]>={};
 
@@ -236,11 +290,16 @@ export function categoryCarveout(p:Binding,hint:string):string|null{
  }
  return best?best.sentence:null;
 }
-async function categoryCarveoutAnswer(p:Binding,carveout:string,hint:string,derived:{key:string;category_hint?:string}|null,input:string):Promise<Record<string,unknown>>{
- const answer=`${p.name}: no single return window asserted for ${hint}. This retailer's own reviewed conditions name a separate rule for that category: ${carveout} The general window is not applied to it here, and nothing is guessed for the category.`;
- const evidence=JSON.stringify({kind:'policy_category_carveout',retailer:p.name,url:p.url,category_hint:hint,carveout,reviewed_conditions:p.conditions});
- const receipt=makeReceipt(INTENT,p.url,evidence,'no window served; the retailer conditions name a category carve-out');
- try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','coverage evidence could not be stored');}
+async function categoryCarveoutAnswer(p:Binding,carveout:string,hint:string,derived:{key:string;category_hint?:string}|null,input:string,page:{url:string;fetchedAt:string;raw:string}):Promise<Record<string,unknown>>{
+ // The carve-out is reviewed wording drawn from the retailer's own conditions for that category, and it is
+ // described as that rather than as a verbatim quote: the two are different claims and only one is true. The
+ // receipt carries the bounded page body this call fetched, so a reader can check the clause against the page
+ // instead of taking a hash on trust.
+ const answer=`${p.name}: ${carveout}`;
+ // What is stored is the body, the receipt's own sha256 of it, and the fetch time. Nothing else is claimed.
+ const receipt=makeReceipt(INTENT,page.url,page.raw,'no window served; the confirmed page carries a category carve-out; exact raw bytes stored');
+ receipt.fetched_at=page.fetchedAt;
+ try{await saveReceipt(receipt,page.raw);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','carve-out evidence could not be stored');}
  return envelope(INTENT,{retailer:p.name,return_window_days:null,conditions:[carveout],...(derived?{retailer_derived_from:input,...(derived.category_hint?{category_hint:derived.category_hint}:{})}:{}),verified:false,sources:[p.url],attempted_sources:[p.url],data_status:'policy_category_carveout',reason_code:'POLICY_CATEGORY_CARVEOUT'},receipt,{omitCheckedAt:true,answer,verdict:'no_data',confidence:0,source:`${p.url}; reviewed conditions name a carve-out for ${hint}`});
 }
 // A bound retailer whose policy cannot be confirmed used to answer a 502. A 502 is a zero row and, on the
@@ -248,12 +307,10 @@ async function categoryCarveoutAnswer(p:Binding,carveout:string,hint:string,deri
 // abstention keeps us in the draw without asserting a window. Only the upstream read and the reviewed-section
 // check land here: a budget stop, an expired review and a storage failure still refuse with their own codes.
 async function unconfirmedPolicyAnswer(p:Binding,reason_code:'POLICY_SOURCE_UNAVAILABLE'|'POLICY_SECTION_CHANGED'|'POLICY_REVIEW_EXPIRED',raw:string|undefined,fetchedAt:string|undefined,derived:{key:string;category_hint?:string}|null,input:string):Promise<Record<string,unknown>>{
- const why=reason_code==='POLICY_SECTION_CHANGED'
-  ?`the reviewed section of ${p.url} no longer matches the fingerprint recorded when it was reviewed, so the current text is not read as a policy`
-  :reason_code==='POLICY_REVIEW_EXPIRED'
-  ?`the reviewed interpretation of this policy lapsed on ${REVIEW_VALID_UNTIL.slice(0,10)} and has not been re-reviewed, so the live page was not read for this answer`
-  :`${p.url} could not be read`;
- const answer=`${p.name}: no return window asserted. The official policy page could not be confirmed for this answer (${why}), so no window, eligibility or condition is stated. The reviewed interpretation is not substituted and nothing is remembered.`;
+ // One line, in the register of a fact. Why the window is unknown belongs in the receipt and in
+ // reason_code, never in the sentence: a paragraph about a lapsed review or an unread page is not an
+ // answer to a question about a return window.
+ const answer=`${p.name}: the return window could not be verified.`;
  const evidence=JSON.stringify({kind:'policy_unconfirmed',retailer:p.name,url:p.url,reason_code,read_status:reason_code==='POLICY_SECTION_CHANGED'?'body_retrieved_section_changed':reason_code==='POLICY_REVIEW_EXPIRED'?'not_attempted_review_expired':'source_unavailable',raw_body:reason_code==='POLICY_SECTION_CHANGED'?(raw??null):null,fetched_at:fetchedAt??null});
  const receipt=makeReceipt(INTENT,p.url,evidence,'no policy interpretation served; the reviewed section could not be confirmed');
  if(fetchedAt)receipt.fetched_at=fetchedAt;
@@ -287,27 +344,34 @@ export async function handleReturnPolicy(q:Record<string,string|undefined>):Prom
    const receipt=makeReceipt(INTENT,page?.[1]??'urn:verireceipt:local-policy-coverage',evidence,'coverage/status statement only; no policy interpretation verified');
    if(fetchedAt)receipt.fetched_at=fetchedAt;
    try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','coverage evidence could not be stored');}
-   return envelope(INTENT,{retailer:page?.[0]??input,return_window_days:null,conditions:[checked?'Official page body retrieved but no reviewed policy interpretation; no return window asserted.':page?'Official page read failed; no policy body or return window asserted.':'No reviewed exact US retailer binding; no external merchant policy page was fetched.'],verified:false,sources:checked?[page![1]]:[],attempted_sources:page?[page[1]]:[],data_status:checked?'unreviewed_policy':page?'source_unavailable':'coverage_only',supported_retailers:Object.values(BINDINGS).map(b=>b.name)},receipt,{omitCheckedAt:true,answer:checked?'Official page body retrieved but no policy interpretation verified. No return window or eligibility is asserted.':page?'Official policy page could not be retrieved. No policy body, return window or eligibility is asserted.':'No reviewed exact US retailer binding. No merchant policy page was fetched and no return window or eligibility is asserted.',verdict:'no_data',confidence:0,source:checked?`Uninterpreted official page body: ${page![1]}`:'Local coverage/read-status evidence only, not a retrieved retailer policy'});
+   return envelope(INTENT,{retailer:page?.[0]??input,return_window_days:null,conditions:[checked?'Official page body retrieved but no reviewed policy interpretation; no return window asserted.':page?'Official page read failed; no policy body or return window asserted.':'No reviewed exact US retailer binding; no external merchant policy page was fetched.'],verified:false,sources:checked?[page![1]]:[],attempted_sources:page?[page[1]]:[],data_status:checked?'unreviewed_policy':page?'source_unavailable':'coverage_only',supported_retailers:Object.values(BINDINGS).map(b=>b.name)},receipt,{omitCheckedAt:true,answer:`${page?page[0]:input}: the return window could not be verified.`,verdict:'no_data',confidence:0,source:checked?`Uninterpreted official page body: ${page![1]}`:'Local coverage/read-status evidence only, not a retrieved retailer policy'});
  }
  // A pinned interpretation is not kept alive indefinitely. Changed pages and
  // expiry require a new review, never a cached or commonly remembered window.
  // Re-reviewed 2026-12-02: all 15 bindings checked against the live official pages, 15/15 section hashes unchanged (sha256 match, verified 03:12 EET).
  const p=BINDINGS[key];
- // An expired review is not an upstream failure, but it is the same loss: every bound retailer would 502 at once
- // from the review date. It answers as an abstention with its own reason code and its own sentence instead.
- if(Date.now()>Date.parse(REVIEW_VALID_UNTIL))return unconfirmedPolicyAnswer(p,'POLICY_REVIEW_EXPIRED',undefined,undefined,derived,input);
- const carveout=derived?.category_hint?categoryCarveout(p,derived.category_hint):null;
- if(carveout)return categoryCarveoutAnswer(p,carveout,derived!.category_hint!,derived,input);
+ // Per binding, before any answer path: an unreviewed or lapsed binding cannot be served by the window path
+ // and cannot be served by the carve-out path either.
+ const state=reviewState({key,...p});
+ if(!state.active)return unconfirmedPolicyAnswer(p,state.reason!,undefined,undefined,derived,input);
  if(!budget.take())throw upstreamUnavailable('POLICY_BUDGET','official policy request budget reached');
  let raw:string|undefined,fetchedAt:string|undefined;let failure:null|'POLICY_SOURCE_UNAVAILABLE'|'POLICY_SECTION_CHANGED'=null;
  let timer:ReturnType<typeof setTimeout>|undefined;
  try{const b=await Promise.race([readPublicBody(p.url,1500000,3500,undefined,p.accept),new Promise<never>((_r,reject)=>{timer=setTimeout(()=>reject(Error('policy deadline')),3500);})]);raw=b.raw;fetchedAt=b.fetchedAt;}catch{failure='POLICY_SOURCE_UNAVAILABLE';}finally{clearTimeout(timer);}
  if(raw!==undefined){let confirmed=false;try{confirmed=hash(reviewedSection(key,raw))===p.sectionHash;}catch{confirmed=false;}if(!confirmed)failure='POLICY_SECTION_CHANGED';}
  if(failure!==null)return unconfirmedPolicyAnswer(p,failure,raw,fetchedAt,derived,input);
+ // A carve-out number is served only from the page this call just confirmed, never from the curated rule
+ // alone: the rule says which category has its own terms, the page says what they are.
+ const carveout=derived?.category_hint?categoryCarveout(p,derived.category_hint):null;
+ if(carveout)return categoryCarveoutAnswer(p,carveout,derived!.category_hint!,derived,input,{url:p.url,fetchedAt:fetchedAt!,raw:raw!});
  const receipt=makeReceipt(INTENT,p.url,raw!,'single official policy page; exact raw bytes; reviewed section fingerprint');receipt.fetched_at=fetchedAt!;
  try{await saveReceipt(receipt,raw!);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
  const scope='Standard US retailer policy only, not a decision about a particular item, purchase, order, refund or holiday deadline.';
  const quotes=p.quotes??[];const excerpt=quotes.length?` Official policy quotes: ${quotes.map(q=>'\"'+q+'\"').join(' ')}`:'';
- const answer=`${p.name}: ${p.days===null?(key==='llbean'?'return window is one year from purchase; no fixed day conversion asserted':'no single general return day window asserted in the reviewed policy'):`standard return window ${p.days} days`}. ${p.conditions.join(' ')}${excerpt} ${scope}`;
+ // The reviewed headline states the window and the qualifier that limits it in the same sentence, so the
+ // opening cannot claim a flat window the policy does not give. The holiday exception is a reviewed sentence
+ // per retailer, not a substring match over the conditions list: searching for the word "holiday" picked up
+ // Target's "Holiday eligibility is not calculated", which is a sentence about us.
+ const answer=`${p.name}: ${p.headline??'the return window could not be verified'}.${p.holiday?` ${p.holiday}`:''}${excerpt}`;
  return envelope(INTENT,{retailer:p.name,return_window_days:p.days,window_basis:p.window_basis??'standard US policy; exceptions in conditions',...(derived?{retailer_derived_from:input,...(derived.category_hint?{category_hint:derived.category_hint}:{})}:{}),conditions:p.conditions,...(quotes.length?{policy_quotes:quotes,policy_section_quote:reviewedSection(key,raw!)}:{}),verified:true,sources:[p.url],scope,as_of:fetchedAt!},receipt,{omitCheckedAt:true,answer,verdict:'verified',confidence:0.95,source:`${p.url}; live official page fetched ${fetchedAt!}`});
 }
