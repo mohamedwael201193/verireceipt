@@ -2,20 +2,24 @@ import {afterAll,afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 const scratch=mkdtempSync('/tmp/route-eta-pair-');process.env.SQLITE_PATH=join(scratch,'receipts.sqlite');
-import {handleRouteEta,chooseClosestPair} from '../src/handlers/routeEta';
+import {handleRouteEta,chooseClosestPair,resetCentroidLookupForTests} from '../src/handlers/routeEta';
 import {resetRouteGeocoderForTests} from '../src/handlers/routeGeocoder';
 // Geocoder bodies are the recorded raw bodies stored in the three live receipts (rcpt_PSOP4RH01UEGWV3W5L607DGX8L London,
 // rcpt_29W8DKOK7NCGLQ1U10EFCFAZP3 JFK, rcpt_R8T584DWEM7MYQ58OBKEKKD49O Zocalo), fetched from their /receipts/<id>/raw on 2026-11-27.
 // The OSRM body is SYNTHETIC: it echoes the requested coordinates as snapped points, so only endpoint choice is under test.
 const fx=(n:string)=>JSON.parse(readFileSync(join(__dirname,'fixtures/route-eta-pair',n+'.json'),'utf8')) as {geocoders:{url:string;raw_body:string}[]};
 const bodies=new Map<string,string>();for(const n of ['london','jfk','zocalo'])for(const g of fx(n).geocoders)bodies.set(g.url,g.raw_body);
-beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime('2026-11-27T01:00:00Z');resetRouteGeocoderForTests();});
+// The Nominatim start slot is one process-wide clock now, shared with the centroid lookup this file
+// exercises, so the reset has to cover both or the slot leaks from one test into the next.
+beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime('2026-11-27T01:00:00Z');resetRouteGeocoderForTests();resetCentroidLookupForTests();});
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();vi.useRealTimers();resetRouteGeocoderForTests();});afterAll(()=>rmSync(scratch,{recursive:true,force:true}));
 function stub(over:Record<string,string>={}){const calls:string[]=[];
  vi.stubGlobal('fetch',async(u:unknown)=>{const s=String(u);const url=new URL(s);
   if(url.hostname==='router.project-osrm.org'){calls.push('OSRM');const mm=/driving\/([^;]+);([^?]+)\?/.exec(url.pathname+'?')!;const [a,b]=[mm[1],mm[2]].map(x=>x.split(',').map(Number));
    return new Response(JSON.stringify({code:'Ok',routes:[{duration:900,distance:7000}],waypoints:[{location:a,distance:1},{location:b,distance:1}]}));}
-  calls.push(url.hostname.startsWith('photon')?'PH:'+url.searchParams.get('q'):'OM:'+url.searchParams.get('name'));
+  // Label by host. The OSM administrative-centroid step also calls a geocoder, and counting it as 'OM'
+  // made the "no extra city geocoder call" assertion read the wrong thing.
+  calls.push(url.hostname.startsWith('photon')?'PH:'+url.searchParams.get('q'):url.hostname.startsWith('nominatim')?'NOM:'+url.searchParams.get('q'):'OM:'+url.searchParams.get('name'));
   const b=over[s]??bodies.get(s);if(b===undefined)throw new Error('no recorded body for '+s);return new Response(b);});return calls;}
 const run=async(q:Record<string,string>)=>{const p=handleRouteEta(q).then(v=>({ok:true as const,v}),e=>({ok:false as const,e}));await vi.advanceTimersByTimeAsync(20000);return p;};
 const km=(a:number[],b:number[])=>{const r=Math.PI/180,x=Math.sin((b[0]-a[0])*r/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin((b[1]-a[1])*r/2)**2;return 6371*2*Math.atan2(Math.sqrt(x),Math.sqrt(x<1?1-x:0));};
@@ -44,6 +48,8 @@ it('Zocalo and Chapultepec both resolve to Mexico City, not a Guerrero village a
 it('uses only candidates already fetched: no extra geocoder call beyond the two queries per side',async()=>{
  const calls=stub();await run({origin:'Zocalo',destination:'Chapultepec Park'});
  expect(calls.filter(c=>c==='OSRM')).toHaveLength(1);expect(calls.filter(c=>c.startsWith('OM:'))).toHaveLength(2);expect(calls.filter(c=>c.startsWith('PH:'))).toHaveLength(2);
+ // Two administrative-centroid reads, one per side: the documented OSM step, not an extra city query.
+ expect(calls.filter(c=>c.startsWith('NOM:'))).toHaveLength(2);
 });
 it('NEGATIVE: a unique match on both sides is unchanged, with the original rank 1 disclosure and no pair wording',async()=>{
  const u1='https://geocoding-api.open-meteo.com/v1/search?name=Alphaville&count=10&language=en&format=json',u2='https://geocoding-api.open-meteo.com/v1/search?name=Betaville&count=10&language=en&format=json';

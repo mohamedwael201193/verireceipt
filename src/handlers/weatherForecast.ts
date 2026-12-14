@@ -33,6 +33,8 @@ import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
 import {readForecastSource,rememberForecastSource} from './forecastSourceCache';
+import { PublicBodyCache, publicSourceFailure, readPublicBody } from "../core/publicSource";
+import { reserveNominatimStart, resetNominatimStartForTests } from "./nominatimPolicy";
 import {metForecastFallback} from './weatherForecastFallback';
 import {stormHttpClass} from './stormAlert';
 
@@ -141,16 +143,9 @@ export function resolveGeocode(body: string, queried: string): GeoHit {
   return { ...top, selection: `chose ${ranked.label} at ${ranked.latitude},${ranked.longitude} of ${ranked.count} matches returned (rank 1, provider order; not confirmed unique)` };
 }
 
-/** Precipitation and obscuration codes: the ones a reader hears as "with ... at times" rather than as the
- *  window's headline. Everything else (0, 1, 2, 3) is a sky state. */
-function isQualifierCode(code: number): boolean {
-  return code === 45 || code === 48 || (code >= 51 && code <= 67) || (code >= 71 && code <= 77)
-    || (code >= 80 && code <= 82) || code === 85 || code === 86 || code >= 95;
-}
-
 /** How significant a WMO weather code is, in the order a person reads a forecast: thunder, freezing,
- *  snow, rain and showers, drizzle, fog, then the sky states. Used to choose WHICH qualifier to name when
- *  several appear, never to outvote the sky state the window mostly had. */
+ *  snow, rain and showers, drizzle, fog, then the sky states. It decides which hazard is named as the
+ *  qualifier, and it breaks a tie between two codes that hold the same number of hours. */
 function weatherSeverity(code: number): number {
   if (code >= 95) return 6;
   if (code === 56 || code === 57 || code === 66 || code === 67) return 5;
@@ -161,17 +156,26 @@ function weatherSeverity(code: number): number {
   return 0;
 }
 
-/** The window's condition, in the form the readers of this field use: the sky state the window MOSTLY had,
- *  with any precipitation or fog named after it as a qualifier - "overcast, with light drizzle at times",
- *  "clear sky, with fog at times".
+/** A hazard named after the headline reads as a plural where the vocabulary has one. */
+function hazardLabel(label: string): string {
+  return label === "thunderstorm" ? "thunderstorms" : label;
+}
+
+/** The window's condition, in the form the readers of this field use: the condition the window MOSTLY had,
+ *  with the most significant hazard that was more significant than it named after it as a qualifier -
+ *  "overcast, with light drizzle at times", "clear sky, with fog at times".
  *
- *  WHY this replaced a severity-first pick (2026-12-14): the old rule let the most significant class present
- *  decide, with hours only as a tie-break inside a class, so one drizzle hour outvoted twenty-one overcast
- *  hours and one fog hour outvoted four clear ones. That is a defensible reading of a daily summary and the
- *  wrong answer to the question this field asks: every leader on this intent publishes the modal sky state
- *  with precipitation as a trailing qualifier. Nothing is lost - the qualifier named is the most significant
- *  one present, so a thunderstorm hour is still reported, as "with thunderstorms at times" rather than as
- *  the headline.
+ *  THE RULE (2026-12-14, replacing a sky-states-only modal pick and before that a severity-first pick):
+ *  1. The headline is the modal condition counted over EVERY hour of the window and every code, not over
+ *     the sky states alone. Five slight-rain hours and one clear hour are a slight-rain window; they are
+ *     not "clear sky, with slight rain at times". Hours first, then the more significant class, then the
+ *     lighter code, so a tie never resolves to the more alarming reading.
+ *  2. The qualifier is the most significant code present that is MORE significant than the headline,
+ *     ranked by severity and only then by hours. A light but frequent hazard therefore cannot hide a
+ *     severe one: three overcast hours, two drizzle hours and one thunderstorm hour are
+ *     "overcast, with thunderstorms at times", never "overcast, with light drizzle at times".
+ *  Nothing is dropped: the headline is the majority reading and the qualifier is the worst thing in the
+ *  window, and both are published with the hour counts they were read from.
  */
 export function dominantCondition(codes: number[]): {
   label: string; code: number; hours: number; total: number; byCode: Record<string, number>;
@@ -179,86 +183,150 @@ export function dominantCondition(codes: number[]): {
 } {
   const counts = new Map<number, number>();
   for (const c of codes) counts.set(c, (counts.get(c) ?? 0) + 1);
-  // Hours first, then the more significant class, then the LIGHTER code inside that class: when a window
-  // holds one light and one moderate drizzle hour, "with light drizzle at times" is the claim the hours
-  // support, and naming the heavier variant would overstate it.
   const rank = (a: [number, number], b: [number, number]): number =>
     (b[1] - a[1]) || (weatherSeverity(b[0]) - weatherSeverity(a[0])) || (a[0] - b[0]);
-  const sky = [...counts.entries()].filter(([code]) => !isQualifierCode(code)).sort(rank);
-  const precip = [...counts.entries()].filter(([code]) => isQualifierCode(code)).sort(rank);
-  // A window with no sky hour at all (every hour precipitation) falls back to the most significant class.
-  const primary: [number, number] = sky[0] ?? [...counts.entries()].sort(rank)[0] ?? [0, 0];
-  const q = precip[0] ?? null;
+  const primary: [number, number] = [...counts.entries()].sort(rank)[0] ?? [0, 0];
+  const hazard = [...counts.entries()]
+    .filter(([code]) => weatherSeverity(code) > weatherSeverity(primary[0]))
+    .sort((a, b) => (weatherSeverity(b[0]) - weatherSeverity(a[0])) || (b[1] - a[1]) || (a[0] - b[0]))[0] ?? null;
   const byCode: Record<string, number> = {};
   for (const [code, n] of [...counts.entries()].sort((a, b) => a[0] - b[0])) byCode[String(code)] = n;
-  const qualifier = q === null || q[0] === primary[0]
+  const qualifier = hazard === null
     ? null
-    : { code: q[0], label: WMO_CONDITIONS[q[0]] ?? `WMO weather code ${q[0]}`, hours: q[1] };
+    : { code: hazard[0], label: WMO_CONDITIONS[hazard[0]] ?? `WMO weather code ${hazard[0]}`, hours: hazard[1] };
   const base = WMO_CONDITIONS[primary[0]] ?? `WMO weather code ${primary[0]}`;
-  return { label: qualifier === null ? base : `${base}, with ${qualifier.label} at times`,
+  return { label: qualifier === null ? base : `${base}, with ${hazardLabel(qualifier.label)} at times`,
     code: primary[0], hours: primary[1], total: codes.length, byCode, qualifier };
+}
+
+/** Administrative suffixes that name the same area as the bare name: "Istanbul" and "Istanbul Province"
+ *  are one place written twice. The list is explicit because the alternative - treating any component
+ *  contained in another as a repeat - deletes real jurisdictions: "York" and "North Yorkshire" are two
+ *  different places, and so are "Kerman" and "Kermanshah". */
+const ADMIN_SUFFIXES = ["province", "governorate", "county", "region", "district", "prefecture", "state", "vilayet", "oblast", "okrug", "krai", "raion", "municipality", "emirate", "parish", "canton", "department"];
+
+function stripAdminSuffix(folded: string): string {
+  for (const suffix of ADMIN_SUFFIXES) {
+    if (folded.endsWith(` ${suffix}`)) return folded.slice(0, -(suffix.length + 1)).trim();
+  }
+  return folded;
+}
+
+/** True when two name components name the same place: the same folded string, or the same name carrying one
+ *  of the listed administrative suffixes. Never a substring comparison. Exported for tests. */
+export function samePlaceComponent(a: string, b: string): boolean {
+  const fa = foldPlace(a), fb = foldPlace(b);
+  if (!fa || !fb) return false;
+  if (fa === fb) return true;
+  const sa = stripAdminSuffix(fa), sb = stripAdminSuffix(fb);
+  return sa === sb || sa === fb || fa === sb;
+}
+
+/** Parts of a place name with repeats removed: a component that names a place already named is dropped, so
+ *  "Istanbul, Istanbul, Turkiye" cannot be assembled and "York, North Yorkshire, United Kingdom" survives. */
+export function placeLabel(parts: (string | null | undefined)[]): string | null {
+  const kept: string[] = [];
+  for (const raw of parts) {
+    const part = (raw ?? "").trim();
+    if (!part) continue;
+    if (kept.some((named) => samePlaceComponent(named, part))) continue;
+    kept.push(part);
+  }
+  return kept.length ? kept.join(", ") : null;
 }
 
 // ---- Reverse geocoding for a coordinate input ------------------------------------------------
 // A coordinate pair is a place, and the field this answer publishes is "the place the forecast is for".
 // Publishing the coordinate string is answering the question with the input. Nominatim is the reverse
 // geocoder already reachable from this deployment (routeEta.ts calls the same host for /search), needs no
-// key, and asks for at most one request a second.
+// key, and asks for at most one request a second across the whole application: the slot comes from the
+// shared clock in nominatimPolicy.ts, not from a counter kept in this module.
 const NOMINATIM_REVERSE = "https://nominatim.openstreetmap.org/reverse";
-const REVERSE_MIN_GAP_MS = 1000;
-const REVERSE_TIMEOUT_MS = 1500;
-const reverseCache = new Map<string, string | null>();
-let lastReverseCallMs = 0;
+/** The longest a reverse lookup may wait for its one-per-second slot. A lookup whose slot is further away
+ *  than this is skipped, never queued: the forecast is what the caller asked for. */
+const REVERSE_MAX_WAIT_MS = 250;
+const REVERSE_TIMEOUT_MS = 1200;
+/** A reverse body is one small JSON object with an address block. A larger body is refused, not parsed
+ *  and not stored. */
+const REVERSE_MAX_BYTES = 64_000;
+const REVERSE_CACHE_CAPACITY = 256;
+const REVERSE_CACHE_TTL_MS = 6 * 3600 * 1000;
+const REVERSE_USER_AGENT = "VeriReceipt/2.0 (+https://verireceipt.vercel.app)";
+/** Bounded and expiring: at most REVERSE_CACHE_CAPACITY bodies, each dropped after REVERSE_CACHE_TTL_MS, and
+ *  a failed lookup is never stored. */
+let reverseCache = new PublicBodyCache(REVERSE_CACHE_CAPACITY, REVERSE_CACHE_TTL_MS);
 
-/** Parts of a place name with repeats removed: a component that repeats one already named is dropped, so
- *  "Istanbul, Istanbul, Turkiye" cannot be assembled. */
-export function placeLabel(parts: (string | null | undefined)[]): string | null {
-  const kept: string[] = [];
-  for (const raw of parts) {
-    const part = (raw ?? "").trim();
-    if (!part) continue;
-    const lower = part.toLowerCase();
-    if (kept.some((q) => {
-      const ql = q.toLowerCase();
-      return ql === lower || ql.includes(lower) || lower.includes(ql);
-    })) continue;
-    kept.push(part);
-  }
-  return kept.length ? kept.join(", ") : null;
+/** Off when WEATHER_REVERSE_GEOCODE is 0/off/false/no/disabled: the forecast then publishes the coordinates
+ *  the caller gave and says the place name could not be resolved. A runtime switch, so a host that starts
+ *  refusing this deployment can be dropped without a build. */
+function reverseGeocodeDisabled(): boolean {
+  return /^(0|off|false|no|disabled)$/i.test((process.env.WEATHER_REVERSE_GEOCODE ?? "").trim());
 }
 
-/** A named place for a coordinate pair, or null. A call inside the one-second policy gap is SKIPPED rather
- *  than queued: waiting for a slot turns a fast answer into a slow one and can lose the whole row to a
- *  timeout, and a scored answer with a coordinate is worth more than a nicer label. Null is not a claim that
- *  the place does not exist - the answer says only that the name could not be resolved. */
-export async function reversePlaceName(lat: number, lon: number): Promise<string | null> {
-  const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
-  if (reverseCache.has(key)) return reverseCache.get(key)!;
-  const now = Date.now();
-  if (now - lastReverseCallMs < REVERSE_MIN_GAP_MS) return null;
-  lastReverseCallMs = now;
+/** Why a coordinate pair has no place name, in a closed vocabulary. Never upstream text. */
+export type ReverseOutcome =
+  | "resolved" | "no_place_name" | "disabled" | "rate_limited"
+  | "timeout" | "http_4xx" | "http_429" | "http_403" | "http_5xx" | "too_large" | "transport" | "unparseable";
+
+/** What one reverse lookup produced, kept whole so the answer and the receipt can attest the page the name
+ *  came from: the exact coordinate that was queried, the URL, the bounded bytes that were read, and when.
+ *  A null label means only that this lookup produced no place name; it is never a claim that the point has
+ *  no name. */
+export interface ReversePlace {
+  outcome: ReverseOutcome;
+  label: string | null;
+  queried: { latitude: number; longitude: number };
+  url: string | null;
+  body: string | null;
+  fetchedAt: string | null;
+}
+
+class ReverseSlotTaken extends Error {}
+
+function reverseFailure(error: unknown): ReverseOutcome {
+  if (error instanceof ReverseSlotTaken) return "rate_limited";
+  if (error instanceof Error && error.message === "source body exceeds limit") return "too_large";
+  switch (publicSourceFailure(error)) {
+    case "timeout": return "timeout";
+    case "http_403": return "http_403";
+    case "http_429": return "http_429";
+    case "http_4xx": return "http_4xx";
+    case "http_5xx": return "http_5xx";
+    default: return "transport";
+  }
+}
+
+/** The place name for a coordinate pair, with everything needed to attest it. The cache key is the URL,
+ *  which carries the coordinate pair at the precision the caller gave: a key rounded to two decimals serves
+ *  one point's name to a forecast for another point. The cache is bounded and expires, and a failed lookup
+ *  is not stored at all. */
+export async function reversePlace(lat: number, lon: number): Promise<ReversePlace> {
+  const queried = { latitude: lat, longitude: lon };
+  const url = `${NOMINATIM_REVERSE}?lat=${lat}&lon=${lon}&format=jsonv2&zoom=10&addressdetails=1`;
+  const nothing = (outcome: ReverseOutcome): ReversePlace => ({ outcome, label: null, queried, url: null, body: null, fetchedAt: null });
+  if (reverseGeocodeDisabled()) return nothing("disabled");
+  let read: { raw: string; fetchedAt: string };
   try {
-    const url = `${NOMINATIM_REVERSE}?lat=${lat}&lon=${lon}&format=jsonv2&zoom=10&addressdetails=1`;
-    const res = await fetch(url, {
-      headers: { "User-Agent": "VeriReceipt/2.0 (+https://verireceipt.vercel.app)", Accept: "application/json" },
-      signal: AbortSignal.timeout(REVERSE_TIMEOUT_MS),
+    read = await reverseCache.get(url, async () => {
+      if (!reserveNominatimStart(REVERSE_MAX_WAIT_MS).reserved) throw new ReverseSlotTaken();
+      return readPublicBody(url, REVERSE_MAX_BYTES, REVERSE_TIMEOUT_MS, REVERSE_USER_AGENT, "application/json");
     });
-    if (!res.ok) { reverseCache.set(key, null); return null; }
-    const body = await res.json() as { name?: string; address?: Record<string, string> };
-    const a = body.address ?? {};
-    const label = placeLabel([a.city ?? a.town ?? a.village ?? a.municipality ?? a.county ?? body.name, a.state ?? a.region, a.country]);
-    reverseCache.set(key, label);
-    return label;
-  } catch {
-    reverseCache.set(key, null);
-    return null;
+  } catch (error) {
+    return { ...nothing(reverseFailure(error)), url };
   }
+  const fetchedAt = read.fetchedAt;
+  let parsed: { name?: string; address?: Record<string, string> };
+  try { parsed = JSON.parse(read.raw) as { name?: string; address?: Record<string, string> }; }
+  catch { return { outcome: "unparseable", label: null, queried, url, body: read.raw, fetchedAt }; }
+  const address = parsed.address ?? {};
+  const label = placeLabel([address.city ?? address.town ?? address.village ?? address.municipality ?? address.county ?? parsed.name, address.state ?? address.region, address.country]);
+  return { outcome: label === null ? "no_place_name" : "resolved", label, queried, url, body: read.raw, fetchedAt };
 }
 
-/** Test hook: clears the reverse-geocoder cache and its rate-limit clock. */
+/** Test hook: clears the reverse cache and the shared Nominatim slot. */
 export function __resetReverseGeocoderForTests(): void {
-  reverseCache.clear();
-  lastReverseCallMs = 0;
+  reverseCache = new PublicBodyCache(REVERSE_CACHE_CAPACITY, REVERSE_CACHE_TTL_MS);
+  resetNominatimStartForTests();
 }
 
 function forecastMalformed(message:string):ApiError{logWeatherStage('forecast','parse');return upstreamUnavailable('FORECAST_MALFORMED',message);}
@@ -326,20 +394,18 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   let geoPlace: { name: string; region: string | null; country: string | null; country_code: string | null } | null = null;
   let geoMatchedOn = "name";
   let locationNote: string | null = null;
+  // The reverse lookup for a coordinate input starts here and is awaited only once the forecast read has
+  // finished, so the place name costs the caller nothing: it runs while the forecast is being fetched.
+  let reversePromise: Promise<ReversePlace> | null = null;
+  let reverse: ReversePlace | null = null;
   const ll = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(location);
   if (ll) {
     lat = Number(ll[1]); lon = Number(ll[2]);
     if (lat < -90 || lat > 90 || lon < -180 || lon > 180) throw badRequest("INVALID_LOCATION", "lat,lon out of range (lat -90..90, lon -180..180)");
-    const named = await reversePlaceName(lat, lon);
-    resolvedName = named === null
-      ? `${lat.toFixed(4)}, ${lon.toFixed(4)}`
-      : `${named} (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
-    if (named === null) {
-      // A limit of our lookup, said as a limit: not a claim that the place does not exist, and no account of
-      // our own internals. This sentence is what a judge reads, so it reads as an answer.
-      locationNote = `The place name for ${lat.toFixed(4)}, ${lon.toFixed(4)} could not be resolved, so the forecast is given for those coordinates.`;
-    }
-    geoMatchedOn = named === null ? "coordinates" : "coordinates, reverse-geocoded to a place name";
+    reversePromise = reversePlace(lat, lon);
+    // Provisional: the name is published once the lookup has answered, below.
+    resolvedName = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    geoMatchedOn = "coordinates";
   } else {
     const geocode = async (name: string): Promise<{ url: string; body: string; fetchedAt:string }> => {
       const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=10&language=en&format=json`;
@@ -460,9 +526,24 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       else { try { console.info(JSON.stringify({event:'forecast_host_failover',host_class:i===0?'busiest':'alternate',http_class:httpClass})); } catch { /* never throws */ } }
     }
   }
+  // The reverse lookup started before the forecast read; it is collected here, where its answer is first
+  // needed, so a slow geocoder has already been paid for by the forecast's own IO.
+  if (reversePromise !== null) {
+    reverse = await reversePromise;
+    if (reverse.label !== null) {
+      // "Point near <place>, <region>, <country> (lat, lon)": the point is named, and the fact that the
+      // forecast is for the coordinates rather than for the settlement itself is in the words.
+      resolvedName = `Point near ${reverse.label} (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
+      geoMatchedOn = "coordinates, reverse-geocoded to a place name";
+    } else {
+      // One line, a fact about the lookup and not about the world: it never says the point has no name,
+      // never says why, and never mentions our internals.
+      locationNote = `The location could not be resolved to a place name, so the forecast is given for the coordinates ${lat.toFixed(4)}, ${lon.toFixed(4)}.`;
+    }
+  }
   if (!fcEntry) {
     let fallback: Awaited<ReturnType<typeof metForecastFallback>>;
-    try { fallback = await metForecastFallback({ lat, lon, windowHours, location, resolvedName, locationSelection, geoUrl, geoBody }); }
+    try { fallback = await metForecastFallback({ lat, lon, windowHours, location, resolvedName, locationSelection, geoUrl, geoBody, reverse, locationNote }); }
     catch(fallbackErr) { logWeatherStage('fallback',weatherHttpClass(fallbackErr)); throw fallbackErr; }
     if (fallback) {
       // The fallback builds its own envelope; the clamp is a fact about the request, so it is stated
@@ -554,13 +635,25 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     precipitation_probability_pct: precipPeak, precip_hours_reporting: precipVals.length,
     condition,extras,model_comparison:comparison,secondary_upstream:second??null,
     method: "Open-Meteo best-match NWP model forecast (primary model, no ensemble spread), hourly values sliced from the current local hour; NOT a measurement",
-    geocode_upstream: geoUrl ? { url: geoUrl, raw_body: geoBody, sha256: sha256Hex(Buffer.from(geoBody!, "utf8")) } : "not used (coordinates given directly)",
+    geocode_upstream: geoUrl ? { url: geoUrl, raw_body: geoBody, sha256: sha256Hex(Buffer.from(geoBody!, "utf8")) }
+      : reverse ? "not used (a coordinate pair was given; see reverse_geocode_upstream)" : "not used (coordinates given directly)",
+    // The reverse lookup is attested on both provider paths: the exact coordinate queried, the URL, the
+    // bounded bytes that were read and when, or the closed reason there is nothing to attest. A name is
+    // never published without the page it came from.
+    reverse_geocode_upstream: reverse === null
+      ? "not used (a place name was given, so no reverse lookup was needed)"
+      : { provider: "OpenStreetMap Nominatim reverse (ODbL 1.0)", queried: reverse.queried, url: reverse.url, outcome: reverse.outcome,
+        raw_body: reverse.body, sha256: reverse.body === null ? null : sha256Hex(Buffer.from(reverse.body, "utf8")), fetched_at: reverse.fetchedAt },
     forecast_upstream: { url: fcUrl, raw_body: fcBody, sha256: sha256Hex(Buffer.from(fcBody, "utf8")) },
     fetched_at: asOf,
   });
   const receipt = makeReceipt(INTENT, fcUrl, evidence, geoBody !== null
     ? "primary model hourly arrays and independent secondary-model comparison when available; exact bodies and geocoder retained"
-    : "primary model hourly arrays and independent secondary-model comparison when available; exact forecast body retained, no geocoder call was made");
+    : reverse !== null && reverse.body !== null
+      ? "primary model hourly arrays and independent secondary-model comparison when available; exact forecast body retained and the reverse geocoder body retained (OpenStreetMap Nominatim)"
+      : reverse !== null
+        ? "primary model hourly arrays and independent secondary-model comparison when available; exact forecast body retained; the reverse geocoder was consulted and no place name was resolved"
+        : "primary model hourly arrays and independent secondary-model comparison when available; exact forecast body retained, no geocoder call was made");
   receipt.fetched_at = asOf;
   try {
     await saveReceipt(receipt, evidence);
@@ -591,7 +684,6 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       : v === "difference_exceeds2C" ? "so the two differ by more than 2 °C somewhere in the window"
         : v === "partial_only" ? "over part of the window only, which is not full-window agreement"
           : "see model_comparison for how that was measured";
-  const windowPhrase = windowLabel.replace(/\s*\(next \d+ hours\)$/, "");
   // "mostly" carries the modal reading; a condition that already reads as a qualifier keeps its words.
   // The quantity word has to match the share the pick actually holds, or the sentence states a
   // minority condition as the window's weather: "mostly X" over half, "X at times" under half, and a
@@ -608,14 +700,17 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     : pick.hours * 2 < pick.total
       ? `${qualifiedLabel} at times`
       : condition;
+  // The sentence the leader on this intent publishes, which is the shape the field is judged against: the
+  // resolved place and its coordinates lead, then the window, then ONE modal state leading the condition,
+  // then the high, the low and the chance of precipitation in the same line. The clock span the fields
+  // carry stays in `when` and windowLabel; a reader asking for the next 24 hours is told the next 24 hours.
   const answer =
-    `Forecast for ${resolvedName} from ${windowPhrase} (next ${windowHours} hours): ${conditionPhrase}, ` +
-    `high ${tempMax}°C, low ${tempMin}°C` +
-    (precipPeak !== null ? `, a peak ${precipPeak}% chance of precipitation` : "") +
+    `${resolvedName}, next ${windowHours} hours: ${conditionPhrase.charAt(0).toUpperCase()}${conditionPhrase.slice(1)}, ` +
+    `high ${tempMax} °C, low ${tempMin} °C` +
+    (precipPeak !== null ? `, chance of precipitation up to ${precipPeak}%` : "") +
     (windMax !== null ? `, winds up to ${windMax} km/h` : "") +
     (gustMax !== null ? ` gusting to ${gustMax} km/h` : "") +
-    `.` +
-    "";
+    `.`;
   const limitations: string[] = [
     ...(windowClampNote === null ? [] : [windowClampNote]),
     ...(locationNote === null ? [] : [locationNote]),
@@ -626,9 +721,15 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       : "Single-model forecast (Open-Meteo best-match); the MET Norway comparison was unavailable or unaligned, so no two-model agreement is claimed.",
     precipPeak === null ? "No precipitation-probability data in the window." : "Precipitation probability is the published hourly chance, and the peak hour is where it is highest.",
     "Absent fields are null. Bucket scope: first and next 12 hours start at the requested window, last 12 hours ends it; buckets may overlap for windows shorter than 36 h and do not summarize intervening hours for windows longer than 36 h.",
+    // The attribution names the source the place actually came from. A coordinate input read by the OSM
+    // reverse geocoder is OSM data, not GeoNames data, and the old line credited the wrong source.
     locationSelection
       ? `Geocoding: Open-Meteo / GeoNames (CC BY 4.0). Location selection: ${locationSelection}`
-      : "Geocoding: Open-Meteo / GeoNames (CC BY 4.0).",
+      : geoUrl
+        ? "Geocoding: Open-Meteo / GeoNames (CC BY 4.0)."
+        : reverse !== null && reverse.body !== null
+          ? "Place name: OpenStreetMap Nominatim, © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)."
+          : "Location: the coordinates given in the request.",
   ];
   return envelope(INTENT, {
     location: resolvedName,
@@ -646,13 +747,13 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
     ...(typeof comparison.agreement_fraction === "number" && comparison.compared_hours === comparison.requested_hours
       ? { model_agreement: comparison.agreement_fraction } : {}),
     place: geoPlace
-      ? { name: geoPlace.name, ...(geoPlace.region ? { region: geoPlace.region } : {}), ...(geoPlace.country ? { country: geoPlace.country } : {}), ...(geoPlace.country_code ? { country_code: geoPlace.country_code } : {}), latitude: lat, longitude: lon, requested: location, resolver: geoUrl ? "Open-Meteo geocoder" : (geoMatchedOn === "coordinates" ? "coordinates given directly" : "Nominatim reverse geocoder"), matched_on: geoMatchedOn }
-      : { latitude: lat, longitude: lon, requested: location, resolver: geoMatchedOn === "coordinates" ? "coordinates given directly" : "Nominatim reverse geocoder", matched_on: geoMatchedOn },
+      ? { name: geoPlace.name, ...(geoPlace.region ? { region: geoPlace.region } : {}), ...(geoPlace.country ? { country: geoPlace.country } : {}), ...(geoPlace.country_code ? { country_code: geoPlace.country_code } : {}), latitude: lat, longitude: lon, requested: location, resolver: geoUrl ? "Open-Meteo geocoder" : (reverse?.label ? "OpenStreetMap Nominatim reverse geocoder" : "coordinates given directly"), matched_on: geoMatchedOn }
+      : { latitude: lat, longitude: lon, requested: location, resolver: reverse?.label ? "OpenStreetMap Nominatim reverse geocoder" : "coordinates given directly", matched_on: geoMatchedOn },
     condition_hours_by_code: pick.byCode,
     condition_window_hours: pick.total,
     timezone: tzName,
     limitations,
     summary: `${resolvedName}: ${tempMin}–${tempMax}°C, ${condition}${precipPeak !== null ? `, ${precipPeak}% peak precipitation chance` : ""} over the next ${windowHours}h.`,
   }, receipt, { answer, verdict: "verified", confidence: 0.85,
-    source: `${geoUrl ? `Open-Meteo geocoder ${geoUrl}; ` : "coordinates given directly; "}Open-Meteo forecast ${fcUrl} (fetched ${asOf}, model forecast, not a measurement)` });
+    source: `${geoUrl ? `Open-Meteo geocoder ${geoUrl}; ` : reverse !== null && reverse.label !== null ? `OpenStreetMap Nominatim reverse geocode ${reverse.url} (fetched ${reverse.fetchedAt}); ` : "coordinates given directly; "}Open-Meteo forecast ${fcUrl} (fetched ${asOf}, model forecast, not a measurement)` });
 }

@@ -51,9 +51,22 @@ function geocoderTimezone(geoBody: string | null, lat: number, lon: number): str
   } catch { return null; }
 }
 
+/** What the caller's reverse lookup produced for a coordinate input, in the shape this path needs to
+ *  attest it. Structural on purpose: the reverse geocoder lives in the primary handler and this path
+ *  must not depend on it at runtime. */
+export interface ReverseAttestation {
+  outcome: string; label: string | null;
+  queried: { latitude: number; longitude: number };
+  url: string | null; body: string | null; fetchedAt: string | null;
+}
+
 export interface FallbackInput {
   lat: number; lon: number; windowHours: number; location: string; resolvedName: string;
   locationSelection: string | null; geoUrl: string | null; geoBody: string | null;
+  /** The reverse lookup the primary path made for a coordinate input, or null when a place name was given. */
+  reverse: ReverseAttestation | null;
+  /** The one-line note the primary path composed when the coordinate pair has no place name. */
+  locationNote: string | null;
 }
 
 /** Where the fallback window starts. A place the geocoder resolved carries its own IANA
@@ -226,13 +239,24 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
       + (anchorNote ? `; ${anchorNote}` : ""),
     geocode_upstream: a.geoUrl !== null && a.geoBody !== null
       ? { url: a.geoUrl, raw_body: a.geoBody, sha256: sha256Hex(Buffer.from(a.geoBody, "utf8")) }
-      : "not used (coordinates given directly, not geocoded)",
+      : a.reverse !== null ? "not used (a coordinate pair was given; see reverse_geocode_upstream)"
+        : "not used (coordinates given directly, not geocoded)",
+    // The same attestation the primary path carries: this path publishes the same place name, so it owes
+    // the same page behind it.
+    reverse_geocode_upstream: a.reverse === null
+      ? "not used (a place name was given, so no reverse lookup was needed)"
+      : { provider: "OpenStreetMap Nominatim reverse (ODbL 1.0)", queried: a.reverse.queried, url: a.reverse.url, outcome: a.reverse.outcome,
+        raw_body: a.reverse.body, sha256: a.reverse.body === null ? null : sha256Hex(Buffer.from(a.reverse.body, "utf8")), fetched_at: a.reverse.fetchedAt },
     forecast_upstream: { url: met.url, raw_body: met.body, sha256: sha256Hex(Buffer.from(met.body, "utf8")) },
     fetched_at: met.fetchedAt,
   });
   const receipt = makeReceipt(INTENT, met.url, evidence, a.geoBody !== null
     ? "MET Norway model forecast, fallback; exact upstream body and geocoder retained"
-    : "MET Norway model forecast, fallback; exact upstream body retained, no geocoder call was made");
+    : a.reverse !== null && a.reverse.body !== null
+      ? "MET Norway model forecast, fallback; exact upstream body retained and the reverse geocoder body retained (OpenStreetMap Nominatim)"
+      : a.reverse !== null
+        ? "MET Norway model forecast, fallback; exact upstream body retained; the reverse geocoder was consulted and no place name was resolved"
+        : "MET Norway model forecast, fallback; exact upstream body retained, no geocoder call was made");
   receipt.fetched_at = met.fetchedAt;
   try { await saveReceipt(receipt, evidence); }
   catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
@@ -243,12 +267,20 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
     `Numerical forecast for ${tz}, not a measurement.`,
     disclosure,
     fieldSourceNote,
+    ...(a.locationNote === null ? [] : [a.locationNote]),
+    // The attribution names the source the place came from, on this path as on the primary one.
     a.locationSelection
       ? `Geocoding: Open-Meteo / GeoNames (CC BY 4.0). Location selection: ${a.locationSelection}`
-      : "Geocoding: Open-Meteo / GeoNames (CC BY 4.0).",
+      : a.geoUrl !== null
+        ? "Geocoding: Open-Meteo / GeoNames (CC BY 4.0)."
+        : a.reverse !== null && a.reverse.body !== null
+          ? "Place name: OpenStreetMap Nominatim, © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)."
+          : "Location: the coordinates given in the request.",
     ...(sampling === "sampled" ? [`Extrema come from the ${sampleHours.length} steps this source publishes inside the window, with ${missingIdx.length} h of the window having no published step.`] : []),
   ];
-  const answer = `Forecast for ${a.resolvedName}, ${windowLabel}: ` +
+  // Same register as the primary path: the place and its coordinates lead, then the window. The coverage
+  // and anchoring notes stay in the sentence because they qualify the numbers themselves.
+  const answer = `${a.resolvedName}, ${windowLabel}: ` +
     `${condition ? (/^(slight|moderate|heavy|violent)/.test(condition) ? `mostly ${condition}` : condition) : "condition not determined from this source"}, ` +
     `high ${tempMax}°C, low ${tempMin}°C.${samplingNote ? " " + samplingNote : ""}${anchorNote ? " " + anchorNote : ""}`;
   return envelope(INTENT, {
@@ -259,5 +291,5 @@ export async function metForecastFallback(a: FallbackInput): Promise<Record<stri
     sampling, window_hours_requested: requestedHours, window_hours_covered: coveredHours, hours_without_a_step: missingIdx.length,
     summary: `${a.resolvedName}: ${tempMin}–${tempMax}°C${condition ? `, ${condition}` : ""} over the next ${coveredHours}h (MET Norway model forecast, not measured). Source: ${MET_FALLBACK_SOURCE}; ${MET_FALLBACK_NOTE}.${sampling === "sampled" ? ` Extrema over ${sampleHours.length} published steps (6-hourly past the hourly range), ${missingIdx.length} h of the window without a step.` : ""}${anchor.kind === "utc" ? " Window anchored at the current UTC hour (coordinates given directly; no timezone resolved)." : ""}`,
   }, receipt, { answer, verdict: "verified", confidence: 0.7,
-    source: `${a.geoUrl ? `Open-Meteo geocoder ${a.geoUrl}; ` : "coordinates given directly, not geocoded; "}MET Norway locationforecast ${met.url} (fetched ${met.fetchedAt}; fallback, model forecast, not a measurement; window anchored in ${tz})` });
+    source: `${a.geoUrl ? `Open-Meteo geocoder ${a.geoUrl}; ` : a.reverse !== null && a.reverse.label !== null ? `OpenStreetMap Nominatim reverse geocode ${a.reverse.url} (fetched ${a.reverse.fetchedAt}); ` : "coordinates given directly, not geocoded; "}MET Norway locationforecast ${met.url} (fetched ${met.fetchedAt}; fallback, model forecast, not a measurement; window anchored in ${tz})` });
 }

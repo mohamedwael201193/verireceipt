@@ -79,7 +79,11 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     expect(result.temp_min_c).toBe(exp.min);
     // when is the machine-readable UTC interval; the local clock stays in the answer prose.
     expect(String(result.when)).toBe("2026-11-23T10:00:00Z/2026-11-24T10:00:00Z");
-    expect(String(result.answer)).toContain("2026-11-23T12:00");
+    // The answer leads with the resolved place and its coordinates, then the window in hours, then the
+    // modal condition, the high, the low and the chance of precipitation: the register the leader on this
+    // intent publishes. The clock span stays in `when` and in the window label the fields carry.
+    expect(String(result.answer)).toContain("Cairo, Egypt (30.0626, 31.2497), next 24 hours:");
+    expect(String(result.when)).toContain("2026-11-23T10:00:00Z/2026-11-24T10:00:00Z");
     // The caveat moved out of the answer body into a named field; the answer states the forecast.
     expect((result.limitations as string[]).join(" ")).toContain("not a measurement");
     expect(String(result.answer)).toContain("°C");
@@ -111,13 +115,17 @@ describe("WEATHER_FORECAST_GENERAL", () => {
     // "(coordinates given directly, not geocoded)" was a note to ourselves printed to the reader.
     expect(String(result.location)).not.toContain("coordinates given directly");
     expect(String(result.location)).toContain("30.0600, 31.2500");
-    // With no name resolved, the answer says the name could not be resolved, in the answer's own words.
+    // With no name resolved, the answer says the name could not be resolved, in the answer's own words,
+    // and says nothing about why or about the world.
     const limitations = (result.limitations as string[]).join(" ");
-    expect(limitations).toContain("The place name for 30.0600, 31.2500 could not be resolved");
+    expect(limitations).toContain("The location could not be resolved to a place name");
     expect(limitations).not.toContain("not geocoded");
+    expect(limitations).not.toContain("does not exist");
     expect(result.temp_max_c).toBe(expectedWindow(24).max);
+    // The reverse lookup WAS made and failed here, so the receipt must not say no geocoder was called.
     const note = String((result.receipt as { quorum_votes: string }).quorum_votes);
-    expect(note).toContain("no geocoder call was made");
+    expect(note).toContain("no place name was resolved");
+    expect(note).not.toContain("no geocoder call was made");
   });
   it("window_hours bounds are enforced (1..240, integer) and out-of-range lat,lon is 400", async () => {
     stub();
