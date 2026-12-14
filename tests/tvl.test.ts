@@ -4627,14 +4627,17 @@ describe('handleTvl A5-fix2 (J2-R2)', () => {
     expect(wall).toBeLessThan(2000);
   });
 
-  it('F1: stubbed /tvl timeout + /protocol also slow -> fast 502, wall < 2x cap, NO /protocol fetch attempted', async () => {
+  it('F1: stubbed /tvl timeout + /protocol also slow -> one-line answer, wall < 2x cap, NO /protocol fetch attempted', async () => {
     const { fetchImpl, counts } = dripTvlFetch({ tvlDripCalls: 2, protocolDrip: true });
     const started = performance.now();
     const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl, timeoutMs: 200 });
-    // The budget is spent, so the row answers one line rather than erroring, and it still spends no more time.
+    // The budget is spent, so the row answers one line rather than erroring, and it still spends no more time. The
+    // kind is the wall being exhausted, which is a different fact from one fetch timing out.
     expect(out.data_status).toBe('upstream_unavailable');
-    expect(out.upstream_failure).toBe('timeout');
+    expect(out.upstream_failure).toBe('wall_exhausted');
+    expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_WALL_EXHAUSTED');
     expect(out.tvl_usd).toBeNull();
+    expect(out.measured).toBe(false);
     const wall = performance.now() - started;
     // Two /tvl timeouts (2x200 ms) and NO fallback fetch: the wall is the
     // documented 2x-cap bound, not the old 2x-cap-plus-fallback ~9 s shape
@@ -5402,14 +5405,16 @@ describe('the answer never claims liveness it does not have', () => {
         });
       });
     }) as unknown as typeof fetch;
-    const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: hanging, timeoutMs: 150 });
+    // The chain path has no retry, so a hanging transport is one fetch timing out rather than a wall being spent:
+    // that is the kind this test drives end to end.
+    const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl: hanging, timeoutMs: 150 });
     expect(out.data_status).toBe('upstream_unavailable');
     expect(out.upstream_failure).toBe('timeout');
     expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_TIMEOUT');
     expect(out.tvl_usd).toBeNull();
-    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    expect(out.answer).toBe('Ethereum: the total could not be verified for that protocol.');
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((u) => u === 'https://api.llama.fi/tvl/aave-v3')).toBe(true);
+    expect(calls.every((u) => u.startsWith('https://api.llama.fi/'))).toBe(true);
     await __awaitTvlProtocolFillForTests();
   });
 });
@@ -5431,5 +5436,22 @@ describe('the absence claim is stored, not just asserted', () => {
     expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
     expect(out.receipt).toBeTruthy();
     await __awaitTvlProtocolFillForTests();
+  });
+});
+
+describe('upstream failure kinds are named, not flattened', () => {
+  it('tells an HTTP status, a wall exhaustion, a timeout and a transport error apart', async () => {
+    const mod = await import('../src/handlers/tvl');
+    const classify = (mod as unknown as { __upstreamFailureForTests: (e: unknown) => { failure: string } | null })
+      .__upstreamFailureForTests;
+    const outage = (message: string) => new ApiError(502, 'DEFILLAMA_UNAVAILABLE', message);
+    expect(classify(outage('DeFiLlama returned HTTP 503 for https://api.llama.fi/tvl/aave-v3'))?.failure).toBe('http_503');
+    expect(classify(outage('DeFiLlama reads for "aave-v3" exhausted the 9000ms request wall budget'))?.failure).toBe('wall_exhausted');
+    expect(classify(outage('DeFiLlama /tvl read for "aave-v3" timed out twice within the 9000ms request wall budget; no /protocol fallback attempted after a timeout'))?.failure).toBe('wall_exhausted');
+    expect(classify(outage('DeFiLlama fetch timed out after 4500ms for https://api.llama.fi/v2/chains'))?.failure).toBe('timeout');
+    expect(classify(outage('DeFiLlama fetch failed for https://api.llama.fi/tvl/aave-v3: ECONNRESET'))?.failure).toBe('transport_error');
+    // Anything that is not an upstream outage is not converted into an answer by this path.
+    expect(classify(new ApiError(502, 'DEFILLAMA_BAD_RESPONSE', 'not valid JSON'))).toBeNull();
+    expect(classify(new Error('boom'))).toBeNull();
   });
 });

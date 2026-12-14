@@ -2772,11 +2772,15 @@ function scopedChainTvl(
 }
 
 /** Attach the identity we resolved to an outage on its way out, so the answer can name the protocol it was about. */
-function markTargetDisplay(err: unknown, target: { slug: string; displayName?: string | null }): unknown {
+function markTargetDisplay(
+  err: unknown,
+  target: { slug?: string; chain?: string; displayName?: string | null },
+): unknown {
   if (err && typeof err === 'object') {
     const carrier = err as unknown as { __tvlDisplayName?: string | null; __tvlSlug?: string };
     if (target.displayName) carrier.__tvlDisplayName = target.displayName;
-    carrier.__tvlSlug = target.slug;
+    const identity = target.slug ?? target.chain;
+    if (identity) carrier.__tvlSlug = identity;
   }
   return err;
 }
@@ -2789,14 +2793,28 @@ function markTargetDisplay(err: unknown, target: { slug: string; displayName?: s
 function upstreamFailure(err: unknown): { failure: string; message: string } | null {
   if (!(err instanceof ApiError) || err.code !== 'DEFILLAMA_UNAVAILABLE') return null;
   const http = /returned HTTP (\d{3})/.exec(err.message);
-  const failure = http ? `http_${http[1]}` : /timed out/.test(err.message) ? 'timeout' : 'transport_error';
+  // The request wall budget bounds work; spending it is not the same fact as one fetch timing out, and neither is the
+  // same as a transport that never connected. All three mean we could not verify, and the kind says which one.
+  const failure = http
+    ? `http_${http[1]}`
+    : /wall budget/.test(err.message)
+      ? 'wall_exhausted'
+      : /timed out/.test(err.message)
+        ? 'timeout'
+        : 'transport_error';
   return { failure, message: err.message };
 }
 
 /**
  * The row carries an answer, not an error. An unreadable provider is one line in the same register as a read
- * number, with `data_status: upstream_unavailable`; the kind of failure (transport, timeout, HTTP 5xx) is published
- * as a status and in the receipt, so nothing about it has to be inferred from an HTTP code.
+ * number, with `data_status: upstream_unavailable`; the kind of failure (transport, timeout, wall exhausted, HTTP
+ * 5xx) is published as a status, so nothing about it has to be inferred from an HTTP code.
+ *
+ * No receipt is stored on this path, and that is deliberate rather than an oversight: an outage asserts nothing
+ * about the site - there is no reading to attest - so there is nothing to store. The absence path stores its receipt
+ * because "the provider does not carry this identifier" rests entirely on the provider's own wording, and a claim
+ * nobody can check afterwards is the kind of thing this intent stopped making. The kind of outage travels in
+ * `upstream_failure` and the reason code, which is where a reader can see it.
  */
 export async function handleTvl(
   query: Record<string, string | undefined>,
@@ -2983,7 +3001,17 @@ async function handleTvlRead(
             `DeFiLlama /tvl read for "${target.slug}" timed out twice within the ${wallBudgetMs}ms request wall budget; no /protocol fallback attempted after a timeout`,
           ), target);
         }
-        return await fetchText(tvlUrl, fetchImpl, fetchBudgetMs());
+        // The retry is the last attempt the wall budget allows: a second timeout means the budget is spent, not that
+        // one fetch was slow, and the kind says so rather than reporting a bare timeout.
+        try {
+          return await fetchText(tvlUrl, fetchImpl, fetchBudgetMs());
+        } catch (retryErr) {
+          if (!isFetchTimeout(retryErr)) throw markTargetDisplay(retryErr, target);
+          throw markTargetDisplay(upstreamUnavailable(
+            'DEFILLAMA_UNAVAILABLE',
+            `DeFiLlama /tvl read for "${target.slug}" timed out twice within the ${wallBudgetMs}ms request wall budget; no /protocol fallback attempted after a timeout`,
+          ), target);
+        }
       }
     };
     let primaryTvlUsd: number | null = null;
@@ -3277,7 +3305,9 @@ async function handleTvlRead(
     );
   }
   const upstreamUrl = HISTORICAL_CHAIN_TVL_URL(target.chain);
-  const rawBody = await fetchText(upstreamUrl, fetchImpl, timeoutMs);
+  const rawBody = await fetchText(upstreamUrl, fetchImpl, timeoutMs).catch((err) => {
+    throw markTargetDisplay(err, target);
+  });
   let payload: Array<{ date?: number; tvl?: number }>;
   try {
     payload = JSON.parse(rawBody) as Array<{ date?: number; tvl?: number }>;
@@ -3332,3 +3362,4 @@ async function handleTvlRead(
 
 // Test-only transport seam, never mounted as a route.
 export { fetchText as __fetchTvlTextForTests };
+export { upstreamFailure as __upstreamFailureForTests };
