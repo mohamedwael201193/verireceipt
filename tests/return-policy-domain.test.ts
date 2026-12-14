@@ -122,6 +122,16 @@ describe('handleReturnPolicy with a bare domain',()=>{
     expect(r.data_status).toBe('source_unavailable');
     expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
   });
+  it('a 401 or a 5xx on both paths is a limit of our read, not a fact that the site has no policy page',async()=>{
+    for(const code of [401,500,503]){
+      resetReturnPolicyBudgetForTests();
+      stub({[REFUND]:new Response('no',{status:code}),[RETURN]:new Response('no',{status:code})});
+      const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+      expect(r.return_window_days).toBeNull();
+      expect(r.data_status).toBe('source_unavailable');
+      expect(r.answer).toBe('thepihut.com: the return window could not be verified.');
+    }
+  });
   it('a 404 on both paths is a response, so the site is read and has no policy page: no_policy_section',async()=>{
     stub({});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
     expect(r.return_window_days).toBeNull();expect(r.data_status).toBe('no_policy_section');

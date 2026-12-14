@@ -134,7 +134,10 @@ export async function handleDomainReturnPolicy(domain:string,takeBudget:()=>bool
    raw=body.raw;fetchedAt=body.fetchedAt;
   }catch(error){
    if(error&&typeof error==='object'&&(error as {code?:string}).code==='POLICY_BUDGET')throw error;
-   if(publicSourceStatus(error)!==undefined&&redirectTargetOf(error)===undefined)answered=true;
+   // Only "not found" is an answer about the site. An auth wall or a server error is a limit of our read, and
+   // calling it no_policy_section would turn our failure into a statement that the retailer publishes no policy.
+   const status=publicSourceStatus(error);
+   if((status===404||status===410)&&redirectTargetOf(error)===undefined)answered=true;
    if(['http_403','http_429'].includes(publicSourceFailure(error))){blocked=true;break;}
    continue;
   }
