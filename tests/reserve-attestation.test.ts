@@ -15,10 +15,14 @@ import { sha256Hex } from "../src/core/receipt";
 const roundBlast = readFileSync(join(__dirname, "fixtures/reserve-attestation/wbtc-round-blastapi.json"), "utf8");
 const roundDrpc = readFileSync(join(__dirname, "fixtures/reserve-attestation/wbtc-round-drpc.json"), "utf8");
 const decBody = readFileSync(join(__dirname, "fixtures/reserve-attestation/wbtc-decimals-blastapi.json"), "utf8");
-function stub(opts: { round?: string; dec?: string; down?: boolean; emptyRound?: boolean; supplyDown?: boolean; supplyDecimals?: string } = {}): void {
+function stub(opts: { round?: string; dec?: string; down?: boolean; emptyRound?: boolean; supplyDown?: boolean; supplyDecimals?: string; blockNumber?: number } = {}): void {
   vi.stubGlobal("fetch", async (_url: unknown, init?: { body?: string }) => {
     if (opts.down) throw new Error("rpc outage");
-    const call = JSON.parse(String(init?.body ?? "{}")).params?.[0];
+    const req = JSON.parse(String(init?.body ?? "{}"));
+    if (opts.blockNumber !== undefined && req.method === "eth_getBlockByNumber") {
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { number: "0x" + opts.blockNumber.toString(16) } }), { status: 200 });
+    }
+    const call = req.params?.[0];
     const data = call?.data;
     if (call?.to?.toLowerCase() === "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599") {
       if (opts.supplyDown) throw new Error("sensitive upstream token error");
@@ -58,6 +62,33 @@ describe("ASSET_RESERVE_ATTESTATION_GENERAL", () => {
     expect(sha256Hex(stored.evidence)).toBe(receipt.raw_response_sha256);
     expect(String(stored.evidence)).toContain("micro_remainder");
   });
+  it("names the finalized block as well as the round, and says so when only the round was read", async () => {
+    stub({ blockNumber: 24001234 });
+    const withBlock = await handleReserveAttestation({ asset: "WBTC" });
+    expect(withBlock.block_number).toBe(24001234);
+    expect(String(withBlock.block)).toContain("block 24001234 (finalized)");
+    expect(String(withBlock.block)).toContain("round ");
+    vi.unstubAllGlobals();
+    stub(); // the stub answers the block read with a round body, so no block number can be parsed
+    const noBlock = await handleReserveAttestation({ asset: "WBTC" });
+    expect(noBlock.block_number).toBeNull();
+    expect(String(noBlock.block)).not.toContain("block ");
+  });
+  it("serves the reserve and states the scope mismatch where a ratio would mislead", async () => {
+    stub();
+    const cb = await handleReserveAttestation({ asset: "cbBTC" });
+    expect(cb.attested_reserve).toBeGreaterThan(0);
+    expect(cb.collateral_ratio_pct).toBeNull();
+    expect(cb.reserve_coverage).toBe("all_chains");
+    expect(cb.collateral_ratio_scope).toBe("ethereum");
+    expect(String(cb.answer)).toContain("supply unavailable");
+    // BGBTC is in the same class by its own feed note, and the registry says so without a live read (its captured round
+    // is past its heartbeat, so calling the handler here would test staleness, not scope).
+    expect(POR_FEEDS.BGBTC.reserveCoverage).toBe("all_chains");
+    expect(POR_FEEDS.WBTC.reserveCoverage).toBe("ethereum");
+    expect(POR_FEEDS.CBBTC.reserveCoverage).toBe("all_chains");
+    expect(POR_FEEDS.TUSD.reserveCoverage).toBe("all_chains");
+  });
   it("an RPC outage answers the limitation and an empty feed answer still fails closed", async () => {
     stub({ down: true });
     // A 502 here scores nothing and counts toward taking the intent out, so an unreachable quorum answers 200 with
@@ -78,14 +109,21 @@ describe("ASSET_RESERVE_ATTESTATION_GENERAL", () => {
 
 
 describe("reserve supply scope from actual RPC bodies", () => {
-  it("leads with human reserve and compares only to Ethereum supply without a global ratio", async () => {
+  it("leads with human reserve and publishes the Ethereum-supply ratio in collateral_ratio_pct with its denominator scope", async () => {
     stub();
     const out = await handleReserveAttestation({ asset: "WBTC" });
     expect(out.ethereum_total_supply).toBe(116381.88357262);
     expect(out.reserve_vs_ethereum_supply_pct).toBeCloseTo(116144.74510048 / 116381.88357262 * 100, 8);
-    expect(out.collateral_ratio_pct).toBeNull();
-    expect(out.answer).toContain("not a global collateral ratio");
-    expect(out.answer).toContain("other native chains are excluded");
+    // The ratio we can defend is published, not withheld: collateral_ratio_pct carries the
+    // reserve over Ethereum-native issuance, and the denominator's scope is machine-readable.
+    // WBTC is the asset whose attestation and denominator cover the same issuance, so it publishes a
+    // collateral ratio; the scopes are served as data rather than argued against in prose.
+    expect(out.collateral_ratio_pct).toBeCloseTo(116144.74510048 / 116381.88357262 * 100, 8);
+    expect(out.collateral_ratio_pct).toBe(out.reserve_vs_ethereum_supply_pct);
+    expect(out.collateral_ratio_scope).toBe("ethereum");
+    expect(out.reserve_coverage).toBe("ethereum");
+    expect(out.answer).toContain(`collateral_ratio_pct ${(out.collateral_ratio_pct as number).toFixed(2)}%`);
+    expect(out.answer).toContain("both ethereum");
     expect(String(out.answer).indexOf("116,144.74510048")).toBeLessThan(String(out.answer).indexOf("micro-units"));
     expect(out.updated_at).toBe(new Date(1795338491 * 1000).toISOString());
     expect(out.heartbeat_seconds).toBe(86400);
@@ -97,7 +135,9 @@ describe("reserve supply scope from actual RPC bodies", () => {
   it("keeps the reserve but does not invent supply or ratio on supply quorum failure", async () => {
     stub({ supplyDown: true }); const out = await handleReserveAttestation({ asset: "WBTC" });
     expect(out.attested_reserve).toBe(116144745100); expect(out.ethereum_total_supply).toBeNull();
-    expect(out.reserve_vs_ethereum_supply_pct).toBeNull(); expect(out.answer).toContain("supply unavailable");
+    expect(out.reserve_vs_ethereum_supply_pct).toBeNull(); expect(out.collateral_ratio_pct).toBeNull();
+    expect(out.answer).toContain("supply unavailable");
+    expect(out.answer).toContain("collateral_ratio_pct is null");
     expect(JSON.stringify(out)).not.toContain("sensitive upstream");
   });
   it("rejects wrong token decimals as unavailable rather than scaling a false supply", async () => {
@@ -128,8 +168,20 @@ describe("all enabled token bindings from two live RPC captures", () => {
     const out = await handleReserveAttestation({ asset });
     const expected = Number(BigInt(JSON.parse(raw("supply", "blast")).result)) / 10 ** decimals;
     expect(out.ethereum_total_supply).toBe(expected);
-    expect(out.reserve_vs_ethereum_supply_pct).toBeCloseTo(Number(out.reserve_units) / expected * 100, 8);
-    expect(out.collateral_ratio_pct).toBeNull();
+    const ratio = Number(out.reserve_units) / expected * 100;
+    expect(out.reserve_vs_ethereum_supply_pct).toBeCloseTo(ratio, 8);
+    expect(out.collateral_ratio_scope).toBe("ethereum");
+    // Scope agreement decides the field, not arithmetic: WBTC's attestation covers Ethereum-native
+    // issuance like the denominator, cbBTC's and TUSD's cover issuance on chains we do not read.
+    if (asset === "WBTC") {
+      expect(out.reserve_coverage).toBe("ethereum");
+      expect(out.collateral_ratio_pct).toBeCloseTo(ratio, 8);
+    } else {
+      expect(out.reserve_coverage).toBe("all_chains");
+      expect(out.collateral_ratio_pct).toBeNull();
+      expect(out.answer).toContain("served as reserve_vs_ethereum_supply_pct");
+      expect(out.answer).not.toContain(`collateral_ratio_pct ${ratio.toFixed(2)}%`);
+    }
   });
 });
 describe('existing-feed exact address and case aliases',()=>{
@@ -156,7 +208,9 @@ it('mixed assets saturate16 underlying optional keys, retain cap after timeout, 
 describe('required feed real transport budget',()=>{
  it.each(['fetch','body'])('%s ignores abort: fails closed at9s, retains all9feed keys across repeated requests, late bytes create no answer',async mode=>{
   const {resetReserveFeedReadsForTests}=await import('../src/handlers/reserveAttestation');resetReserveFeedReadsForTests();vi.useFakeTimers();let calls=0;const releases:(()=>void)[]=[];
-  vi.stubGlobal('fetch',async()=>{calls++;if(mode==='fetch')return new Promise<Response>(r=>releases.push(()=>r(new Response(decBody))));return new Response(new ReadableStream({start(c){releases.push(()=>{c.enqueue(new TextEncoder().encode(decBody));c.close();});}}));});
+  // The finalized-block read runs in parallel with the feed round and is not one of the nine REQUIRED feed reads this
+  // test accounts for, so it is answered at once and kept out of `calls`.
+  vi.stubGlobal('fetch',async(_u:any,o:any)=>{if(JSON.parse(o.body).method==='eth_getBlockByNumber')return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:{number:'0x16e3600'}}));calls++;if(mode==='fetch')return new Promise<Response>(r=>releases.push(()=>r(new Response(decBody))));return new Response(new ReadableStream({start(c){releases.push(()=>{c.enqueue(new TextEncoder().encode(decBody));c.close();});}}));});
   try{let settled=false;const promise=Promise.all(['WBTC','cbBTC','TUSD'].map(asset=>handleReserveAttestation({asset}).catch(e=>e))).then(x=>{settled=true;return x;});await vi.advanceTimersByTimeAsync(8999);expect(settled).toBe(false);expect(calls).toBe(9);await vi.advanceTimersByTimeAsync(1);const errors=await promise;for(const e of errors)expect(e).toMatchObject({measured:false,reason_code:'REQUEST_BUDGET_EXCEEDED'});for(const asset of ['WBTC','cbBTC','TUSD'])expect(await handleReserveAttestation({asset})).toMatchObject({measured:false});expect(calls).toBe(9);releases.shift()!();await vi.advanceTimersByTimeAsync(1);const again=handleReserveAttestation({asset:'WBTC'}).catch(e=>e);await vi.advanceTimersByTimeAsync(1);expect(calls).toBe(10);await vi.advanceTimersByTimeAsync(9000);expect(await again).toMatchObject({measured:false});for(const r of releases)r();await vi.advanceTimersByTimeAsync(1);}finally{resetReserveFeedReadsForTests();vi.useRealTimers();}
  });
  it('successful decimals consume shared budget; stalled round refuses exactly at9s not17s',async()=>{const {resetReserveFeedReadsForTests}=await import('../src/handlers/reserveAttestation');resetReserveFeedReadsForTests();vi.useFakeTimers();const releases:(()=>void)[]=[];vi.stubGlobal('fetch',async(_u:any,o:any)=>{const c=JSON.parse(o.body).params[0];if(c.data==='0x313ce567'){await new Promise(r=>setTimeout(r,8000));return new Response(decBody);}return new Promise<Response>(r=>releases.push(()=>r(new Response(roundBlast))));});try{let settled=false;const pending=handleReserveAttestation({asset:'WBTC'}).then(x=>{settled=true;return x;},e=>{settled=true;return e;});await vi.advanceTimersByTimeAsync(8999);expect(settled).toBe(false);await vi.advanceTimersByTimeAsync(1);expect(settled).toBe(true);expect(await pending).toMatchObject({measured:false,reason_code:'REQUEST_BUDGET_EXCEEDED'});for(const r of releases)r();await vi.advanceTimersByTimeAsync(1000);expect(settled).toBe(true);}finally{resetReserveFeedReadsForTests();vi.useRealTimers();}});
@@ -167,7 +221,11 @@ describe('required feed real transport budget',()=>{
 describe('verified additional reserve feeds',()=>{
  const fixture=JSON.parse(readFileSync(join(__dirname,'fixtures/reserve-attestation/expansion-20261125.json'),'utf8'));
  it.each(fixture.feeds)('$asset exact feed identity, micro value, units, heartbeat and evidence from captured3-leg bodies',async(f:any)=>{
-  const seen:any[]=[];vi.stubGlobal('fetch',async(url:any,o:any)=>{const c=JSON.parse(o.body).params[0];seen.push(c);expect(c.to).toBe(f.proxy);expect(['0x313ce567','0xfeaf968c']).toContain(c.data);const leg=f.legs.find((l:any)=>l.url===String(url));expect(leg).toBeDefined();return new Response(c.data==='0x313ce567'?leg.decimals.raw:leg.round.raw);});
+  const seen:any[]=[];vi.stubGlobal('fetch',async(url:any,o:any)=>{const req=JSON.parse(o.body);
+   // The handler reads the finalized block in parallel with the feed round (it names the block beside the round), so a
+   // block read reaches this stub too. It is answered here and kept OUT of `seen`, which counts only the feed reads.
+   if(req.method==='eth_getBlockByNumber')return new Response(JSON.stringify({jsonrpc:'2.0',id:1,result:{number:'0x16e3600'}}));
+   const c=req.params[0];seen.push(c);expect(c.to).toBe(f.proxy);expect(['0x313ce567','0xfeaf968c']).toContain(c.data);const leg=f.legs.find((l:any)=>l.url===String(url));expect(leg).toBeDefined();return new Response(c.data==='0x313ce567'?leg.decimals.raw:leg.round.raw);});
   const decimals=Number(BigInt(JSON.parse(f.legs[0].decimals.raw).result));const rd=parseRoundData(JSON.parse(f.legs[0].round.raw).result);const micro=decimals<=6?rd.answer*10n**BigInt(6-decimals):rd.answer/10n**BigInt(decimals-6);
   const out=await handleReserveAttestation({asset:f.asset.toLowerCase()});expect(out).toMatchObject({asset:f.asset,attested_reserve:Number(micro),reserve_unit:f.reserve_unit,heartbeat_seconds:f.heartbeat,ethereum_total_supply:null,reserve_vs_ethereum_supply_pct:null,collateral_ratio_pct:null});expect(out.source_feed).toContain(f.proxy);expect(out.answer).toContain(f.reserve_unit);expect(seen).toHaveLength(6);
   const stored=await getReceiptEvidence((out.receipt as any).receipt_id);const evidence=JSON.parse(Buffer.from(stored.evidence!).toString());expect(evidence).toMatchObject({proxy:f.proxy,heartbeat_seconds:f.heartbeat,reserve_unit:f.reserve_unit,answer_raw:rd.answer.toString()});expect(sha256Hex(stored.evidence!)).toBe((out.receipt as any).raw_response_sha256);
@@ -178,7 +236,9 @@ describe('verified additional reserve feeds',()=>{
   // 2026-11-26 expansion: stETH, eETH, BGBTC, HBTC, swETH, rswETH, C1USD from captured 3-leg bodies.
   const fx26 = JSON.parse(readFileSync(join(__dirname, "fixtures/reserve-attestation/expansion-20261126.json"), "utf8"));
   const legStub = (f: any, round?: (leg: any) => string) => vi.stubGlobal("fetch", async (url: any, o: any) => {
-    const c = JSON.parse(o.body).params[0]; expect(c.to).toBe(f.proxy);
+    const req = JSON.parse(o.body);
+    if (req.method === "eth_getBlockByNumber") return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { number: "0x16e3600" } }));
+    const c = req.params[0]; expect(c.to).toBe(f.proxy);
     const leg = f.legs.find((l: any) => l.url === String(url)); expect(leg).toBeDefined();
     return new Response(c.data === "0x313ce567" ? leg.decimals.raw : round ? round(leg) : leg.round.raw);
   });

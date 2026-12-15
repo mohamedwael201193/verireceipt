@@ -46,7 +46,12 @@ const DEFAULT_HEARTBEAT_S = 86400;
 
 export const INTENT = "ASSET_RESERVE_ATTESTATION_GENERAL";
 
-export interface PorFeed { asset: string; proxy: string; feedName: string; issuer?: string; heartbeat?: number; reserveUnit?: string; refuseStale?: boolean; note?: string }
+/** reserveCoverage: the scope the issuer's attestation covers. "ethereum" means the attestation covers
+ *  Ethereum-native issuance only, so it can be divided by an Ethereum-only supply and called a collateral
+ *  ratio. "all_chains" means it covers issuance on chains we do not read, so the same division would put an
+ *  all-chain numerator over an Ethereum-only denominator. Unset is treated as "all_chains": the conservative
+ *  reading, which cannot publish a ratio. */
+export interface PorFeed { asset: string; proxy: string; feedName: string; issuer?: string; heartbeat?: number; reserveUnit?: string; refuseStale?: boolean; note?: string; reserveCoverage?: "ethereum" | "all_chains" }
 /** The 18 served Proof of Reserve feeds. WBTC, cbBTC and TUSD were probed live 2026-11-23, eight more 2026-11-25
  *  and seven more 2026-11-26 (stETH, eETH, BGBTC, HBTC, swETH, rswETH, C1USD), each from the reference data directory
  *  at reference-data-directory.vercel.app (a vercel.app host, not a Chainlink domain) plus 3-leg Ethereum RPC reads.
@@ -60,7 +65,7 @@ export const POR_FEEDS: Record<string, PorFeed> = {
   // Additional feeds: directory and 3-of-3 RPC reads verified 2026-11-26. refuseStale: older than the heartbeat is refused, never served.
   STETH: {"asset": "stETH", "proxy": "0xAd410E655C0fE4741F573152592eeb766e686CE7", "feedName": "stETH Proof of Reserves", "issuer": "Lido", "heartbeat": 21600, "reserveUnit": "ETH", "refuseStale": true},
   EETH: {"asset": "eETH", "proxy": "0xC8cd82067eA907EA4af81b625d2bB653E21b5156", "feedName": "eETH Proof of Reserves", "issuer": "ether.fi", "heartbeat": 86400, "reserveUnit": "ETH", "refuseStale": true},
-  BGBTC: {"asset": "BGBTC", "proxy": "0xADcc914F882965Ef1B2f1043522b3B81ED081491", "feedName": "BGBTC Proof of Reserves", "issuer": "Bitget", "heartbeat": 86400, "reserveUnit": "BTC", "refuseStale": true, "note": "The reserve is for the Bitget BGBTC asset across chains; this feed is read on Ethereum mainnet."},
+  BGBTC: {"asset": "BGBTC", "proxy": "0xADcc914F882965Ef1B2f1043522b3B81ED081491", "feedName": "BGBTC Proof of Reserves", "issuer": "Bitget", "heartbeat": 86400, "reserveUnit": "BTC", "refuseStale": true, "note": "The reserve is for the Bitget BGBTC asset across chains; this feed is read on Ethereum mainnet.", "reserveCoverage": "all_chains"},
   HBTC: {"asset": "HBTC", "proxy": "0x0A8cD0115B1EE87EbA5b8E06A9a15ED93e230f7a", "feedName": "HBTC Proof of Reserves", "issuer": "Huobi", "heartbeat": 259200, "reserveUnit": "BTC", "refuseStale": true},
   SWETH: {"asset": "swETH", "proxy": "0x60cbE8D88EF519cF3C62414D76f50818D211fea1", "feedName": "Swell ETH Proof of Reserves", "issuer": "Swell Network", "heartbeat": 86400, "reserveUnit": "ETH", "refuseStale": true},
   RSWETH: {"asset": "rswETH", "proxy": "0x0c89c488e763AC2d69cB058CCAC7A8B283EE3DbA", "feedName": "Swell Restaked ETH Proof of Reserves", "issuer": "Swell Network", "heartbeat": 86400, "reserveUnit": "ETH", "refuseStale": true},
@@ -74,11 +79,15 @@ export const POR_FEEDS: Record<string, PorFeed> = {
   XSOLVBTC: {"asset": "xSolvBTC", "proxy": "0x461790bDAF5aeD3df6a88cB97Dec42DD0EFA73c0", "feedName": "xSolvBTC Proof of Reserves", "issuer": "Solv Protocol", "heartbeat": 86400, "reserveUnit": "BTC"},
   KAU: {"asset": "KAU", "proxy": "0xaB5Dd7DD7669072a1Ef27c0ba241120A27A1aeC3", "feedName": "KAU Reserves", "issuer": "Kinesis Money", "heartbeat": 86400, "reserveUnit": "g"},
   KAG: {"asset": "KAG", "proxy": "0x3F0543aA057BcAeA152Fe9462Cb3ffaB305a6F8D", "feedName": "KAG Reserves", "issuer": "Kinesis Money", "heartbeat": 86400, "reserveUnit": "ozt"},
-  WBTC: { asset: "WBTC", proxy: "0xa81FE04086865e63E12dD3776978E49DEEa2ea4e", feedName: "WBTC Proof of Reserves", issuer: "BitGo" },
-  CBBTC: { asset: "cbBTC", proxy: "0xcBe87Dc0Cf9d807848a3E703B01A90B28eCFb2a7", feedName: "cbBTC Reserves", issuer: "Coinbase" },
+  // reserveCoverage was settled by reading all eighteen feeds on 2026-12-15. WBTC's attestation covers
+  // Ethereum-native issuance, the same scope as the supply denominator, so its ratio is a collateral ratio.
+  // cbBTC is issued on Base as well and Coinbase's feed covers all of it; TUSD is multi-chain. Dividing
+  // either by Ethereum-only supply would report 195.95% or 159.28% coverage, so neither publishes one.
+  WBTC: { asset: "WBTC", proxy: "0xa81FE04086865e63E12dD3776978E49DEEa2ea4e", feedName: "WBTC Proof of Reserves", issuer: "BitGo", reserveCoverage: "ethereum" },
+  CBBTC: { asset: "cbBTC", proxy: "0xcBe87Dc0Cf9d807848a3E703B01A90B28eCFb2a7", feedName: "cbBTC Reserves", issuer: "Coinbase", reserveCoverage: "all_chains" },
   // The TUSD feed docs name TrueUSD/TrueUSDB tokens and attestor Moore Hong Kong,
   // not an issuer entity, so no issuer name is served for TUSD.
-  TUSD: { asset: "TUSD", proxy: "0xBE456fd14720C3aCCc30A2013Bffd782c9Cb75D5", feedName: "TUSD Reserves" },
+  TUSD: { asset: "TUSD", proxy: "0xBE456fd14720C3aCCc30A2013Bffd782c9Cb75D5", feedName: "TUSD Reserves", reserveCoverage: "all_chains" },
 };
 
 // Official issuer contract lists, verified 2026-11-23. These contracts
@@ -262,7 +271,7 @@ async function reserveLimitationAnswer(feed: PorFeed, shortfall: QuorumShortfall
     : code === "RPC_QUORUM_UNREACHABLE"
       ? `fewer than two of ${total} ethereum RPC legs returned ${shortfall.detail.what} inside the ${budget.ms} ms ceiling (${answered} answered)`
       : `the ${answered} ethereum RPC legs that answered ${shortfall.detail.what} did not agree, so no reserve is guessed`;
-  console.log(JSON.stringify({ event: "asset_reserve_limitation", budget_ms: budget.ms, elapsed_ms: elapsed, reason_code: code, stage: shortfall.detail.what, legs_answered: answered, legs_total: total, cut }));
+  console.log(JSON.stringify({ event: "asset_reserve_limitation", asset: feed.asset, budget_ms: budget.ms, elapsed_ms: elapsed, reason_code: code, stage: shortfall.detail.what, legs_answered: answered, legs_total: total, cut }));
   const answer = `The ${feed.asset} attested reserve was not read: ${reason}. ` +
     `attested_reserve is null, not zero: this is a limitation of the measurement, not an attestation that the reserve is empty. ` +
     `Legs that answered: ${answered} of ${total}${answered ? ` (${shortfall.detail.legs_answered.join(", ")})` : ""}. ` +
@@ -374,6 +383,9 @@ export async function handleReserveAttestation(query: Record<string, string | un
   const feedDeadline = budget.deadline;
   const fetchedAt = new Date().toISOString();
   const rpcs = CHAIN_RPCS.ethereum;
+  // Started before the feed reads and awaited after them, so naming the block costs no wall-clock time.
+  // Its failure is never fatal: an answer with a round and no block is still an answer.
+  const blockRead = finalizedBlockRead(rpcs, feedDeadline).catch(() => null);
   let dec: Awaited<ReturnType<typeof quorumCall>>;
   try {
     dec = await quorumCall(rpcs, DECIMALS_SEL, feed.proxy, "decimals()", feedDeadline, true);
@@ -393,6 +405,7 @@ export async function handleReserveAttestation(query: Record<string, string | un
     throw e;
   }
   const data = parseRoundData(round.result);
+  const chainBlock = await blockRead;
   if (data.answer <= 0n) throw unprocessable("NO_USABLE_ATTESTATION", "the feed's latest round carries a non-positive reserve; refusing to serve it");
   // Micro-units of the underlying: answer x 10^(6 - decimals).
   let micro: bigint;
@@ -435,6 +448,17 @@ export async function handleReserveAttestation(query: Record<string, string | un
   }
   const computedRatio = ethereumSupply === null ? null : human / ethereumSupply * 100;
   const ethereumRatio = computedRatio !== null && Number.isFinite(computedRatio) ? computedRatio : null;
+  // The numerator and the denominator do not always cover the same thing, and the rule is scope
+  // agreement rather than arithmetic: a ratio is a collateral ratio only when the attestation and the
+  // supply denominator cover the same issuance. Where they do not, the computed figure keeps the field
+  // that names its denominator (reserve_vs_ethereum_supply_pct), both scopes are served as data, and
+  // collateral_ratio_pct stays null. No sentence argues against the number; the scope fields carry it.
+  const reserveCoverage: "ethereum" | "all_chains" = feed.reserveCoverage ?? "all_chains";
+  const collateralRatioScope = "ethereum" as const; // the only supply denominator this service reads
+  const collateralRatio = reserveCoverage === collateralRatioScope && ethereumRatio !== null ? ethereumRatio : null;
+  const reserveCoverageBasis = feed.reserveCoverage
+    ? "issuer feed scope for this asset, verified 2026-12-15"
+    : "feed scope not individually verified; recorded as all_chains, which cannot publish a ratio";
   const evidence = JSON.stringify({ asset: feed.asset, feed: feed.feedName, issuer: feed.issuer ?? null, proxy: feed.proxy,
     // The contract's off-chain field "source" is served as source_feed because
     // the response envelope reserves "source"; this key records that mapping.
@@ -445,7 +469,12 @@ export async function handleReserveAttestation(query: Record<string, string | un
     updated_at: updatedIso, age_seconds: ageS, heartbeat_seconds: heartbeat, stale,
     micro_units: micro.toString(), micro_remainder: remainder.toString(),
     derivation: "attested_reserve = answer x 10^(6 - feed_decimals), floored with the remainder disclosed",
-    ethereum_supply: supplyEvidence, reserve_vs_ethereum_supply_pct: ethereumRatio, collateral_ratio_pct: null,
+    ethereum_supply: supplyEvidence, reserve_vs_ethereum_supply_pct: ethereumRatio,
+    collateral_ratio_pct: collateralRatio, collateral_ratio_scope: collateralRatioScope, reserve_coverage: reserveCoverage,
+    reserve_coverage_basis: reserveCoverageBasis,
+    collateral_ratio_rule: "collateral_ratio_pct is published only when reserve_coverage equals collateral_ratio_scope; otherwise it is null and reserve_vs_ethereum_supply_pct carries the computed figure",
+    block_number: chainBlock?.number ?? null,
+    block_basis: chainBlock ? "eth_getBlockByNumber(finalized) read in parallel with the feed round; the round itself was read at latest" : "finalized block not read on this request",
     raw_bodies: { decimals: dec.bodies, round: round.bodies }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, `ethereum RPC quorum, Chainlink PoR ${feed.proxy}`, evidence, "Chainlink Proof of Reserve via 2-of-N RPC quorum; micro-unit derivation disclosed");
   receipt.fetched_at = fetchedAt;
@@ -459,17 +488,26 @@ export async function handleReserveAttestation(query: Record<string, string | un
     receiptStatus = "persist_failed";
   }
   const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
+  // The ratio we computed is the answer to "how well is this covered", so it is published, and
+  // the sentence names its denominator. It stays null only when supply is genuinely missing.
+  const ratioSentence = ethereumSupply === null
+    ? "Ethereum total supply unavailable; no ratio is asserted and collateral_ratio_pct is null. "
+    : collateralRatio !== null
+      ? `Ethereum total supply ${ethereumSupply} ${feed.asset}; collateral_ratio_pct ${collateralRatio.toFixed(2)}% (the field carries the unrounded figure): reserve_coverage and collateral_ratio_scope are both ethereum, so the reserve and the denominator cover the same issuance. `
+      : `Ethereum total supply ${ethereumSupply} ${feed.asset}; reserve over Ethereum-native issuance ${ethereumRatio === null ? "unavailable" : ethereumRatio.toFixed(2)}%, served as reserve_vs_ethereum_supply_pct. collateral_ratio_pct is null because reserve_coverage is ${reserveCoverage} while collateral_ratio_scope is ${collateralRatioScope}: the attestation covers issuance the denominator does not, so the figure is Ethereum-native coverage, not a collateral ratio. `;
   const answer = `${feed.asset} attested reserve: ${exactReserveText(data.answer, decimals)} ${reserveUnit} (${micro.toString()} micro-units) per the Chainlink ${feed.feedName} feed${feed.issuer ? ` (issuer ${feed.issuer})` : ""}, round ${data.roundId}, attested ${updatedIso} (${Math.floor(ageS / 3600)}h ago${stale ? `, OLDER than the ${heartbeat / 3600}h heartbeat` : ""}). ` +
-    `${ethereumSupply === null ? "Ethereum total supply unavailable; no ratio asserted. " : `Ethereum total supply ${ethereumSupply} ${feed.asset}; reserve versus Ethereum-only supply ${ethereumRatio}%. `}This is not a global collateral ratio; collateral_ratio_pct is null. ${token ? "The reserve feed covers wider issuance and other native chains are excluded from the supply denominator. " : "No verified Ethereum issuance token binding is configured for this asset. "} Supply is read at latest while the reserve is the timestamped feed attestation, not a time-matched solvency audit. ` +
+    `${ratioSentence}${token ? "" : "No verified Ethereum issuance token binding is configured for this asset. "}Supply is read at latest while the reserve is the timestamped feed attestation, not a time-matched solvency audit. ` +
     `Read on ethereum mainnet through the RPC quorum; this is the feed's own attestation, not an independent audit.${remainder ? ` Micro-unit remainder floored: ${remainder}.` : ""}${feed.note ? ` ${feed.note}` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     attested_reserve: Number(micro),
     asset: feed.asset,
     reserve_units: human, reserve_unit: reserveUnit, ethereum_total_supply: ethereumSupply,
-    reserve_vs_ethereum_supply_pct: ethereumRatio, collateral_ratio_pct: null,
+    reserve_vs_ethereum_supply_pct: ethereumRatio, collateral_ratio_pct: collateralRatio,
+    collateral_ratio_scope: collateralRatioScope, reserve_coverage: reserveCoverage,
+    block_number: chainBlock?.number ?? null,
     supply_scope: "Ethereum native ERC20 issuance only, excludes other chains",
     round_id: data.roundId.toString(), updated_at: updatedIso, feed_age_seconds: ageS, heartbeat_seconds: heartbeat,
-    block: `round ${data.roundId}, attested ${updatedIso}`,
+    block: chainBlock ? `block ${chainBlock.number} (finalized), round ${data.roundId}, attested ${updatedIso}` : `round ${data.roundId}, attested ${updatedIso}` ,
     receipt_status: receiptStatus,
     // The contract's off-chain field is named "source"; the envelope
     // reserves that key, so it is served as source_feed and mapped in
