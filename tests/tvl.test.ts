@@ -4669,9 +4669,11 @@ describe('handleTvl A5-fix2 (J2-R2)', () => {
     expect(counts.protocol).toBe(0);
     // The bound is 2 s, not 900 ms, and the title says 2 s rather than "2x cap" because 2 s is not 2x cap.
     // A tight bound only measures machine load: this failed once in a nine-file parallel run and passed alone
-    // and in a repeat of the same combined run, and no assertion here identifies which claim it broke. What a
-    // generous bound still catches is the failure mode that matters - an accidental synchronous loop that
-    // leaves the counts and the reason code correct but spends seconds doing it.
+    // and in a repeat of the same combined run, and no assertion here identifies which claim it broke. That the
+    // wall assertions in this file are load-sensitive in normal operation is not a guess - the sibling retry
+    // test above records 1,482 ms wall for a ~210 ms fetch portion because receipt writes contend on the shared
+    // test DB. What a generous bound still catches is the failure mode that matters - an accidental synchronous
+    // loop that leaves the counts and the reason code correct but spends seconds doing it.
     expect(wall).toBeLessThan(2000);
   });
 
