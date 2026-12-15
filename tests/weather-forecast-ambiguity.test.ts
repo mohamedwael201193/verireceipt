@@ -37,6 +37,18 @@ const GEO_SPRINGFIELD_PREFIX = readFileSync(join(FX, 'geocode-springfield-prefix
 //   - springfield-notplace: same name, same country, a real population, and feature_code ISL. It clears the name and the
 //     population branches and is excluded only by the populated-place requirement.
 const GEO_SPRINGFIELD_NOTPLACE = readFileSync(join(FX, 'geocode-springfield-notplace.json'), 'utf8');
+// TWO MORE SYNTHETIC BODIES FOR THE RULE'S EDGE - the rivals it does NOT disclose, which is the half of the rule a
+// reader cannot see from the hits alone:
+//   - springfield-smallrival: same name, same country, a real PPL population of 90,000 against the chosen 200,000. That is
+//     0.45 of the chosen population, under the half line, so a city of ninety thousand people sharing the name goes
+//     undisclosed. This is the rule's real miss and it is deliberate: below half, the size gap is usually what a reader
+//     means by the bare name, and disclosing every namesake village would bury the sentence. Pinned so that changing the
+//     threshold is a change someone has to make on purpose.
+//   - springfield-nopop-samecountry: same name, same country, and the source gives NO population. GeoNames leaves
+//     population off plenty of PPL rows, so this is the common shape rather than an exotic one, and such a place is never
+//     disclosed. Same edge, different clause: presence of the number, not its size.
+const GEO_SPRINGFIELD_SMALLRIVAL = readFileSync(join(FX, 'geocode-springfield-smallrival.json'), 'utf8');
+const GEO_SPRINGFIELD_NOPOP_SAME = readFileSync(join(FX, 'geocode-springfield-nopop-samecountry.json'), 'utf8');
 const FROZEN_UTC = '2026-11-23T10:00:00Z';
 
 function stub(geoBody: string) {
@@ -84,6 +96,16 @@ describe('the rule: which second candidate is plausible', () => {
     // Synthetic: feature_code ISL, so the name and the population both pass and only the populated-place requirement keeps
     // it out of the disclosure.
     expect(resolveGeocode(GEO_SPRINGFIELD_NOTPLACE, 'Springfield').ambiguity).toBeUndefined();
+  });
+
+  it('does not disclose a same-country rival of 90,000 against a chosen 200,000 - the half-population edge', () => {
+    // The rule's deliberate miss, named: under half the chosen population a same-name same-country city is not disclosed.
+    expect(resolveGeocode(GEO_SPRINGFIELD_SMALLRIVAL, 'Springfield').ambiguity).toBeUndefined();
+  });
+
+  it('does not disclose a same-name place the source gives no population for, even in the same country', () => {
+    // GeoNames omits population on many PPL rows; absent is not small, and neither is disclosed.
+    expect(resolveGeocode(GEO_SPRINGFIELD_NOPOP_SAME, 'Springfield').ambiguity).toBeUndefined();
   });
 
   it('does not treat a different NAME as a rival, however large', () => {
