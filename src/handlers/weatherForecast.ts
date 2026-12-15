@@ -103,35 +103,11 @@ export function haversineKm(aLat: number, aLon: number, bLat: number, bLon: numb
   return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-/** Letters with a stroke or a ligature that NFD does NOT decompose into a base letter plus a combining mark. Without this
- *  map the punctuation sweep below DELETES them: "Bodo" with an o-slash folds to "bod", "Sonderborg" to "s nderborg",
- *  "Lodz" to "odz". That both loses the match against the same name spelled without the stroke and truncates the folded
- *  string into collisions - "Bodo" folding to the same key as "Bod" is a latent wrong match, not a cosmetic one. */
-const STROKED_LETTERS: Record<string, string> = {
-  "\u00f8": "o", "\u00d8": "o",   // o-slash
-  "\u0142": "l", "\u0141": "l",   // l-stroke
-  "\u0111": "d", "\u0110": "d",   // d-stroke
-  "\u00f0": "d", "\u00d0": "d",   // eth
-  "\u00fe": "th", "\u00de": "th", // thorn
-  "\u00df": "ss",                  // eszett
-  "\u00e6": "ae", "\u00c6": "ae", // ae ligature
-  "\u0153": "oe", "\u0152": "oe", // oe ligature
-  "\u0127": "h",                   // h-stroke
-  "\u0131": "i",                   // dotless i
-  "\u0167": "t",                   // t-stroke
-};
+import { foldPlace } from "../core/placeFold";
 
-/** Fold a place string to a comparable form: stroked letters mapped to their base letter, then lower case, accents and
- *  diacritics stripped, punctuation to spaces. Exported so a test can print the folded pairs the rule compares. */
-export function foldPlace(value: string): string {
-  return value
-    .replace(/[\u00f8\u00d8\u0142\u0141\u0111\u0110\u00f0\u00d0\u00fe\u00de\u00df\u00e6\u00c6\u0153\u0152\u0127\u0131\u0167]/g, (c) => STROKED_LETTERS[c] ?? c)
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
+/** Re-exported from the shared module so the tests and the sibling paths import one implementation. */
+export { foldPlace };
+
 /** The common endonym and exonym pairs for one country, mapped to a single spelling. Conservative and
  *  explicit: only pairs that name the same country, never a guess about a region or a city. */
 const QUALIFIER_ALIASES: Record<string, string> = {
