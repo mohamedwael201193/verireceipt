@@ -159,6 +159,10 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
   }
   const abort = new AbortController();
   let leaseRef: ReadLease | null = null;
+  // An io that throws SYNCHRONOUSLY - a non-async throw, as native fetch does on an invalid URL - runs its finally while
+  // leaseRef is still null, so nothing deletes the key and the refusal window this branch removes comes back in
+  // miniature: the race settles on the already-rejected io and only the expiry frees the key. This flag closes that.
+  let settledBeforeLease = false;
   const io = (async () => {
     try {
       const res = await fetch(url, { method: "POST", redirect: "error", signal: abort.signal,
@@ -183,11 +187,13 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
       // Only if the lease is still ours: a reader that reclaimed this key after our expiry must keep its own lease, so a
       // late arrival from a dead read cannot delete the new holder's key.
       if (leaseRef !== null && leases.get(key) === leaseRef) leases.delete(key);
+      else if (leaseRef === null) settledBeforeLease = true;
     }
   })();
   const lease: ReadLease = { startedAt: now, expiresAt: deadline, io };
   leaseRef = lease;
   leases.set(key, lease);
+  if (settledBeforeLease) leases.delete(key); // the io died before it had a lease to release
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([io, new Promise<never>((_, reject) => {

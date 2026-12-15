@@ -218,7 +218,7 @@ describe("dedupe is preserved, not deleted", () => {
 });
 
 describe("what a lease key must name", () => {
-  it("carries the block for a supply read, so two blocks cannot share one body", async () => {
+  it("carries the block in every supply-read lease key", async () => {
     vi.useFakeTimers();
     resetReserveFeedReadsForTests();
     const { __supplyLeaseStateForTests } = await import('../src/handlers/reserveAttestation');
@@ -235,8 +235,10 @@ describe("what a lease key must name", () => {
     await vi.advanceTimersByTimeAsync(10);
     const keys = __supplyLeaseStateForTests().map((l) => l.key);
     expect(keys.length).toBeGreaterThan(0);
-    // A supply read is pinned to a finalized block on one path and reads "latest" on another. Without the block in the
-    // key a joiner could be served the other block's body while its own receipt records its own block - silently wrong.
+    // THIS ASSERTS THE KEY SHAPE, not the sharing behaviour. The behaviour it protects is that a supply read pinned to a
+    // finalized block on one path and reading "latest" on another cannot share a body across two blocks; driving two
+    // requests whose finalized blocks differ, staggered so both supply reads overlap, is the behavioural version and it is
+    // not built here. The shape assertion is what bites (M39), and the title now says so instead of promising more.
     for (const k of keys) {
       const parts = JSON.parse(k) as unknown[];
       // Four elements: url, selector, contract, block. M39, dropping the block, leaves three and this fails.
@@ -297,5 +299,29 @@ describe("a joiner keeps its OWN deadline, not its holder's", () => {
     const bOut: any = await b;
     expect(bSettled).toBe(true);
     expect(bOut).toMatchObject({ measured: false, reason_code: 'REQUEST_BUDGET_EXCEEDED' });
+  }, 30000);
+});
+
+describe("an io that dies before it has a lease", () => {
+  it("does not leave the key held for the next request", async () => {
+    vi.useFakeTimers();
+    resetReserveFeedReadsForTests();
+    // Native fetch throws SYNCHRONOUSLY on an invalid URL. The io body runs synchronously up to its first await, so its
+    // finally executes before the caller has set the lease - and before this fix, nothing deleted the key.
+    let broken = true;
+    vi.stubGlobal("fetch", (_url: unknown, init?: { body?: string }) => {
+      if (broken) throw new Error("invalid URL");
+      const call = JSON.parse(String(init?.body ?? '{}')).params?.[0];
+      const to = String(call?.to ?? '').toLowerCase();
+      const data = call?.data;
+      if (to === '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599') return Promise.resolve(new Response(data === '0x18160ddd' ? supply : dec));
+      return Promise.resolve(new Response(data === '0x313ce567' ? dec : round));
+    });
+    const first: any = await handleReserveAttestation({ asset: 'WBTC' }).catch((e) => e);
+    expect(first.measured === false || first.code).toBeTruthy();
+    broken = false;
+    // M41: without the settledBeforeLease flag the keys from the dead io are still held, and this serves null.
+    const second: any = await handleReserveAttestation({ asset: 'WBTC' });
+    expect(second.attested_reserve, 'a dead io must not create a refusal window').toBe(116144745100);
   }, 30000);
 });
