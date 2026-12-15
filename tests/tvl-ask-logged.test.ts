@@ -30,8 +30,12 @@ it('logs the protocol string on the completion line of a SERVED TVL answer', () 
 
 it('never logs the protocol string on a refusal - including the 200 refusal this service actually serves', () => {
   // The live shape, taken from the 19:24Z probe of not-a-real-protocol-zzz: HTTP 200, data_status
-  // protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND, NO receipt. Gating on the HTTP status alone would have let
-  // this one through, which is why the gate is "served with a receipt and no reason code".
+  // protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND - and a receipt in the body, which is why the receipt test
+  // alone is not what excludes a refusal. The reason code is the lock that holds; the receipt requirement is the
+  // convenience, and the receipt id does not survive extraction into the log details anyway. This case passes a receipt
+  // id deliberately, so only the reason-code lock can keep the value out.
+  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY', reasonCode: 'PROTOCOL_NOT_FOUND' });
+  // And a refusal that reaches the log with no receipt id at all.
   recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, reasonCode: 'PROTOCOL_NOT_FOUND' });
   // And the 422 shape the policy test uses.
   recordRequestCompletion('/v1/tvl', 422, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, errorCode: 'PROTOCOL_NOT_FOUND' });

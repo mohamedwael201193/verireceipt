@@ -192,7 +192,10 @@ for (const [name, corrupt] of invalidMetadata) it(`ignores optional metadata wit
   // ordinary age-based refresh. This loop asserts only what holds for every case.
   // A wrong VERSION is shape-stale, so that one case starts the fetch at once; every other corruption leaves the file
   // looking current and keeps the ordinary age-based refresh.
-  expect(local.calls.filter((url) => url === PROTOCOLS)).toHaveLength(name === 'unknown version' ? 1 : 0);
+  // Both list URLs, not just the protocol list: narrowing this to PROTOCOLS let a /v2/chains fetch in these cases
+  // go unnoticed (restored 2026-12-15).
+  const listFetches = local.calls.filter((url) => url === PROTOCOLS || url === CHAINS);
+  expect(listFetches).toHaveLength(name === 'unknown version' ? 2 : 0);
 });
 for (const [name, age] of [['exactly 24h old', 24 * HOUR], ['seven days old', 7 * 24 * HOUR], ['future dated', -1000]] as const) {
   it(`does not restore context from a ${name} source snapshot`, async () => {

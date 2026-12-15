@@ -3,7 +3,7 @@
 // The live service proved it: after the 19:28Z deploy the process booted onto a file written by the previous code, so
 // the answer carried a category and no 1d/7d change and no split, and the age-based refresh would not have replaced it
 // until roughly 04:08Z. These tests drive the real disk path: a file on disk, an empty in-memory cache, one request.
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -34,8 +34,18 @@ const FULL: [string, Record<string, number>][] = (COMPOUND_CHILDREN as unknown a
   .filter(([, m]) => Object.keys(m).length > 0);
 const DOMINANT: [string, number][] = FULL.map(([slug, m]) => [slug, Math.max(...Object.values(m))]);
 
+/** What 1c6fe7f actually wrote to disk: six fields and nothing else. Built here by hand rather than with today's
+ *  stripProtocolEntries, because that function now keeps more than the old writer ever persisted - a version-1 file
+ *  built with it carries change_1d, so it never reaches the branch the live file hit (no change_1d on the entry). */
+const LEGACY_FIELDS = ['slug', 'name', 'symbol', 'tvl', 'category', 'parentProtocol'];
+function legacyStrip(entries: Record<string, unknown>[]): Record<string, unknown>[] {
+  return entries.map((e) => Object.fromEntries(LEGACY_FIELDS.filter((f) => f in e).map((f) => [f, e[f]])));
+}
+
 function writeDisk(version: 1 | 2, fetchedAt: number) {
-  const data = stripProtocolEntries(COMPOUND_CHILDREN as never[]);
+  const data = version === 2
+    ? stripProtocolEntries(COMPOUND_CHILDREN as never[])
+    : legacyStrip(COMPOUND_CHILDREN as unknown as Record<string, unknown>[]);
   const chainSplits = version === 2
     ? { version: 2, source: SOURCE, fetched_at: fetchedAt, values: DOMINANT, full: FULL }
     : { version: 1, source: SOURCE, fetched_at: fetchedAt, values: DOMINANT };
@@ -73,15 +83,37 @@ describe('a current-shape snapshot on disk', () => {
 describe('an old-shape snapshot on disk', () => {
   it('serves what it holds, prints the absence line, and starts the background fetch instead of waiting 23 hours', async () => {
     writeDisk(1, Date.now() - 60_000);
+    // The file on disk is the shape the live service booted onto: the six fields the old writer persisted, and no
+    // change_1d on the entry. Read it back, so a future edit to the writer cannot quietly stop covering this branch.
+    const persisted = JSON.parse(readFileSync(join(dir, 'tvl-protocols.json'), 'utf8')) as { data: Record<string, unknown>[] };
+    const fixture = (COMPOUND_CHILDREN as unknown as Record<string, unknown>[])[0];
+    expect(Object.keys(persisted.data[0]).sort()).toEqual(LEGACY_FIELDS.filter((f) => f in fixture).sort());
+    expect(persisted.data[0]).not.toHaveProperty('change_1d');
+    expect(persisted.data[0]).not.toHaveProperty('chainTvls');
     const calls: string[] = [];
-    const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
+    // A lists fetch that NEVER SETTLES. The answer must still come back: a blocking implementation cannot resolve at
+    // all here, which is the property a "a /protocols call exists afterwards" assertion never tested.
+    let release: () => void = () => {};
+    const hanging = new Promise<Response>((resolve) => { release = () => resolve(new Response('{}', { status: 503 })); });
+    const fetchImpl = ((url: string | URL | Request) => {
+      const u = String(url);
+      calls.push(u);
+      if (u.startsWith('https://api.llama.fi/tvl/')) return Promise.resolve(new Response(String(COMPOUND_TOTAL)));
+      return hanging;
+    }) as typeof fetch;
+    const out = (await Promise.race([
+      handleTvl({ protocol: 'compound-finance' }, { fetchImpl }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('the answer waited for the lists fetch')), 500)),
+    ])) as Record<string, unknown>;
     // What the old file can still answer: the total, verified.
     expect(out.tvl_usd).toBeCloseTo(COMPOUND_TOTAL, 4);
     // What it cannot: the split.
     expect(out.chain_tvl_usd).toBeNull();
     expect(String(out.answer)).toContain('The per-chain split is not available for this answer');
-    // The answer did not wait for the fetch, but the fetch was started.
-    await __awaitTvlBackgroundRefreshForTests();
+    // STARTED, not awaited: the call is already recorded when the answer resolves, and the promise it returned was
+    // still pending. Both halves are asserted, because either one alone is satisfied by a blocking implementation.
     expect(calls.some((u) => u.includes('/protocols'))).toBe(true);
+    release();
+    await __awaitTvlBackgroundRefreshForTests();
   });
 });
