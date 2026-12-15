@@ -1,4 +1,5 @@
 import {unprocessable,upstreamUnavailable} from '../core/errors';
+import {foldPlace} from '../core/placeFold';
 import {qualifierMatches} from './openMeteoArchive';
 import {readPublicBody,publicSourceFailure,PublicBodyCache,StartBudget} from '../core/publicSource';
 import {nominatimNextStartMs,resetNominatimStartForTests,setNominatimNextStart} from './nominatimPolicy';
@@ -199,7 +200,11 @@ async function tryNominatim(query:string,deadlineAt:number,which:string,photon:G
 const normalizePlaceQuery=(query:string):string=>query.replace(/\s+/g,' ').trim();
 /** A place name folded for comparison: case, accents and spacing, nothing else. "Kerman" and "Kermān" are two encodings
  * of one name, and a comparison that calls them different places is wrong about the place rather than strict. */
-export const foldPlaceName=(s:string):string=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+/** The route path's name fold. It DELEGATES to the shared foldPlace rather than keeping a second copy: the two used to
+ *  disagree (this one had no stroked-letter map and no punctuation sweep, so "Bodø" folded to "bodø" here and "bodo"
+ *  there, and "St. Louis" to "st. louis" against "st louis"), which meant a route ask could not match a place a weather
+ *  ask matched. */
+export const foldPlaceName=(s:string):string=>foldPlace(s);
 export async function resolveRoutePlace(rawQuery:string,deadlineAt:number=Date.now()+ROUTE_GEOCODE_BUDGET_MS,which?:'origin'|'destination'):Promise<{hit:RankedLocation;candidates:RouteCandidate[];captures:{url:string;body:string;fetched_at:string}[]}> {
  const query=normalizePlaceQuery(rawQuery);
  const captures:{url:string;body:string;fetched_at:string}[]=[];const fetched:{provider:'Open-Meteo'|'Photon';raw:string}[]=[];
