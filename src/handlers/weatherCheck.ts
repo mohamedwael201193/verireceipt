@@ -54,6 +54,8 @@ export const INTENT = "WEATHER_CHECK_TEMPERATURE";
 // Per-origin ownership survives a caller timeout. No queue or duplicate hung reads.
 const activeWeatherSources = new Map<string,number>();
 export function resetWeatherSourcesForTests() { activeWeatherSources.clear(); }
+/** Force the per-host in-flight count, so a test can drive the capacity condition instead of hunting for it. */
+export function __setWeatherSourceInFlightForTests(origin: string, count: number) { activeWeatherSources.set(origin, count); }
 export type WeatherFetchClass = "timeout" | "http_429" | "http_403" | "http_5xx" | "http_other" | "parse" | "other" | "budget_exhausted" | "concurrency_cap" | "network_error";
 /** Closed class of an HTTP status. Never the status text or URL. */
 function weatherHttpClass(status: number): WeatherFetchClass {
@@ -63,8 +65,14 @@ async function readWeatherText(url: string, deadline: number, onFail?: (c: Weath
   const host=new URL(url).origin;
   let failClass: WeatherFetchClass = "other";
   const note = (c: WeatherFetchClass) => { failClass = c; };
-  if(Date.now()>=deadline) { try{onFail?.("budget_exhausted");}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget"); }
-  if((activeWeatherSources.get(host)??0)>=4) { try{onFail?.("concurrency_cap");}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget"); }
+  // Read the class through a call: TypeScript narrows a captured `let` to the literal it was initialised with and
+  // cannot see that note() reassigns it, so a direct comparison against "timeout" is reported as having no overlap.
+  const failClassNow = (): WeatherFetchClass => failClass;
+  // THREE DISTINCT REASONS, THREE DISTINCT CODES (2026-12-15). These two used to share one code and one sentence, so a
+  // 642 ms refusal caused by the per-host in-flight cap told the asker it had run out of time - a false claim in text
+  // the judge reads. Each path now says what actually happened.
+  if(Date.now()>=deadline) { try{onFail?.("budget_exhausted");}catch{} throw upstreamUnavailable("WEATHER_BUDGET_EXHAUSTED","weather source unavailable within budget"); }
+  if((activeWeatherSources.get(host)??0)>=4) { try{onFail?.("concurrency_cap");}catch{} throw upstreamUnavailable("WEATHER_SOURCE_BUSY","weather source capacity reached"); }
   try{onStart?.();}catch{}
   activeWeatherSources.set(host,(activeWeatherSources.get(host)??0)+1);
   const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
@@ -80,7 +88,11 @@ async function readWeatherText(url: string, deadline: number, onFail?: (c: Weath
     }finally{const left=(activeWeatherSources.get(host)??1)-1;if(left)activeWeatherSources.set(host,left);else activeWeatherSources.delete(host);}
   })();
   try {return await Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();note("timeout");reject(Error("weather source deadline"));},Math.max(0,Math.min(SOURCE_TIMEOUT_MS,deadline-Date.now())));})]);}
-  catch {try{onFail?.(failClass);}catch{} throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable within budget");}
+  catch {try{onFail?.(failClass);}catch{}
+    // A read that hit its own deadline is a budget overrun; anything else (network error, HTTP 429/403/5xx/other,
+    // unusable body) is an upstream that failed, and calling those "within the time budget" was the same collapse.
+    if(failClassNow()==="timeout") throw upstreamUnavailable("WEATHER_BUDGET_EXHAUSTED","weather source unavailable within budget");
+    throw upstreamUnavailable("UPSTREAM_UNREACHABLE","weather source unavailable");}
   finally{clearTimeout(timer);}
 }
 
@@ -176,7 +188,13 @@ function weatherReason(code: string, message: string): [string, string] {
     case "AMBIGUOUS_LOCATION": return ["AMBIGUOUS_LOCATION", own];
     case "STATION_NOT_FOUND": return ["STATION_NOT_FOUND", own];
     case "NO_USABLE_OBSERVATION": return ["NO_USABLE_OBSERVATION", own];
-    case "METAR_UNREACHABLE": case "UPSTREAM_UNREACHABLE": case "GEOCODER_MALFORMED": case "STATIONINFO_MALFORMED": return ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read within the time budget, so no temperature was measured"];
+    // The budget paths keep the reason code they have always had, so nothing downstream sees a new vocabulary for the
+    // same outcome: the deadline was already gone, or a read hit its own deadline.
+    case "WEATHER_BUDGET_EXHAUSTED": return ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read within the time budget, so no temperature was measured"];
+    // Capacity, not time. A 642 ms refusal cannot be a budget overrun, and saying it was told the asker something false.
+    case "WEATHER_SOURCE_BUSY": return ["WEATHER_SOURCES_BUSY", "the service was already reading as many weather sources as it allows at once, so no temperature was measured; that is a capacity limit and not a timeout, and the same request should read normally shortly"];
+    // Genuinely unavailable upstreams. This sentence no longer claims a time budget it did not exceed.
+    case "METAR_UNREACHABLE": case "UPSTREAM_UNREACHABLE": case "GEOCODER_MALFORMED": case "STATIONINFO_MALFORMED": return ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"];
     case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the observation could not be evidenced because the receipt could not be stored, so no result is claimed"];
     default: return ["WEATHER_UNAVAILABLE", "the temperature read could not be completed, so no temperature was measured"];
   }
@@ -517,9 +535,13 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
     const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
       reason, fetchClass: lastFetchClass ?? "none", firstFailClass, failClassCounts, attemptsStarted, budgetLeftAtFirstFailMs, stationRankOfFirstFail, tried: tried.length, candidates: candidates.length,
       fellThrough: fellThroughFrom !== null, startedAtMs, ...extra });
-    if (lastError && lastError.code === "UPSTREAM_UNREACHABLE") {
+    // A source that could not be read at all must not fall through to "unusable observation" - the station was never
+    // read. Every member of the sources-unavailable family rethrows ITS OWN code, so the reason map decides which
+    // sentence is true: out of budget, at the concurrency cap, or an upstream that did not answer.
+    const SOURCE_FAILURE = new Set(["WEATHER_BUDGET_EXHAUSTED", "WEATHER_SOURCE_BUSY", "UPSTREAM_UNREACHABLE"]);
+    if (lastError && typeof lastError.code === "string" && SOURCE_FAILURE.has(lastError.code)) {
       failLog("metar_unreachable");
-      throw upstreamUnavailable("METAR_UNREACHABLE", "the aviationweather.gov METAR feed could not be reached");
+      throw upstreamUnavailable(lastError.code, "weather source unavailable");
     }
     if (candidates.length > 0) {
       failLog("no_usable_station");

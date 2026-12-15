@@ -359,10 +359,19 @@ describe("required weather source budget", () => {
       await vi.advanceTimersByTimeAsync(8999);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      for (const r of await pending) expect(r).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, temperature_c: null });
+      // Four concurrent calls do more than four reads on this host, so some are refused by the per-host cap in
+      // milliseconds and the rest run into the deadline. Until 2026-12-15 both carried the SAME sentence - "could not
+      // be read within the time budget" - so this assertion passed while a refusal that took no time at all claimed a
+      // nine-second budget. Both outcomes are now honest and distinct, and this test asserts the one thing it is about:
+      // nothing was measured, and the reason is one of the two source failures.
+      for (const r of await pending) {
+        expect(r).toMatchObject({ measured: false, temperature_c: null });
+        expect(["WEATHER_SOURCES_UNAVAILABLE", "WEATHER_SOURCES_BUSY"]).toContain(r.reason_code);
+      }
       expect(calls).toBe(4);
-      // The four hung reads still hold the host, so a fifth call refuses without opening a request.
-      expect(await handleWeatherCheck({ location: "HECA" })).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false });
+      // The four hung reads still hold the host, so a fifth call refuses without opening a request - and it refuses on
+      // CAPACITY, which is what it is, not on time.
+      expect(await handleWeatherCheck({ location: "HECA" })).toMatchObject({ reason_code: "WEATHER_SOURCES_BUSY", measured: false });
       expect(calls).toBe(4);
       releases.shift()!();
       await vi.advanceTimersByTimeAsync(1);

@@ -117,7 +117,7 @@ describe("WEATHER_CHECK_TEMPERATURE: every unreadable question is answered, neve
     vi.stubGlobal("fetch", async () => { throw new Error("test outage"); });
     const out = await handleWeatherCheck({ location: "HECA" });
     expect(out.reason_code).toBe("WEATHER_SOURCES_UNAVAILABLE");
-    expect(out.answer).toBe(unmeasured("the weather sources could not be read within the time budget, so no temperature was measured"));
+    expect(out.answer).toBe(unmeasured("the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"));
   });
 
   it("a measurement that cannot be evidenced is not claimed", async () => {

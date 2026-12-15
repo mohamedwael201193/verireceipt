@@ -34,7 +34,7 @@ describe("WEATHER_CHECK_TEMPERATURE station and feed outages", () => {
     expect(err).toBeNull();
     expect(out.reason_code).toBe(code);
     expect(out.reason_code).not.toBe("WEATHER_UNAVAILABLE");
-    expect(String(out.answer)).toContain("the weather sources could not be read within the time budget");
+    expect(String(out.answer)).toContain("the weather sources could not be read: an upstream did not answer or answered unusably");
     expect(out.temperature_c ?? null).toBeNull();
     expect(out.measured).toBe(false);
     expect(out.receipt_stored).toBe(false);
