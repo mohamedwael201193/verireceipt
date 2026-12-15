@@ -11,7 +11,9 @@ const scratch = mkdtempSync("/tmp/weather-wmo-vocabulary-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-import { WMO_CONDITIONS, handleWeatherForecast } from "../src/handlers/weatherForecast";
+import { handleWeatherForecast } from "../src/handlers/weatherForecast";
+import { WMO_CONDITION_BY_CODE } from "../src/core/wmoCodes";
+import { dayCondition } from "../src/handlers/openMeteoArchive";
 import { metCondition } from "../src/handlers/weatherForecastFallback";
 import { resetForecastSourcesForTests } from "../src/handlers/forecastSourceCache";
 
@@ -35,18 +37,18 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("the condition vocabulary is the source's published table, word for word", () => {
   it("matches it code for code, with no code missing and none invented", () => {
-    expect(WMO_CONDITIONS).toEqual(PUBLISHED);
+    expect(WMO_CONDITION_BY_CODE).toEqual(PUBLISHED);
   });
 
   it("keeps 61 as the published \"slight rain\": the leader's \"light rain\" is a different register, not a correction", () => {
     // Recorded deliberately. A leader that writes "light rain" for WMO 61 has paraphrased the published
     // table; our string is the table's own word. If this ever changes, it should change because the source
     // changed or because matching the leader's register is worth departing from the source, not silently.
-    expect(WMO_CONDITIONS[61]).toBe("slight rain");
+    expect(WMO_CONDITION_BY_CODE[61]).toBe("slight rain");
   });
 
   it("describes the snowfall codes with the source's word, not \"snow\"", () => {
-    expect([WMO_CONDITIONS[71], WMO_CONDITIONS[73], WMO_CONDITIONS[75]]).toEqual(["slight snowfall", "moderate snowfall", "heavy snowfall"]);
+    expect([WMO_CONDITION_BY_CODE[71], WMO_CONDITION_BY_CODE[73], WMO_CONDITION_BY_CODE[75]]).toEqual(["slight snowfall", "moderate snowfall", "heavy snowfall"]);
   });
 
   it("reads the MET fallback in the same vocabulary, so the two paths of this intent agree", () => {
@@ -99,4 +101,15 @@ describe("the published wording reaches the served answer", () => {
     expect(String(out.answer)).toContain("slight snowfall");
     expect(String(out.summary)).toContain("slight snowfall");
   });
+});
+
+// The point of the shared module (2026-12-15): the archive path must read the SAME vocabulary as the forecast path. Two
+// copies agreed by luck and nothing compared them, so a code added to one left the other describing a code it did not
+// know. This walks every code in the one table through the archive's reader: if a local copy is ever reintroduced and
+// drifts, this fails on the code that drifted instead of the archive quietly guessing.
+it('the archive path reads the same vocabulary as the forecast path, code by code', () => {
+  for (const [code, words] of Object.entries(WMO_CONDITION_BY_CODE)) {
+    const day = { daily_units: { weather_code: 'wmo code' }, daily: { weather_code: [Number(code)] } };
+    expect(dayCondition(day), `code ${code} is in the shared table but the archive does not describe it`).toBe(words);
+  }
 });

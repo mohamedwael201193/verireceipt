@@ -1,3 +1,4 @@
+import { WMO_CONDITION_BY_CODE } from "../core/wmoCodes";
 import {forecastExtras} from './forecastExtras';
 import {readMetForecast,compareMetForecast} from './metForecast';
 // WEATHER_FORECAST_GENERAL — GET /v1/weather-forecast?location=<place|lat,lon>&window_hours=<1-240>
@@ -76,18 +77,6 @@ export const INTENT = "WEATHER_FORECAST_GENERAL";
  *    instability, so it is in the table: absent from it, a valid body carrying one 97 hour failed the
  *    window's code validation and the whole request was refused as malformed.
  *  Codes 96 and 99 are only reported by models with an explicit hail forecast (DWD ICON, UKMO). */
-export const WMO_CONDITIONS: Record<number, string> = {
-  0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
-  45: "fog", 48: "depositing rime fog",
-  51: "light drizzle", 53: "moderate drizzle", 55: "dense drizzle",
-  56: "light freezing drizzle", 57: "dense freezing drizzle",
-  61: "slight rain", 63: "moderate rain", 65: "heavy rain",
-  66: "light freezing rain", 67: "heavy freezing rain",
-  71: "slight snowfall", 73: "moderate snowfall", 75: "heavy snowfall", 77: "snow grains",
-  80: "slight rain showers", 81: "moderate rain showers", 82: "violent rain showers",
-  85: "slight snow showers", 86: "heavy snow showers",
-  95: "thunderstorm", 96: "thunderstorm with slight hail", 97: "heavy thunderstorm", 99: "thunderstorm with heavy hail",
-};
 
 interface GeoHit { name: string; latitude: number; longitude: number; country?: string; admin1?: string; country_code?: string; timezone?: string; selection?: string }
 
@@ -204,8 +193,8 @@ export function dominantCondition(codes: number[]): {
   for (const [code, n] of [...counts.entries()].sort((a, b) => a[0] - b[0])) byCode[String(code)] = n;
   const qualifier = hazard === null
     ? null
-    : { code: hazard[0], label: WMO_CONDITIONS[hazard[0]] ?? `WMO weather code ${hazard[0]}`, hours: hazard[1] };
-  const base = WMO_CONDITIONS[primary[0]] ?? `WMO weather code ${primary[0]}`;
+    : { code: hazard[0], label: WMO_CONDITION_BY_CODE[hazard[0]] ?? `WMO weather code ${hazard[0]}`, hours: hazard[1] };
+  const base = WMO_CONDITION_BY_CODE[primary[0]] ?? `WMO weather code ${primary[0]}`;
   return { label: qualifier === null ? base : `${base}, with ${hazardLabel(qualifier.label)} at times`,
     code: primary[0], hours: primary[1], total: codes.length, byCode, qualifier };
 }
@@ -692,7 +681,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   const precipVals=precipRaw as number[];
   const precipPeak=Math.max(...precipVals);
   const codesRaw=(h.weather_code ?? []).slice(startIdx,endIdx);
-  if(codesRaw.length!==sampleCount||codesRaw.some(c=>typeof c!=='number'||!Number.isInteger(c)||!Object.hasOwn(WMO_CONDITIONS,c)))
+  if(codesRaw.length!==sampleCount||codesRaw.some(c=>typeof c!=='number'||!Number.isInteger(c)||!Object.hasOwn(WMO_CONDITION_BY_CODE,c)))
     throw forecastMalformed('requested WMO weather-code window is incomplete or invalid');
   const codes=codesRaw as number[];
   const pick=dominantCondition(codes);
