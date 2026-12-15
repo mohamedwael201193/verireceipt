@@ -85,7 +85,7 @@ it('one leg at exactly the head pins the no-agreement sentence, never the ahead-
  const r=await handleOnchainMetric({address,block:'256'});
  expect(r.reason_code).toBe('METRIC_QUORUM_UNAVAILABLE');expect(r.measured).toBe(false);
  expect(String(r.answer)).toContain('No verified value was measured for this address at block 256 on ethereum:');
- expect(String(r.answer)).toContain('sources answered, so no two-source agreement was reached');
+ expect(String(r.answer)).toContain('one source returned a value and no second source agreed');
  expect(String(r.answer)).not.toContain('finalized block 256');
  expect(String(r.answer)).not.toContain('ahead of the finalized head');
 });
