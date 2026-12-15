@@ -857,11 +857,21 @@ describe('handleTvl with fixture transport', () => {
     const today = new Date().toISOString().slice(0, 10);
     expect((out.as_of as string).slice(0, 10)).toBe(today);
     // The register: the number first, the source and the slug in the same breath, the read time, nothing else.
-    expect(out.answer).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    // The register is the FIRST sentence and is unchanged. Since 2026-12-15 the answer also carries the
+    // lists category, the 1d/7d change and the per-chain split as separate named clauses, each with its own
+    // source and snapshot time, so the register is anchored at the start rather than at the end.
+    expect(out.answer).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
+    // The seeded fixture entry carries chainTvls but no category or change fields, so this ask gains the
+    // split clause and no lists clause: the category and 1d/7d assertions live in tvl-lists-context.test.ts,
+    // where the entry carries them. A clause is only ever served when its source has the number.
+    expect(String(out.answer)).toMatch(/ Of that, \$[\d,]+ USD on /);
+    expect(String(out.answer)).toContain('from the DeFiLlama protocol list read at ');
+    expect(String(out.answer)).not.toContain('classifies it as');
     expect(String(out.answer)).toContain(`read live at ${today}`);
     expect(String(out.answer)).not.toContain('$15.12B');
     expect(out.verdict).toBe('verified');
     expect(out.confidence).toBe(1.0);
+    // No category or change on this fixture entry, so the source names only the read that produced the total.
     expect(out.source).toBe('DeFiLlama API (https://api.llama.fi/tvl/aave-v3)');
     const receipt = out.receipt as Record<string, unknown>;
     expect(receipt).toBeDefined();
@@ -1199,7 +1209,9 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl });
     expect(out.tvl_usd).toBe(boundary);
     const today = new Date().toISOString().slice(0, 10);
-    expect(out.answer).toMatch(/^Aave V3 has \$999,999,999 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    // Anchored at the start for the same reason as the envelope test: the magnitude claim is about the
+    // register's first sentence, and the lists and split clauses now follow it.
+    expect(out.answer).toMatch(/^Aave V3 has \$999,999,999 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
   });
 
   it('whole-query resolution wins: "sushi on base" is the protocol sushi-on-base (reviewer pin)', async () => {
@@ -4011,7 +4023,7 @@ describe('resolveTvlTarget A5 (canonical name->slug)', () => {
 });
 
 describe('stripProtocolEntries (A5)', () => {
-  it('strips a fat live-shaped entry to exactly {slug, name, symbol, tvl, category}', () => {
+  it('strips a fat live-shaped entry to exactly {slug, name, symbol, tvl, category, change_1d, change_7d}', () => {
     const fat = {
       slug: 'aave-v3',
       name: 'Aave V3',
@@ -4043,6 +4055,8 @@ describe('stripProtocolEntries (A5)', () => {
     const stripped = stripProtocolEntry(fat);
     expect(Object.keys(stripped).sort()).toEqual([
       'category',
+      'change_1d',
+      'change_7d',
       'name',
       'slug',
       'symbol',
@@ -4054,21 +4068,27 @@ describe('stripProtocolEntries (A5)', () => {
       symbol: 'AAVE',
       tvl: 15096985033,
       category: 'Lending',
+      change_1d: 0.1,
+      change_7d: 0.2,
     });
+    // change_1h is live bulk the answer never serves, so it is not kept: the stripped shape names exactly
+    // the fields the handler reads, and the 1d/7d pair joined it on 2026-12-15 when the sentence started
+    // naming them.
+    expect(stripped).not.toHaveProperty('change_1h');
   });
 
-  it('missing symbol/category/tvl strip to null (never undefined)', () => {
+  it('missing symbol/category/tvl/change strip to null (never undefined)', () => {
     const stripped = stripProtocolEntries([
       { slug: 'x-proto', name: 'X Proto' } as unknown as Parameters<
         typeof stripProtocolEntry
       >[0],
     ]);
     expect(stripped).toEqual([
-      { slug: 'x-proto', name: 'X Proto', symbol: null, tvl: null, category: null },
+      { slug: 'x-proto', name: 'X Proto', symbol: null, tvl: null, category: null, change_1d: null, change_7d: null },
     ]);
   });
 
-  it('the disk cache written by the seed hook holds exactly the 5 stripped fields', async () => {
+  it('the disk cache written by the seed hook holds exactly the 7 stripped fields', async () => {
     const fat = {
       slug: 'aave-v3',
       name: 'Aave V3',
@@ -4088,6 +4108,8 @@ describe('stripProtocolEntries (A5)', () => {
     expect(onDisk.data).toHaveLength(1);
     expect(Object.keys(onDisk.data[0]).sort()).toEqual([
       'category',
+      'change_1d',
+      'change_7d',
       'name',
       'slug',
       'symbol',
@@ -4099,6 +4121,8 @@ describe('stripProtocolEntries (A5)', () => {
       symbol: 'AAVE',
       tvl: 15096985033,
       category: 'Lending',
+      change_1d: null,
+      change_7d: null,
     });
   });
 });
@@ -5029,12 +5053,15 @@ describe('atomic disk writes (A5-fix, J2 N1)', () => {
       expect(files.filter((f) => f.includes('.tmp-'))).toEqual([]);
       expect(files).toContain('tvl-protocols.json');
       expect(files).toContain('tvl-chains.json');
-      // The written files parse and hold the stripped 5-field form.
+      // The written files parse and hold the stripped 7-field form: the five scalars the resolver has always
+      // kept plus the 1d/7d pair the sentence started naming on 2026-12-15.
       const onDisk = JSON.parse(
         readFileSync(join(prevTvlTestDir as string, 'tvl-protocols.json'), 'utf8'),
       ) as { data: Array<Record<string, unknown>> };
       expect(Object.keys(onDisk.data[0]).sort()).toEqual([
         'category',
+        'change_1d',
+        'change_7d',
         'name',
         'slug',
         'symbol',
@@ -5324,7 +5351,9 @@ describe('family resolution: a bare name of a versioned family means the current
     expect(out.protocol_or_chain).toBe('aave-v3');
     expect(out.tvl_usd).toBe(12372911059.260744);
     expect(out.data_status).not.toBe('parent_aggregate_from_own_endpoint');
-    expect(out.answer).toMatch(/^Aave V3 has \$12,372,911,059 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    // Anchored at the start: the register is the first sentence, and the lists and split clauses follow it
+    // when the seeded entry carries them.
+    expect(out.answer).toMatch(/^Aave V3 has \$12,372,911,059 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
     expect(calls).toContain('https://api.llama.fi/tvl/aave-v3');
     expect(calls).not.toContain('https://api.llama.fi/tvl/aave');
     await __awaitTvlProtocolFillForTests();
