@@ -89,7 +89,8 @@ import { installGracefulShutdown } from "./core/shutdown";
 import { maybeMigrateOnBoot } from "./tools/bootMigrate";
 import { registerReceiptRoutes } from "./core/receiptRoutes";
 import { envelope, makeReceipt, sha256Hex } from "./core/receipt";
-import { saveReceipt } from "./core/storage";
+import { saveReceipt, saveAnswerCapture } from "./core/storage";
+import { captureAnswer } from "./core/answerCapture";
 import { registerAccuracyRoute } from "./core/accuracy";
 import { getJobsSnapshot, getLoopLagSnapshot, startLoopLagSampler } from "./core/loopLag";
 import {
@@ -263,10 +264,15 @@ export function buildServer(): FastifyInstance {
   app.addHook("preSerialization",async(request,reply,payload)=>{
     try { if(reply.statusCode===200){const intent=payload && typeof payload==='object' ? Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(payload,'receipt')?.value??{},'intent')?.value : undefined;
       const routeIntent=intentFor(request.routeOptions.url);
-      if(typeof intent==='string'||routeIntent!=='other'){const intentName=typeof intent==='string'?intent:routeIntent;requestAnswers.set(request,answerDiagnostics(intentName,payload));
+      if(typeof intent==='string'||routeIntent!=='other'){const intentName=typeof intent==='string'?intent:routeIntent;const diag=answerDiagnostics(intentName,payload);requestAnswers.set(request,diag);
         // The class we log and the body a grader reads come from the same payload, so a declared scored field the
         // body left absent or null is filled here, once, for every intent rather than per handler.
-        fillKnownClassFields(intentName,payload);}
+        fillKnownClassFields(intentName,payload);
+        // ANSWER CAPTURE (2026-12-15): record what we SAID beside the receipt that proves the evidence behind it, because
+        // the receipt holds the upstream body and not the question or the answer. Fire-and-forget by contract - it is
+        // started, never awaited, and captureAnswer swallows every failure - so no answer can be delayed or failed by it.
+        // After fillKnownClassFields so the recorded class is the one the served body carries.
+        void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: saveAnswerCapture });}
       if(payload&&typeof payload==='object'){const d=Object.getOwnPropertyDescriptor(payload,'liquidity_usd');if(d&&'value' in d&&d.value===null){const s=Object.getOwnPropertyDescriptor(payload,'data_status')?.value;requestNullAnswers.set(request,{disclosedNull:true,nullStatus:typeof s==='string'?s:'other'});}}} }catch{}return payload;
   });
   app.addHook("onRequest", async (request) => {

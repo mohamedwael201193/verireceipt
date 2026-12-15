@@ -79,6 +79,20 @@ CREATE TABLE IF NOT EXISTS miner_receipt_pages (
   evidence_bytes INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (receipt_id, page_index)
 );
+CREATE TABLE IF NOT EXISTS answer_captures (
+  capture_id TEXT PRIMARY KEY,
+  intent TEXT NOT NULL,
+  params_json TEXT NOT NULL,
+  params_truncated INTEGER NOT NULL DEFAULT 0,
+  answer_field TEXT,
+  answer_text TEXT,
+  answer_truncated INTEGER NOT NULL DEFAULT 0,
+  answer_class_json TEXT,
+  receipt_id TEXT,
+  served_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
+CREATE INDEX IF NOT EXISTS answer_captures_intent ON answer_captures (intent, served_at);
 CREATE TABLE IF NOT EXISTS grid_cache (
   node_or_zone TEXT NOT NULL,
   interval_start TEXT NOT NULL,
@@ -775,4 +789,22 @@ export async function pgQueryForTests<T = Record<string, unknown>>(sql: string, 
 export async function getGridRangePg(nodeOrZone:string):Promise<{oldest:string|null;newest:string|null}> {
  const [row]=await q<{oldest:string|null;newest:string|null}>('SELECT MIN(interval_start) AS oldest, MAX(interval_start) AS newest FROM grid_cache WHERE node_or_zone = $1',[nodeOrZone]);
  return row??{oldest:null,newest:null};
+}
+
+/** One answer capture on the Postgres backend. Same best-effort contract as the SQLite writer. */
+export async function saveAnswerCapturePg(row: import("./answerCapture").AnswerCaptureRow): Promise<void> {
+  await q(
+    `INSERT INTO answer_captures
+     (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (capture_id) DO NOTHING`,
+    [row.capture_id, row.intent, row.params_json, row.params_truncated, row.answer_field, row.answer_text, row.answer_truncated, row.answer_class_json, row.receipt_id, row.served_at],
+  );
+}
+
+export async function readAnswerCapturesPg(limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> {
+  return await q<import("./answerCapture").AnswerCaptureRow>(
+    `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at
+     FROM answer_captures ORDER BY served_at DESC LIMIT $1`,
+    [limit],
+  );
 }
