@@ -79,10 +79,20 @@ const WMO_CONDITIONS: Record<number, string> = {
   95: "thunderstorm", 96: "thunderstorm with slight hail", 99: "thunderstorm with heavy hail",
 };
 
+/** A second place the same name matches, disclosed because a reference could have meant it (2026-12-15). `description`
+ *  is the exact string the sentence carries; the fields beside it are the parts it was built from, so the evidence
+ *  corroborates the sentence rather than being a second computation of the same fact. */
+export interface PlaceAmbiguity {
+  name: string;
+  admin1?: string;
+  country?: string;
+  description: string;
+}
+
 interface GeoHit { name: string; latitude: number; longitude: number; country?: string; admin1?: string; country_code?: string; timezone?: string; selection?: string;
   /** The next-best PLACE the same name also matched, when the answer must admit the ambiguity. Absent for a name that
    *  matched only one plausible place. */
-  ambiguity?: { name: string; country?: string } }
+  ambiguity?: PlaceAmbiguity }
 
 export function haversineKm(aLat: number, aLon: number, bLat: number, bLon: number): number {
   const rad = Math.PI / 180;
@@ -136,9 +146,51 @@ export function qualifierConfirms(qualifier: string, hit: { country?: string; co
   });
 }
 
-/** Resolve provider rank 1 and disclose its limits. Exported for tests. */
-/**
- * The next-best candidate the SAME NAME also matches, when the answer has to admit it (2026-12-15).
+/** The population a second candidate must reach before the answer has to mention it (2026-12-15).
+ *
+ *  A JUDGEMENT, and the number is the policy: 25,000 is about the size at which a place is the kind of thing a reference
+ *  means by a bare name. ONE rule, ONE threshold, applied to every rival whether it sits across a border or in the same
+ *  country. An earlier draft used "a different country, OR at least half the chosen population", and that asymmetry was
+ *  the defect: it admitted a 12,710-person English village across a border while excluding Portland, Maine (66,881)
+ *  against Portland, Oregon (652,503) - the textbook ambiguity - because Maine sits under half. With one floor at 25,000
+ *  the noise falls out and the real ambiguities stay, measured on the geocoder's own bodies:
+ *    silent:    Cairo, Georgia 9,752 | Sao Paulo, Cabo Verde 3,198 | Buenos Aires, Peru 7,932 | Portland, England 12,710
+ *    disclosed: Vancouver, Washington 196,442 | Springfield, Massachusetts 154,341 | San Jose, Costa Rica 335,007 |
+ *               Portland, Maine 66,881
+ *  Moving this number changes what the service discloses. Change it on purpose. */
+const RIVAL_POPULATION_FLOOR = 25000;
+
+/** A country NAME for an ISO region code, for the geocoder entries that carry a code and no country name - Victoria, Hong
+ *  Kong and San Jose, Northern Mariana Islands both arrive with country null. The label comes from CLDR through Intl, so it
+ *  is the platform's rather than a table we maintain, and if the runtime cannot produce one the code itself is the honest
+ *  fallback rather than an invented name. */
+function countryLabelFromCode(code: string | undefined): string | undefined {
+  if (!code) return undefined;
+  try {
+    const name = new Intl.DisplayNames(["en"], { type: "region" }).of(code);
+    return name && name !== code ? name : code;
+  } catch {
+    return code;
+  }
+}
+
+/** The rival as the sentence names it: the name, the state or province, the country - each part once, and no component
+ *  that only repeats one already named ("Istanbul, Istanbul, Turkiye" is our string construction, not a place). The state
+ *  or province is what makes a same-country rival meaningful: "Springfield, United States" names nothing a reader can act
+ *  on, and it is identical to the chosen place's own name and country. */
+function rivalDescription(r: { name: string; admin1?: string; country?: string; country_code?: string }): string {
+  const country = r.country ?? countryLabelFromCode(r.country_code);
+  const out: string[] = [];
+  for (const part of [r.name, r.admin1, country]) {
+    if (typeof part !== "string" || part.trim() === "") continue;
+    const key = foldPlace(part);
+    if (out.some((seen) => foldPlace(seen) === key)) continue;
+    out.push(part.trim());
+  }
+  return out.join(", ");
+}
+
+/** The next-best candidate the SAME NAME also matches, when the answer has to admit it (2026-12-15).
  *
  * WHY THIS EXISTS: the epoch-197 ask was a bare "Vancouver". The provider returned ten matches ranked by population and
  * we took rank 1 - Vancouver, British Columbia (662,248) over Vancouver, Washington (196,442). The two differ by 3.0 C on
@@ -146,30 +198,34 @@ export function qualifierConfirms(qualifier: string, hit: { country?: string; co
  * one. The resolution policy stays rank 1; what changes is that the answer now says so.
  *
  * WHAT COUNTS AS PLAUSIBLE, and why each part is there:
- *   - the candidate's name must EQUAL the queried name, case-folded. "Vancouver Island" and "Vancouver Lake Park" are
- *     different places with a different name; a reference reading "Vancouver" would not have meant either.
- *   - it must be a POPULATED PLACE: feature_code starts with PPL and it carries a positive population. That is what
- *     excludes Mansfield's other three matches - a heliport, a regional airport and a hospital heliport - and Nakhon
- *     Ratchasima's second match, an airport. Those are single-plausible-place asks and must read exactly as they did.
- *   - and it must either sit in a DIFFERENT COUNTRY, or carry at least half the chosen place's population. A same-country
- *     rival of comparable size is just as ambiguous; a same-country hamlet is not.
+ *   - the name must EQUAL the queried name once folded: case, accents and punctuation removed (foldPlace), so "San Jose"
+ *     matches San Jose, Costa Rica as well as San Jose, California. Without the accent folding the national capital is
+ *     invisible to the rule, which is the miss that made this comparison worth fixing. A name that merely STARTS with the
+ *     queried one is a different place: "San Jose del Monte" is not "San Jose".
+ *   - it must be a POPULATED PLACE: feature_code starts with PPL and the source gives it a population. That excludes
+ *     Mansfield's heliport, regional airport and hospital heliport, Nakhon Ratchasima's airport, and every PPL row the
+ *     source leaves a population off.
+ *   - and it must reach RIVAL_POPULATION_FLOOR people. One threshold, both branches - see the constant.
  * This is a disclosure rule, not a resolution rule. It never changes which place is used.
  */
-function plausibleAlternative(body: string, chosen: GeoHit): { name: string; country?: string } | undefined {
+function plausibleAlternative(body: string, chosen: GeoHit): PlaceAmbiguity | undefined {
   type Candidate = GeoHit & { population?: number; feature_code?: string };
   let results: Candidate[];
   try { results = JSON.parse(body).results as Candidate[]; } catch { return undefined; }
   if (!Array.isArray(results) || results.length < 2) return undefined;
-  const wanted = chosen.name.trim().toLowerCase();
-  const chosenPop = typeof (chosen as { population?: number }).population === 'number' ? (chosen as { population?: number }).population! : 0;
+  const wanted = foldPlace(chosen.name);
   const rivals = results.filter((r, index) => index > 0
-    && typeof r.name === 'string' && r.name.trim().toLowerCase() === wanted
-    && typeof r.feature_code === 'string' && r.feature_code.startsWith('PPL')
-    && typeof r.population === 'number' && r.population > 0
-    && (r.country_code !== chosen.country_code || (chosenPop > 0 && r.population >= chosenPop / 2)));
+    && typeof r.name === "string" && foldPlace(r.name) === wanted
+    && typeof r.feature_code === "string" && r.feature_code.startsWith("PPL")
+    && typeof r.population === "number" && r.population >= RIVAL_POPULATION_FLOOR);
   if (rivals.length === 0) return undefined;
   const best = rivals.reduce((a, b) => ((b.population ?? 0) > (a.population ?? 0) ? b : a));
-  return { name: best.name, country: best.country ?? best.country_code };
+  return {
+    name: best.name.trim(),
+    admin1: best.admin1,
+    country: best.country ?? countryLabelFromCode(best.country_code),
+    description: rivalDescription(best),
+  };
 }
 
 /** Resolve provider rank 1 and disclose its limits. Exported for tests. */
@@ -492,7 +548,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   let locationSelection: string | null = null;
   // The plausible rival the same name also matched, if any. Set only on the plain rank-1 path: a qualifier or a country
   // filter has already resolved the ambiguity, so no clause is added there.
-  let locationAmbiguity: { name: string; country?: string } | null = null;
+  let locationAmbiguity: PlaceAmbiguity | null = null;
   let lat: number, lon: number, resolvedName: string, geoBody: string | null = null, geoUrl: string | null = null;
   let geoPlace: { name: string; region: string | null; country: string | null; country_code: string | null } | null = null;
   let geoMatchedOn = "name";
@@ -841,7 +897,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   // harder to trust.
   const ambiguityClause = locationAmbiguity === null
     ? ""
-    : ` The name also matches ${locationAmbiguity.name}${locationAmbiguity.country ? `, ${locationAmbiguity.country}` : ""}, which a different reference could have meant; this answer is for the place named above.`;
+    : ` The name also matches ${locationAmbiguity.description}, which a different reference could have meant; this answer is for the place named above.`;
   const answer =
     `${resolvedName}, next ${windowHours} hours (${windowPhrase}): ${conditionPhrase.charAt(0).toUpperCase()}${conditionPhrase.slice(1)}, ` +
     `high ${tempMax} °C, low ${tempMin} °C` +

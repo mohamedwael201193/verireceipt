@@ -6,9 +6,16 @@
 // so preferring the US match would have been wrong for seven of nine and would not have resolved Vancouver either. The
 // resolution policy therefore stays rank 1; what changes is that the answer admits the ambiguity.
 //
-// The fixtures are the REAL geocode bodies from those three receipts, so the rule is tested against the shapes that
-// actually occur: ten matches for Vancouver with a rival city at rank 2, four for Mansfield where the other three are a
-// heliport, a regional airport and a hospital heliport, and two for Nakhon Ratchasima where the second is an airport.
+// THE RULE, AS OF THE 2026-12-15 REVIEW (this is the version that ships): a rival is disclosed when its name EQUALS the
+// queried name once folded (case, accents and punctuation removed), it is a populated place the source gives a population
+// for, and that population is at least 25,000. One threshold, both branches. The half-of-chosen rule this file first
+// carried is GONE - it admitted a 12,710-person English village across a border while excluding Portland, Maine.
+//
+// The fixtures are the REAL geocode bodies from the geocoder those receipts used, so the rule is tested against the shapes
+// that actually occur: ten matches for Vancouver with a rival city at rank 2; four for Mansfield where the other three are a
+// heliport, a regional airport and a hospital heliport; two for Nakhon Ratchasima where the second is an airport; and the
+// full bodies for Springfield, San Jose, Portland, Cairo, Sao Paulo, Buenos Aires and Victoria, which are the nine corpus
+// asks this rule has to get right.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,10 +31,17 @@ const FX = join(__dirname, 'fixtures/weather-forecast');
 const GEO_VANCOUVER = readFileSync(join(FX, 'geocode-vancouver.json'), 'utf8');
 const GEO_MANSFIELD = readFileSync(join(FX, 'geocode-mansfield.json'), 'utf8');
 const GEO_NAKHON = readFileSync(join(FX, 'geocode-nakhon.json'), 'utf8');
+const GEO_SPRINGFIELD = readFileSync(join(FX, 'geocode-springfield.json'), 'utf8');
+const GEO_SAN_JOSE = readFileSync(join(FX, 'geocode-san-jose.json'), 'utf8');
+const GEO_PORTLAND = readFileSync(join(FX, 'geocode-portland.json'), 'utf8');
+const GEO_CAIRO = readFileSync(join(FX, 'geocode-cairo.json'), 'utf8');
+const GEO_SAO_PAULO = readFileSync(join(FX, 'geocode-sao-paulo.json'), 'utf8');
+const GEO_BUENOS_AIRES = readFileSync(join(FX, 'geocode-buenos-aires.json'), 'utf8');
+const GEO_VICTORIA = readFileSync(join(FX, 'geocode-victoria.json'), 'utf8');
 const FC_CAIRO = readFileSync(join(FX, 'forecast-cairo.json'), 'utf8');
-// TWO SYNTHETIC BODIES, and they say so in their names: the real ones are redundant across the three clauses of the rule,
-// so no single mutation of one clause can be observed on them - Mansfield's rivals fail the name test AND the population
-// test, Vancouver Island's fails the feature-code test. Each synthetic body isolates one clause:
+// SYNTHETIC BODIES, and they say so in their names: on the real bodies more than one clause excludes the same rival at
+// once, so no single mutation of one clause can be observed there - Mansfield's rivals fail the name test AND the
+// population test, Vancouver Island's fails the feature-code test. Each synthetic body isolates one clause:
 //   - springfield-nopop: a same-name rival in ANOTHER COUNTRY with a PPL code and NO population. It is a rival only if the
 //     population requirement is dropped, so it proves that requirement is what keeps a bare PPL code from being enough.
 //   - springfield-prefix: a same-country rival with a comparable population whose name merely STARTS with the queried
@@ -65,11 +79,52 @@ afterEach(() => { resetForecastSourcesForTests(); vi.unstubAllGlobals(); vi.useR
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe('the rule: which second candidate is plausible', () => {
-  it('names the rival city when the same name matches another populated place in another country', () => {
+  it('names the rival city, with its state and country, when the same name matches another populated place', () => {
     const hit = resolveGeocode(GEO_VANCOUVER, 'Vancouver');
     expect(hit.name).toBe('Vancouver');
     expect(hit.country_code).toBe('CA');
-    expect(hit.ambiguity).toEqual({ name: 'Vancouver', country: 'United States' });
+    // The state is part of it: "Vancouver, United States" is the chosen place's own name and country, and names nothing.
+    expect(hit.ambiguity?.description).toBe('Vancouver, Washington, United States');
+  });
+
+  it('names the state for a same-country rival - Springfield means Massachusetts here, not Illinois', () => {
+    // Real body: rank 1 is Springfield, Missouri (170,188); the largest same-name rival is Massachusetts (154,341), ahead
+    // of Illinois (114,394). Below the floor: Tennessee 16,808, Kentucky 3,055, Georgia 2,889, Colorado 1,396.
+    const hit = resolveGeocode(GEO_SPRINGFIELD, 'Springfield');
+    expect(hit.ambiguity?.description).toBe('Springfield, Massachusetts, United States');
+  });
+
+  it('matches a name across its diacritics - San Jose finds the Costa Rican capital', () => {
+    // Real body: rank 1 San Jose, California (997,368); the rival is "San Jose" in the source and "San Jose" in the ask,
+    // and a plain trim().toLowerCase() comparison cannot see it. It is a national capital at 335,007.
+    const hit = resolveGeocode(GEO_SAN_JOSE, 'San Jose');
+    expect(hit.ambiguity?.description).toBe('San José, Provincia de San José, Costa Rica');
+  });
+
+  it('discloses Portland, Maine - the case the half-of-chosen rule excluded', () => {
+    // Real body: Portland, Oregon 652,503 against Portland, Maine 66,881. Under the old half rule Maine was invisible at
+    // 0.10 of the chosen population; the one floor at 25,000 discloses it and drops Indiana 6,186, Texas 16,116, England
+    // 12,710, Tennessee 12,323, Connecticut 5,862, New York 4,694, Michigan 3,923 and North Dakota 592.
+    const hit = resolveGeocode(GEO_PORTLAND, 'Portland');
+    expect(hit.ambiguity?.description).toBe('Portland, Maine, United States');
+  });
+
+  it('names a country the source leaves blank, rather than printing a bare code', () => {
+    // Real body: Victoria, British Columbia 289,625 at rank 1, and Victoria, Hong Kong 956,800 at rank 2 with country
+    // NULL and country_code HK. Printing "Victoria, HK" is a code, not a place; the label comes from CLDR via Intl, and
+    // CLDR's own English name for HK is "Hong Kong SAR China" - kept as the platform spells it rather than retyped by hand.
+    const hit = resolveGeocode(GEO_VICTORIA, 'Victoria');
+    expect(hit.ambiguity?.description).toBe('Victoria, Central and Western, Hong Kong SAR China');
+  });
+
+  it('stays silent on the corpus asks whose namesakes are all below the floor', () => {
+    // The three asks the reviewer named as degraded by the first draft of this rule, all on real bodies:
+    // Cairo, Egypt 9,606,916 - namesakes Cairo, Georgia 9,752, Illinois 1,733, New York 1,402, Italy 170.
+    expect(resolveGeocode(GEO_CAIRO, 'Cairo').ambiguity).toBeUndefined();
+    // Sao Paulo, Brazil 12,400,232 - namesake Sao Paulo, Cabo Verde 3,198, and every other row has no population at all.
+    expect(resolveGeocode(GEO_SAO_PAULO, 'Sao Paulo').ambiguity).toBeUndefined();
+    // Buenos Aires, Argentina 2,891,082 - namesakes Peru 7,932, Nicaragua 1,692, Panama 400, all under the floor.
+    expect(resolveGeocode(GEO_BUENOS_AIRES, 'Buenos Aires').ambiguity).toBeUndefined();
   });
 
   it('stays silent when the other matches are airports and heliports, not places', () => {
@@ -98,9 +153,11 @@ describe('the rule: which second candidate is plausible', () => {
     expect(resolveGeocode(GEO_SPRINGFIELD_NOTPLACE, 'Springfield').ambiguity).toBeUndefined();
   });
 
-  it('does not disclose a same-country rival of 90,000 against a chosen 200,000 - the half-population edge', () => {
-    // The rule's deliberate miss, named: under half the chosen population a same-name same-country city is not disclosed.
-    expect(resolveGeocode(GEO_SPRINGFIELD_SMALLRIVAL, 'Springfield').ambiguity).toBeUndefined();
+  it('discloses a same-country rival at 90,000 against a chosen 200,000 - the half rule is gone', () => {
+    // Synthetic, and it is the proof that the floor replaced the ratio: at 0.45 of the chosen population this rival was
+    // invisible under "a different country, or at least half the chosen", and it is disclosed under the 25,000 floor.
+    expect(resolveGeocode(GEO_SPRINGFIELD_SMALLRIVAL, 'Springfield').ambiguity?.description)
+      .toBe('Springfield, Illinois, United States');
   });
 
   it('does not disclose a same-name place the source gives no population for, even in the same country', () => {
@@ -121,7 +178,7 @@ describe('the sentence', () => {
     stub(GEO_VANCOUVER);
     const out = (await handleWeatherForecast({ location: 'Vancouver', window_hours: '24' })) as Record<string, any>;
     const answer = String(out.answer);
-    expect(answer).toContain('The name also matches Vancouver, United States');
+    expect(answer).toContain('The name also matches Vancouver, Washington, United States');
     expect(answer).toContain('this answer is for the place named above');
     // The place we used is still the first thing the sentence says, and the resolution did not change.
     expect(answer.startsWith('Vancouver, British Columbia, Canada')).toBe(true);
@@ -136,7 +193,10 @@ describe('the sentence', () => {
     expect(answer).toMatch(/^Mansfield, Ohio, United States/);
     expect(answer).toContain('high ');
     expect(answer).toContain('low ');
-    expect(answer).not.toContain('The name also matches');
+    // The TAIL, not the clause's opening words: a reworded clause would slip past a check on "The name also matches", and
+    // the answer's own shape says it ends where a forecast ends.
+    expect(answer).not.toContain('this answer is for the place named above');
+    expect(answer).toMatch(/chance of precipitation up to \d+%\.$/);
   });
 
   it('records the disclosed alternative in the evidence, not only in the sentence', async () => {
@@ -150,6 +210,6 @@ describe('the sentence', () => {
     const bytes = raw.evidence?.data ?? raw.evidence;
     const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : Array.isArray(bytes) ? Buffer.from(bytes).toString('utf8') : String(bytes);
     expect(text).toContain('ambiguous_with');
-    expect(text).toContain('"name":"Vancouver","country":"United States"');
+    expect(text).toContain('"description":"Vancouver, Washington, United States"');
   });
 });
