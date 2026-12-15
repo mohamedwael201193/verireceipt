@@ -16,7 +16,7 @@
 //   never 123 wei.
 
 /** Per-call RPC budget (A2-fix, 2026-11-20): 12 s for EACH upstream POST. */
-export const RPC_TIMEOUT_MS = 12000;
+export const RPC_TIMEOUT_MS = Number(process.env.RPC_TIMEOUT_MS ?? 12000);
 
 /** A hex quantity must be 0x-prefixed hex (txLookup R4 MINOR 1). */
 export const HEX_QTY_RE = /^0x[0-9a-fA-F]+$/;

@@ -42,7 +42,7 @@ import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex, type Receipt } from "../core/receipt";
 import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
-import { HEX_QTY_RE, rpcCall } from "../core/evmRpc";
+import { HEX_QTY_RE, RPC_TIMEOUT_MS, rpcCall } from "../core/evmRpc";
 import { normalizeChain } from "./txLookup";
 
 export const INTENT = "GAS_PRICE_GENERAL";
@@ -203,7 +203,19 @@ interface GasLeg {
 
 /** Fetch one leg's eth_gasPrice. Throws on any RPC/parse failure. */
 async function fetchGasLeg(rpcUrl: string): Promise<GasLeg> {
-  const { result, rawText } = await rpcCall(rpcUrl, "eth_gasPrice", []);
+  // One budget for the whole leg: the height read runs inside the time the leg already had, so a host that answers
+  // the price and then hangs on the height costs no more than a host that hangs on the price.
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), RPC_TIMEOUT_MS);
+  try {
+    return await readLeg(rpcUrl, budget.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readLeg(rpcUrl: string, signal: AbortSignal): Promise<GasLeg> {
+  const { result, rawText } = await rpcCall(rpcUrl, "eth_gasPrice", [], signal);
   if (typeof result !== "string" || !HEX_QTY_RE.test(result)) {
     throw new Error(`malformed eth_gasPrice result from ${rpcUrl}`);
   }
@@ -218,7 +230,7 @@ async function fetchGasLeg(rpcUrl: string): Promise<GasLeg> {
   // which is not the same as height zero and never makes it the winner.
   let height: number | null = null;
   try {
-    const head = await rpcCall(rpcUrl, "eth_blockNumber", []);
+    const head = await rpcCall(rpcUrl, "eth_blockNumber", [], signal);
     if (typeof head.result === "string" && HEX_QTY_RE.test(head.result)) {
       const parsed = Number(BigInt(head.result));
       // A height outside the range any chain has reached is not a height: a host that answers the height question
@@ -245,43 +257,35 @@ function resolveQuorum(
   legs: GasLeg[],
   total: number,
 ): { weiHex: string; count: number; note: string } | null {
+  // Two sources agreeing is the answer wherever they stand: an agreement one block old is still a true gas price,
+  // and a refusal would be a zero with nothing measured. Heights only say how to DESCRIBE that answer.
   const pair = agreeingPair(legs);
+  if (pair === null) return null;
   const known = legs.filter((leg): leg is GasLeg & { height: number } => leg.height !== null);
-  // With fewer than two legs reporting a height there is no height to compare, so the plain pair is all the round
-  // has. A leg that could not report its height is height-unknown: never height zero, and never the newest block.
-  if (known.length < 2) {
-    return pair === null ? null : { ...pair, note: `${pair.count}/${total} sources agreed` };
+  // A leg that could not report its height is height-unknown: never height zero, and never the newest block.
+  if (known.length < 2) return { ...pair, note: `${pair.count}/${total} sources agreed` };
+  const gweiText = (weiHex: string): string => String(Math.round((Number(BigInt(weiHex)) / 1e9) * 1e6) / 1e6);
+  const pairLegs = known.filter((leg) => leg.weiHex === pair.weiHex);
+  const pairHeight = pairLegs.length === 0 ? null : Math.max(...pairLegs.map((leg) => leg.height));
+  if (pairHeight === null) return { ...pair, note: `${pair.count}/${total} sources agreed` };
+  const later = known.filter((leg) => leg.height > pairHeight);
+  const earlier = known.filter((leg) => leg.height < pairHeight);
+  // A dissent at the SAME height is a value disagreement, not a height story: the count says it all.
+  if (later.length === 0 && earlier.length === 0) return { ...pair, note: `${pair.count}/${total} sources agreed` };
+  let note = `${pair.count}/${total} sources agreed at block ${pairHeight}`;
+  if (earlier.length > 0) {
+    note += earlier.length === 1 ? "; one source was at an earlier height" : `; ${earlier.length} sources were at earlier heights`;
   }
-  const max = Math.max(...known.map((leg) => leg.height));
-  const atMax = known.filter((leg) => leg.height === max);
-  const lagging = known.length - atMax.length;
-  const tail = lagging === 0
-    ? ""
-    : lagging === 1
-      ? "; one source was at an earlier height"
-      : `; ${lagging} sources were at earlier heights`;
-  const counts = new Map<string, number>();
-  for (const leg of atMax) counts.set(leg.weiHex, (counts.get(leg.weiHex) ?? 0) + 1);
-  let best: { weiHex: string; count: number } | null = null;
-  for (const [weiHex, count] of counts) {
-    if (count >= 2 && (best === null || count > best.count)) best = { weiHex, count };
+  if (later.length > 0) {
+    note += later.length === 1 ? "; one source was at a later height" : `; ${later.length} sources were at later heights`;
   }
-  if (best !== null) {
-    // The block is named only when it explains something: when every leg stood at the same height the count is the
-    // whole story, and the receipt keeps the plain wording it always had.
-    const note = lagging === 0
-      ? `${best.count}/${total} sources agreed`
-      : `${best.count}/${total} sources agreed at block ${max}${tail}`;
-    return { ...best, note };
-  }
-  if (pair !== null && atMax.every((leg) => leg.weiHex === pair.weiHex)) {
-    return {
-      weiHex: pair.weiHex,
-      count: pair.count,
-      note: `${pair.count}/${total} sources agreed; the newest block seen (${max}) held the same value`,
-    };
-  }
-  return null;
+  // A newer single-source reading that differs is named in the same sentence, never substituted for the agreement
+  // and never averaged with it: one source is not a quorum.
+  const newer = later
+    .filter((leg) => leg.weiHex !== pair.weiHex)
+    .sort((a, b) => b.height - a.height)[0];
+  if (newer) note += `; one source at block ${newer.height} read ${gweiText(newer.weiHex)} gwei`;
+  return { ...pair, note };
 }
 
 interface Round {
@@ -289,16 +293,17 @@ interface Round {
   errored: number;
 }
 
-/** One sequential round over every leg of the chain. Never throws. */
+/**
+ * One round over every leg of the chain, polled together. Never throws. A leg that hangs costs its own budget
+ * rather than every other leg's: sequentially, one dead host doubled the worst case of the round.
+ */
 async function fetchRound(rpcs: string[]): Promise<Round> {
+  const settled = await Promise.allSettled(rpcs.map((rpcUrl) => fetchGasLeg(rpcUrl)));
   const successes: GasLeg[] = [];
   let errored = 0;
-  for (const rpcUrl of rpcs) {
-    try {
-      successes.push(await fetchGasLeg(rpcUrl));
-    } catch {
-      errored++;
-    }
+  for (const outcome of settled) {
+    if (outcome.status === "fulfilled") successes.push(outcome.value);
+    else errored++;
   }
   return { successes, errored };
 }
@@ -395,10 +400,10 @@ async function handleGasPriceCore(
     const heights = [...new Set(round.successes.map((leg) => leg.height).filter((h): h is number => h !== null))]
       .sort((a, b) => b - a);
     const heightText = heights.length === 0
-      ? "no source reported a block height"
+      ? "No source reported a block height"
       : heights.length === 1
-        ? `every source that reported a height was at block ${heights[0]}`
-        : `heights seen were ${heights.join(", ")} and the newest held no value two sources shared`;
+        ? `Every source that reported a block height was at block ${heights[0]}`
+        : `Blocks reported were ${heights.join(", ")}`;
     const reason = answered >= 2
       ? `quorum disagreement: ${answered} of ${total} sources answered eth_gasPrice on ${chain} but no two agreed at the same block height; ${heightText}`
       : `quorum unreachable: only ${answered} of ${total} sources answered eth_gasPrice on ${chain}`;
@@ -420,7 +425,9 @@ async function handleGasPriceCore(
       { chain, gas_price_gwei: null, measured: false, reason_code: code, data_status: "upstream_unavailable", reason, quorum_votes: null, receipt_stored: false },
       servedSplit as unknown as Receipt,
       {
-        answer: `No gas price was measured on ${chain}: ${answered} of ${total} sources answered and no two agreed at the same block height, so gas_price_gwei is null rather than a guess. Read at ${checkedAt}.`,
+        answer: `${answered >= 2
+          ? `No gas price was measured on ${chain}: ${answered} of ${total} sources answered and no two agreed on a value, so gas_price_gwei is null rather than a guess`
+          : `No gas price was measured on ${chain}: only ${answered} of ${total} sources answered, so there was no quorum to compare, and gas_price_gwei is null rather than a guess`}. ${heightText}. Read at ${checkedAt}.`,
         verdict: "unverified",
         confidence: 0,
         source: `no verified value; ${code} at ${checkedAt}`,

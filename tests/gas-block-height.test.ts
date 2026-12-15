@@ -71,7 +71,8 @@ describe("gas quorum resolves a split by block height before another round", () 
     expect(out.data_status).toBe("upstream_unavailable");
     expect(out.verdict).toBe("unverified");
     expect((out.receipt as { quorum_votes: unknown }).quorum_votes).toBeNull();
-    expect(String(out.answer)).toContain("no two agreed at the same block height");
+    expect(String(out.answer)).toContain("no two agreed on a value");
+    expect(String(out.answer)).toContain("Every source that reported a block height was at block 8192");
   }, 20000);
 
   it("a leg that cannot report a height is not treated as height zero and cannot decide the answer alone", async () => {
@@ -85,16 +86,17 @@ describe("gas quorum resolves a split by block height before another round", () 
     expect(out.reason_code).toBe("QUORUM_DISAGREEMENT");
   }, 20000);
 
-  it("an agreement two blocks stale is not served when the newest block holds a different fee", async () => {
+  it("an older agreement is served and a newer single-source reading is named, not substituted", async () => {
     stubLegs({
       [ETH[0]]: { price: "0x3b9aca00", height: "0x1ffe" }, // 1 gwei at H-2
       [ETH[1]]: { price: "0x3b9aca00", height: "0x1ffe" }, // 1 gwei at H-2
-      [ETH[2]]: { price: "0x77359400", height: "0x2000" }, // 2 gwei at H
+      [ETH[2]]: { price: "0x77359400", height: "0x2000" }, // 2 gwei at H, one source
     });
     const out = await handleGasPrice({ chain: "ethereum" });
-    expect(out.gas_price_gwei).toBeNull();
-    expect(out.reason_code).toBe("QUORUM_DISAGREEMENT");
-    expect(String((out as { reason?: string }).reason ?? "")).toContain("heights seen were 8192, 8190");
+    expect(out.gas_price_gwei).toBe(1);
+    const votes = (out.receipt as { quorum_votes: string }).quorum_votes;
+    expect(votes).toContain("2/3 sources agreed at block 8190");
+    expect(votes).toContain("one source at block 8192 read 2 gwei");
   }, 20000);
 
   it("an older agreement stands when the newest block holds the same value", async () => {
@@ -106,7 +108,7 @@ describe("gas quorum resolves a split by block height before another round", () 
     const out = await handleGasPrice({ chain: "ethereum" });
     expect(out.gas_price_gwei).toBe(2);
     expect((out.receipt as { quorum_votes: string }).quorum_votes).toBe(
-      "3/3 sources agreed; the newest block seen (8192) held the same value",
+      "3/3 sources agreed at block 8192; 2 sources were at earlier heights",
     );
   }, 20000);
 
