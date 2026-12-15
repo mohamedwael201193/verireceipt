@@ -114,6 +114,22 @@ export const PRUNE_SETTLE_WAIT_MS = 2_000;
  *  the document itself (stored: false plus the reason), so the answer returns and the body says the
  *  answer stands without a stored receipt. A 502 here used to throw away an answer that was already
  *  measured, which scores nothing at all. */
+/** One answer capture, whichever backend is live. Never throws: the caller's answer is not allowed to depend on it. */
+export const saveAnswerCapture = async (row: import("./answerCapture").AnswerCaptureRow): Promise<void> => {
+  if (!isPg()) return sqlite.saveAnswerCapture(row);
+  return pg.saveAnswerCapturePg(row);
+};
+
+/** Captures newest first. Empty when the backend cannot answer, so a reader never turns a storage problem into a claim. */
+export const readAnswerCaptures = async (limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> => {
+  try {
+    if (!isPg()) return sqlite.readAnswerCaptures(limit);
+    return await pg.readAnswerCapturesPg(limit);
+  } catch {
+    return [];
+  }
+};
+
 export const saveReceipt = async (
   r: Receipt,
   evidence?: string | Buffer,

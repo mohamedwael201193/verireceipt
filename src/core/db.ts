@@ -791,6 +791,23 @@ export function getDb(): Database.Database {
       evidence_bytes INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (receipt_id, page_index)
     );
+    -- ANSWER CAPTURE (2026-12-15): what we SAID, beside the receipt that proves the evidence behind it. The receipt
+    -- holds the upstream body and its sha256 but neither the question nor the answer, so an answer could not be audited
+    -- after the fact. One row per answered request; the evidence digest is read from miner_receipts by receipt_id.
+    CREATE TABLE IF NOT EXISTS answer_captures (
+      capture_id TEXT PRIMARY KEY,
+      intent TEXT NOT NULL,
+      params_json TEXT NOT NULL,
+      params_truncated INTEGER NOT NULL DEFAULT 0,
+      answer_field TEXT,
+      answer_text TEXT,
+      answer_truncated INTEGER NOT NULL DEFAULT 0,
+      answer_class_json TEXT,
+      receipt_id TEXT,
+      served_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
+    CREATE INDEX IF NOT EXISTS answer_captures_intent ON answer_captures (intent, served_at);
     CREATE TABLE IF NOT EXISTS grid_cache (
       node_or_zone TEXT NOT NULL,
       interval_start TEXT NOT NULL,
@@ -1869,4 +1886,38 @@ export function selectGridEvictions(
 export function getGridRange(nodeOrZone:string):{oldest:string|null;newest:string|null} {
  const row=getDb().prepare('SELECT MIN(interval_start) AS oldest, MAX(interval_start) AS newest FROM grid_cache WHERE node_or_zone = ?').get(nodeOrZone) as {oldest:string|null;newest:string|null};
  return row;
+}
+
+/** One answer capture. Best effort by contract: the caller wraps it, and a failure is a missing audit row. */
+export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRow): void {
+  const database = getDb();
+  database
+    .prepare(
+      `INSERT OR IGNORE INTO answer_captures
+       (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      row.capture_id,
+      row.intent,
+      row.params_json,
+      row.params_truncated,
+      row.answer_field,
+      row.answer_text,
+      row.answer_truncated,
+      row.answer_class_json,
+      row.receipt_id,
+      row.served_at,
+    );
+}
+
+/** Captures newest first, for the reader and the tests. */
+export function readAnswerCaptures(limit = 100): import("./answerCapture").AnswerCaptureRow[] {
+  const database = getDb();
+  return database
+    .prepare(
+      `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at
+       FROM answer_captures ORDER BY served_at DESC, rowid DESC LIMIT ?`,
+    )
+    .all(limit) as import("./answerCapture").AnswerCaptureRow[];
 }
