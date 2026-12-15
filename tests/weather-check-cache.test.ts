@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleWeatherCheck, modelCacheKey, resetModelCacheForTests } from '../src/handlers/weatherCheck';
+import { handleWeatherCheck, modelCacheKey, modelTemperatureUrl, resetModelCacheForTests } from '../src/handlers/weatherCheck';
 
 const heca = readFileSync(join(__dirname, 'fixtures/weather-check/metar-heca.json'), 'utf8');
 const stations = JSON.stringify([{ icaoId: 'HECA', siteType: ['METAR'], lat: 30.133, lon: 31.405, site: 'Cairo Intl' }]);
@@ -123,5 +123,40 @@ describe('a cache hit reports the read it actually has', () => {
     // The cached answer must not present the cache's clock as a fresh fetch.
     expect(second.receipt?.fetched_at).toBe(firstFetched);
     expect(String(second.source)).toContain(firstFetched);
+  });
+});
+
+// The guard the parent asked for: a cache keyed on coordinates is only sound while the coordinates are the ONLY thing
+// that changes the request. If someone later adds a parameter to the model URL - a window, a date, units, a model name -
+// and leaves the key as it is, one ask's payload would be served under another ask's parameters, which is the
+// rounded-key defect with a different disguise. This test fails at that moment rather than after a scored epoch.
+describe('the cached payload varies only with the two coordinates', () => {
+  it('the model URL is built from the coordinates plus three compile-time constants, and nothing else', () => {
+    const params = new URL(modelTemperatureUrl(30.0626, 31.2497)).searchParams;
+    const keys = [...params.keys()].sort();
+    expect(keys).toEqual(['current', 'latitude', 'longitude', 'timeformat', 'timezone']);
+    // The three that are not the arguments are constants of the request, not something a caller varies.
+    expect(params.get('current')).toBe('temperature_2m');
+    expect(params.get('timezone')).toBe('GMT');
+    expect(params.get('timeformat')).toBe('unixtime');
+    expect(params.get('latitude')).toBe('30.0626');
+    expect(params.get('longitude')).toBe('31.2497');
+  });
+
+  it('two different coordinates differ in the URL and in the key, and in nothing else', () => {
+    const a = new URL(modelTemperatureUrl(30.0626, 31.2497)).searchParams;
+    const b = new URL(modelTemperatureUrl(48.8566, 2.3522)).searchParams;
+    const differing = [...a.keys()].filter((k) => a.get(k) !== b.get(k)).sort();
+    expect(differing).toEqual(['latitude', 'longitude']);
+    expect(modelCacheKey(30.0626, 31.2497)).not.toBe(modelCacheKey(48.8566, 2.3522));
+  });
+
+  it('the key is built from the same two values the URL is built from', () => {
+    // Same numbers in, same strings out on both sides: a key built from a differently formatted value would miss its
+    // own entry, and a URL built from a different value than the key would serve the wrong cell.
+    for (const [lat, lon] of [[30.0626, 31.2497], [-0, 0], [0.1, -179.9999], [51.5, -0.12]]) {
+      const params = new URL(modelTemperatureUrl(lat, lon)).searchParams;
+      expect(modelCacheKey(lat, lon)).toBe(`${params.get('latitude')},${params.get('longitude')}`);
+    }
   });
 });
