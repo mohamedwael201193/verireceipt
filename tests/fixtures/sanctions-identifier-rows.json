@@ -110,6 +110,67 @@
    "num": "58490",
    "name": "BANCO EXTERIOR DE CUBA",
    "remarks": "SWIFT/BIC BECUCUHH; Website bancoexteriorcuba.cu; Organization Established Date 29 Feb 2000; Target Type Financial Institution; Entity Code 259 (Cuba)."
+  },
+  {
+   "num": "47682",
+   "name": "KONDRATIEV, Ivan Gennadievich",
+   "remarks": "DOB 08 Apr 1996; nationality Russia; Email Address sinner4iter@gmail.com; Gender Male; Digital Currency Address - XBT bc1q5jqgm7nvrhaw2rh2vk0dk8e4gg5g373g0vz07r; alt. Digital Currency Address - XBT 32pTjxTNi7snk8sodrgfmdKao3DEn1nVJM; alt. Digital Currency Address - XBT 15cRqR3TXS1JehBGWERuxFE8NhWZzfoeeU; alt. Digital Currency Address - XBT 1A7SKE2dQtezLktCY8peLsdAtkqxV9r1dC; alt. Digital Currency Address - XBT bc1q8ew45w2agdffrnwp6adt2gqrc9n4mkev9ns29c; alt. Digital Currency Address - XBT bc1qagp0gy58v8hqvw4p2wsphcxg067rrppp45hexr; alt. Digital Currency Address - XBT bc1qn6segn8km4nfdp9vueu6msfjsaxaqgun9h60n9; alt. Digital Currency Address - XBT bc1qx9upga7f09tsetqf78wa3qrmcjar58mkwz6ng6; Digital Currency Address - ETH 0xf3701f445b6bdafedbca97d1e477357839e4120d; Secondary sanctions risk: Ukraine-/Russia-Related Sanctions Regulations, 31 CFR 589.201; Passport 7019934211 (Russia); a.k.a. 'BASSTERLORD'; a.k.a. 'FISHEYE'; a.k.a. 'EDITOR'; a.k.a. '@AL3XL7'; a.k.a. 'JACKROCK#3337'; a.k.a. '@"
+  },
+  {
+   "num": "2676",
+   "name": "AL ZAWAHIRI, Dr. Ayman",
+   "remarks": "DOB 19 Jun 1951; POB Giza, Egypt; Secondary sanctions risk: section 1(b) of Executive Order 13224, as amended by Executive Order 13886; Passport 1084010 (Egypt); alt. Passport 19820215; Operational and Military Leader of JIHAD GROUP."
+  },
+  {
+   "num": "8812",
+   "name": "ZDRAVO",
+   "remarks": "Registration ID 17317105 (Serbia); Tax ID No. 100036386 (Serbia); juice manufacturer."
+  },
+  {
+   "num": "11195",
+   "name": "IRAN AIRCRAFT MANUFACTURING INDUSTRIAL COMPANY",
+   "remarks": "Additional Sanctions Information - Subject to Secondary Sanctions; National ID No. 10100722073 (Iran); Registration Number 26740 (Iran); a.k.a. 'HESA'; a.k.a. 'HTC'; a.k.a. 'IAMI'; a.k.a. 'IAMCO'; a.k.a. 'HAVA PEYMA SAZI-E IRAN'; a.k.a. 'HAVAPEYMA SAZI IRAN'; a.k.a. 'HAVAPEYMA SAZHRAN'; a.k.a. 'HEVAPEIMASAZI'; a.k.a. 'SHAHIN CO.'; a.k.a. 'FTP CO.'; Linked To: MINISTRY OF DEFENSE AND ARMED FORCES LOGISTICS; Linked To: ISLAMIC REVOLUTIONARY GUARD CORPS."
+  },
+  {
+   "num": "40718",
+   "name": "PJSC MTS BANK",
+   "remarks": ""
+  },
+  {
+   "num": "17018",
+   "name": "PJSC SBERBANK",
+   "remarks": ""
+  },
+  {
+   "num": "18715",
+   "name": "JSC SBERBANK",
+   "remarks": ""
+  },
+  {
+   "num": "31691",
+   "name": "TIMBER CORPORATION",
+   "remarks": ""
+  },
+  {
+   "num": "9595",
+   "name": "MOHAMMED, Al-Basher",
+   "remarks": ""
+  },
+  {
+   "num": "35096",
+   "name": "PUTIN, Vladimir",
+   "remarks": ""
+  },
+  {
+   "num": "17143",
+   "name": "GAZPROM NEFT PJSC",
+   "remarks": ""
+  },
+  {
+   "num": "17022",
+   "name": "ROSNEFT",
+   "remarks": ""
   }
- ]
+ ],
+ "note": "OFAC SDN.CSV publication preview, frozen 2026-12-15; includes the ten baseline top names, ent 47682, and one entry per plain document number 7019934211 / 1084010 / 100036386 / 26740"
 }

@@ -33,8 +33,10 @@ export interface ParsedIdentifier {
   field: string;
   /** For digital currency addresses, the asset the list names it under (XBT, ETH, USDT, ...). */
   asset?: string;
-  /** The value exactly as the list publishes it. */
+  /** The identifier itself, with the list's own annotations removed: "7019934211", not "7019934211 (Russia)". */
   value: string;
+  /** What the list published beside the value, kept for display: "Russia" in "7019934211 (Russia)". */
+  note?: string;
 }
 
 const ALT_PREFIX = /^(alt\.|formerly|f\.k\.a\.|a\.k\.a\.)\s*/i;
@@ -60,9 +62,17 @@ export function parseIdentifiers(remarks: string): ParsedIdentifier[] {
         // "Passport - 12345" style separators.
         rest = rest.replace(/^-\s*/, "").trim();
       }
-      const value = rest.replace(/^[:\s]+/, "").replace(/[;,]+$/, "").trim();
-      if (!value || value === "-0-") continue;
-      out.push(asset ? { field, asset, value } : { field, value });
+      const raw = rest.replace(/^[:\s]+/, "").replace(/[;,]+$/, "").trim();
+      if (!raw || raw === "-0-") continue;
+      // The lists annotate document numbers with the issuing country in parentheses ("7019934211 (Russia)"),
+      // and 90-odd percent of passport, national ID, tax ID and registration values carry one. The number is the
+      // identifier; the annotation is a display note. Keying the annotated string is what made a plain number
+      // unmatchable, which is the false negative this whole path exists to fix.
+      const annotated = /^(.*?)\s*\(([^()]*)\)\s*\.?$/.exec(raw);
+      const value = (annotated ? annotated[1] : raw).replace(/\s*\.$/, "").trim();
+      const note = annotated ? annotated[2].trim() : undefined;
+      if (!value) continue;
+      out.push({ field, ...(asset ? { asset } : {}), value, ...(note ? { note } : {}) });
       break;
     }
   }
@@ -99,8 +109,10 @@ export function normalizeIdentifier(field: string, value: string): string {
 export interface IdentifierHit {
   field: string;
   asset?: string;
-  /** The value as the list publishes it. */
+  /** The value as the list publishes it, annotation included, so the answer can show what the list shows. */
   listed_value: string;
+  /** The list's own annotation beside the value, when it published one (an issuing country, for instance). */
+  listed_note?: string;
   /** The normalised key the query and the list shared. */
   matched_value: string;
   entry_ids: string[];
@@ -120,7 +132,7 @@ export function buildIdentifierIndex(entries: { id: string; remarks: string }[])
       const k = keyOf(id.field, normalized);
       let byValue = index.get(id.field);
       if (!byValue) { byValue = new Map(); index.set(id.field, byValue); }
-      const slot = byValue.get(normalized) ?? { field: id.field, asset: id.asset, value: id.value, entryIds: [] };
+      const slot = byValue.get(normalized) ?? { field: id.field, asset: id.asset, value: id.note ? `${id.value} (${id.note})` : id.value, entryIds: [] };
       if (!slot.entryIds.includes(entry.id)) slot.entryIds.push(entry.id);
       byValue.set(normalized, slot);
     }
@@ -146,6 +158,9 @@ export function matchIdentifiers(query: string, index: IdentifierIndex): Identif
   // Currency addresses first, then document numbers: an address is the most specific identifier a screen sees.
   return hits.sort((a, b) => (a.field === "Digital Currency Address" ? -1 : 0) - (b.field === "Digital Currency Address" ? -1 : 0));
 }
+
+/** The classes this index can report, derived from the constant so the prose can never drift from the code. */
+export const IDENTIFIER_CLASSES: readonly string[] = IDENTIFIER_FIELDS;
 
 /** The sentence a hit earns: it names the class it matched, and never calls a shared value a single person. */
 export function describeIdentifierHit(hit: IdentifierHit, entryNames: string[], moreThanTen: boolean): string {

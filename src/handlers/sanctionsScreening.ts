@@ -471,11 +471,17 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     program: top?.program ?? null, ...(top && "program_raw" in top ? { program_raw: (top as { program_raw?: string }).program_raw } : {}),
     type: top?.type ?? null, reason: top?.reason ?? null,
     identifier_matches: identifierHits.map((h) => ({ field: h.field, ...(h.asset ? { asset: h.asset } : {}), listed_value: h.listed_value, entry_ids: h.entry_ids })),
-    match_score: nameMatched ? best : (identifierMatched ? 1 : best) }, receipt, {
+    // match_score stays what the contract says it is: the best NAME-similarity score. An identifier hit is a
+    // different basis, so it is named as one rather than pushed into a fraction that means something else.
+    match_basis: identifierMatched && nameMatched ? "both" : identifierMatched ? "identifier" : "name",
+    // The identity question, kept out of confidence (a coarse trust marker) and out of match_score (a name
+    // similarity that never happened): how many listed entries carry the value.
+    identifier_ambiguity: identifierMatched ? { entries: Math.max(...identifierHits.map((h) => h.entry_ids.length)) } : null,
+    match_score: best }, receipt, {
     answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against ${state.screened.join(", ")}. ` +
       (identifierMatched
         ? `Identifier path: ${identifierSentences.join(" ")} This is an exact match on a published identifier, not a name similarity, and the class named is the field the list publishes it under. `
-        : `Identifier path: the query is not a published identifier value in any class this screen indexes (digital currency address, passport, national ID, registration number, tax ID, IMO, MMSI, SWIFT/BIC, email, phone, aircraft tail, call sign, vessel type, website). `) +
+        : `Identifier path: the query is not a published identifier value in any class this index covers, which is the identifier fields the OFAC SDN and OFAC Consolidated primary rows publish. The UN and EU lists are screened by name only and are not indexed for identifiers. `) +
       `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens). ` +
       `Candidates: ${matchDesc}. ` +
       (matches.length ? `${matches[0].reason} ` : "") +
@@ -485,6 +491,13 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
       "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone." +
       `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice.`,
     verdict: matched ? "match" : "no_match",
+    // confidence is a coarse trust marker, not a probability that this is the person: an exact hit on a published
+    // value is a firm finding whatever the entry count, and 0.9 beside it would rank it below a name that merely
+    // resembles the query. The identity question leaves the number entirely and lives in identifier_ambiguity.
+    // DELIBERATE DEPARTURE from this codebase's rule that a multi-entry resolution refuses (filings.ts refuses an
+    // ambiguous company lookup, correctly). Here the identifier hit is reported and flagged, because a screen must
+    // not silently pass over a shared listed phone number: refusing would hide it, and picking one would name the
+    // wrong person. Do not "fix" this into a refusal without reading the sentence the answer already carries.
     confidence: identifierMatched ? 1 : 0.9,
     source: `${SDN_URL} + ${ALT_URL} + ${UN_URL} + ${CONS_PRIM_URL} + ${CONS_ALT_URL}${state.screened.includes("EU Consolidated (FSF)") ? ` + ${EU_URL}` : ""}; lists hashed (SHA-256 in receipt) and cached ${CACHE_TTL_MS / 3600000}h; name similarity only, not identity; checked ${asOf}`,
   });

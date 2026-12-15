@@ -10,7 +10,7 @@ import { buildIdentifierIndex, describeIdentifierHit, matchIdentifiers, normaliz
 import { matchScore } from "../src/handlers/sanctionsMatch";
 
 const frozen = JSON.parse(readFileSync(join(__dirname, "fixtures/sanctions-identifier-rows.json"), "utf8")) as { rows: { num: string; name: string; remarks: string }[] };
-const baseline = JSON.parse(readFileSync("/downloads/sanctions-baseline-2026-12-15.json", "utf8")) as { cases: { name: string; verdict: string; top: { list: string; name: string; score: number }[] }[] };
+const baseline = JSON.parse(readFileSync(join(__dirname, "fixtures/sanctions-baseline.json"), "utf8")) as { cases: { name: string; verdict: string; top: { list: string; name: string; score: number }[] }[] };
 const index = buildIdentifierIndex(frozen.rows.map((r) => ({ id: r.num, remarks: r.remarks })));
 const nameOf = (id: string): string => frozen.rows.find((r) => r.num === id)?.name ?? "unnamed";
 
@@ -59,13 +59,34 @@ describe("the identifier path finds a listed address that the name path cannot",
 
 describe("the name path is untouched by the identifier path", () => {
   it("scores every baseline case's top OFAC name exactly as the pre-change baseline recorded", () => {
+    let compared = 0;
+    const missing: string[] = [];
     for (const c of baseline.cases) {
       const top = (c.top ?? []).find((t) => t.list === "OFAC SDN");
       if (!top) continue;
       const row = frozen.rows.find((r) => r.name === top.name);
-      if (!row) continue; // frozen excerpt does not carry every baseline name
+      if (!row) { missing.push(top.name); continue; }
       expect(matchScore(c.name, row.name)).toBeCloseTo(top.score, 6);
+      compared += 1;
     }
+    // A loop that compares nothing must not look like a pass: the frozen excerpt has to carry the rows.
+    expect(missing).toEqual([]);
+    expect(compared).toBeGreaterThanOrEqual(baseline.cases.filter((c) => (c.top ?? []).some((t) => t.list === "OFAC SDN")).length);
+  });
+});
+
+describe("the list's own annotation does not hide the number", () => {
+  it.each(["7019934211", "1084010", "100036386", "26740"])("a plain document number %s matches exactly one entry", (value) => {
+    const hits = matchIdentifiers(value, index);
+    expect(hits.length).toBe(1);
+    expect(hits[0].entry_ids).toHaveLength(1);
+    // The published string keeps the annotation the list printed beside the number.
+    if (hits[0].listed_value !== value) expect(hits[0].listed_value).toMatch(/\(.*\)$/);
+  });
+
+  it("parses the annotation out of the value and keeps it for display", () => {
+    const parsed = parseIdentifiers("Passport 7019934211 (Russia).");
+    expect(parsed).toEqual([{ field: "Passport", value: "7019934211", note: "Russia" }]);
   });
 });
 

@@ -1,0 +1,388 @@
+{
+ "captured_at": "2026-12-14T23:58:21Z",
+ "service": "https://verireceipt.onrender.com",
+ "live_sha": "8dbd2d9",
+ "note": "top matches and scores produced by the pre-refactor sanctions scoring, captured for a like-for-like fixture; the list bodies must be frozen alongside these to replay deterministically",
+ "cases": [
+  {
+   "name": "MTS Bank",
+   "latency_s": 0.978,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "PUBLIC JOINT STOCK COMPANY MTS BANK",
+     "kind": "primary",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "PJSC MTS BANK",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Public Joint Stock  Company MTS-Bank",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "MB BANK",
+     "kind": "primary",
+     "score": 0.75
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "T-BANK",
+     "kind": "primary",
+     "score": 0.75
+    }
+   ]
+  },
+  {
+   "name": "Sberbank",
+   "latency_s": 0.957,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "JOINT STOCK COMPANY SBERBANK",
+     "kind": "primary",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "PJSC SBERBANK",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "JSC SBERBANK",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "JOINT STOCK COMPANY SBERBANK",
+     "kind": "primary",
+     "score": 1
+    },
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "PJSC SBERBANK",
+     "kind": "alias",
+     "score": 1
+    }
+   ]
+  },
+  {
+   "name": "Acme Corporation",
+   "latency_s": 1.424,
+   "verdict": "no_match",
+   "best": null,
+   "top": [
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Assa Corporation",
+     "kind": "primary",
+     "score": 0.8125
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "TIMBER CORPORATION",
+     "kind": "alias",
+     "score": 0.777778
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "BIO CORPORATION",
+     "kind": "primary",
+     "score": 0.75
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "RIF CORPORATION",
+     "kind": "primary",
+     "score": 0.75
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "WAYSIDE CORPORATION",
+     "kind": "primary",
+     "score": 0.736842
+    }
+   ]
+  },
+  {
+   "name": "Mohammed Al-Rashid",
+   "latency_s": 1.281,
+   "verdict": "no_match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "MOHAMMED, Al-Basher",
+     "kind": "alias",
+     "score": 0.833333
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Mohammed AL-AHMAD",
+     "kind": "alias",
+     "score": 0.777778
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Mohammed AL-AHMED",
+     "kind": "alias",
+     "score": 0.777778
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Mohammed al-Muflih",
+     "kind": "alias",
+     "score": 0.722222
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Mohammed Ali NASR",
+     "kind": "primary",
+     "score": 0.722222
+    }
+   ]
+  },
+  {
+   "name": "Vladimir Putin",
+   "latency_s": 1.159,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "PUTIN, Vladimir",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "PUTIN, Vladimir Vladimirovich",
+     "kind": "primary",
+     "score": 0.9
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Vladimir Vladimirovich PUTIN",
+     "kind": "alias",
+     "score": 0.9
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Vladimir Vladimirovitj PUTIN",
+     "kind": "alias",
+     "score": 0.8
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Vladimir \u0160astin",
+     "kind": "alias",
+     "score": 0.8
+    }
+   ]
+  },
+  {
+   "name": "PJSC Gazprom",
+   "latency_s": 1.463,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "PUBLIC JOINT STOCK COMPANY GAZPROM",
+     "kind": "primary",
+     "score": 1
+    },
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "GAZPROM PAO",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "PJSC GAZPROM",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "GAZPROM",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "GAZPROM NEFT PJSC",
+     "kind": "alias",
+     "score": 0.8
+    }
+   ]
+  },
+  {
+   "name": "Rosneft",
+   "latency_s": 1.003,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "ROSNEFT",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "OFAC Consolidated (non-SDN)",
+     "name": "ROSNEFT",
+     "kind": "alias",
+     "score": 1
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "ROSNEFT AERO",
+     "kind": "alias",
+     "score": 0.666667
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "UDS NEFT",
+     "kind": "primary",
+     "score": 0.625
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "HORNET",
+     "kind": "primary",
+     "score": 0.571429
+    }
+   ]
+  },
+  {
+   "name": "Banco Nacional de Cuba",
+   "latency_s": 1.334,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "BANCO NACIONAL DE CUBA",
+     "kind": "primary",
+     "score": 1
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "BANCO EXTERIOR DE CUBA",
+     "kind": "primary",
+     "score": 0.75
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "INSTITUTO NACIONAL DE TURISMO DE CUBA",
+     "kind": "primary",
+     "score": 0.666667
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Banco Comercial Nacional de Rusia",
+     "kind": "alias",
+     "score": 0.666667
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "CASA DE CUBA",
+     "kind": "primary",
+     "score": 0.571429
+    }
+   ]
+  },
+  {
+   "name": "Kim Jong Un",
+   "latency_s": 1.224,
+   "verdict": "match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "KIM, Jong Un",
+     "kind": "primary",
+     "score": 1
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "KIM Tong-un",
+     "kind": "primary",
+     "score": 0.909091
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "KIM Tong Un",
+     "kind": "alias",
+     "score": 0.909091
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "KIL, Jong Hun",
+     "kind": "primary",
+     "score": 0.833333
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "KIM, Jong Man",
+     "kind": "primary",
+     "score": 0.833333
+    }
+   ]
+  },
+  {
+   "name": "Chen Wei",
+   "latency_s": 0.837,
+   "verdict": "no_match",
+   "best": null,
+   "top": [
+    {
+     "list": "OFAC SDN",
+     "name": "CHEN, Zhi",
+     "kind": "primary",
+     "score": 0.75
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "CHEN, Eric",
+     "kind": "primary",
+     "score": 0.666667
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "ZHANG, Wei",
+     "kind": "primary",
+     "score": 0.666667
+    },
+    {
+     "list": "EU Consolidated (FSF)",
+     "name": "Cheng He Li",
+     "kind": "alias",
+     "score": 0.636364
+    },
+    {
+     "list": "OFAC SDN",
+     "name": "SUN, Wei",
+     "kind": "primary",
+     "score": 0.625
+    }
+   ]
+  }
+ ]
+}
