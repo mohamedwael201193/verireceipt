@@ -28,7 +28,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.check.json",
     "test:parse": "node scripts/parse-tests.mjs",
-    "pretest": "node scripts/parse-tests.mjs",
+    "pretest": "node scripts/parse-tests.mjs && node scripts/audit-answer-class-keys.mjs",
+    "audit:answer-class-keys": "node scripts/audit-answer-class-keys.mjs",
     "prebuild": "node scripts/check-policy-review.mjs"
   },
   "type": "commonjs",
