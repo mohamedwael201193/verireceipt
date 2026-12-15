@@ -92,6 +92,42 @@ describe('the row', () => {
   });
 });
 
+describe('the measurement axis', () => {
+  it('separates a measured answer whose write failed from an answer that measured nothing', () => {
+    const now = '2026-12-15T20:00:00.000Z';
+    const sentence = 'Gas price answer for ethereum.';
+    // Shape 1: the handler measured a value and tried to store a receipt, and the store refused it. The body keeps a
+    // receipt object with no id and sets receipt_stored false.
+    const measuredUnstored = buildAnswerCapture({
+      intent: 'GAS_PRICE_GENERAL', query: { chain: 'ethereum' },
+      payload: { answer: sentence, verdict: 'verified', measured: true, receipt_stored: false, receipt: { intent: 'GAS_PRICE_GENERAL' } },
+      now, id: 'cap_shape_same',
+    });
+    // Shape 2: nothing was measured. Its body also carries a receipt object and receipt_stored false, which is why
+    // receipt_state reads identically for both and could never be the field that tells them apart.
+    const unmeasured = buildAnswerCapture({
+      intent: 'GAS_PRICE_GENERAL', query: { chain: 'ethereum' },
+      payload: { answer: sentence, verdict: 'unverified', measured: false, receipt_stored: false, receipt: { intent: 'GAS_PRICE_GENERAL' } },
+      now, id: 'cap_shape_same',
+    });
+    expect(measuredUnstored.receipt_state).toBe('unstored');
+    expect(unmeasured.receipt_state).toBe('unstored');
+    // The property the commit claimed and did not deliver: the two rows differ. Same sentence, same params, same
+    // receipt state, same timestamp and id, so the only fields that can differ are the measurement ones.
+    const differing = Object.keys(measuredUnstored)
+      .filter((k) => JSON.stringify((measuredUnstored as unknown as Record<string, unknown>)[k]) !== JSON.stringify((unmeasured as unknown as Record<string, unknown>)[k]))
+      .sort();
+    expect(differing).toEqual(['measured', 'verdict']);
+    expect(measuredUnstored.measured).toBe(1);
+    expect(unmeasured.measured).toBe(0);
+  });
+  it('records the measurement fields as null when the body carries neither', () => {
+    const row = buildAnswerCapture({ intent: 'X', query: {}, payload: { answer: 'a', receipt: { receipt_id: 'rcpt_X' } } });
+    expect(row.verdict).toBeNull();
+    expect(row.measured).toBeNull();
+  });
+});
+
 describe('the contract with the answer', () => {
   it('never throws when the write fails, and reports that it did not store', async () => {
     const stored = await captureAnswer({
@@ -124,6 +160,41 @@ describe('the contract with the answer', () => {
     // The body carries a receipt OBJECT with no id and says receipt_stored false, so this is `unstored`, not `none` - the
     // distinction the reviewer asked for.
     expect(row!.receipt_state).toBe('unstored');
+    // The real body carries its own verdict and measured flag, and the row records them: this answer measured nothing.
+    expect(row!.verdict).toBe('unverified');
+    expect(row!.measured).toBe(0);
+    await app.close();
+  });
+
+  it('starts the capture after the reply is produced, never inside the serialization hook', async () => {
+    vi.stubGlobal('fetch', async () => { throw new Error('upstream down'); });
+    const rows: unknown[] = [];
+    // A writer that does its work SYNCHRONOUSLY, which is the case the deferral exists for: on the SQLite backend
+    // saveAnswerCapture inserts synchronously before its first suspension, so a direct call would run the INSERT inside
+    // preSerialization and hold the reply behind it.
+    const app = buildServer({ captureSave: (row) => { rows.push(row); return Promise.resolve(); } });
+    const r = await app.inject({ method: 'GET', url: '/v1/storm-alert?location=27.345,-97.225' });
+    expect(r.statusCode).toBe(200);
+    // Mutation M27: replacing the setImmediate with a direct captureAnswer call makes the write run before the reply
+    // exists, so this assertion - the reply was produced before the write started - is the one that fails.
+    expect(rows, 'the reply was produced before the capture ran').toHaveLength(0);
+    await new Promise((resolve) => setImmediate(resolve)); // let the deferred write run
+    expect(rows).toHaveLength(1);
+    await app.close();
+  });
+  it('a slow capture writer does not delay the reply', async () => {
+    vi.stubGlobal('fetch', async () => { throw new Error('upstream down'); });
+    let written: () => void = () => {};
+    const wrote = new Promise<void>((resolve) => { written = resolve; });
+    const app = buildServer({ captureSave: async () => { await new Promise((r) => setTimeout(r, 250)); written(); } });
+    const started = Date.now();
+    const r = await app.inject({ method: 'GET', url: '/v1/storm-alert?location=27.345,-97.225' });
+    const elapsed = Date.now() - started;
+    expect(r.statusCode).toBe(200);
+    // This holds for an async writer whether or not it is deferred - the reply is never awaited on it. It is kept as a
+    // property, not as the mutation-killer: the synchronous-writer test above is the one that bites.
+    expect(elapsed).toBeLessThan(120);
+    await wrote;
     await app.close();
   });
 

@@ -91,8 +91,14 @@ CREATE TABLE IF NOT EXISTS answer_captures (
   answer_class_json TEXT,
   receipt_id TEXT,
   receipt_state TEXT NOT NULL DEFAULT 'none',
+  verdict TEXT,
+  measured INTEGER,
   served_at TEXT NOT NULL
 );
+-- No ALTER follows this CREATE on purpose. The table has never been deployed (its first commit, 1e66878, is not on
+-- main), so there is no older shape to migrate and the CREATE is the single source of truth: every boot, fresh or
+-- existing, runs this one statement inside the schema transaction and gets the same columns. An ALTER here would add a
+-- statement that can only fail, on the boot path, to no benefit.
 CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
 CREATE INDEX IF NOT EXISTS answer_captures_intent ON answer_captures (intent, served_at);
 CREATE TABLE IF NOT EXISTS grid_cache (
@@ -797,9 +803,9 @@ export async function getGridRangePg(nodeOrZone:string):Promise<{oldest:string|n
 export async function saveAnswerCapturePg(row: import("./answerCapture").AnswerCaptureRow): Promise<void> {
   await q(
     `INSERT INTO answer_captures
-     (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (capture_id) DO NOTHING`,
-    [row.capture_id, row.intent, row.params_json, row.params_truncated, row.answer_field, row.answer_text, row.answer_truncated, row.answer_class_json, row.receipt_id, row.receipt_state, row.served_at],
+     (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (capture_id) DO NOTHING`,
+    [row.capture_id, row.intent, row.params_json, row.params_truncated, row.answer_field, row.answer_text, row.answer_truncated, row.answer_class_json, row.receipt_id, row.receipt_state, row.verdict, row.measured, row.served_at],
   );
   // Bounded retention for THIS table only, oldest first. The evidence store is not touched: it holds proofs.
   await q(`DELETE FROM answer_captures WHERE served_at < $1`, [new Date(Date.now() - ANSWER_CAPTURE_RETENTION_DAYS * 86_400_000).toISOString()]);
@@ -812,7 +818,7 @@ export async function saveAnswerCapturePg(row: import("./answerCapture").AnswerC
 
 export async function readAnswerCapturesPg(limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> {
   return await q<import("./answerCapture").AnswerCaptureRow>(
-    `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at
+    `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
      FROM answer_captures ORDER BY served_at DESC, capture_id DESC LIMIT $1`,
     [limit],
   );

@@ -200,7 +200,14 @@ function asQuery(raw: unknown): Query {
 }
 
 /** Build (but do not listen on) the Fastify instance. Used by tests and scripts. */
-export function buildServer(): FastifyInstance {
+export interface BuildServerOptions {
+  /** Test seam only. The capture writer is fire-and-forget and must never delay a reply; a writer that takes real time is
+   *  the only way to prove that, so it can be replaced here and nowhere else. Defaults to the storage writer. */
+  captureSave?: (row: import("./core/answerCapture").AnswerCaptureRow) => Promise<void>;
+}
+
+export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
+  const captureSave = options.captureSave ?? saveAnswerCapture;
   // keepAliveTimeout is left at Fastify's default: setting a server idle below the fronting
   // proxy's idle is how a 502 gets manufactured, and Render's proxy idle is not visible from here.
   const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: 10_000 });
@@ -275,7 +282,7 @@ export function buildServer(): FastifyInstance {
         // setImmediate, because on the SQLite backend saveAnswerCapture is synchronous up to its first suspension, so a
         // direct call would run the write inside preSerialization and could block the reply; deferred, the promise starts
         // after this hook returns and "started, never awaited" is true on both backends rather than on the one we run.
-        setImmediate(() => { void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: saveAnswerCapture }); });}
+        setImmediate(() => { void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: captureSave }); });}
       if(payload&&typeof payload==='object'){const d=Object.getOwnPropertyDescriptor(payload,'liquidity_usd');if(d&&'value' in d&&d.value===null){const s=Object.getOwnPropertyDescriptor(payload,'data_status')?.value;requestNullAnswers.set(request,{disclosedNull:true,nullStatus:typeof s==='string'?s:'other'});}}} }catch{}return payload;
   });
   app.addHook("onRequest", async (request) => {

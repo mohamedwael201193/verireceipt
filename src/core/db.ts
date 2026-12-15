@@ -806,6 +806,8 @@ export function getDb(): Database.Database {
       answer_class_json TEXT,
       receipt_id TEXT,
       receipt_state TEXT NOT NULL DEFAULT 'none',
+      verdict TEXT,
+      measured INTEGER,
       served_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
@@ -896,6 +898,7 @@ export function getDb(): Database.Database {
     if (!receiptColNames.has("quorum_votes")) {
       instance.exec("ALTER TABLE miner_receipts ADD COLUMN quorum_votes TEXT");
     }
+    migrateAnswerCaptureColumns(instance);
     // R4/BLOCKER: boot-time integrity check. The round-2 claim that
     // "corrupt files already fail fast at first exec" was FALSE: the
     // first exec (CREATE TABLE IF NOT EXISTS + PRAGMA table_info)
@@ -1891,13 +1894,25 @@ export function getGridRange(nodeOrZone:string):{oldest:string|null;newest:strin
 }
 
 /** One answer capture. Best effort by contract: the caller wraps it, and a failure is a missing audit row. */
+/** verdict/measured arrived after receipt_state did, so an existing SQLite file gets them by migration: receipt_state
+ *  alone could not separate a measured answer whose write failed from an answer that measured nothing. */
+function migrateAnswerCaptureColumns(instance: { prepare: (sql: string) => { all: () => unknown[] }; exec: (sql: string) => void }): void {
+  const cols = new Set((instance.prepare("PRAGMA table_info(answer_captures)").all() as Array<{ name: string }>).map((c) => c.name));
+  // No columns at all means no table (PRAGMA on a missing table returns nothing), and an ALTER against a missing table
+  // would throw on the boot path. The schema exec above always creates it first; this guard is what makes that ordering
+  // impossible to get wrong later.
+  if (cols.size === 0) return;
+  if (!cols.has("verdict")) instance.exec("ALTER TABLE answer_captures ADD COLUMN verdict TEXT");
+  if (!cols.has("measured")) instance.exec("ALTER TABLE answer_captures ADD COLUMN measured INTEGER");
+}
+
 export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRow): void {
   const database = getDb();
   database
     .prepare(
       `INSERT OR IGNORE INTO answer_captures
-       (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.capture_id,
@@ -1910,6 +1925,8 @@ export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRo
       row.answer_class_json,
       row.receipt_id,
       row.receipt_state,
+      row.verdict,
+      row.measured,
       row.served_at,
     );
   // Bounded retention, and only for this table: rows older than ANSWER_CAPTURE_RETENTION_DAYS or beyond
@@ -1927,7 +1944,7 @@ export function readAnswerCaptures(limit = 100): import("./answerCapture").Answe
   const database = getDb();
   return database
     .prepare(
-      `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at
+      `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
        FROM answer_captures ORDER BY served_at DESC, rowid DESC LIMIT ?`,
     )
     .all(limit) as import("./answerCapture").AnswerCaptureRow[];

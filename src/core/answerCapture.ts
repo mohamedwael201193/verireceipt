@@ -34,12 +34,20 @@ export interface AnswerCaptureRow {
   answer_truncated: number;
   answer_class_json: string | null;
   receipt_id: string | null;
-  /** THREE STATES, because two of them look identical in a row: `written` when the answer carries a receipt id,
-   *  `unstored` when the handler tried to store one and could not (the body says receipt_stored false, and unstoredReceipt
-   *  has already deleted the id by then), `none` when the answer carries no receipt object at all. Without this, a measured
-   *  answer whose receipt failed to store and an answer that measured nothing produce byte-identical rows, and the field
-   *  that tells them apart is not stored anywhere. */
+  /** THREE STATES of the RECEIPT, not of the answer: `written` when the answer carries a receipt id, `unstored` when the
+   *  handler tried to store one and could not (the body says receipt_stored false, and unstoredReceipt has already deleted
+   *  the id by then), `none` when the answer carries no receipt object at all. This axis alone does NOT separate a measured
+   *  answer whose write failed from an answer that measured nothing - both read "unstored" - which is why verdict and
+   *  measured sit beside it and the reader must use all three. */
   receipt_state: string;
+  /** WHAT THE ANSWER ITSELF CLAIMED, beside what happened to its receipt. receipt_state says whether a receipt id
+   *  survived; it cannot say whether the answer measured anything, because the unmeasured paths pass a receipt object
+   *  too, so a measured answer whose write failed and an answer that measured nothing both read "unstored". These two
+   *  fields come from the served body and are the ones that separate them: verdict is the body's own verdict string
+   *  ("verified", "unverified", "not_found", ...), measured is the body's explicit measured flag as 1/0, and each is
+   *  null when the body carries neither. Without them the two rows were byte-identical. */
+  verdict: string | null;
+  measured: number | null;
   served_at: string;
 }
 
@@ -109,6 +117,12 @@ export function buildAnswerCapture(input: {
   const receiptId = typeof own(receipt, "receipt_id") === "string" ? (own(receipt, "receipt_id") as string) : null;
   const receiptStored = own(input.payload, "receipt_stored");
   const receiptState = receiptId !== null ? "written" : receiptStored === false ? "unstored" : receipt !== undefined ? "unstored" : "none";
+  // The measurement axis, read from the served body: an answer that measured nothing says so in its own verdict, and
+  // the body's measured flag is 1/0. Absent stays null rather than false, because "the body did not say" is not a claim.
+  const verdictRaw = own(input.payload, "verdict");
+  const verdict = typeof verdictRaw === "string" && verdictRaw !== "" ? verdictRaw.slice(0, 64) : null;
+  const measuredRaw = own(input.payload, "measured");
+  const measured = typeof measuredRaw === "boolean" ? (measuredRaw ? 1 : 0) : null;
   return {
     capture_id: input.id ?? captureId(),
     intent: input.intent,
@@ -120,6 +134,8 @@ export function buildAnswerCapture(input: {
     answer_class_json: input.answerClass ? JSON.stringify(input.answerClass) : null,
     receipt_id: receiptId,
     receipt_state: receiptState,
+    verdict,
+    measured,
     served_at: input.now ?? new Date().toISOString(),
   };
 }
