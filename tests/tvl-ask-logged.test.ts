@@ -28,10 +28,21 @@ it('logs the protocol string on the completion line of a SERVED TVL answer', () 
   expect(done.request_shape).toMatchObject({ param_count: 1 });
 });
 
-it('never logs the protocol string on a refusal, where the input is untrusted text', () => {
+it('never logs the protocol string on a refusal - including the 200 refusal this service actually serves', () => {
+  // The live shape, taken from the 19:24Z probe of not-a-real-protocol-zzz: HTTP 200, data_status
+  // protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND, NO receipt. Gating on the HTTP status alone would have let
+  // this one through, which is why the gate is "served with a receipt and no reason code".
+  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, reasonCode: 'PROTOCOL_NOT_FOUND' });
+  // And the 422 shape the policy test uses.
   recordRequestCompletion('/v1/tvl', 422, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, errorCode: 'PROTOCOL_NOT_FOUND' });
   const all = lines.join('\n');
   for (const bad of ['Secret', 'Zq31337', 'Polygon']) expect(all).not.toContain(bad);
+  expect(parsed().every((o) => o.protocol === undefined)).toBe(true);
+});
+
+it('logs it on a 200 that carries a receipt and no reason code, which is what a served answer looks like', () => {
+  recordRequestCompletion('/v1/tvl', 200, 9, { query: { protocol: 'pickle-finance' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY' });
+  expect(parsed().find((o) => o.event === 'request_complete').protocol).toBe('pickle-finance');
 });
 
 it('adds no value to any other route, and nothing at all when the ask has no protocol', () => {

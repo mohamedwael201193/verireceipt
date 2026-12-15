@@ -404,12 +404,19 @@ const UNMAPPED_LOG_EVERY_MS = 60_000;
  * wrong resolution is invisible and indistinguishable from a right one at scoring time. Input string only: no
  * headers, no addresses, nothing personal, and a public protocol identifier is not personal data.
  */
-function tvlAsk(route: string | undefined, query: unknown, status?: number): Record<string, string> {
+function tvlAsk(
+  route: string | undefined,
+  query: unknown,
+  served: { status?: number; receiptId?: unknown; reasonCode?: unknown } = {},
+): Record<string, string> {
   if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
-  // SERVED ANSWERS ONLY (2026-12-15). A refusal keeps its shape-only line: the input is untrusted text that may carry a
-  // chain suffix or anything else a caller typed, and tests/tvl-refusal-class pins that no refusal ever logs it. The
-  // audit need this field exists for is a 200 served against a protocol nobody asked about, and that case is a 200.
-  if (status !== undefined && status !== 200) return {};
+  // SERVED ANSWERS ONLY (2026-12-15), and SERVED is not the same as HTTP 200 on this service: a refusal is a 200 with
+  // data_status protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND, no receipt, and the caller's untrusted string
+  // still in the query - the live 19:24Z probe of not-a-real-protocol-zzz is exactly that shape. The refusal line stays
+  // shape-only (tests/tvl-refusal-class pins it). The case this field exists for is a value actually served against a
+  // protocol nobody asked about, so the gate is: 200, a stored receipt, and no reason code.
+  const isServed = served.status === 200 && typeof served.receiptId === "string" && served.reasonCode === undefined;
+  if (!isServed) return {};
   const protocol = ownString(query, "protocol");
   return protocol === undefined ? {} : { protocol };
 }
@@ -429,7 +436,7 @@ export function recordRequestArrival(route?: string, query?: unknown, shape?: { 
       param_keys: query && typeof query === "object" ? KNOWN_QUERY_KEYS.filter(key => Object.hasOwn(query, key)) : [],
       ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(query, "target")) } : {}),
       ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(query, "host")) } : {}),
-      ...tvlAsk(route, query, 0),
+      ...tvlAsk(route, query),
       input_enums: safeRequestEnums(route!, query) }));
   } catch { /* observability never changes a response */ }
 }
@@ -475,7 +482,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
-        ...tvlAsk(route, details.query, status),
+        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }
