@@ -123,7 +123,9 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
     throw Error("reserve source unavailable");
   }
   if (!required && active.size >= 16) {
-    recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, -1);
+    // The SUPPLY pool's cap, labelled as such: the snapshot's total combines both pools, and a key naming only the asset
+    // would let a supply-cap refusal be read as a feed refusal.
+    recordFeedReadRefusal(`${feedLabelFor(to)} (supply pool)`, legLabel(url), data, -1);
     throw Error("reserve source unavailable");
   }
   active.add(key);

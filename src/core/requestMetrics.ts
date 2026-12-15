@@ -399,17 +399,15 @@ export function unmappedMethodClass(method: unknown): UnmappedMethodClass {
 }
 const UNMAPPED_LOG_EVERY_MS = 60_000;
 /**
- * The TVL ask itself, logged verbatim (2026-12-15). Every other route logs only the shape of its input, and that
- * rule stays: this is the one exception, and it is deliberate. Without the protocol string a resolution cannot be
- * audited after the fact - the log records that an ask arrived and what it resolved to, never what was asked, so a
- * wrong resolution is invisible and indistinguishable from a right one at scoring time. Input string only: no
- * headers, no addresses, nothing personal, and a public protocol identifier is not personal data.
+ * THE CALLER'S PROTOCOL STRING IS NOT LOGGED (2026-12-15, restored). A branch added it verbatim - "the one exception,
+ * and it is deliberate" - and two tests that are live today, tvl-refusal-class and tvl-wrapper, exist precisely because
+ * this rule was broken before: they assert that the /v1/tvl completion line never carries the caller's text. The
+ * exception contradicted the promise the service makes, and the tests are the authority for that promise, so the
+ * function is gone rather than argued with.
+ *
+ * If the resolution needs auditing later, the shape is a CLOSED label - a bucketed class, the way every other route
+ * records its input - never the caller's string. That is a decision to make on purpose, with a test that names it.
  */
-function tvlAsk(route: string | undefined, query: unknown): Record<string, string> {
-  if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
-  const protocol = ownString(query, "protocol");
-  return protocol === undefined ? {} : { protocol };
-}
 
 const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
 export function recordRequestArrival(route?: string, query?: unknown, shape?: { method?: unknown; url?: unknown }): void {
@@ -426,7 +424,6 @@ export function recordRequestArrival(route?: string, query?: unknown, shape?: { 
       param_keys: query && typeof query === "object" ? KNOWN_QUERY_KEYS.filter(key => Object.hasOwn(query, key)) : [],
       ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(query, "target")) } : {}),
       ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(query, "host")) } : {}),
-      ...tvlAsk(route, query),
       input_enums: safeRequestEnums(route!, query) }));
   } catch { /* observability never changes a response */ }
 }
@@ -478,7 +475,6 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
-        ...tvlAsk(route, details.query),
         // TWO DIFFERENT FACTS, DELIBERATELY NOT CONFUSABLE: `input_enums.chain` on the arrival line is the INPUT
         // classification (the caller's string bucketed to a closed name or "other"), and `resolved_chain` here is OUR
         // resolution - the chain the handler resolved. Same cause-versus-vocabulary split recorded for
