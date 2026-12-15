@@ -296,13 +296,20 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
   if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); return triageUnmeasured('CVE_SOURCES_DOWN', `no source returned a usable record for ${id}, so no score was measured`, id); }
-  // CVSS v3.1 only: the contract pins the version, so a v3.0 assessment
-  // is not a valid answer here and is never substituted.
-  const candidates = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null && r.assessment.version === "3.1");
-  if (!candidates.length) return triageUnmeasured('NO_CVSS_V3_1', `no published CVSS v3.1 base score was found for ${id}; v3.0, v2 and v4 scores are not substituted`, id);
+  // CVSS v3, not v3.1 only. v3.0 and v3.1 share the same base metrics and the same 0.0-10.0 scale:
+  // v3.1 was a spec revision, not a new metric, so a v3.0 base score IS a v3 base score and refusing
+  // one left every older CVE with no readable value at all. v3.1 is preferred when both exist, so a
+  // miner that serves v3.1 is unchanged. v2 and v4 stay refused: v2 is a different metric family and
+  // v4's scale is not comparable, which is what the old refusal was there to prevent. The version
+  // actually used is named in the answer, the fields and the receipt, never implied.
+  const v31 = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null && r.assessment.version === "3.1");
+  const v30 = records.filter((r): r is SourceRecord & { assessment: Assessment } => r.assessment !== null && r.assessment.version === "3.0");
+  const candidates = v31.length ? v31 : v30;
+  const cvssVersion = candidates.length ? candidates[0].assessment.version : null;
+  if (!candidates.length) return triageUnmeasured('NO_CVSS_V3', `no published CVSS v3 base score was found for ${id}; v2 and v4 scores are not substituted`, id);
   const scores = candidates.map((c) => c.assessment.score);
   if (Math.max(...scores) - Math.min(...scores) > 0.30000001) {
-    return triageUnmeasured('CVE_ASSESSMENTS_DISAGREE', `published CVSS v3.1 assessments disagree for ${id}, so no score is claimed and they are not averaged`, id);
+    return triageUnmeasured('CVE_ASSESSMENTS_DISAGREE', `published CVSS v${cvssVersion} assessments disagree for ${id}, so no score is claimed and they are not averaged`, id);
   }
   // Source order keeps the NVD primary assessment first when NVD served one.
   const winner = candidates[0];
@@ -313,10 +320,10 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
   const asOf = new Date().toISOString();
   const evidence = JSON.stringify({ triage_signals:signals,priority,priority_rule:PRIORITY_RULE,cve_id: id, as_of: asOf, selected: chosen, nvd_enabled: nvdEnabled,
     source_policy: nvdEnabled ? "NVD explicitly enabled; aggregate egress ownership required" : "NVD disabled; published CVE record only, degraded single-source coverage",
-    contract_note: "cvss_base_score is the published CVSS v3.1 base score; not an EPSS probability or percentile",
+    contract_note: `cvss_base_score is the published CVSS v${chosen.version} base score; not an EPSS probability or percentile`,
     sources: records.map((r) => ({ url: r.url, assessment: r.assessment, raw_body: r.raw, fetched_at: r.fetchedAt })),
     unavailable_sources: outcomes.flatMap((r, i) => r?.status !== "fulfilled" ? [i === 0 ? nvd : mitre] : []) });
-  const receipt = makeReceipt(TRIAGE_INTENT, winner.url, evidence, `${candidates.length}/2 published CVSS v3.1 assessments; source agreement, not independent scoring`);
+  const receipt = makeReceipt(TRIAGE_INTENT, winner.url, evidence, `${candidates.length}/2 published CVSS v${chosen.version} assessments; source agreement, not independent scoring`);
   receipt.fetched_at = winner.fetchedAt ?? asOf;
   try {
     await saveReceipt(receipt, evidence);
@@ -332,12 +339,12 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     // priority is derived from, then the priority. The rule text and the vector are
     // served as fields (priority_rule, vector) and in the evidence, so the answer
     // does not restate them.
-    answer: `${id}: CVSS v3.1 base score ${chosen.score}/10 (${cvssSeverity(chosen.score)}), ${chosen.assessor}; ` +
+    answer: `${id}: CVSS v${chosen.version} base score ${chosen.score}/10 (${cvssSeverity(chosen.score)}), ${chosen.assessor}; ` +
       `CISA KEV ${signals.kev.kev_listed===null?'status unavailable':signals.kev.kev_listed?'listed':'not listed in the checked catalog'}; ` +
       (signals.epss.epss_probability == null ? 'EPSS unavailable; ' :
         `EPSS ${signals.epss.epss_probability} (percentile ${signals.epss.epss_percentile??'unavailable'}, ${signals.epss.epss_date??'unavailable'}); `) +
       `derived priority ${priority}, rule in priority_rule. Assessments: ${assessmentText}. ` +
-      (candidates.length === 1 ? "Only one usable CVSS v3.1 assessment was available; coverage is degraded. " : "") +
+      (candidates.length === 1 ? `Only one usable CVSS v${chosen.version} assessment was available; coverage is degraded. ` : "") +
       (!nvdEnabled ? "NVD access is disabled by source policy. " : "") +
       "A published base severity score, not an EPSS probability, not a prediction of exploitation and not your environment's risk. " +
       (records.some(r => r.url === nvd) ? "This product uses data from the NVD API but is not endorsed or certified by the NVD." : "Published CVE record data; no NVD API data used in this response."),

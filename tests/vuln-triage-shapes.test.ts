@@ -64,13 +64,13 @@ describe("VULNERABILITY_TRIAGE answers the shapes callers send", () => {
     expect(out.answer).toBe(sentence("no source returned a usable record for CVE-2021-44228, so no score was measured"));
     expect(out).toMatchObject({ ...NOTHING, cve_id: "CVE-2021-44228", reason_code: "CVE_SOURCES_DOWN" });
   });
-  it("a CVE with no v3.1 score answers 200 unmeasured", async () => {
+  it("a CVE with no v3 score at all answers 200 unmeasured", async () => {
     const edited = JSON.parse(mitre);
     for (const c of [edited.containers.cna, ...edited.containers.adp]) for (const m of c.metrics ?? []) delete m.cvssV3_1;
     vi.stubGlobal("fetch", async (url: string) => String(url).includes("mitre.org") ? new Response(JSON.stringify(edited)) : new Response("", { status: 404 }));
     const out = await handleVulnTriage({ cve_id: "CVE-2021-44228" });
-    expect(out.answer).toBe(sentence("no published CVSS v3.1 base score was found for CVE-2021-44228; v3.0, v2 and v4 scores are not substituted"));
-    expect(out).toMatchObject({ ...NOTHING, reason_code: "NO_CVSS_V3_1" });
+    expect(out.answer).toBe(sentence("no published CVSS v3 base score was found for CVE-2021-44228; v2 and v4 scores are not substituted"));
+    expect(out).toMatchObject({ ...NOTHING, reason_code: "NO_CVSS_V3" });
   });
   it("a rejected record answers 200 unmeasured", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");

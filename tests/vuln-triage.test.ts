@@ -46,7 +46,7 @@ describe("VULNERABILITY_TRIAGE_GENERAL", () => {
     const body = JSON.parse(stored.evidence.toString("utf8"));
     expect(body.contract_note).toContain("not an EPSS probability");
   });
-  it("never substitutes a v3.0 assessment for the contracted v3.1", async () => {
+  it("serves a v3.0 assessment, named as v3.0, when the record carries no v3.1", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");
     const v30 = JSON.parse(nvd);
     v30.vulnerabilities[0].cve.metrics.cvssMetricV30 = v30.vulnerabilities[0].cve.metrics.cvssMetricV31;
@@ -54,7 +54,12 @@ describe("VULNERABILITY_TRIAGE_GENERAL", () => {
     v30.vulnerabilities[0].cve.metrics.cvssMetricV30[0].cvssData.version = "3.0";
     v30.vulnerabilities[0].cve.metrics.cvssMetricV30[0].cvssData.vectorString = "CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H";
     sources(JSON.stringify(v30), null);
-    expect((await handleVulnTriage({ cve_id: "CVE-2021-44228" })).answer).toBe(unmeasuredSentence("no published CVSS v3.1 base score was found for CVE-2021-44228; v3.0, v2 and v4 scores are not substituted"));
+    // v3.0 and v3.1 share the same base metrics and scale, so a v3.0 base score is a v3 base score and is
+    // served; the version is named rather than implied. v2 and v4 stay refused.
+    const v30Result = await handleVulnTriage({ cve_id: "CVE-2021-44228" });
+    expect(v30Result.cvss_base_score).toBe(10);
+    expect(v30Result.cvss_version).toBe("3.0");
+    expect(String(v30Result.answer)).toContain("CVSS v3.0 base score");
   });
   it("serves the NVD value at 0.9 when published v3.1 assessments agree within tolerance", async () => {
     vi.stubEnv("CVE_NVD_ENABLED", "true");
