@@ -338,7 +338,16 @@ function bucket(intent: string): Counts {
   return value;
 }
 const CHAIN_ROUTES = new Set(["/v1/tx", "/v1/gas-price", "/v1/transaction-risk", "/v1/balance", "/v1/token-supply", "/v1/token-holders", "/v1/onchain-metric"]);
-const CHAINS = new Set(["ethereum", "base", "arbitrum", "optimism", "polygon", "bsc", "avalanche", "gnosis", "sepolia", "base-sepolia"]);
+// Labels only, never the value. This must name every chain the gas handler actually serves, or a served chain logs as
+// "other" and a declined one is indistinguishable from it: gasPrice's SUPPORTED_CHAINS carries fourteen (ethereum, base,
+// arbitrum, optimism, polygon, sepolia, base-sepolia, avalanche, bsc, linea, scroll, zksync-era, mantle, gnosis) and this
+// set had ten of them, so linea, scroll, zksync-era and mantle were all logged as "other". The chains we deliberately do
+// not serve get their own labels for the same reason: a question we decline should be nameable in the logs.
+const CHAINS = new Set([
+  "ethereum", "base", "arbitrum", "optimism", "polygon", "bsc", "avalanche", "gnosis", "sepolia", "base-sepolia",
+  "linea", "scroll", "zksync-era", "mantle",
+  "solana", "tron", "celo", "blast", "sui",
+]);
 const FORMS = new Set(EDGAR_FORM_TYPES);
 /** Own data properties only: diagnostics never execute request getters. */
 function ownString(query: unknown, key: string): string | undefined {

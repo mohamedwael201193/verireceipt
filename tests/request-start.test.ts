@@ -1,4 +1,4 @@
-import {it,expect,vi,afterEach} from 'vitest';
+import {it,expect,vi,afterEach,describe} from 'vitest';
 import {mkdtempSync} from 'node:fs';
 process.env.SQLITE_PATH=mkdtempSync('/tmp/request-start-')+'/db';
 import {buildServer} from '../src/server';
@@ -71,4 +71,28 @@ it('unmapped_request: through the real server an unknown /v1 path and the health
  expect(u).toEqual([{event:'unmapped_request',method_class:'get',route_shape:'v1_prefix_unknown'}]);
  expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE');
  await app.close();
+});
+
+// A served chain must never log as "other": gas serves fourteen chains and this label set had ten, so linea, scroll,
+// zksync-era and mantle were indistinguishable in the logs from a chain we declined.
+describe("gas chain labels name what the handler actually serves", () => {
+  const chainOf = (asked: string) => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    recordRequestArrival('/v1/gas-price', { chain: asked });
+    return JSON.parse(log.mock.calls[log.mock.calls.length - 1][0] as string);
+  };
+  it.each([
+    ["linea", "linea"], ["scroll", "scroll"], ["zksync-era", "zksync-era"], ["mantle", "mantle"],
+    ["Linea", "linea"], ["  ZKsync-Era ", "zksync-era"],
+  ])("a served chain %s logs as %s, never other", (asked, label) => {
+    expect(chainOf(asked).input_enums).toEqual({ chain: label });
+  });
+  it.each(["solana", "tron", "celo", "blast", "sui"])("a chain we decline is named too: %s", (asked) => {
+    expect(chainOf(asked).input_enums).toEqual({ chain: asked });
+  });
+  it("an unknown value still logs other and never the raw text", () => {
+    const line = chainOf("PRIVATE-CHAIN-NAME");
+    expect(line.input_enums).toEqual({ chain: "other" });
+    expect(JSON.stringify(line)).not.toContain("PRIVATE-CHAIN-NAME");
+  });
 });
