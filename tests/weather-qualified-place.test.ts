@@ -84,3 +84,21 @@ describe("a city qualified by its country still resolves", () => {
     expect(qualifierConfirms("", istanbul)).toBe(false);
   });
 });
+
+describe("exonym against endonym survives the fold", () => {
+  // The regression this pins: the alias table is keyed by foldPlace's output, and a change to the fold turned
+  // "Côte d'Ivoire" from "cote d ivoire" into "cote divoire", so the pair stopped matching and Ivory Coast no
+  // longer confirmed against Côte d'Ivoire. Both spellings are keys now, and this test names the pair so a future
+  // fold change fails here instead of silently losing a country.
+  it.each([
+    ["Ivory Coast", "Côte d'Ivoire"],
+    ["Côte d'Ivoire", "Ivory Coast"],
+    ["ivory coast", "COTE D'IVOIRE"],
+    ["Cote d'Ivoire", "Côte d'Ivoire"],
+  ])("%s confirms against %s", (qualifier, country) => {
+    expect(qualifierConfirms(qualifier, { country })).toBe(true);
+  });
+  it("still refuses a different country", () => {
+    expect(qualifierConfirms("Ivory Coast", { country: "Ghana" })).toBe(false);
+  });
+});

@@ -117,7 +117,11 @@ const QUALIFIER_ALIASES: Record<string, string> = {
   espana: "spain", spain: "spain",
   italia: "italy", italy: "italy",
   brasil: "brazil", brazil: "brazil",
-  "cote d ivoire": "ivory coast", "ivory coast": "ivory coast",
+  // Both foldings of the endonym are keys on purpose. foldPlace used to turn "Côte d'Ivoire" into
+  // "cote d ivoire"; it now turns it into "cote divoire", and a table keyed by the fold silently lost the
+  // pair until this second key was added. ANY vocabulary keyed by the fold must be re-checked whenever the
+  // fold changes: weather-qualified-place passed at both foldings and covered neither.
+  "cote d ivoire": "ivory coast", "cote divoire": "ivory coast", "ivory coast": "ivory coast",
   "united states of america": "united states", usa: "united states", us: "united states", "united states": "united states",
   "united kingdom of great britain and northern ireland": "united kingdom", uk: "united kingdom", gb: "united kingdom",
   "great britain": "united kingdom", "united kingdom": "united kingdom",
