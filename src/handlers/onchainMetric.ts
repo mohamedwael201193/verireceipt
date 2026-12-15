@@ -102,13 +102,17 @@ export function setMetricExtrasForTests(extras?: Record<string, string[]>): void
     metricExtras = extras ?? METRIC_EXTRA_RPCS;
 }
 export function resetMetricCallsForTests() { activeMetricCalls.clear(); positiveCache.clear(); metricInflight.clear(); }
-async function call(url: string, method: string, params: unknown[], deadline: number): Promise<{
+async function call(url: string, method: string, params: unknown[], deadline: number, onContact?: () => void): Promise<{
     result: any;
     raw: string;
 }> {
     if (activeMetricCalls.has(url) || activeMetricCalls.size >= 16) throw Error('metric source capacity unavailable');
     if (Date.now() >= deadline) throw new MetricDeadline('metric deadline');
     activeMetricCalls.add(url);
+    // Both guards have passed, so this source is about to be asked: the only place a poll can be counted from.
+    // Counting anywhere earlier reports sources the deadline or the capacity guard turned away before any
+    // request left this process.
+    onContact?.();
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let diagnosticStage:'unreachable'|'bad_payload'='unreachable';
@@ -362,13 +366,14 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
     let attempted = 0;
     for (let urlIndex = 0; urlIndex < pendingUrls.length; urlIndex++) {
         const url = pendingUrls[urlIndex];
-        // Counted at the FIRST call to this URL, not at the top of the iteration: a URL that is never contacted
-        // (the deadline lands first, or the request never leaves) was not polled and must not be reported as if
-        // it had been. That is the difference the sentence used to get wrong when it said "0 of 3" about two.
+        // Counted inside call(), after its capacity and deadline guards and immediately before the request goes
+        // out. Counting at the top of the iteration counts URLs the loop walked to, which is not the same thing:
+        // once the budget is spent the loop still visits every queued URL and every one of them throws before
+        // any fetch, so a top-of-loop counter reports sources that were never asked.
         let contacted = false;
         try {
             const raw: string[] = [];
-            const request = async (m: string, p: unknown[]) => { if (!contacted) { contacted = true; attempted++; } const x = await call(url, m, p, deadline); raw.push(x.raw); return x.result; };
+            const request = async (m: string, p: unknown[]) => { const x = await call(url, m, p, deadline, () => { if (!contacted) { contacted = true; attempted++; } }); raw.push(x.raw); return x.result; };
             if (qty(await request('eth_chainId', [])) !== qty(IDS[chain]))
                 throw new MetricProviderFailure('wrong_chain','wrong chain');
             const finalized = await request('eth_getBlockByNumber', ['finalized', false]);
@@ -502,7 +507,7 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
             ? `one source returned a value and no second source agreed${mixText}`
             : `${answered} of ${attempted} sources returned a value and none agreed${mixText}`;
     const notices: Record<string, string> = {
-        deadline: `No verified value was measured for this address at block ${block} on ${chain}: the read did not finish inside its time budget, and ${answered} of ${pendingUrls.length} sources produced a leg. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
+        deadline: `No verified value was measured for this address at block ${block} on ${chain}: the read did not finish inside its time budget, and ${answered} of ${attempted} sources asked produced a leg. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
         insufficient_providers: `No verified value was measured for this address at block ${block} on ${chain}: of ${attempted} sources asked, ${answeredText}. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
         hash_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered returned different block identities for that block, so no two-source agreement was reached. Unavailable is not zero.`,
         balance_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered agreed on the block but reported different balances, so no value is claimed. Unavailable is not zero.`,
