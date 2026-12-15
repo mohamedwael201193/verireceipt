@@ -66,17 +66,27 @@ function primaryFailureText(c:WeatherHttpClass):string{
 
 export const INTENT = "WEATHER_FORECAST_GENERAL";
 
-const WMO_CONDITIONS: Record<number, string> = {
+/** The condition vocabulary, copied from the source's own published table rather than paraphrased:
+ *  https://open-meteo.com/en/docs, "WMO Weather interpretation codes (WW)", read 2026-12-15. On a judged
+ *  intent the sentence is the field being read, so a code is described with the words a reference answer
+ *  built from the same source uses, and nothing here is our own wording. Two consequences worth keeping:
+ *  - 61 is "slight rain", which is the published string. It is not a paraphrase of "light rain", and the
+ *    divergence from a leader that writes "light rain" is on the leader's side of the table, not ours.
+ *  - 97 ("heavy thunderstorm") is published and is reported by every model that derives thunderstorms from
+ *    instability, so it is in the table: absent from it, a valid body carrying one 97 hour failed the
+ *    window's code validation and the whole request was refused as malformed.
+ *  Codes 96 and 99 are only reported by models with an explicit hail forecast (DWD ICON, UKMO). */
+export const WMO_CONDITIONS: Record<number, string> = {
   0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
   45: "fog", 48: "depositing rime fog",
   51: "light drizzle", 53: "moderate drizzle", 55: "dense drizzle",
   56: "light freezing drizzle", 57: "dense freezing drizzle",
   61: "slight rain", 63: "moderate rain", 65: "heavy rain",
   66: "light freezing rain", 67: "heavy freezing rain",
-  71: "slight snow", 73: "moderate snow", 75: "heavy snow", 77: "snow grains",
+  71: "slight snowfall", 73: "moderate snowfall", 75: "heavy snowfall", 77: "snow grains",
   80: "slight rain showers", 81: "moderate rain showers", 82: "violent rain showers",
   85: "slight snow showers", 86: "heavy snow showers",
-  95: "thunderstorm", 96: "thunderstorm with slight hail", 99: "thunderstorm with heavy hail",
+  95: "thunderstorm", 96: "thunderstorm with slight hail", 97: "heavy thunderstorm", 99: "thunderstorm with heavy hail",
 };
 
 interface GeoHit { name: string; latitude: number; longitude: number; country?: string; admin1?: string; country_code?: string; timezone?: string; selection?: string }
@@ -156,9 +166,10 @@ function weatherSeverity(code: number): number {
   return 0;
 }
 
-/** A hazard named after the headline reads as a plural where the vocabulary has one. */
+/** A hazard named after the headline reads as a plural where the vocabulary has one: the thunderstorm
+ *  family, which is more than one word ("thunderstorm", "heavy thunderstorm"). */
 function hazardLabel(label: string): string {
-  return label === "thunderstorm" ? "thunderstorms" : label;
+  return label.endsWith("thunderstorm") ? `${label}s` : label;
 }
 
 /** The window's condition, in the form the readers of this field use: the condition the window MOSTLY had,
@@ -774,7 +785,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   // bare label at exactly half. Labels that already carry a qualifier never take "mostly" ("mostly
   // mainly clear" reads wrong), and a qualified thunderstorm is plural.
   const alreadyQualified = /^(mainly|partly cloudy|clear sky)/.test(condition);
-  const qualifiedLabel = condition === "thunderstorm" ? "thunderstorms" : condition;
+  const qualifiedLabel = condition.endsWith("thunderstorm") ? `${condition}s` : condition;
   // A label that already names its qualifier ("overcast, with light drizzle at times") is the whole
   // condition: adding "mostly" or a second "at times" would state it twice.
   const conditionPhrase = pick.qualifier !== null

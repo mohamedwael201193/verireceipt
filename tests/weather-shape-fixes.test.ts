@@ -68,7 +68,7 @@ describe("the window condition is the modal condition over the whole window, wit
 
   it("does not let one snow hour outvote twenty overcast hours", () => {
     const pick = dominantCondition([...Array(20).fill(3), 71]);
-    expect(pick.label).toBe("overcast, with slight snow at times");
+    expect(pick.label).toBe("overcast, with slight snowfall at times");
   });
 
   it("publishes the sky state alone when no precipitation hour appears", () => {

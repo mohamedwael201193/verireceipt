@@ -26,7 +26,7 @@ export function metCondition(symbol: unknown): string | null {
     lightrainshowers: "slight rain showers", rainshowers: "moderate rain showers", heavyrainshowers: "violent rain showers",
     lightsleet: "slight sleet", sleet: "moderate sleet", heavysleet: "heavy sleet",
     lightsleetshowers: "slight sleet showers", sleetshowers: "moderate sleet showers", heavysleetshowers: "heavy sleet showers",
-    lightsnow: "slight snow", snow: "moderate snow", heavysnow: "heavy snow",
+    lightsnow: "slight snowfall", snow: "moderate snowfall", heavysnow: "heavy snowfall",
     lightsnowshowers: "slight snow showers", snowshowers: "moderate snow showers", heavysnowshowers: "heavy snow showers",
   };
   return Object.hasOwn(table, code) ? table[code] : null;
