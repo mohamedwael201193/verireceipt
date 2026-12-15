@@ -50,8 +50,13 @@ function declaration(file: string, name: string): string {
   const text = read(file);
   const start = text.search(new RegExp(`const\\s+${name}\\b`));
   expect(start, `could not find const ${name} in ${file}`).toBeGreaterThanOrEqual(0);
-  const open = text.slice(start).search(/[[{]/);
-  const from = start + open;
+  // Anchor on the ASSIGNMENT, not on the first bracket after the name: a type annotation can carry brackets of its own -
+  // tokenFromText declares `const CHAIN_WORDS: Array<[string, string]> = [`, and starting at that `[` matched the TYPE
+  // `[string, string]` and returned zero entries. The floor caught it; this is the fix it pointed at.
+  const equals = text.indexOf('=', start);
+  expect(equals, `could not find the assignment of ${name} in ${file}`).toBeGreaterThanOrEqual(0);
+  const open = text.slice(equals).search(/[[{]/);
+  const from = equals + open;
   const opener = text[from];
   const closer = opener === '[' ? ']' : '}';
   let depth = 0;
@@ -76,6 +81,23 @@ function objectEntries(file: string, name: string): [string, string][] {
   const body = declaration(file, name).slice(1, -1);
   return [...body.matchAll(/["']?([A-Za-z0-9_.\-/]+)["']?\s*:\s*["']([^"']+)["']/g)].map((m) => [m[1], m[2]] as [string, string]);
 }
+/** Array-of-pairs form, `[["eth", "ethereum"], ...]`, used by tokenFromText's CHAIN_WORDS. */
+function pairEntries(file: string, name: string): [string, string][] {
+  const body = declaration(file, name);
+  return [...body.matchAll(/\[\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\]/g)].map((m) => [m[1], m[2]] as [string, string]);
+}
+/**
+ * A FLOOR ON EVERY TABLE THIS FILE PARSES. Six of these relations assert filter(...).toEqual([]), which is also true of two
+ * tables that parsed to nothing - the false-clean shape the audit script had, where a broken parse reported that two
+ * vocabularies agreed while neither said anything. The floor is a PARSE TRIPWIRE, not a shape assertion and not a
+ * completeness check: it catches a parse that found nothing or landed on the wrong declaration, and it says nothing about
+ * whether the table is the right size. There is deliberately NO UPPER BOUND, because growth is not a defect and an upper
+ * bound would fail a correct table that gained an entry. A legitimate shrink lowers the floor in the same commit that
+ * shrinks the table, and says why. Third table guard today to need this: it is the house pattern, not a one-off.
+ */
+function floor(label: string, size: number, today: number, minimum: number): void {
+  expect(size, `${label} parsed ${size} entries (floor ${minimum}, ${today} at 2026-12-15) - far more likely a bad parse than a shrunken table`).toBeGreaterThanOrEqual(minimum);
+}
 /** `new Set([...])` members. */
 function setMembers(file: string, name: string): string[] {
   const body = declaration(file, name);
@@ -86,6 +108,8 @@ describe('1. gas: every served chain has a symbol, and every symbol belongs to a
   it('is set-equal both ways', () => {
     const served = new Set(strings('handlers/gasPrice.ts', 'SUPPORTED_CHAINS'));
     const symbols = new Set(objectKeys('handlers/gasPrice.ts', 'GAS_TOKEN'));
+    floor('SUPPORTED_CHAINS', served.size, 14, 8);
+    floor('GAS_TOKEN keys', symbols.size, 14, 8);
     expect([...served].filter((c) => !symbols.has(c)), 'served chains with no GAS_TOKEN entry').toEqual([]);
     expect([...symbols].filter((c) => !served.has(c)), 'GAS_TOKEN entries for chains we do not serve').toEqual([]);
   });
@@ -94,6 +118,8 @@ describe('1. gas: every served chain has a symbol, and every symbol belongs to a
 describe('2. token supply discovery order matches the published canonical order', () => {
   it('is equal as an ARRAY, because the order is the answer', () => {
     const canonical = strings('handlers/tokenContracts.ts', 'CANONICAL_CHAIN_ORDER');
+    floor('SUPPLY_DISCOVERY_CHAINS (imported)', SUPPLY_DISCOVERY_CHAINS.length, 7, 4);
+    floor('CANONICAL_CHAIN_ORDER', canonical.length, 7, 4);
     expect([...SUPPLY_DISCOVERY_CHAINS]).toEqual(canonical);
   });
 });
@@ -102,6 +128,8 @@ describe('3. the US jurisdiction vocabulary is one fact', () => {
   it('is set-equal', () => {
     const refusal = new Set(setMembers('core/refusalClass.ts', 'US_JURISDICTION_ALIASES'));
     const registry = new Set(setMembers('handlers/corporateRegistry.ts', 'US_JURISDICTIONS'));
+    floor('US_JURISDICTION_ALIASES', refusal.size, 7, 4);
+    floor('US_JURISDICTIONS', registry.size, 7, 4);
     expect([...refusal].filter((x) => !registry.has(x))).toEqual([]);
     expect([...registry].filter((x) => !refusal.has(x))).toEqual([]);
   });
@@ -115,7 +143,8 @@ describe('4. a chain we publish in an answer class is a chain the log can name',
     const chainEntry = /[^_a-z]chain:\[([^\]]*)\]/.exec(read('core/answerClass.ts'));
     expect(chainEntry, 'allowed.chain not found').toBeTruthy();
     const chains = new Set([...chainEntry![1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]));
-    expect(chains.size).toBeGreaterThan(0);
+    floor('allowed.chain', chains.size, 7, 4);
+    floor('requestMetrics CHAINS', logged.size, 19, 8);
     expect([...chains].filter((c) => !logged.has(c)), 'answer-class chains the log would bucket to "other"').toEqual([]);
   });
 });
@@ -125,6 +154,9 @@ describe('5. every wallet chain has a native symbol', () => {
     // NATIVE_SYMBOL is shared with other intents, so a symbol with no wallet server is not a bug.
     const wallet = strings('handlers/walletBalance.ts', 'SUPPORTED_CHAINS');
     const symbols = new Set(Object.keys(NATIVE_SYMBOL));
+    floor('walletBalance SUPPORTED_CHAINS', wallet.length, 8, 4);
+    // The imported side needs its own floor too: an empty NATIVE_SYMBOL would make the subset vacuously true.
+    floor('NATIVE_SYMBOL (imported)', symbols.size, 8, 4);
     expect(wallet.filter((c) => !symbols.has(c))).toEqual([]);
   });
 });
@@ -132,16 +164,22 @@ describe('5. every wallet chain has a native symbol', () => {
 describe('6. every screening alias resolves to a chain we can probe', () => {
   it('maps VALUES into PROBE_CHAINS; the keys are aliases, so they are not compared', () => {
     const values = objectEntries('handlers/transactionRisk.ts', 'SCREEN_CHAIN_ALIASES').map(([, v]) => v);
-    expect(values.length).toBeGreaterThan(0);
+    floor('SCREEN_CHAIN_ALIASES entries', values.length, 10, 4);
+    floor('PROBE_CHAINS (imported)', PROBE_CHAINS.length, 5, 3);
     expect(values.filter((v) => !(PROBE_CHAINS as readonly string[]).includes(v))).toEqual([]);
   });
 });
 
 describe('7. the same chain alias means the same chain in every handler that reads one', () => {
   it('agrees per alias where two tables both hold it', () => {
-    const fromText = new Map(objectEntries('handlers/tokenFromText.ts', 'CHAIN_WORDS'));
+    // tokenFromText holds its table as an ARRAY OF PAIRS, not a record: reading it with the record extractor returned an
+    // empty map, so this relation was comparing two of its three tables and would have passed on that alone.
+    const fromText = new Map(pairEntries('handlers/tokenFromText.ts', 'CHAIN_WORDS'));
     const pool = new Map(objectEntries('handlers/tokenPoolLiquidity.ts', 'CHAIN_WORDS'));
     const wash = new Map(objectEntries('handlers/washTrading.ts', 'CHAIN_WORDS'));
+    floor('tokenFromText CHAIN_WORDS', fromText.size, 12, 6);
+    floor('tokenPoolLiquidity CHAIN_WORDS', pool.size, 15, 6);
+    floor('washTrading CHAIN_WORDS', wash.size, 12, 6);
     const tables: [string, Map<string, string>][] = [['tokenFromText', fromText], ['tokenPoolLiquidity', pool], ['washTrading', wash]];
     const disagreements: string[] = [];
     for (let i = 0; i < tables.length; i++) {
@@ -172,6 +210,8 @@ describe('8. a legal suffix one path recognises is a suffix the other recognises
     const multiToken = gleif.filter((s) => /[ /]/.test(s));
     // Multi-token entries are the stripping path's own business and cannot live in a token set.
     expect(multiToken.sort()).toEqual(['a s', 'a/s']);
+    floor('LEGAL_SUFFIX_TOKENS', tokens.size, 28, 10);
+    floor('LEGAL_SUFFIXES', gleif.length, 31, 10);
     const singleGleif = gleif.filter((s) => !/[ /]/.test(s));
     // KNOWN, PINNED: 'lc' and 'ug' are real limited-company forms that the classifier vocabulary lacks, and 'sarl' is a
     // real form the stripping vocabulary lacks. If either list is corrected, this expectation fails and the correction
@@ -187,6 +227,8 @@ describe('9. token supply and transaction lookup agree on which chains exist', (
     // you are deliberately adding a chain to one of these two, add it to the other here and say why in the commit.
     const supply = new Set(strings('handlers/tokenSupply.ts', 'SUPPORTED_CHAINS'));
     const lookup = new Set(strings('handlers/txLookup.ts', 'SUPPORTED_CHAINS'));
+    floor('tokenSupply SUPPORTED_CHAINS', supply.size, 9, 4);
+    floor('txLookup SUPPORTED_CHAINS', lookup.size, 9, 4);
     expect([...supply].filter((c) => !lookup.has(c))).toEqual([]);
     expect([...lookup].filter((c) => !supply.has(c))).toEqual([]);
   });
@@ -202,6 +244,8 @@ describe('10. the refusal classifier and the request log know the same query key
     // reads a value), so the change is a log gain with no value exposed.
     const classifier = new Set(setMembers('core/refusalClass.ts', 'REQUEST_SHAPE_KEYS'));
     const logged = new Set(strings('core/requestMetrics.ts', 'KNOWN_QUERY_KEYS'));
+    floor('REQUEST_SHAPE_KEYS', classifier.size, 67, 40);
+    floor('KNOWN_QUERY_KEYS', logged.size, 67, 40);
     expect([...classifier].filter((k) => !logged.has(k)), 'classifier keys the log cannot count').toEqual([]);
     expect([...logged].filter((k) => !classifier.has(k)), 'log keys the classifier does not know').toEqual([]);
   });
