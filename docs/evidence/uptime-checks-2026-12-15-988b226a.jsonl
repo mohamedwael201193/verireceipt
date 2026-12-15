@@ -1,0 +1,55 @@
+{"ts_utc": "2026-12-15T23:42:22Z", "check": "health", "http": 200, "uptime_s": 4833, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 120.7}
+{"ts_utc": "2026-12-15T23:42:26Z", "check": "health", "http": 200, "uptime_s": 4837, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 253.2}
+{"ts_utc": "2026-12-15T23:42:30Z", "check": "health", "http": 200, "uptime_s": 4842, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 324.7}
+{"ts_utc": "2026-12-15T23:42:34Z", "check": "health", "http": 200, "uptime_s": 4846, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 186.0}
+{"ts_utc": "2026-12-15T23:42:39Z", "check": "health", "http": 200, "uptime_s": 4850, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 119.7}
+{"ts_utc": "2026-12-15T23:42:43Z", "check": "health", "http": 200, "uptime_s": 4854, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 425.1}
+{"ts_utc": "2026-12-15T23:42:47Z", "check": "health", "http": 200, "uptime_s": 4859, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 299.1}
+{"ts_utc": "2026-12-15T23:42:51Z", "check": "health", "http": 200, "uptime_s": 4863, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 100.6}
+{"ts_utc": "2026-12-15T23:42:55Z", "check": "health", "http": 200, "uptime_s": 4867, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 97.7}
+{"ts_utc": "2026-12-15T23:43:00Z", "check": "health", "http": 200, "uptime_s": 4871, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 103.2}
+{"ts_utc": "2026-12-15T23:43:04Z", "check": "health", "http": 200, "uptime_s": 4875, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 116.1}
+{"ts_utc": "2026-12-15T23:43:08Z", "check": "health", "http": 200, "uptime_s": 4879, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 100.8}
+{"ts_utc": "2026-12-15T23:43:12Z", "check": "health", "http": 200, "uptime_s": 4883, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 96.0}
+{"ts_utc": "2026-12-15T23:43:16Z", "check": "health", "http": 200, "uptime_s": 4887, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 101.5}
+{"ts_utc": "2026-12-15T23:43:20Z", "check": "health", "http": 200, "uptime_s": 4892, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 99.6}
+{"ts_utc": "2026-12-15T23:43:24Z", "check": "health", "http": 200, "uptime_s": 4896, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 110.5}
+{"ts_utc": "2026-12-15T23:43:28Z", "check": "health", "http": 200, "uptime_s": 4900, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 101.4}
+{"ts_utc": "2026-12-15T23:43:32Z", "check": "health", "http": 200, "uptime_s": 4904, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 106.1}
+{"ts_utc": "2026-12-15T23:43:37Z", "check": "health", "http": 200, "uptime_s": 4908, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 97.6}
+{"ts_utc": "2026-12-15T23:43:41Z", "check": "health", "http": 200, "uptime_s": 4912, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 94.8}
+{"ts_utc": "2026-12-15T23:43:45Z", "check": "health", "http": 200, "uptime_s": 4916, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 102.2}
+{"ts_utc": "2026-12-15T23:43:49Z", "check": "health", "http": 200, "uptime_s": 4920, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 99.5}
+{"ts_utc": "2026-12-15T23:43:53Z", "check": "health", "http": 200, "uptime_s": 4924, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 98.4}
+{"ts_utc": "2026-12-15T23:43:57Z", "check": "health", "http": 200, "uptime_s": 4928, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 99.7}
+{"ts_utc": "2026-12-15T23:44:01Z", "check": "health", "http": 200, "uptime_s": 4933, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 94.8}
+{"ts_utc": "2026-12-15T23:44:05Z", "check": "health", "http": 200, "uptime_s": 4937, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 103.2}
+{"ts_utc": "2026-12-15T23:44:09Z", "check": "health", "http": 200, "uptime_s": 4941, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 107.5}
+{"ts_utc": "2026-12-15T23:44:13Z", "check": "health", "http": 200, "uptime_s": 4945, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 102.4}
+{"ts_utc": "2026-12-15T23:44:18Z", "check": "health", "http": 200, "uptime_s": 4949, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 97.2}
+{"ts_utc": "2026-12-15T23:44:22Z", "check": "health", "http": 200, "uptime_s": 4953, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "latency_ms": 115.4}
+{"ts_utc": "2026-12-15T23:43:00Z", "check": "health", "http": 200, "uptime_s": 4871, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 106.8}
+{"ts_utc": "2026-12-15T23:43:03Z", "check": "health", "http": 200, "uptime_s": 4874, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 106.9}
+{"ts_utc": "2026-12-15T23:43:06Z", "check": "health", "http": 200, "uptime_s": 4877, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 105.2}
+{"ts_utc": "2026-12-15T23:43:09Z", "check": "health", "http": 200, "uptime_s": 4881, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 97.3}
+{"ts_utc": "2026-12-15T23:43:12Z", "check": "health", "http": 200, "uptime_s": 4884, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 103.3}
+{"ts_utc": "2026-12-15T23:43:15Z", "check": "health", "http": 200, "uptime_s": 4887, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 96.8}
+{"ts_utc": "2026-12-15T23:43:18Z", "check": "health", "http": 200, "uptime_s": 4890, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 341.4}
+{"ts_utc": "2026-12-15T23:43:22Z", "check": "health", "http": 200, "uptime_s": 4893, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 101.8}
+{"ts_utc": "2026-12-15T23:43:25Z", "check": "health", "http": 200, "uptime_s": 4896, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 107.0}
+{"ts_utc": "2026-12-15T23:43:28Z", "check": "health", "http": 200, "uptime_s": 4900, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 352.4}
+{"ts_utc": "2026-12-15T23:43:31Z", "check": "health", "http": 200, "uptime_s": 4903, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 100.8}
+{"ts_utc": "2026-12-15T23:43:34Z", "check": "health", "http": 200, "uptime_s": 4906, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 113.0}
+{"ts_utc": "2026-12-15T23:43:37Z", "check": "health", "http": 200, "uptime_s": 4909, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 104.7}
+{"ts_utc": "2026-12-15T23:43:41Z", "check": "health", "http": 200, "uptime_s": 4912, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 104.0}
+{"ts_utc": "2026-12-15T23:43:44Z", "check": "health", "http": 200, "uptime_s": 4915, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 102.4}
+{"ts_utc": "2026-12-15T23:43:47Z", "check": "health", "http": 200, "uptime_s": 4919, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 335.1}
+{"ts_utc": "2026-12-15T23:43:50Z", "check": "health", "http": 200, "uptime_s": 4922, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 98.4}
+{"ts_utc": "2026-12-15T23:43:53Z", "check": "health", "http": 200, "uptime_s": 4925, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 95.9}
+{"ts_utc": "2026-12-15T23:43:56Z", "check": "health", "http": 200, "uptime_s": 4928, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 100.3}
+{"ts_utc": "2026-12-15T23:43:59Z", "check": "health", "http": 200, "uptime_s": 4931, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 400.0}
+{"ts_utc": "2026-12-15T23:44:03Z", "check": "health", "http": 200, "uptime_s": 4934, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 101.3}
+{"ts_utc": "2026-12-15T23:44:06Z", "check": "health", "http": 200, "uptime_s": 4937, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 103.1}
+{"ts_utc": "2026-12-15T23:44:09Z", "check": "health", "http": 200, "uptime_s": 4941, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 101.8}
+{"ts_utc": "2026-12-15T23:44:12Z", "check": "health", "http": 200, "uptime_s": 4944, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 0, "latency_ms": 139.4}
+{"ts_utc": "2026-12-15T23:44:15Z", "check": "health", "http": 200, "uptime_s": 4947, "git_sha": "66f1d9cd7e12a9cb2f5c2eb90c5c86e63e46d5ba", "storage_ok": true, "loop_lag_ms": 1, "latency_ms": 101.3}
