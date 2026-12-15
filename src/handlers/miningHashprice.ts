@@ -130,32 +130,113 @@ export function parseBlockHeight(raw: string | number | undefined | null): numbe
 
 const historicalCache = new Map<number, { at: number; value: Record<string, unknown> }>();
 export function resetHashpriceCacheForTests(): void { historicalCache.clear(); }
+const ESPLORA_SOURCES: { name: string; api: string; blockPath: (hash: string) => string }[] = [
+  { name: "mempool.space", api: "https://mempool.space/api", blockPath: (hash) => `/v1/block/${hash}` },
+  { name: "blockstream.info", api: "https://blockstream.info/api", blockPath: (hash) => `/block/${hash}` },
+];
+const COINGECKO_HISTORY = "https://api.coingecko.com/api/v3/coins/bitcoin/history";
+
+export interface HistoricalBlock {
+  hash: string; hashRaw: string; blockRaw: string; blockUrl: string;
+  difficulty: number; timestamp: number;
+  /** The source's own block reward in sats, fees included, when it reports one. */
+  rewardSats: number | null;
+  source: string;
+}
+
+/** One block from the first Esplora host that answers. Both hosts serve the same two shapes, so the second
+ * is a real second read of the same fact, not a guess: an outage at one host no longer turns every past
+ * block height into a null answer, which is what the intent's required block_height asks for. */
+export async function historicalBlock(height: number): Promise<HistoricalBlock> {
+  const failures: string[] = [];
+  for (const src of ESPLORA_SOURCES) {
+    try {
+      const hashRaw = await fetchText(`${src.api}/block-height/${height}`);
+      const hash = hashRaw.trim();
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw upstreamUnavailable("BAD_BLOCK", "block-height source returned no usable hash");
+      const blockUrl = `${src.api}${src.blockPath(hash)}`;
+      const blockRaw = await fetchText(blockUrl);
+      const block = JSON.parse(blockRaw);
+      const difficulty = Number(block?.difficulty), timestamp = Number(block?.timestamp);
+      const reward = Number(block?.extras?.reward);
+      if (block?.id !== hash || Number(block?.height) !== height || !Number.isFinite(difficulty) || difficulty <= 0 || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
+        throw upstreamUnavailable("BAD_BLOCK", "historical block identity or measured inputs are invalid");
+      }
+      return { hash, hashRaw, blockRaw, blockUrl, difficulty, timestamp, rewardSats: Number.isSafeInteger(reward) && reward > 0 ? reward : null, source: src.name };
+    } catch (e) {
+      failures.push(`${src.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  throw upstreamUnavailable("BAD_BLOCK", `no block source answered for height ${height}: ${failures.join("; ")}`);
+}
+
+/** The USD price nearest the block, from the first source that carries one. Both are named in the answer and
+ * the receipt: mempool.space publishes a daily historical observation, CoinGecko a daily close, and neither is
+ * a trade at the block's own timestamp. */
+export async function historicalUsd(timestamp: number): Promise<{ usd: number; time: number; raw: string; source: string }> {
+  const failures: string[] = [];
+  try {
+    const raw = await fetchText(`https://mempool.space/api/v1/historical-price?timestamp=${timestamp}&currency=USD`);
+    const price = JSON.parse(raw)?.prices?.[0];
+    if (Number.isFinite(price?.USD) && price.USD > 0 && Number.isSafeInteger(price.time) && price.time <= timestamp && timestamp - price.time <= HISTORICAL_PRICE_MAX_AGE_SECONDS) {
+      return { usd: price.USD, time: price.time, raw, source: "mempool.space historical-price" };
+    }
+    failures.push("mempool.space: no usable price near the block timestamp");
+  } catch (e) {
+    failures.push(`mempool.space: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const day = new Date(timestamp * 1000).toISOString().slice(0, 10);
+  const [y, m, d] = day.split("-");
+  const raw = await fetchText(`${COINGECKO_HISTORY}?date=${d}-${m}-${y}&localization=false`);
+  const usd = Number(JSON.parse(raw)?.market_data?.current_price?.usd);
+  const at = Math.floor(Date.parse(`${day}T00:00:00Z`) / 1000);
+  if (!Number.isFinite(usd) || usd <= 0 || !Number.isSafeInteger(at) || at > timestamp || timestamp - at > HISTORICAL_PRICE_MAX_AGE_SECONDS) {
+    throw upstreamUnavailable("BAD_PRICE", `no usable historical USD price near the block timestamp (${failures.join("; ")})`);
+  }
+  return { usd, time: at, raw, source: "CoinGecko daily history" };
+}
+
 async function historicalHashprice(height: number, fetchedAt: string): Promise<Record<string, unknown>> {
   const cached = historicalCache.get(height);
   if (cached && Date.now() - cached.at < 60000) return cached.value;
-  const hashUrl = `https://mempool.space/api/block-height/${height}`;
-  const hashRaw = await fetchText(hashUrl);
-  const hash = hashRaw.trim();
-  if (!/^[0-9a-f]{64}$/.test(hash)) throw upstreamUnavailable("BAD_BLOCK", "block-height source returned no usable hash");
-  const blockUrl = `https://mempool.space/api/v1/block/${hash}`;
-  const blockRaw = await fetchText(blockUrl);
-  const block = JSON.parse(blockRaw);
-  const reward = block.extras?.reward, difficulty = block.difficulty, timestamp = block.timestamp;
-  if (block.id !== hash || block.height !== height || !Number.isSafeInteger(reward) || reward <= 0 || !Number.isFinite(difficulty) || difficulty <= 0 || !Number.isSafeInteger(timestamp) || timestamp <= 0) throw upstreamUnavailable("BAD_BLOCK", "historical block identity or measured inputs are invalid");
-  const priceUrl = `https://mempool.space/api/v1/historical-price?timestamp=${timestamp}&currency=USD`;
-  const priceRaw = await fetchText(priceUrl);
-  const price = JSON.parse(priceRaw)?.prices?.[0];
-  if (!Number.isFinite(price?.USD) || price.USD <= 0 || !Number.isSafeInteger(price.time) || price.time > timestamp || timestamp - price.time > HISTORICAL_PRICE_MAX_AGE_SECONDS) throw upstreamUnavailable("BAD_PRICE", "no usable historical USD price near the block timestamp");
-  const hashrate = difficulty * 2 ** 32 / 600;
-  const sats = reward * 144 * 1e15 / hashrate;
+  const block = await historicalBlock(height);
+  const price = await historicalUsd(block.timestamp);
+  const hashrate = block.difficulty * 2 ** 32 / 600;
+  // mempool.space reports the block's whole reward (subsidy plus the fees it collected); blockstream.info
+  // reports no fee total, so that read yields the subsidy-only figure. The two are not the same quantity,
+  // and the answer says which one it is instead of passing a lower bound off as the reward.
+  const feeIncluded = block.rewardSats !== null;
+  const rewardSats = block.rewardSats ?? subsidyAt(height);
+  const sats = rewardSats * 144 * 1e15 / hashrate;
   if (!Number.isFinite(sats) || sats < 1 || sats > 1e9) throw unprocessable("OUT_OF_CONTRACT_RANGE", "single-block hashprice is outside1..1e9 sats/PH/day; not served");
-  const evidence = JSON.stringify({ height, hash, reward_sats: reward, difficulty, timestamp, price_timestamp: price.time, price_age_seconds: timestamp-price.time, price_granularity: "daily historical observation; up to three days prior", historical_usd: price.USD, formula: "hashrate_Hs=difficulty*2^32/600; sats_per_PH_day=reward_sats*144*1e15/hashrate_Hs", basis: "single-block reward over difficulty-implied hashrate, not a weekly average", raw_bodies: { hash: hashRaw, block: blockRaw, price: priceRaw }, fetched_at: fetchedAt });
-  const receipt = makeReceipt(INTENT, blockUrl, evidence, "mempool.space historical block and historical USD price; disclosed computation"); receipt.fetched_at = fetchedAt;
+  const evidence = JSON.stringify({
+    height, hash: block.hash, reward_sats: rewardSats,
+    fee_term: feeIncluded ? "included: the source reports the block's whole reward" : "excluded: this source reports no block fee total, so the figure is a subsidy-only lower bound",
+    difficulty: block.difficulty, timestamp: block.timestamp,
+    price_timestamp: price.time, price_age_seconds: block.timestamp - price.time,
+    price_granularity: "daily historical observation; up to three days prior",
+    historical_usd: price.usd, block_source: block.source, price_source: price.source,
+    formula: "hashrate_Hs=difficulty*2^32/600; sats_per_PH_day=reward_sats*144*1e15/hashrate_Hs",
+    basis: "single-block reward over difficulty-implied hashrate, not a weekly average",
+    raw_bodies: { hash: block.hashRaw, block: block.blockRaw, price: price.raw }, fetched_at: fetchedAt,
+  });
+  const receipt = makeReceipt(INTENT, block.blockUrl, evidence, `historical block from ${block.source} and historical USD from ${price.source}; disclosed computation`);
+  receipt.fetched_at = fetchedAt;
   try { await saveReceipt(receipt, evidence); } catch { throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable"); }
-  const value = envelope(INTENT, { hashprice_sats_per_ph_day: Math.round(sats * 100) / 100, block_height: height, hashrate_eh_s: hashrate / 1e18, hashprice_usd_per_ph_day: Math.round(sats / 1e8 * price.USD * 100) / 100 }, receipt,
-    { answer: `Bitcoin block ${height}: ${Math.round(sats * 100) / 100} sats/PH/day. Basis: single-block reward ${reward} sats over difficulty-implied hashrate (${difficulty} *2^32/600), not a weekly average. USD uses the historical price $${price.USD} at ${new Date(price.time * 1000).toISOString()}, ${timestamp-price.time} seconds before the block timestamp ${new Date(timestamp * 1000).toISOString()}. Price granularity: daily historical observation, up to three days prior; not an exact block-time trade price.`, verdict: "verified", confidence: 0.85, source: `${hashUrl} + ${blockUrl} + ${priceUrl}; measured historical inputs, not a forecast` });
+  const feeNote = feeIncluded ? "" : ` The block fee term is excluded: ${block.source} reports no block fee total, so this is a subsidy-only lower bound, not the reward-plus-fees figure.`;
+  const value = envelope(INTENT, {
+    hashprice_sats_per_ph_day: Math.round(sats * 100) / 100,
+    block_height: height,
+    hashrate_eh_s: hashrate / 1e18,
+    hashprice_usd_per_ph_day: Math.round(sats / 1e8 * price.usd * 100) / 100,
+  }, receipt, {
+    answer: `Bitcoin block ${height}: ${Math.round(sats * 100) / 100} sats/PH/day. Basis: single-block reward ${rewardSats} sats over difficulty-implied hashrate (${block.difficulty} *2^32/600), not a weekly average.${feeNote} USD uses the historical price $${price.usd} at ${new Date(price.time * 1000).toISOString()}, ${block.timestamp - price.time} seconds before the block timestamp ${new Date(block.timestamp * 1000).toISOString()}, from ${price.source}. Price granularity: daily historical observation, up to three days prior; not an exact block-time trade price. Block read from ${block.source}.`,
+    verdict: "verified", confidence: feeIncluded ? 0.85 : 0.7,
+    source: `${block.blockUrl} + ${price.source}; measured historical inputs, not a forecast`,
+  });
   if (historicalCache.size >= 64) historicalCache.delete(historicalCache.keys().next().value!);
-  historicalCache.set(height, { at: Date.now(), value }); return value;
+  historicalCache.set(height, { at: Date.now(), value });
+  return value;
 }
 
 export async function handleMiningHashprice(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
