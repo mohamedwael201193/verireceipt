@@ -274,7 +274,10 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
   const crossCheck = stationValue !== null
     ? ` Cross-check, a different quantity: the nearest METAR station${stationId ? `, ${stationId}${stationName ? ` (${stationName})` : ''},` : ''} reported ${stationValue} C at ${stationAt}. A station reading and a grid-cell model value are not the same measurement, so a gap between them is expected.`
     : ' No METAR station reading was available for this location and time, so no station cross-check is shown.';
-  const answer = `Model temperature ${model.temperatureC} C for ${where} at ${model.observedAt}, from the Open-Meteo model on the ${grid} grid cell, in degrees Celsius with its decimals intact. This is a model analysis for that location and time, not a station observation.${crossCheck}`;
+  // The provider stamps a current reading on a 15-minute step, and that stamp is not an observation time and not an
+  // analysis hour. The sentence quotes the provider's own stamp and says which of the three it is; the fields keep
+  // each time with the value it describes.
+  const answer = `Model temperature ${model.temperatureC} C for ${where}, from the Open-Meteo model on the ${grid} grid cell, in degrees Celsius with its decimals intact. The provider's current reading for this grid cell is stamped ${model.observedAt}, its 15-minute current step, which is the provider's own clock rather than a station observation time. This is a model analysis for that location and time, not a station observation.${crossCheck}`;
   const fetchedAt = new Date().toISOString();
   const evidence = JSON.stringify({
     model: { source: 'Open-Meteo forecast current temperature_2m', url, temperature_c: model.temperatureC, observed_at: model.observedAt, grid: { latitude: model.gridLat, longitude: model.gridLon } },
@@ -299,6 +302,7 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
     // cross-check is a different quantity with its own time, and it keeps that time in its own field rather than
     // lending it to the answer's observed_at.
     observed_at: model.observedAt,
+    observed_at_basis: 'the provider\'s current step for this grid cell (a 15-minute interval), not a station observation time and not an analysis hour',
     station_observed_at: stationAt,
     ...(point ? { resolved_place: point.place } : {}),
     ...(typeof station?.station_distance_km === 'number' ? { station_distance_km: station.station_distance_km } : {}),
