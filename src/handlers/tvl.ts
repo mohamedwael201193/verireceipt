@@ -960,6 +960,53 @@ export function fullChainSplit(
   return split;
 }
 
+/**
+ * Per-chain sum over a parent protocol's listed children, plus the cross-check that decides whether it may be
+ * served as that parent's split (2026-12-15). A parent aggregate has no row of its own in /protocols - only its
+ * children carry `parentProtocol: "parent#<id>"` - so the parent's first ask has no lists split and the fill that
+ * would supply one has not landed yet. The children's buckets ARE in the snapshot, and their sum is arithmetic
+ * over data in hand, not a second upstream.
+ *
+ * The rule that makes it derivation rather than estimate: the sum is served ONLY when it reproduces the published
+ * parent total to the cent (|diff| < 1 USD). A children sum that cannot account for the total is not a split of
+ * that total, and no chain is ever dropped to make the books balance - that would be an estimate wearing the
+ * costume of a sum. Returns null when the snapshot lists no children or none of them carries a usable bucket.
+ * The check itself is returned even when it FAILS, so the receipt can record the number that disqualified it.
+ */
+export interface ParentChildrenCheck {
+  childCount: number;
+  childSlugs: string[];
+  byChain: Record<string, number>;
+  sumUsd: number;
+  diffUsd: number;
+  balanced: boolean;
+}
+export function parentChildrenCheck(
+  parentId: string,
+  tvlUsd: number,
+  protocols: readonly ProtocolEntry[],
+): ParentChildrenCheck | null {
+  const children = protocols.filter((p) => p.parentProtocol === parentId);
+  if (children.length === 0) return null;
+  const byChain: Record<string, number> = {};
+  for (const child of children) {
+    const split = fullChainSplit(child.chainTvls);
+    if (split === null) continue;
+    for (const [chain, value] of Object.entries(split)) byChain[chain] = (byChain[chain] ?? 0) + value;
+  }
+  if (Object.keys(byChain).length === 0) return null;
+  const sumUsd = Object.values(byChain).reduce((a, b) => a + b, 0);
+  const diffUsd = sumUsd - tvlUsd;
+  return {
+    childCount: children.length,
+    childSlugs: children.map((p) => p.slug).sort(),
+    byChain,
+    sumUsd,
+    diffUsd,
+    balanced: Math.abs(diffUsd) < 1,
+  };
+}
+
 /** Case-insensitive lookup of one chain's value in a per-chain split map. */
 function chainSplitValue(
   byChain: Record<string, number>,
@@ -2730,13 +2777,19 @@ const LATEST_HISTORY_POINT_AT = 'latest history point at';
 function chainSplitForAnswer(
   slug: string,
   tvlUsd: number,
-): { byChain: Record<string, number>; source: 'protocol_fill' | 'lists'; fetchedAt: number } | null {
+  derivedParentSplit: { byChain: Record<string, number>; fetchedAt: number; childCount: number } | null = null,
+): {
+  byChain: Record<string, number>;
+  source: 'protocol_fill' | 'lists' | 'lists_children';
+  fetchedAt: number;
+  childCount?: number;
+} | null {
   const fill = protocolChainSplitCache.get(slug);
   const fillSplit = fill?.byChain ?? undefined;
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
   const fromLists = listsAge >= 0 && listsAge < LISTS_TTL_MS ? listsChainSplitFull.get(slug) : undefined;
   let byChain: Record<string, number> | undefined;
-  let source: 'protocol_fill' | 'lists' = 'lists';
+  let source: 'protocol_fill' | 'lists' | 'lists_children' = 'lists';
   let fetchedAt = 0;
   if (fillSplit !== undefined && fromLists !== undefined && fill !== undefined && listsChainSplitFetchedAt !== null) {
     const listsFresher = listsChainSplitFetchedAt > fill.fetchedAt;
@@ -2751,6 +2804,13 @@ function chainSplitForAnswer(
     byChain = fromLists;
     source = 'lists';
     fetchedAt = listsChainSplitFetchedAt;
+  } else if (derivedParentSplit !== null) {
+    // Parent aggregate: no lists row exists for it, so the per-chain sum over its listed children is the only
+    // source that does not need the multi-MB fill. It sits at the BOTTOM of this ladder on purpose - a fill or a
+    // lists row above it always wins, so a parent that later gets either cannot be displaced by the derivation.
+    byChain = derivedParentSplit.byChain;
+    source = 'lists_children';
+    fetchedAt = derivedParentSplit.fetchedAt;
   } else {
     // No split known. The dominant path (chainTvlUsdFor) already kicks the background fill when one is
     // warranted, and this helper must not start a second one: a /protocol fill is a multi-MB read, and an
@@ -2762,7 +2822,13 @@ function chainSplitForAnswer(
     const checked = consistentChainSplit(value, tvlUsd);
     if (checked !== null) kept[chain] = checked;
   }
-  return Object.keys(kept).length > 0 ? { byChain: kept, source, fetchedAt } : null;
+  if (Object.keys(kept).length === 0) return null;
+  return {
+    byChain: kept,
+    source,
+    fetchedAt,
+    ...(source === 'lists_children' && derivedParentSplit !== null ? { childCount: derivedParentSplit.childCount } : {}),
+  };
 }
 
 /** "+1.23%" or "-4.50%": the sign is part of the fact, so it is always printed. */
@@ -2776,14 +2842,26 @@ function signedPct(value: number): string {
  * and every figure here is a whole dollar from the same snapshot the receipt
  * records.
  */
-function splitClause(split: { byChain: Record<string, number>; source: 'protocol_fill' | 'lists'; fetchedAt: number }): string {
+function splitClause(split: {
+  byChain: Record<string, number>;
+  source: 'protocol_fill' | 'lists' | 'lists_children';
+  fetchedAt: number;
+  childCount?: number;
+}): string {
   const ranked = Object.entries(split.byChain).sort((a, b) => b[1] - a[1]);
   const top = ranked.slice(0, 3);
   const rest = ranked.length - top.length;
   const parts = top.map(([chain, value]) => `${wholeUsd(value)} USD on ${chain}`);
   const listed = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   const others = rest > 0 ? `, with ${rest} other ${rest === 1 ? 'chain' : 'chains'}` : '';
-  const which = split.source === 'lists' ? 'the DeFiLlama protocol list' : 'the DeFiLlama per-protocol record';
+  // A derived parent split must not be attributed to the list as if the list carried it: the list carries the
+  // children, and the sum is ours. The clause says so.
+  const which =
+    split.source === 'lists'
+      ? 'the DeFiLlama protocol list'
+      : split.source === 'lists_children'
+        ? `the sum of its ${split.childCount ?? 0} listed sub-protocols in the DeFiLlama protocol list`
+        : 'the DeFiLlama per-protocol record';
   return ` Of that, ${listed}${others}, from ${which} read at ${new Date(split.fetchedAt).toISOString()}.`;
 }
 
@@ -3155,7 +3233,24 @@ async function handleTvlRead(
       const listsChange1d = listsEntry?.change_1d ?? null;
       const listsChange7d = listsEntry?.change_7d ?? null;
       const listsEntryHash = listsEntry === undefined ? null : sha256Hex(stableStringify(stripProtocolEntry(listsEntry)));
-      const splitForAnswer = target.kind === 'protocol' ? chainSplitForAnswer(target.slug, tvlUsd) : null;
+      // A parent aggregate has no lists row of its own; its split is derived from the children the snapshot does
+      // carry, and only when that sum reproduces the published parent total (see parentChildrenCheck).
+      const parentCheck =
+        target.kind === 'protocol' && target.parentId !== undefined
+          ? parentChildrenCheck(target.parentId, tvlUsd, protocols)
+          : null;
+      const derivedParentSplit =
+        parentCheck !== null && parentCheck.balanced && listsSnapshotMs !== null
+          ? { byChain: parentCheck.byChain, fetchedAt: listsSnapshotMs, childCount: parentCheck.childCount }
+          : null;
+      const splitForAnswer = target.kind === 'protocol' ? chainSplitForAnswer(target.slug, tvlUsd, derivedParentSplit) : null;
+      // A printed split makes the dominant chain knowable, so chain_tvl_usd must not stay null beside a sentence
+      // that names that chain: the field and the sentence would contradict each other. Same derivation, no fetch,
+      // and only where the field was null.
+      const chainTvlUsdOut =
+        chainTvlUsd === null && splitForAnswer !== null && splitForAnswer.source === 'lists_children'
+          ? consistentChainSplit(dominantChainTvl(splitForAnswer.byChain), tvlUsd)
+          : chainTvlUsd;
       const evidence = stableStringify({
         intent: INTENT,
         upstream_url: tvlUrl,
@@ -3182,18 +3277,47 @@ async function handleTvlRead(
               source: splitForAnswer.source,
               fetched_at: new Date(splitForAnswer.fetchedAt).toISOString(),
               by_chain_usd: splitForAnswer.byChain,
+              // A derived parent split is not the list's own record of the parent: the list carries the children
+              // and the sum is ours, so the evidence says which children and how close the sum came.
+              ...(splitForAnswer.source === 'lists_children' && parentCheck !== null
+                ? {
+                    scope: `sum of the ${parentCheck.childCount} listed sub-protocols in the DeFiLlama protocol list`,
+                    child_slugs: parentCheck.childSlugs,
+                    children_chain_sum_usd: parentCheck.sumUsd,
+                    parent_total_usd: tvlUsd,
+                    diff_usd: parentCheck.diffUsd,
+                  }
+                : {}),
             } }),
+        ...(target.parentId && parentCheck !== null
+          ? { parent_children_check: {
+              child_count: parentCheck.childCount,
+              child_slugs: parentCheck.childSlugs,
+              children_chain_sum_usd: parentCheck.sumUsd,
+              parent_total_usd: tvlUsd,
+              diff_usd: parentCheck.diffUsd,
+              within_one_dollar: parentCheck.balanced,
+            } }
+          : {}),
         ...(target.parentId ? { resolution: {
           parent_id: target.parentId,
           catalog_children: protocols.filter((p) => p.parentProtocol === target.parentId)
             .map((p) => p.slug).sort(),
           scope: 'source-provided parent protocol aggregate, not a child or synthetic sum',
-          list_total_cross_check: 'unavailable: catalog contains children, not parent totals',
+          list_total_cross_check: parentCheck === null
+            ? 'unavailable: catalog contains children, not parent totals'
+            : `children chain sum ${parentCheck.sumUsd} vs parent total ${tvlUsd}: diff ${parentCheck.diffUsd} USD, within $1: ${parentCheck.balanced}`,
+          // The TOTAL stays the parent's own endpoint reading; the SPLIT may be a sum of children. Two facts,
+          // never one field, so neither can be read as the other.
+          total_scope: 'source-provided parent protocol aggregate (own /tvl endpoint)',
+          split_scope: derivedParentSplit === null
+            ? 'not served: no per-chain split for the parent itself'
+            : `sum of the ${derivedParentSplit.childCount} listed sub-protocols`,
           timestamp_basis: 'fetch time; upstream bare-number response has no timestamp',
         } } : {}),
         reading: {
           tvl_usd: tvlUsd,
-          chain_tvl_usd: chainTvlUsd,
+          chain_tvl_usd: chainTvlUsdOut,
           as_of: asOf,
         },
       });
@@ -3208,7 +3332,7 @@ async function handleTvlRead(
         {
           protocol_or_chain: target.slug,
           tvl_usd: tvlUsd,
-          chain_tvl_usd: chainTvlUsd,
+          chain_tvl_usd: chainTvlUsdOut,
           ...(listsEntry === undefined
             ? {}
             : { category: listsCategory, tvl_change_1d_pct: listsChange1d, tvl_change_7d_pct: listsChange7d, lists_as_of: listsAsOf }),
