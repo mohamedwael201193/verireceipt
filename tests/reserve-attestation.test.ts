@@ -122,6 +122,9 @@ describe("reserve supply scope from actual RPC bodies", () => {
     expect(out.collateral_ratio_pct).toBe(out.reserve_vs_ethereum_supply_pct);
     expect(out.collateral_ratio_scope).toBe("ethereum");
     expect(out.reserve_coverage).toBe("ethereum");
+    // The same flag the feedless path serves as false, present on both sides so a reader comparing the two paths
+    // never sees a field that exists on one of them only.
+    expect(out.attestation_held).toBe(true);
     expect(out.answer).toContain(`collateral_ratio_pct ${(out.collateral_ratio_pct as number).toFixed(2)}%`);
     expect(out.answer).toContain("both ethereum");
     expect(String(out.answer).indexOf("116,144.74510048")).toBeLessThan(String(out.answer).indexOf("micro-units"));
