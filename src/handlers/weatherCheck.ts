@@ -218,9 +218,11 @@ export function parseModelTemperature(raw: string): ModelTemperature | null {
   const observedAt = typeof cur.time === 'number' ? new Date(cur.time * 1000).toISOString() : '';
   if (!observedAt || Number.isNaN(Date.parse(observedAt))) return null;
   if (!Number.isFinite(j?.latitude) || !Number.isFinite(j?.longitude)) return null;
-  // The provider states the length of its own current step in `current.interval` (seconds, with
-  // current_units.interval "seconds"). Read it; never assume it.
-  const intervalSeconds = typeof cur.interval === 'number' && Number.isFinite(cur.interval) && cur.interval > 0 ? cur.interval : null;
+  // The provider states the length of its own current step in `current.interval`, and states its UNIT separately in
+  // current_units.interval. Read both; assume neither. A number whose unit we did not confirm is a number we do not
+  // know how to render, so an unconfirmed unit takes the same null path as a missing interval.
+  const unitIsSeconds = j?.current_units?.interval === 'seconds';
+  const intervalSeconds = unitIsSeconds && typeof cur.interval === 'number' && Number.isFinite(cur.interval) && cur.interval > 0 ? cur.interval : null;
   return { temperatureC: cur.temperature_2m, observedAt, gridLat: j.latitude, gridLon: j.longitude, intervalSeconds };
 }
 

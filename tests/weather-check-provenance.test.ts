@@ -102,6 +102,52 @@ describe('each time stays with the value it describes', () => {
     expect(String(out.observed_at_basis)).toContain(`(a ${OTHER_INTERVAL / 60}-minute interval)`);
   });
 
+  it('renders a step that is not a whole number of minutes, so the minute branch cannot stand in for both', async () => {
+    // 900 and 600 both take intervalSeconds % 60 === 0 and both render "-minute", so those two cases leave the
+    // "-second" branch untested and a stepLength that always divides by 60 passes them. 90 s takes the other branch,
+    // and it also catches a divide-always bug that would print "1.5-minute".
+    const ODD_INTERVAL = 90;
+    const oddBody = JSON.stringify({
+      latitude: 30.08307, longitude: 31.238375, utc_offset_seconds: 0,
+      current_units: { time: 'unixtime', interval: 'seconds', temperature_2m: '°C' },
+      current: { time: 1796658300, interval: ODD_INTERVAL, temperature_2m: 15.8 },
+    });
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith('https://geocoding-api.open-meteo.com/')) return new Response(JSON.stringify({ results: [{ name: 'Cairo', latitude: 30.0626, longitude: 31.2497, country: 'Egypt' }] }), { status: 200 });
+      if (u.startsWith('https://api.open-meteo.com/v1/forecast')) return new Response(oddBody, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/stationinfo')) return new Response(stations, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/metar')) return new Response(heca, { status: 200 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = (await handleWeatherCheck({ location: 'Cairo' })) as Record<string, any>;
+    expect(String(out.answer)).toContain(`its ${ODD_INTERVAL}-second current step`);
+    expect(String(out.answer)).not.toContain('1.5-minute');
+    expect(String(out.observed_at_basis)).toContain(`(a ${ODD_INTERVAL}-second interval)`);
+  });
+
+  it('claims no length when the provider states a unit we did not confirm', async () => {
+    // current.interval says 15 but current_units.interval says "minutes". The number and its unit are two statements,
+    // and only the unit tells us how to render the number; an unconfirmed unit takes the same null path as no interval.
+    const wrongUnit = JSON.stringify({
+      latitude: 30.08307, longitude: 31.238375, utc_offset_seconds: 0,
+      current_units: { time: 'unixtime', interval: 'minutes', temperature_2m: '°C' },
+      current: { time: 1796658300, interval: 15, temperature_2m: 15.8 },
+    });
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith('https://geocoding-api.open-meteo.com/')) return new Response(JSON.stringify({ results: [{ name: 'Cairo', latitude: 30.0626, longitude: 31.2497, country: 'Egypt' }] }), { status: 200 });
+      if (u.startsWith('https://api.open-meteo.com/v1/forecast')) return new Response(wrongUnit, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/stationinfo')) return new Response(stations, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/metar')) return new Response(heca, { status: 200 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = (await handleWeatherCheck({ location: 'Cairo' })) as Record<string, any>;
+    expect(String(out.answer)).not.toMatch(/\d+-(minute|second)/);
+    expect(String(out.observed_at_basis)).not.toMatch(/\(a \d+-(minute|second) interval\)/);
+    expect(String(out.answer)).toContain('its current step');
+  });
+
   it('claims no step length when the provider states none, instead of assuming fifteen minutes', async () => {
     // The same response with current.interval removed. There is no default to fall back on: the sentence must claim no
     // length, because a length we invented is the same defect as a time we invented.
