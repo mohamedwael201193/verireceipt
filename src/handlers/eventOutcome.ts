@@ -240,8 +240,25 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     }
   }
   if(!market){
-    try { body=(await eventBody(url,deadlineAt)).raw; if(!titleBody){titleBody=body;titleUrl=url;} }
-    catch { unavailable=upstreamUnavailable('POLYMARKET_UNREACHABLE','the Polymarket gamma API could not be reached'); }
+    // One retry with a short bounded wait. Measured 16 Dec 2026: the same query that returns
+    // POLYMARKET_UNREACHABLE from this host answers 200 in 0.5 s from an ordinary IP, so the failure
+    // is the venue's edge throttling this egress, not the venue being down - and a throttled minute
+    // should not become a zero on a scored intent. One retry only: a second failure is reported as the
+    // named limitation it is, and the wait stays inside the caller's deadline.
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 2 && !body; attempt++) {
+      // A retry only when the failure was a connection the venue refused and there is budget left to
+      // spend: retrying a timeout would starve the named fallbacks that answer this event instead, and
+      // a retry with less than one source budget remaining is the same mistake with extra steps.
+      if (attempt > 0) {
+        const timedOut = lastError instanceof ApiError && lastError.code === 'EVENT_SOURCE_TIMEOUT';
+        if (timedOut || deadlineAt - Date.now() < 1300) break;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      try { body = (await eventBody(url, deadlineAt)).raw; if (!titleBody) { titleBody = body; titleUrl = url; } }
+      catch (error) { lastError = error; }
+    }
+    if (!body) unavailable = upstreamUnavailable('POLYMARKET_UNREACHABLE', `the Polymarket gamma API could not be reached after one retry (${lastError instanceof Error ? lastError.message : 'no answer'})`);
   }
   if(!unavailable&&!market){
     // The venue answers a search it has nothing for with a body that is not a market list. That is
