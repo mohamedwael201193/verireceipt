@@ -58,6 +58,19 @@ interface StubOutcome {
   value?: string;
 }
 
+/** Every leg answers at the same height unless a test says otherwise, so a plain split is a split in value. */
+const DEFAULT_HEIGHT = "0x1000000";
+
+/** A refusal is now an answer: the row carries gas_price_gwei null and the reason, never a 502 with no body. */
+function expectUnmeasured(out: Record<string, unknown>, code: string): void {
+  expect(out.gas_price_gwei).toBeNull();
+  expect(out.measured).toBe(false);
+  expect(out.reason_code).toBe(code);
+  expect(out.data_status).toBe("upstream_unavailable");
+  expect(out.verdict).toBe("unverified");
+  expect(String(out.answer)).toContain("null rather than a guess");
+}
+
 /**
  * Install a fetch stub mapping each CHAIN_RPCS[chain] URL to an outcome,
  * or to an array of outcomes consumed one per call (re-poll rounds).
@@ -67,13 +80,17 @@ interface StubOutcome {
 // 3000 USD; "http" a 503; "throw" a network error; "badjson" unparseable.
 let spotOutcome: StubOutcome = { kind: "spot", value: "3000" };
 
-function stubGasFetch(chain: string, table: Record<string, StubOutcome | StubOutcome[]>): () => number {
+function stubGasFetch(
+  chain: string,
+  table: Record<string, StubOutcome | StubOutcome[]>,
+  heights: Record<string, string | "throw"> = {},
+): () => number {
   const queues = new Map<string, StubOutcome[]>();
   for (const [url, entry] of Object.entries(table)) {
     queues.set(url, Array.isArray(entry) ? [...entry] : [entry]);
   }
   let calls = 0;
-  const fetchStub = async (url: unknown) => {
+  const fetchStub = async (url: unknown, init?: { body?: string }) => {
     calls++;
     if (String(url).includes("api.coinbase.com")) {
       const o = spotOutcome;
@@ -85,6 +102,12 @@ function stubGasFetch(chain: string, table: Record<string, StubOutcome | StubOut
         status: 200,
         text: async () => JSON.stringify({ data: { base: "ETH", currency: "USD", amount: o.value ?? "3000" } }),
       } as Response;
+    }
+    // The height call is per leg and outside the per-round price queue: it answers the same on every round.
+    if (String(init?.body ?? "").includes("eth_blockNumber")) {
+      const h = heights[String(url)] ?? DEFAULT_HEIGHT;
+      if (h === "throw") throw new Error("socket hangup");
+      return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result: h }) } as Response;
     }
     const queue = queues.get(String(url));
     const outcome = queue && queue.length > 0 ? (queue.length > 1 ? queue.shift()! : queue[0]) : undefined;
@@ -245,22 +268,22 @@ describe("handleGasPrice quorum (stubbed fetch)", () => {
     await expectApiError(handleGasPrice({ chain: "ethereum" }), 502, "IMPLAUSIBLE_ZERO");
   });
 
-  it("502 QUORUM_UNREACHABLE when every leg fails", async () => {
+  it("answers unmeasured QUORUM_UNREACHABLE when every leg fails", async () => {
     stubGasFetch("ethereum", {
       [ETH[0]]: { kind: "throw" },
       [ETH[1]]: { kind: "http" },
       [ETH[2]]: { kind: "rpcerror" },
     });
-    await expectApiError(handleGasPrice({ chain: "ethereum" }), 502, "QUORUM_UNREACHABLE");
+    expectUnmeasured(await handleGasPrice({ chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
-  it("502 QUORUM_UNREACHABLE when only one leg answers", async () => {
+  it("answers unmeasured QUORUM_UNREACHABLE when only one leg answers", async () => {
     stubGasFetch("ethereum", {
       [ETH[0]]: { kind: "ok", value: "0x3b9aca00" },
       [ETH[1]]: { kind: "throw" },
       [ETH[2]]: { kind: "throw" },
     });
-    await expectApiError(handleGasPrice({ chain: "ethereum" }), 502, "QUORUM_UNREACHABLE");
+    expectUnmeasured(await handleGasPrice({ chain: "ethereum" }), "QUORUM_UNREACHABLE");
   });
 
   it("re-polls a split round once and answers when the re-poll agrees", async () => {
@@ -273,13 +296,13 @@ describe("handleGasPrice quorum (stubbed fetch)", () => {
     expect(res.gas_price_gwei).toBe(2); // 0x77359400 = 2 gwei
   }, 15000);
 
-  it("502 QUORUM_DISAGREEMENT when the re-poll stays split", async () => {
+  it("answers unmeasured QUORUM_DISAGREEMENT when the re-poll stays split at one height", async () => {
     stubGasFetch("ethereum", {
       [ETH[0]]: { kind: "ok", value: "0x3b9aca00" },
       [ETH[1]]: { kind: "ok", value: "0x77359400" },
       [ETH[2]]: { kind: "throw" },
     });
-    await expectApiError(handleGasPrice({ chain: "ethereum" }), 502, "QUORUM_DISAGREEMENT");
+    expectUnmeasured(await handleGasPrice({ chain: "ethereum" }), "QUORUM_DISAGREEMENT");
   }, 15000);
 
   it("drops a decimal-string result as a malformed leg, never parses it as wei", async () => {
@@ -303,13 +326,13 @@ describe("handleGasPrice quorum (stubbed fetch)", () => {
     expect(res.gas_price_gwei).toBe(1);
   });
 
-  it("502 QUORUM_DISAGREEMENT on a 2-of-2 chain whose two legs disagree", async () => {
+  it("answers unmeasured QUORUM_DISAGREEMENT on a 2-of-2 chain whose two legs disagree at one height", async () => {
     const POLYGON = CHAIN_RPCS.polygon; // 2 legs
     stubGasFetch("polygon", {
       [POLYGON[0]]: { kind: "ok", value: "0x3b9aca00" },
       [POLYGON[1]]: { kind: "ok", value: "0x77359400" },
     });
-    await expectApiError(handleGasPrice({ chain: "polygon" }), 502, "QUORUM_DISAGREEMENT");
+    expectUnmeasured(await handleGasPrice({ chain: "polygon" }), "QUORUM_DISAGREEMENT");
   }, 15000);
 
   it("resolves the chain alias 'eth' to ethereum", async () => {

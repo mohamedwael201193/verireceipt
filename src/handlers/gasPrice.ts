@@ -108,6 +108,8 @@ const MAX_GAS_WEI = BigInt(MAX_GAS_GWEI) * 1_000_000_000n;
 
 /** Delay before the single re-poll of a split round (txLookup uses 800 ms). */
 const REPOLL_DELAY_MS = 800;
+/** No chain served here has produced this many blocks; a larger answer to eth_blockNumber is not a height. */
+const MAX_PLAUSIBLE_HEIGHT = 500_000_000;
 
 /** Gas-token symbol per chain (L2s price gas in ETH). */
 const GAS_TOKEN: Record<string, string> = {
@@ -195,6 +197,8 @@ interface GasLeg {
   weiHex: string;
   wei: bigint;
   rawText: string;
+  /** The block the leg answered at, or null when it could not report one. Never assumed to be "now". */
+  height: number | null;
 }
 
 /** Fetch one leg's eth_gasPrice. Throws on any RPC/parse failure. */
@@ -209,7 +213,75 @@ async function fetchGasLeg(rpcUrl: string): Promise<GasLeg> {
   }
   // Canonical form so 0x0A and 0xa from different legs compare equal.
   const weiHex = "0x" + wei.toString(16);
-  return { rpcUrl, weiHex, wei, rawText };
+  // The height is what lets a lagging leg be recognised as lagging rather than as a disagreement: a node two
+  // blocks behind answers a question about an older moment. A leg that cannot report a height is height-unknown,
+  // which is not the same as height zero and never makes it the winner.
+  let height: number | null = null;
+  try {
+    const head = await rpcCall(rpcUrl, "eth_blockNumber", []);
+    if (typeof head.result === "string" && HEX_QTY_RE.test(head.result)) {
+      const parsed = Number(BigInt(head.result));
+      // A height outside the range any chain has reached is not a height: a host that answers the height question
+      // with a fee or a timestamp must not be read as a block number, because then a garbage number would decide
+      // which source is newest.
+      if (Number.isSafeInteger(parsed) && parsed > 0 && parsed <= MAX_PLAUSIBLE_HEIGHT) height = parsed;
+    }
+  } catch {
+    height = null;
+  }
+  return { rpcUrl, weiHex, wei, rawText, height };
+}
+
+/**
+ * The one answer a round supports, or null when it supports none.
+ *
+ * A quorum over legs polled at different moments can agree on an OLD fee: two sources two blocks behind will agree
+ * with each other and neither is answering about the current block. So the newest block any leg reported decides
+ * what the fee is now. Two legs at that height that agree are the answer. An agreement at an earlier height stands
+ * only when nothing at the newest height contradicts it, which makes it a value the newest block still holds rather
+ * than a stale one. A split at the newest height is not a disagreement to average away: nothing was measured.
+ */
+function resolveQuorum(
+  legs: GasLeg[],
+  total: number,
+): { weiHex: string; count: number; note: string } | null {
+  const pair = agreeingPair(legs);
+  const known = legs.filter((leg): leg is GasLeg & { height: number } => leg.height !== null);
+  // With fewer than two legs reporting a height there is no height to compare, so the plain pair is all the round
+  // has. A leg that could not report its height is height-unknown: never height zero, and never the newest block.
+  if (known.length < 2) {
+    return pair === null ? null : { ...pair, note: `${pair.count}/${total} sources agreed` };
+  }
+  const max = Math.max(...known.map((leg) => leg.height));
+  const atMax = known.filter((leg) => leg.height === max);
+  const lagging = known.length - atMax.length;
+  const tail = lagging === 0
+    ? ""
+    : lagging === 1
+      ? "; one source was at an earlier height"
+      : `; ${lagging} sources were at earlier heights`;
+  const counts = new Map<string, number>();
+  for (const leg of atMax) counts.set(leg.weiHex, (counts.get(leg.weiHex) ?? 0) + 1);
+  let best: { weiHex: string; count: number } | null = null;
+  for (const [weiHex, count] of counts) {
+    if (count >= 2 && (best === null || count > best.count)) best = { weiHex, count };
+  }
+  if (best !== null) {
+    // The block is named only when it explains something: when every leg stood at the same height the count is the
+    // whole story, and the receipt keeps the plain wording it always had.
+    const note = lagging === 0
+      ? `${best.count}/${total} sources agreed`
+      : `${best.count}/${total} sources agreed at block ${max}${tail}`;
+    return { ...best, note };
+  }
+  if (pair !== null && atMax.every((leg) => leg.weiHex === pair.weiHex)) {
+    return {
+      weiHex: pair.weiHex,
+      count: pair.count,
+      note: `${pair.count}/${total} sources agreed; the newest block seen (${max}) held the same value`,
+    };
+  }
+  return null;
 }
 
 interface Round {
@@ -307,24 +379,52 @@ async function handleGasPriceCore(
   const total = rpcs.length;
 
   let round = await fetchRound(rpcs);
-  let pair = agreeingPair(round.successes);
+  let pair = resolveQuorum(round.successes, total);
   if (pair === null) {
-    // Transient fee moves split the vote; re-poll every leg ONCE after a
-    // short settle, then fail closed on a still-split round (never guess).
+    // A split round can also be a fee that moved between polls; re-poll every leg ONCE after a short settle and
+    // resolve again. Never guess a value, and never serve one the newest block does not hold.
     await sleep(REPOLL_DELAY_MS);
     round = await fetchRound(rpcs);
-    pair = agreeingPair(round.successes);
+    pair = resolveQuorum(round.successes, total);
   }
   if (pair === null) {
-    if (round.successes.length >= 2) {
-      throw upstreamUnavailable(
-        "QUORUM_DISAGREEMENT",
-        `quorum disagreement: ${round.successes.length} sources answered eth_gasPrice on ${chain} but no two agreed`,
-      );
-    }
-    throw upstreamUnavailable(
-      "QUORUM_UNREACHABLE",
-      `quorum unreachable: only ${round.successes.length} of ${total} sources answered eth_gasPrice on ${chain}`,
+    // The row carries an answer, not an error: a split quorum means nothing was measured, and a 502 would be a
+    // guaranteed zero with no reason on the row. gas_price_gwei is null rather than a guess.
+    const answered = round.successes.length;
+    const code = answered >= 2 ? "QUORUM_DISAGREEMENT" : "QUORUM_UNREACHABLE";
+    const heights = [...new Set(round.successes.map((leg) => leg.height).filter((h): h is number => h !== null))]
+      .sort((a, b) => b - a);
+    const heightText = heights.length === 0
+      ? "no source reported a block height"
+      : heights.length === 1
+        ? `every source that reported a height was at block ${heights[0]}`
+        : `heights seen were ${heights.join(", ")} and the newest held no value two sources shared`;
+    const reason = answered >= 2
+      ? `quorum disagreement: ${answered} of ${total} sources answered eth_gasPrice on ${chain} but no two agreed at the same block height; ${heightText}`
+      : `quorum unreachable: only ${answered} of ${total} sources answered eth_gasPrice on ${chain}`;
+    const checkedAt = new Date().toISOString();
+    const evidence = JSON.stringify({
+      reason_code: code,
+      chain,
+      answered,
+      total,
+      legs: round.successes.map((leg) => ({ url: leg.rpcUrl, wei: leg.weiHex, height: leg.height })),
+      checked_at: checkedAt,
+      scope: "nothing was measured: no two sources agreed on a gas price at the same block height",
+    });
+    const splitReceipt = makeReceipt(INTENT, `local:${code.toLowerCase()}`, evidence, reason);
+    const servedSplit = unstoredReceipt(splitReceipt);
+    servedSplit.quorum_votes = null as unknown as string;
+    return envelope(
+      INTENT,
+      { chain, gas_price_gwei: null, measured: false, reason_code: code, data_status: "upstream_unavailable", reason, quorum_votes: null, receipt_stored: false },
+      servedSplit as unknown as Receipt,
+      {
+        answer: `No gas price was measured on ${chain}: ${answered} of ${total} sources answered and no two agreed at the same block height, so gas_price_gwei is null rather than a guess. Read at ${checkedAt}.`,
+        verdict: "unverified",
+        confidence: 0,
+        source: `no verified value; ${code} at ${checkedAt}`,
+      },
     );
   }
 
@@ -341,7 +441,7 @@ async function handleGasPriceCore(
       `implausible eth_gasPrice 0 gwei on ${chain}: ${pair.count} of ${total} sources agreed on ${winner.weiHex === "0x0" ? "exactly zero" : `${winner.wei} wei, which rounds to 0 gwei`}; refusing to serve an implausible fee level`,
     );
   }
-  const votes = `${pair.count}/${total} sources agreed`;
+  const votes = pair.note;
   const asOf = new Date().toISOString();
 
   // G4: transfer_fee_usd, computed only — live gas price x 21,000 gas

@@ -11,7 +11,7 @@ function replay(chain:string,bodies:string[]=[raw]){const f=vi.fn(async(u:any,o:
 it.each(['sepolia','base-sepolia'])('%s preserves19wei exact decimal, source bytes, and no mainnet USD price',async(chain)=>{const f=replay(chain);const out=await handleGasPrice({chain});expect(out.gas_price_gwei).toBe(0.000000019);expect(out.gas_price_wei).toBe('19');expect(out.transfer_fee_usd).toBeNull();expect(out.transfer_fee_usd_reason).toContain('no mainnet USD valuation');expect(out.answer).toContain('testnet gas price is 19 wei (0.000000019 gwei)');expect(String((out.limitations as string[]).join(' '))).toContain('real quorum value');expect((out.receipt as any).gas_token_spot).toBeUndefined();expect(vi.mocked(saveReceipt).mock.calls[0][1]).toBe(raw);expect(f.mock.calls.some(([u])=>String(u).includes('coinbase'))).toBe(false);});
 it('mainnet19wei keepsG3 refusal',async()=>{replay('ethereum');await expect(handleGasPrice({chain:'ethereum'})).rejects.toMatchObject({status:502,code:'IMPLAUSIBLE_ZERO'});});
 it.each(['sepolia','base-sepolia'])('%s exact zero still refuses synthetic zero fault',async(chain)=>{replay(chain,[JSON.stringify({...JSON.parse(raw),result:'0x0'})]);await expect(handleGasPrice({chain})).rejects.toMatchObject({status:502,code:'IMPLAUSIBLE_ZERO'});});
-it('testnet split quorum refuses synthetic disagreement after repoll',async()=>{replay('sepolia',['0x13','0x14','0x15'].map(result=>JSON.stringify({...JSON.parse(raw),result})));await expect(handleGasPrice({chain:'sepolia'})).rejects.toMatchObject({status:502,code:'QUORUM_DISAGREEMENT'});expect(saveReceipt).not.toHaveBeenCalled();});
+it('testnet split quorum answers unmeasured disagreement after repoll',async()=>{replay('sepolia',['0x13','0x14','0x15'].map(result=>JSON.stringify({...JSON.parse(raw),result})));const out=await handleGasPrice({chain:'sepolia'});expect(out).toMatchObject({gas_price_gwei:null,measured:false,reason_code:'QUORUM_DISAGREEMENT',data_status:'upstream_unavailable'});expect(saveReceipt).not.toHaveBeenCalled();});
 
 // Recorded URL-specific outcomes, not the all-success cross-testnet policy replay above.
 function recordedReplay(chain: string) {
@@ -36,9 +36,11 @@ it('recorded Sepolia two-success403 states actual quorum in answer and receipt, 
   expect(JSON.stringify(out.receipt)).not.toContain('3 of 3');
   expect(vi.mocked(saveReceipt).mock.calls[0][1]).toBe(raw);
 });
-it('recorded Base one-success403 refuses no-quorum after repoll', async () => {
+it('recorded Base one-success403 answers no-quorum after repoll', async () => {
   const f = recordedReplay('base-sepolia');
-  await expect(handleGasPrice({ chain: 'base-sepolia' })).rejects.toMatchObject({status:502,code:'QUORUM_UNREACHABLE'});
+  const out = await handleGasPrice({ chain: 'base-sepolia' });
+  expect(out).toMatchObject({ gas_price_gwei: null, measured: false, reason_code: 'QUORUM_UNREACHABLE', data_status: 'upstream_unavailable' });
   expect(saveReceipt).not.toHaveBeenCalled();
-  expect(f).toHaveBeenCalledTimes(CHAIN_RPCS['base-sepolia'].length * 2);
+  // Two rounds over both legs, plus one block-height question from the single leg that answered each round.
+  expect(f).toHaveBeenCalledTimes(CHAIN_RPCS['base-sepolia'].length * 2 + 2);
 });

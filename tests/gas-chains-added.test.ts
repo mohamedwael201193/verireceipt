@@ -110,12 +110,14 @@ describe("added gas chains", () => {
     expect(big.transfer_fee_usd).toBe(0.000001);
     expect(String((big.limitations as string[]).join(" "))).not.toContain("below one millionth of a dollar");
   });
-  it("2-of-3 agreement serves the agreeing value on a new chain, a 3-way split refuses 502", async () => {
+  it("2-of-3 agreement serves the agreeing value on a new chain, a 3-way split answers unmeasured", async () => {
     const [a, b, c] = RPCS.linea;
     stub({ [a]: "0x3b9aca00", [b]: "0x3b9aca00", [c]: "0x77359400" });
     expect(await handleGasPrice({ chain: "linea" })).toMatchObject({ gas_price_gwei: 1 });
     stub({ [a]: "0x3b9aca00", [b]: "0x77359400", [c]: "0xb2d05e00" });
-    await expect(handleGasPrice({ chain: "linea" })).rejects.toMatchObject({ status: 502, code: "QUORUM_DISAGREEMENT" });
+    // A three-way split is answered, not thrown: the row says nothing was measured.
+    const split = await handleGasPrice({ chain: "linea" });
+    expect(split).toMatchObject({ gas_price_gwei: null, measured: false, reason_code: "QUORUM_DISAGREEMENT", data_status: "upstream_unavailable" });
   });
   it.each([
     ["optimism mainnet", "optimism"], ["op mainnet", "optimism"], ["OP", "optimism"], ["arbitrum one", "arbitrum"],
