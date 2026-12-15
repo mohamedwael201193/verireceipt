@@ -133,6 +133,14 @@ export function transferFeeUsd(gwei: number, tokenUsd: number): number {
   return (gwei * 21000 * tokenUsd) / 1e9;
 }
 
+/** A gwei value as a plain decimal string for the sentence and the receipt text. DOMAIN: this handler's gas prices
+ *  are wei / 1e9, so the value is always an exact multiple of 1e-9 and nine decimals is lossless - which is the only
+ *  domain this is exact for. A value below 1e-9 would print "0", so it is module-local on purpose: nothing outside
+ *  this handler should reuse it without widening it. The JSON number is untouched either way. */
+function fixedGwei(v: number): string {
+  return String(v).includes("e") || String(v).includes("E") ? v.toFixed(9).replace(/0+$/, "").replace(/\.$/, "") : String(v);
+}
+
 /** Live gas-token USD spot from Coinbase (keyless, same spot source the
  * financial-data slice uses). Any failure REFUSES the whole answer
  * (502): transfer_fee_usd is a computed value and an unavailable input
@@ -483,7 +491,7 @@ async function handleGasPriceCore(
       `computed transfer_fee_usd ${usdFee} USD is outside the plausible 0..10000 range; refusing to serve it`,
     );
   }
-  const formula = `${gasPriceGwei} gwei x 21,000 gas x ${tokenSymbol} $${spotText(tokenUsd ?? 0)} (Coinbase spot) / 1,000,000,000`;
+  const formula = `${fixedGwei(gasPriceGwei)} gwei x 21,000 gas x ${tokenSymbol} $${spotText(tokenUsd ?? 0)} (Coinbase spot) / 1,000,000,000`;
 
   const context = await feeContext(rpcs);
   const fields: Record<string, unknown> = {
