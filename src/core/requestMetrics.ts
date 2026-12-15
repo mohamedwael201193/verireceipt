@@ -493,7 +493,17 @@ export function recordFeedReadRefusal(feed: string, leg: string, selector: strin
     feedRefusals.set(key, { count: 1, last_holder_age_ms: Math.max(0, Math.round(holderAgeMs)), last_at: now.toISOString() });
   } catch { /* observability never changes a response */ }
 }
-export function feedReadRefusalSnapshot(): Record<string, unknown> {
-  return { total: [...feedRefusals.values()].reduce((n, r) => n + r.count, 0), by_feed_leg_selector: Object.fromEntries([...feedRefusals].map(([k, r]) => [k, { ...r }])) };
+/** A second identical read that JOINED a live holder instead of issuing another upstream call. Counted beside the
+ *  refusals so the dedupe the lease preserves is visible: a system doing both should show shares and zero refusals. */
+const feedShares = { count: 0 };
+export function recordFeedReadShare(_feed: string, _leg: string, _selector: string, _holderAgeMs: number): void {
+  try { feedShares.count += 1; } catch { /* observability never changes a response */ }
 }
-export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); feedRefusals.clear(); }
+export function feedReadRefusalSnapshot(): Record<string, unknown> {
+  return {
+    total: [...feedRefusals.values()].reduce((n, r) => n + r.count, 0),
+    shared_total: feedShares.count,
+    by_feed_leg_selector: Object.fromEntries([...feedRefusals].map(([k, r]) => [k, { ...r }])),
+  };
+}
+export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); feedRefusals.clear(); feedShares.count = 0; }

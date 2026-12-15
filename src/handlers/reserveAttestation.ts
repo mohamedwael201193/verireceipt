@@ -38,7 +38,7 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { envelope, makeReceipt, sha256Hex, unstoredReceipt } from "../core/receipt";
 import { elapsedMs, budgetExpired, startBudget, type RequestBudget } from "../core/requestBudget";
 import { saveReceipt } from "../core/storage";
-import { recordFeedReadRefusal } from "../core/requestMetrics";
+import { recordFeedReadRefusal, recordFeedReadShare } from "../core/requestMetrics";
 import { CHAIN_RPCS } from "../config/chains";
 
 // The request ceiling lives on the shared budget wrapper (src/core/requestBudget.ts), keyed by this intent.
@@ -104,7 +104,7 @@ const activeFeedReads = new Set<string>();
  *  One hung call took a feed out until the next deploy. Three properties replace it: the key names the SELECTOR, so one
  *  hung call cannot refuse a different one; the lease carries its own expiry, so a holder cannot outlive the deadline it
  *  was given; and an expired lease is reclaimable by the next reader, so the next reader is never blocked by a dead one. */
-interface ReadLease { startedAt: number; expiresAt: number }
+interface ReadLease { startedAt: number; expiresAt: number; io: Promise<{ body: string; result: string }> }
 const feedLeases = new Map<string, ReadLease>();
 const supplyLeases = new Map<string, ReadLease>();
 export function resetReserveFeedReadsForTests() { feedLeases.clear(); }
@@ -126,17 +126,30 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
   const leases = required ? feedLeases : supplyLeases;
   const key = JSON.stringify(required ? [url, to, data] : [url, data, to]);
   const now = Date.now();
-  if (now >= deadline) throw Error("reserve source unavailable");
-  const held = leases.get(key);
-  if (held && held.expiresAt > now) {
-    // Refused before any request is made, which from the outside is indistinguishable from an upstream failure. It is
-    // counted so it is visible, and the age says whether the holder is live or has outlived its own deadline.
-    if (required) recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, now - held.startedAt);
+  if (now >= deadline) {
+    // Refused before any request is made, because the budget was already spent by an earlier read in the same request.
+    // This is the path the HBTC answer took (stage latestRoundData(), 0 of 3 legs, 9,002 ms), so it is counted.
+    if (required) recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, 0);
     throw Error("reserve source unavailable");
   }
+  const held = leases.get(key);
+  if (held && held.expiresAt > now) {
+    // DEDUPE, PRESERVED: a second identical read while a live holder is in flight shares that one upstream call instead
+    // of issuing another. Our own deadline still applies through the race below, so a joiner cannot outlive its budget
+    // waiting for someone else's read.
+    if (required) recordFeedReadShare(feedLabelFor(to), legLabel(url), data, now - held.startedAt);
+    return await Promise.race([held.io, new Promise<never>((_, reject) => {
+      setTimeout(() => reject(Error("reserve RPC deadline")), Math.max(0, deadline - Date.now()));
+    })]);
+  }
   if (held) leases.delete(key); // expired: reclaimable, so a dead holder cannot block the next reader
-  if (!required && leases.size >= 16) throw Error("reserve source unavailable");
-  const lease: ReadLease = { startedAt: now, expiresAt: deadline };
+  if (!required && leases.size >= 16) {
+    // Refused before any request is made. Counted, because from outside this is indistinguishable from an upstream
+    // failure; after the lease this counter should stay at zero, and a climbing one is the warning.
+    if (required) recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, held ? now - held.startedAt : 0);
+    throw Error("reserve source unavailable");
+  }
+  const lease = { startedAt: now, expiresAt: deadline } as ReadLease;
   leases.set(key, lease);
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -166,6 +179,7 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
       if (leases.get(key) === lease) leases.delete(key);
     }
   })();
+  lease.io = io;
   try {
     return await Promise.race([io, new Promise<never>((_, reject) => {
       timer = setTimeout(() => {

@@ -81,29 +81,32 @@ describe("the lease cannot be deleted by a holder that has already lost it", () 
     expect(third.attested_reserve, 'a late arrival must not leave the feed unreadable').toBe(116144745100);
   }, 30000);
 
-  it("counts a refusal that happens before any request is made", async () => {
-    vi.useFakeTimers();
-    resetReserveFeedReadsForTests();
+  it("counts a share as a share and a refusal as a refusal", async () => {
     const { feedReadRefusalSnapshot, resetRequestMetricsForTests } = await import('../src/core/requestMetrics');
     resetRequestMetricsForTests();
-    let armed = true;
-    const never: Promise<Response> = new Promise<Response>(() => {});
+    vi.useFakeTimers();
+    resetReserveFeedReadsForTests();
+    let calls = 0;
+    const pending: Array<() => void> = [];
     vi.stubGlobal("fetch", async (_url: unknown, init?: { body?: string }) => {
-      const data = JSON.parse(String(init?.body ?? '{}')).params?.[0]?.data;
-      if (armed) return await never;
-      return new Response(data === '0x313ce567' ? dec : round);
+      const call = JSON.parse(String(init?.body ?? '{}')).params?.[0];
+      const to = String(call?.to ?? '').toLowerCase();
+      const data = call?.data;
+      if (to === '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599') return new Response(data === '0x18160ddd' ? supply : dec);
+      if (data === '0x313ce567') { calls += 1; return await new Promise<Response>((resolve) => pending.push(() => resolve(new Response(dec)))); }
+      return new Response(round);
     });
-    // Two concurrent reads of the same feed and selector: the second one is refused while the first holds the lease.
-    const a = handleReserveAttestation({ asset: 'WBTC' }).catch((e) => e);
-    const b = handleReserveAttestation({ asset: 'WBTC' }).catch((e) => e);
-    await vi.advanceTimersByTimeAsync(9001);
+    const a = handleReserveAttestation({ asset: 'WBTC' });
+    const b = handleReserveAttestation({ asset: 'WBTC' });
+    await vi.advanceTimersByTimeAsync(5);
+    for (const release of pending) release();
+    await vi.advanceTimersByTimeAsync(1);
     await Promise.all([a, b]);
-    armed = false;
-    const snap = feedReadRefusalSnapshot() as { total: number; by_feed_leg_selector: Record<string, { count: number; last_holder_age_ms: number }> };
-    expect(snap.total).toBeGreaterThan(0);
-    const entry = Object.entries(snap.by_feed_leg_selector)[0];
-    expect(entry[0].startsWith('WBTC|')).toBe(true);
-    expect(entry[1].count).toBeGreaterThan(0);
+    const snap = feedReadRefusalSnapshot() as { total: number; shared_total: number };
+    // The second request shared the first's calls rather than being refused: six joins (three legs for decimals, three
+    // for latestRoundData), one upstream call per leg per selector, and no refusal at all.
+    expect(snap.shared_total).toBe(6);
+    expect(snap.total).toBe(0);
   }, 30000);
 });
 
@@ -143,5 +146,73 @@ describe("the lease state itself, not only its effect", () => {
     // M33 removes the release from the deadline path and leaves only the io's finally, which never runs for a hung
     // socket: this assertion is the one that fails.
     expect(__feedLeaseStateForTests(), 'released at the deadline').toHaveLength(0);
+  }, 30000);
+});
+
+describe("dedupe is preserved, not deleted", () => {
+  it("two concurrent identical reads share ONE upstream call and both get its answer", async () => {
+    vi.useFakeTimers();
+    resetReserveFeedReadsForTests();
+    let calls = 0;
+    const pending: Array<() => void> = [];
+    vi.stubGlobal("fetch", async (_url: unknown, init?: { body?: string }) => {
+      const call = JSON.parse(String(init?.body ?? '{}')).params?.[0];
+      const to = String(call?.to ?? '').toLowerCase();
+      const data = call?.data;
+      if (to === '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599') return new Response(data === '0x18160ddd' ? supply : dec);
+      const body = data === '0x313ce567' ? dec : round;
+      if (data === '0x313ce567') { calls += 1; return await new Promise<Response>((resolve) => pending.push(() => resolve(new Response(body)))); }
+      return new Response(body);
+    });
+    const a = handleReserveAttestation({ asset: 'WBTC' });
+    const b = handleReserveAttestation({ asset: 'WBTC' });
+    await vi.advanceTimersByTimeAsync(5);
+    // One call per leg for decimals, shared by both requests: three, not six.
+    expect(calls).toBe(3);
+    for (const release of pending) release();
+    await vi.advanceTimersByTimeAsync(1);
+    const [first, second]: any[] = await Promise.all([a, b]);
+    expect(first.attested_reserve).toBe(116144745100);
+    expect(second.attested_reserve).toBe(116144745100);
+    expect(calls, 'no duplicate upstream call for the same read').toBe(3);
+  }, 30000);
+
+  it("a late-settling io deletes only its own lease, so a joiner still shares the live holder's call", async () => {
+    vi.useFakeTimers();
+    resetReserveFeedReadsForTests();
+    let calls = 0;
+    let releaseHung: (r: Response) => void = () => {};
+    const hung: Promise<Response> = new Promise<Response>((resolve) => { releaseHung = resolve; });
+    const pendingDec: Array<() => void> = [];
+    let armed = true;
+    vi.stubGlobal("fetch", async (_url: unknown, init?: { body?: string }) => {
+      const call = JSON.parse(String(init?.body ?? '{}')).params?.[0];
+      const to = String(call?.to ?? '').toLowerCase();
+      const data = call?.data;
+      if (to === '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599') return new Response(data === '0x18160ddd' ? supply : dec);
+      if (data === '0x313ce567') {
+        calls += 1;
+        if (armed) return await hung; // the first holder never settles
+        return await new Promise<Response>((resolve) => pendingDec.push(() => resolve(new Response(dec))));
+      }
+      return new Response(round);
+    });
+    const dead = handleReserveAttestation({ asset: 'WBTC' }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(9001); // its leases expire and are reclaimed
+    await dead;
+    armed = false;
+    calls = 0;
+    const holder = handleReserveAttestation({ asset: 'WBTC' });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(calls, 'the new holder issued one call per leg').toBe(3);
+    releaseHung(new Response(dec)); // the dead read's socket finally answers
+    await vi.advanceTimersByTimeAsync(1);
+    const joiner = handleReserveAttestation({ asset: 'WBTC' });
+    await vi.advanceTimersByTimeAsync(5);
+    // M34 (deleting the lease unconditionally on settle) makes the joiner issue three NEW calls here instead of sharing.
+    expect(calls, 'the joiner shares the live holder, so no new upstream call').toBe(3);
+    for (const release of pendingDec) release();
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([holder, joiner]);
   }, 30000);
 });
