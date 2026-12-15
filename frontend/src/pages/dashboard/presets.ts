@@ -576,6 +576,13 @@ export const DESK_PRESETS: DeskPreset[] = [
       // retrieval — VERIFIED, never an evidence-complete verdict.
       const rollingWindow = /^last 12 months$/i.test(period.trim());
       const ruleApplies = asked === "10-Q" && rollingWindow;
+      const identifierMatches = Array.isArray((sBody as { identifier_matches?: unknown })?.identifier_matches)
+        ? ((sBody as { identifier_matches?: { field?: string; listed_value?: string; entry_ids?: unknown[] }[] }).identifier_matches ?? [])
+        : [];
+      const identifierHit = identifierMatches.length > 0;
+      const identifierSummary = identifierHit
+        ? ` (${identifierMatches[0].field ?? "identifier"} ${identifierMatches[0].listed_value ?? ""}${identifierMatches[0].entry_ids && identifierMatches[0].entry_ids.length > 1 ? `, carried by ${identifierMatches[0].entry_ids.length} listed entries` : ""})`
+        : "";
       const count = verified ? filingsBody!.filing_count : null;
       const why: WhyCard[] = [
         {
@@ -719,10 +726,16 @@ export const DESK_PRESETS: DeskPreset[] = [
           k: "Sanctions Screen",
           v: !sanctionsOk
             ? "not verified"
-            : matched
-              ? `MATCH above threshold${typeof sBody?.match_score === "number" ? ` (best ${sBody.match_score})` : ""} — a fuzzy name match is not identity confirmation, but it blocks an overnight pass`
-              : `no match above threshold${typeof sBody?.match_score === "number" ? ` (best ${sBody.match_score})` : ""} — a non-match is not legal clearance`,
-          ok: sanctionsOk && matched === false,
+            : identifierHit
+              // An exact hit on a published identifier is a different basis from a name that looks similar: it is
+              // not a fuzzy match at all, so it gets its own line rather than being rendered as "best <score>".
+              ? `MATCH on a published identifier${identifierSummary} — an exact identifier match is not a name similarity, and it blocks an overnight pass`
+              : matched
+                ? `MATCH above threshold${typeof sBody?.match_score === "number" ? ` (best ${sBody.match_score})` : ""} — a fuzzy name match is not identity confirmation, but it blocks an overnight pass`
+                : `no match above threshold${typeof sBody?.match_score === "number" ? ` (best ${sBody.match_score})` : ""} — a non-match is not legal clearance`,
+          // A gate passes only on a name score at or above the declared threshold OR on an exact published
+          // identifier hit. The identifier hit blocks the pass on its own, which is the point of the index.
+          ok: sanctionsOk && matched === false && !identifierHit,
         },
         {
           k: "Registry Record",
@@ -748,7 +761,7 @@ export const DESK_PRESETS: DeskPreset[] = [
           v: ruleApplies
             ? `pass = no sanctions match + active registry + at least one Form 10-Q in the last 12 months (evaluated ${evaluatedOn} UTC). An overnight screen, not a legal opinion.`
             : `not applied — the rule covers form 10-Q over "last 12 months"; this run is a data retrieval for ${period || "the given period"}.`,
-          ok: ruleApplies ? sanctionsOk && matched === false && registryOk && active === true && verified && formMatches && (count ?? 0) > 0 : "na",
+          ok: ruleApplies ? sanctionsOk && matched === false && !identifierHit && registryOk && active === true && verified && formMatches && (count ?? 0) > 0 : "na",
         },
       ];
       if (matched === true) {
