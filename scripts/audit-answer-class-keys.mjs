@@ -83,6 +83,11 @@ const keys = new Set([
 // grows or shrinks stays above the floor and is none of this script's business, which is why there is deliberately NO
 // upper bound - growth is not a defect, and an upper bound would fail a correct map that added intents. Do not tighten
 // this into a size assertion; if you want to know the map's size, print it, which the first line already does.
+//
+// THE FLOOR IS NOW HARD TO REACH ON PURPOSE, and it needs no fixture. Once the anchor is explicit, the reviewer could
+// not construct a natural small-parse case: the only ways to get under 20 are to move the anchor (which exits 2 on the
+// anchor check first) or to truncate the map. Do not add an artificial fixture to exercise it - a test for a guard that
+// cannot fire in practice proves the fixture, not the guard.
 const MIN_ENTRIES = 20;
 if (keys.size < MIN_ENTRIES) {
   console.error(`AUDIT COULD NOT RUN (exit 2, not a defect finding): parsed only ${keys.size} entries from the keys map, below the floor of ${MIN_ENTRIES} (36 on 2026-12-15). That is far more likely a bad parse than a shrunken map. No conclusion about the map was reached.`);
