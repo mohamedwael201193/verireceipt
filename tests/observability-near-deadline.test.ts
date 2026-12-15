@@ -7,7 +7,7 @@
 // the bounded refusal map, and the fact that /health still answers with them present.
 import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 process.env.SQLITE_PATH = join(mkdtempSync("/tmp/obs-deadline-"), "receipts.sqlite");
 
@@ -29,6 +29,16 @@ describe("near-deadline answers are counted, not averaged", () => {
     const row = requestMetricsSnapshot()[INTENT] as Record<string, number>;
     expect(row.near_deadline).toBe(1);
     expect(row.over_budget).toBe(1);
+    expect(row.completed).toBe(3);
+  });
+  it("puts each boundary on the side it belongs to", () => {
+    const budget = budgetMsFor(INTENT);
+    recordRequestCompletion(ROUTE, 200, budget);        // exactly the budget is over it, not near it
+    recordRequestCompletion(ROUTE, 200, budget - 500);  // exactly 500 ms short is near
+    recordRequestCompletion(ROUTE, 200, budget - 501);  // one ms further out is neither
+    const row = requestMetricsSnapshot()[INTENT] as Record<string, number>;
+    expect(row.over_budget).toBe(1);
+    expect(row.near_deadline).toBe(1);
     expect(row.completed).toBe(3);
   });
   it("keeps the counters per intent rather than per service", () => {
@@ -69,4 +79,31 @@ describe("/health serves both without work on the request path", () => {
     expect(body.feed_read_refusals.total).toBe(1);
     await app.close();
   });
+});
+
+describe("the refusal counter counts something in production today", () => {
+  it("a second identical read refused by the in-flight set is counted, with an unknown holder age", async () => {
+    const { resetReserveFeedReadsForTests, handleReserveAttestation } = await import("../src/handlers/reserveAttestation");
+    const { recordRequestArrival } = await import("../src/core/requestMetrics");
+    resetRequestMetricsForTests();
+    resetReserveFeedReadsForTests();
+    vi.useFakeTimers();
+    const never: Promise<Response> = new Promise<Response>(() => {});
+    vi.stubGlobal("fetch", async () => await never);
+    const a = handleReserveAttestation({ asset: "WBTC" }).catch((e) => e);
+    const b = handleReserveAttestation({ asset: "WBTC" }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(9001);
+    await Promise.all([a, b]);
+    vi.useRealTimers();
+    resetReserveFeedReadsForTests();
+    const snap = feedReadRefusalSnapshot() as { total: number; by_feed_leg_selector: Record<string, { count: number; last_holder_age_ms: number }> };
+    // This is the mechanism the lease will replace: the second read is refused before any request is made. The counter
+    // must see it on the code that is live today, or the 10:28Z field would be a permanent zero.
+    expect(snap.total).toBeGreaterThan(0);
+    const entry = Object.entries(snap.by_feed_leg_selector)[0];
+    expect(entry[0].startsWith("WBTC|")).toBe(true);
+    // The old set keeps no start time, so the age is -1 (unknown) rather than a zero that would read as a live holder.
+    expect(entry[1].last_holder_age_ms).toBe(-1);
+    void recordRequestArrival;
+  }, 30000);
 });

@@ -360,8 +360,9 @@ export function buildServer(): FastifyInstance {
       // /health never awaits the database.
       storage: getStorageHealth(),
       requests: requestMetricsSnapshot(),
-      // ADDITIVE. Counters incremented elsewhere and read here: no allocation, no I/O and no throw on this path, because
-      // a health check that fails marks the service unhealthy and takes it out of rotation.
+      // ADDITIVE. Counters incremented elsewhere and read here: no I/O and no throw on this path, because a health check
+      // that fails marks the service unhealthy and takes it out of rotation. The snapshot does allocate one small object
+      // per intent plus the refusal map, which is bounded at 64 entries - bounded, not free.
       feed_read_refusals: feedReadRefusalSnapshot(),
     };
   });

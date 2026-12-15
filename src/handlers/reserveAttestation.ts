@@ -38,6 +38,7 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { envelope, makeReceipt, sha256Hex, unstoredReceipt } from "../core/receipt";
 import { elapsedMs, budgetExpired, startBudget, type RequestBudget } from "../core/requestBudget";
 import { saveReceipt } from "../core/storage";
+import { recordFeedReadRefusal } from "../core/requestMetrics";
 import { CHAIN_RPCS } from "../config/chains";
 
 // The request ceiling lives on the shared budget wrapper (src/core/requestBudget.ts), keyed by this intent.
@@ -98,11 +99,33 @@ const activeSupplyReads = new Set<string>();
 // The closed feed set and configured RPC URLs bound required in-flight keys.
 const activeFeedReads = new Set<string>();
 export function resetReserveFeedReadsForTests() { activeFeedReads.clear(); }
+/** The asset a contract address belongs to, for the refusal label. Falls back to the address itself, never to a guess. */
+function feedLabelFor(to: string): string {
+  const lower = to.toLowerCase();
+  for (const feed of Object.values(POR_FEEDS)) if (feed.proxy.toLowerCase() === lower) return feed.asset;
+  return lower;
+}
+function legLabel(url: string): string { try { return new URL(url).host; } catch { return "unknown"; } }
 export function resetReserveSupplyReadsForTests() { activeSupplyReads.clear(); }
 async function boundedRpcCall(url: string, data: string, to: string, deadline: number, required: boolean, block = "latest"): Promise<{body: string; result: string}> {
   const active = required ? activeFeedReads : activeSupplyReads;
   const key = JSON.stringify(required ? [url, to] : [url, data, to]);
-  if (Date.now() >= deadline || active.has(key) || (!required && active.size >= 16)) throw Error("reserve source unavailable");
+  // Every refusal that happens BEFORE any request is made is counted, because from outside it is indistinguishable from
+  // an upstream failure and it used to leave no trace at all. The holder's age is -1, not 0: this set keeps no start
+  // time, so the age is unknown here, and a zero would read as a live holder that had just started.
+  const now = Date.now();
+  if (now >= deadline) {
+    if (required) recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, -1);
+    throw Error("reserve source unavailable");
+  }
+  if (active.has(key)) {
+    if (required) recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, -1);
+    throw Error("reserve source unavailable");
+  }
+  if (!required && active.size >= 16) {
+    recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, -1);
+    throw Error("reserve source unavailable");
+  }
   active.add(key);
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

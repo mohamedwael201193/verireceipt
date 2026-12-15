@@ -521,9 +521,13 @@ export function recordFeedReadRefusal(feed: string, leg: string, selector: strin
   try {
     const key = `${feed}|${leg}|${selector}`;
     const row = feedRefusals.get(key);
-    if (row) { row.count += 1; row.last_holder_age_ms = Math.max(0, Math.round(holderAgeMs)); row.last_at = now.toISOString(); return; }
+    // A NEGATIVE age is meaningful and is preserved: -1 means "there is no holder to age" (the budget was already spent,
+    // or the guard keeps no start time). Clamping it to 0 would make it indistinguishable from a holder that started
+    // this instant, which is the opposite of what the reader needs to know.
+    const age = Number.isFinite(holderAgeMs) ? Math.round(holderAgeMs) : -1;
+    if (row) { row.count += 1; row.last_holder_age_ms = age; row.last_at = now.toISOString(); return; }
     if (feedRefusals.size >= FEED_REFUSAL_LIMIT) return; // bounded: an unbounded key space is a memory leak, not a metric
-    feedRefusals.set(key, { count: 1, last_holder_age_ms: Math.max(0, Math.round(holderAgeMs)), last_at: now.toISOString() });
+    feedRefusals.set(key, { count: 1, last_holder_age_ms: age, last_at: now.toISOString() });
   } catch { /* observability never changes a response */ }
 }
 export function feedReadRefusalSnapshot(): Record<string, unknown> {
