@@ -24,6 +24,36 @@ function body(q: any, block = "0x64") {
   return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
 }
 
+// The count has to come from contact, not from the loop's walk. Once the budget is spent the loop still
+// visits every queued URL, and every one of them throws inside call() before any fetch - so a counter placed
+// before the call reports sources that were never asked. Here the budget expires during the FIRST contact: one
+// request leaves the process, two primaries are never touched, and the sentence must say "of 1". Reverting
+// sources_attempted to pendingUrls.length makes this fail 3 against 1.
+it("a budget cut reports the sources actually contacted, never the ones queued", async () => {
+  const realNow = Date.now;
+  let now = 1_700_000_000_000;
+  const spy = vi.spyOn(Date, "now").mockImplementation(() => now);
+  try {
+    const contacted: string[] = [];
+    vi.stubGlobal("fetch", async (u: string, o: any) => {
+      contacted.push(String(u));
+      const q = JSON.parse(o.body);
+      now += 10_000; // the budget expires during the first contact
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: q.method === "eth_chainId" ? "0x1" : null }));
+    });
+    const out = await handleOnchainMetric({ address, block: "100" });
+    expect(contacted).toHaveLength(1);
+    expect(out.reason_code).toBe("METRIC_QUORUM_UNAVAILABLE");
+    expect(out.sources_answered).toBe(0);
+    expect(out.sources_attempted).toBe(1);
+    expect(String(out.answer)).toContain("0 of 1 sources asked produced a leg");
+    expect(String(out.answer)).not.toContain("of 3");
+  } finally {
+    spy.mockRestore();
+    Date.now = realNow;
+  }
+});
+
 describe("a per-call timeout is a provider failure, not the global budget", () => {
   it("slow primaries fall through to the fallback tier and still reach quorum", async () => {
     vi.useFakeTimers();
