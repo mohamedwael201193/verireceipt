@@ -1,7 +1,9 @@
 # JUDGE.md — 2-minute verification guide for VeriReceipt
 
-Verify every claim below against the live service at
-`https://verireceipt.onrender.com`. No account, no key, no login is needed.
+Verify every claim below against the live service. Its health page,
+`https://verireceipt.onrender.com/health`, reports the commit it is serving and every
+upstream it depends on; every intent answers under
+`https://verireceipt.onrender.com/v1/<endpoint>`. No account, no key, no login is needed.
 Each check is a single `curl`; the whole guide takes about two minutes.
 
 ## 1. The six endpoints this guide drills
