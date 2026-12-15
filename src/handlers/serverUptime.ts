@@ -291,7 +291,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const probedUrl = !special && chosen.target ? `${chosen.target.origin}/` : null;
   const readingKey=cacheKeyOf(chosenOrigin);
   let target;
-  try { target = await guardPublicHttpUrl(chosenOrigin, chosen.key, true); }
+  try { target = await guardPublicHttpUrl(chosenOrigin, chosen.key, true, false, 'uptime'); }
   catch(error) {
     if (error instanceof ApiError && error.code === 'RATE_LIMITED' && readingKey) {
       const cached=lastReadings.get(readingKey);

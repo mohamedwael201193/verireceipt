@@ -9,7 +9,7 @@ export async function probeUrlHeaders(raw:string,deps:ProbeDeps={}) {
  try{
   for(let i=0;i<3;i++){
    if(Date.now()>=deadline){stop='deadline';break;}
-   const target=await guard(next,'url');
+   const target=await guard(next,'url',false,false,'urlprobe');
    const left=deadline-Date.now();if(left<=0){stop='deadline';break;}
    const result=await measure(target,Math.min(2000,left),UA);
    hops.push({url:target.url,resolved_addresses:target.addresses,...result});
