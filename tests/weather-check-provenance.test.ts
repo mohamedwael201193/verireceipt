@@ -23,6 +23,8 @@ const modelBody = JSON.stringify({
   current: { time: 1796658300, interval: 900, temperature_2m: 15.8 },
 });
 const MODEL_STAMP = '2026-12-07T15:45:00.000Z';
+/** The provider's own step length, as the fixture states it in current.interval. The sentence must render THIS. */
+const MODEL_INTERVAL_SECONDS = 900;
 const STATION_STAMP = '2026-11-22T23:30:00.000Z';
 
 function stub() {
@@ -52,9 +54,15 @@ describe('each time stays with the value it describes', () => {
     expect(out.station_observed_at).toBe(STATION_STAMP);
     expect(out.station).toBe('HECA');
     expect(out.station_name).toBe('Cairo Intl, QH, EG');
-    // And the basis names the clock rather than leaving a reader to infer it.
-    expect(String(out.observed_at_basis)).toContain('15-minute');
+    // And the basis names the clock rather than leaving a reader to infer it, with the step length READ from the
+    // provider's interval (900 s in the fixture), not a literal in the source.
+    expect(String(out.observed_at_basis)).toContain(`(a ${MODEL_INTERVAL_SECONDS / 60}-minute interval)`);
     expect(String(out.observed_at_basis)).toContain('not a station observation time');
+    // "not an analysis hour" is gone: nothing in the repo defines an analysis hour, and if the provider's analysis
+    // hours are the usual 00/06/12/18 UTC then four of its current steps a day ARE one, so the clause was false
+    // four times a day.
+    expect(String(out.observed_at_basis)).not.toContain('analysis hour');
+    expect(String(out.answer)).not.toContain('analysis hour');
   });
 
   it('names the provider step as a step, and prints exactly one coordinate pair', async () => {
@@ -64,10 +72,60 @@ describe('each time stays with the value it describes', () => {
     // Count the pairs, do not just look for one: the defect was TWO, at two precisions.
     const pairs = answer.match(/\(-?\d+\.\d+,\s*-?\d+\.\d+\)/g) ?? [];
     expect(pairs).toHaveLength(1);
-    expect(answer).toContain('its 15-minute current step');
+    // Rendered from the fixture's own number, so changing the provider's step changes the expectation with it.
+    expect(answer).toContain(`its ${MODEL_INTERVAL_SECONDS / 60}-minute current step`);
     expect(answer).toContain("the provider's own clock");
     // The old phrasing that called it an observation time must be gone.
     expect(answer).not.toMatch(/for .* at 2026-12-07T15:45/);
+  });
+
+  it('renders a step length the fixture does not share with the hardcoded number, so a literal cannot pass', async () => {
+    // 900 s and 15 minutes are the same string, so the test above cannot tell a READ interval from a hardcoded one.
+    // This case uses 600 s: a hardcoded "15-minute" fails it, and so does any other invented default.
+    const OTHER_INTERVAL = 600;
+    const otherBody = JSON.stringify({
+      latitude: 30.08307, longitude: 31.238375, utc_offset_seconds: 0,
+      current_units: { time: 'unixtime', interval: 'seconds', temperature_2m: '°C' },
+      current: { time: 1796658300, interval: OTHER_INTERVAL, temperature_2m: 15.8 },
+    });
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith('https://geocoding-api.open-meteo.com/')) return new Response(JSON.stringify({ results: [{ name: 'Cairo', latitude: 30.0626, longitude: 31.2497, country: 'Egypt' }] }), { status: 200 });
+      if (u.startsWith('https://api.open-meteo.com/v1/forecast')) return new Response(otherBody, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/stationinfo')) return new Response(stations, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/metar')) return new Response(heca, { status: 200 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = (await handleWeatherCheck({ location: 'Cairo' })) as Record<string, any>;
+    expect(String(out.answer)).toContain(`its ${OTHER_INTERVAL / 60}-minute current step`);
+    expect(String(out.answer)).not.toContain('15-minute');
+    expect(String(out.observed_at_basis)).toContain(`(a ${OTHER_INTERVAL / 60}-minute interval)`);
+  });
+
+  it('claims no step length when the provider states none, instead of assuming fifteen minutes', async () => {
+    // The same response with current.interval removed. There is no default to fall back on: the sentence must claim no
+    // length, because a length we invented is the same defect as a time we invented.
+    const withoutInterval = JSON.stringify({
+      latitude: 30.08307, longitude: 31.238375, utc_offset_seconds: 0,
+      current_units: { time: 'unixtime', interval: 'seconds', temperature_2m: '°C' },
+      current: { time: 1796658300, temperature_c: 15.8, temperature_2m: 15.8 },
+    });
+    vi.stubGlobal('fetch', async (url: unknown) => {
+      const u = String(url);
+      if (u.startsWith('https://geocoding-api.open-meteo.com/')) return new Response(JSON.stringify({ results: [{ name: 'Cairo', latitude: 30.0626, longitude: 31.2497, country: 'Egypt' }] }), { status: 200 });
+      if (u.startsWith('https://api.open-meteo.com/v1/forecast')) return new Response(withoutInterval, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/stationinfo')) return new Response(stations, { status: 200 });
+      if (u.startsWith('https://aviationweather.gov/api/data/metar')) return new Response(heca, { status: 200 });
+      throw new Error(`unexpected fetch ${u}`);
+    });
+    const out = (await handleWeatherCheck({ location: 'Cairo' })) as Record<string, any>;
+    const answer = String(out.answer);
+    const basis = String(out.observed_at_basis);
+    expect(answer).not.toMatch(/\d+-(minute|second)/);
+    expect(basis).not.toMatch(/\(a \d+-(minute|second) interval\)/);
+    // It still says which clock the stamp is, and still refuses to call it an observation time.
+    expect(answer).toContain('its current step');
+    expect(basis).toContain('not a station observation time');
   });
 
   it('keeps the METAR cross-check in its own fields with its own time', async () => {

@@ -206,7 +206,7 @@ export function modelTemperatureUrl(lat: number, lon: number): string {
   }).toString();
 }
 
-export interface ModelTemperature { temperatureC: number; observedAt: string; gridLat: number; gridLon: number }
+export interface ModelTemperature { temperatureC: number; observedAt: string; gridLat: number; gridLon: number; intervalSeconds: number | null }
 
 export function parseModelTemperature(raw: string): ModelTemperature | null {
   let j: any;
@@ -218,7 +218,17 @@ export function parseModelTemperature(raw: string): ModelTemperature | null {
   const observedAt = typeof cur.time === 'number' ? new Date(cur.time * 1000).toISOString() : '';
   if (!observedAt || Number.isNaN(Date.parse(observedAt))) return null;
   if (!Number.isFinite(j?.latitude) || !Number.isFinite(j?.longitude)) return null;
-  return { temperatureC: cur.temperature_2m, observedAt, gridLat: j.latitude, gridLon: j.longitude };
+  // The provider states the length of its own current step in `current.interval` (seconds, with
+  // current_units.interval "seconds"). Read it; never assume it.
+  const intervalSeconds = typeof cur.interval === 'number' && Number.isFinite(cur.interval) && cur.interval > 0 ? cur.interval : null;
+  return { temperatureC: cur.temperature_2m, observedAt, gridLat: j.latitude, gridLon: j.longitude, intervalSeconds };
+}
+
+/** The provider's step length, rendered from the interval it states. No default: an absent interval yields null and
+ *  the sentence then claims no length, because a wrong length in the answer text is the same defect as a wrong time. */
+export function stepLength(intervalSeconds: number | null): string | null {
+  if (intervalSeconds === null) return null;
+  return intervalSeconds % 60 === 0 ? `${intervalSeconds / 60}-minute` : `${intervalSeconds}-second`;
 }
 
 async function fetchJson(url: string, timeoutMs = MODEL_TIMEOUT_MS): Promise<string | null> {
@@ -274,10 +284,14 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
   const crossCheck = stationValue !== null
     ? ` Cross-check, a different quantity: the nearest METAR station${stationId ? `, ${stationId}${stationName ? ` (${stationName})` : ''},` : ''} reported ${stationValue} C at ${stationAt}. A station reading and a grid-cell model value are not the same measurement, so a gap between them is expected.`
     : ' No METAR station reading was available for this location and time, so no station cross-check is shown.';
-  // The provider stamps a current reading on a 15-minute step, and that stamp is not an observation time and not an
-  // analysis hour. The sentence quotes the provider's own stamp and says which of the three it is; the fields keep
-  // each time with the value it describes.
-  const answer = `Model temperature ${model.temperatureC} C for ${where}, from the Open-Meteo model on the ${grid} grid cell, in degrees Celsius with its decimals intact. The provider's current reading for this grid cell is stamped ${model.observedAt}, its 15-minute current step, which is the provider's own clock rather than a station observation time. This is a model analysis for that location and time, not a station observation.${crossCheck}`;
+  // The stamp is the provider's current step, and that stamp is not an observation time. The length of the step is
+  // READ from the provider's own `current.interval` (seconds) rather than written into the sentence: a hardcoded
+  // "15-minute" goes false the moment the provider changes its step, and a test asserting the same literal would keep
+  // passing. When the provider states no interval the sentence claims no length at all - a guessed length is the same
+  // defect as a guessed time. No "analysis hour" clause: nothing in the repo defines one, and if the provider's analysis
+  // hours are the usual 00/06/12/18 UTC then four of its current steps a day are one, so the clause was false at those.
+  const step = stepLength(model.intervalSeconds);
+  const answer = `Model temperature ${model.temperatureC} C for ${where}, from the Open-Meteo model on the ${grid} grid cell, in degrees Celsius with its decimals intact. The provider's current reading for this grid cell is stamped ${model.observedAt}, its ${step ? `${step} ` : ''}current step, which is the provider's own clock rather than a station observation time. This is a model analysis for that location and time, not a station observation.${crossCheck}`;
   const fetchedAt = new Date().toISOString();
   const evidence = JSON.stringify({
     model: { source: 'Open-Meteo forecast current temperature_2m', url, temperature_c: model.temperatureC, observed_at: model.observedAt, grid: { latitude: model.gridLat, longitude: model.gridLon } },
@@ -302,7 +316,7 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
     // cross-check is a different quantity with its own time, and it keeps that time in its own field rather than
     // lending it to the answer's observed_at.
     observed_at: model.observedAt,
-    observed_at_basis: 'the provider\'s current step for this grid cell (a 15-minute interval), not a station observation time and not an analysis hour',
+    observed_at_basis: `the provider's current step for this grid cell${step ? ` (a ${step} interval)` : ''}, not a station observation time`,
     station_observed_at: stationAt,
     ...(point ? { resolved_place: point.place } : {}),
     ...(typeof station?.station_distance_km === 'number' ? { station_distance_km: station.station_distance_km } : {}),
