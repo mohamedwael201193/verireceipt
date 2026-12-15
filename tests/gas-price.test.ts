@@ -389,8 +389,8 @@ describe("G2: avalanche quorum (stubbed fetch)", () => {
     });
     const res = (await handleGasPrice({ chain: "avax" })) as Record<string, unknown>;
     expect(res.chain).toBe("avalanche");
-    // 0x1bf08eb96 is 7,499,999,894 wei: 7.499999894 gwei exactly. The old pin of 7.5 asserted the 6dp rounding,
-    // which discarded 106 wei of a value the quorum had already agreed on.
+    // 0x1bf08eb96 is 7,500,000,150 wei: 7.50000015 gwei exactly. The old pin of 7.5 asserted the 6dp rounding,
+    // which discarded 150 wei of a value the quorum had agreed on.
     expect(res.gas_price_gwei).toBe(7.50000015);
     expect(res.verdict).toBe("verified");
   });
