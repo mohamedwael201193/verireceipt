@@ -1,0 +1,115 @@
+{
+ "source": "OFAC SDN.CSV publication preview, frozen 2026-12-15",
+ "rows": [
+  {
+   "num": "306",
+   "name": "BANCO NACIONAL DE CUBA",
+   "remarks": "a.k.a. 'BNC'."
+  },
+  {
+   "num": "475",
+   "name": "CASA DE CUBA",
+   "remarks": "-0- "
+  },
+  {
+   "num": "1042",
+   "name": "INSTITUTO NACIONAL DE TURISMO DE CUBA",
+   "remarks": "-0- "
+  },
+  {
+   "num": "7658",
+   "name": "BIO CORPORATION",
+   "remarks": "-0- "
+  },
+  {
+   "num": "17619",
+   "name": "KIL, Jong Hun",
+   "remarks": "DOB 20 Feb 1972; nationality Korea, North; Secondary sanctions risk: North Korea Sanctions Regulations, sections 510.201 and 510.210; Transactions Prohibited For Persons Owned or Controlled By U.S. Financial Institutions: North Korea Sanctions Regulations section 510.214; Passport 472410022; KOMID Representative in Namibia."
+  },
+  {
+   "num": "18715",
+   "name": "JOINT STOCK COMPANY SBERBANK",
+   "remarks": "SWIFT/BIC SABRUAUK; Website www.sberbank.ua; alt. Website sbrf.com.ua; Executive Order 13662 Directive Determination - Subject to Directive 1; Secondary sanctions risk: Ukraine-/Russia-Related Sanctions Regulations, 31 CFR 589.201 and/or 589.209; alt. Secondary sanctions risk: See Section 11 of Executive Order 14024.; Executive Order 14024 Directive Information - For more information on directives, please visit the following link: https://home.treasury.gov/policy-issues/financial-sanctions/sanctions-programs-and-country-information/russian-harmful-foreign-activities-sanctions#directives; Listing Date (EO 14024 Directive 2): 24 Feb 2022; Effective Date (EO 14024 Directive 2): 26 Mar 2022; Registration ID 25959784 (Ukraine); Tax ID No. 259597826652 (Ukraine); For more information on directives, please visit the following link: http://www.treasury.gov/resource-center/sanctions/Programs/Pages/ukraine.aspx#directives; Linked To: PUBLIC JOINT STOCK COMPANY SBERBANK OF RUSSIA."
+  },
+  {
+   "num": "19182",
+   "name": "WAYSIDE CORPORATION",
+   "remarks": "RUC # 10415-108-106338 (Panama)."
+  },
+  {
+   "num": "20157",
+   "name": "KIM, Jong Un",
+   "remarks": "DOB 08 Jan 1984; Secondary sanctions risk: North Korea Sanctions Regulations, sections 510.201 and 510.210; Transactions Prohibited For Persons Owned or Controlled By U.S. Financial Institutions: North Korea Sanctions Regulations section 510.214; Chairman of the Workers' Party of Korea."
+  },
+  {
+   "num": "22623",
+   "name": "SUN, Wei",
+   "remarks": "DOB 01 Jul 1982; Gender Male; Secondary sanctions risk: North Korea Sanctions Regulations, sections 510.201 and 510.210; Transactions Prohibited For Persons Owned or Controlled By U.S. Financial Institutions: North Korea Sanctions Regulations section 510.214; National ID No. 210521198207010412 (China) expires 13 Aug 2029; Linked To: FOREIGN TRADE BANK OF THE DEMOCRATIC PEOPLE'S REPUBLIC OF KOREA."
+  },
+  {
+   "num": "22992",
+   "name": "KIM, Jong Man",
+   "remarks": "DOB 16 Jul 1956; nationality Korea, North; Secondary sanctions risk: North Korea Sanctions Regulations, sections 510.201 and 510.210; Transactions Prohibited For Persons Owned or Controlled By U.S. Financial Institutions: North Korea Sanctions Regulations section 510.214; Passport 918320780; Korea United Development Bank representative."
+  },
+  {
+   "num": "25419",
+   "name": "MB BANK",
+   "remarks": "SWIFT/BIC MRBBRUMM; Website www.mbbru.com; Additional Sanctions Information - Subject to Secondary Sanctions; Secondary sanctions risk: See Section 11 of Executive Order 14024.; alt. Secondary sanctions risk: section 1(b) of Executive Order 13224, as amended by Executive Order 13886; Target Type Financial Institution; Tax ID No. 7744002363 (Russia); Legal Entity Number 253400XSDD336BT6BJ60; Registration Number 1027739669726 (Russia); Linked To: BANK MELLI IRAN; Linked To: GLOBAL VISION GROUP."
+  },
+  {
+   "num": "30108",
+   "name": "CHEN, Eric",
+   "remarks": "DOB 02 Aug 1968; citizen China; Gender Male; Executive Order 13846 information: LOANS FROM UNITED STATES FINANCIAL INSTITUTIONS.  Sec. 5(a)(i); alt. Executive Order 13846 information: FOREIGN EXCHANGE.  Sec. 5(a)(ii); alt. Executive Order 13846 information: BANKING TRANSACTIONS.  Sec. 5(a)(iii); alt. Executive Order 13846 information: BLOCKING PROPERTY AND INTERESTS IN PROPERTY.  Sec. 5(a)(iv); alt. Executive Order 13846 information: BAN ON INVESTMENT IN EQUITY OR DEBT OF SANCTIONED PERSON.  Sec. 5(a)(v); alt. Executive Order 13846 information: EXCLUSION OF CORPORATE OFFICERS.  Sec. 4(e); Passport ED6535652 (China); alt. Passport G51625684 (China); National ID No. 320919196808023493 (China); Chief Executive Officer, Reach Group; Director, Reach Shipping Lines; Linked To: REACH HOLDING GROUP SHANGHAI CO., LTD."
+  },
+  {
+   "num": "35096",
+   "name": "PUTIN, Vladimir Vladimirovich",
+   "remarks": "DOB 07 Oct 1952; POB Leningrad, Russia; nationality Russia; citizen Russia; Gender Male; Secondary sanctions risk: See Section 11 of Executive Order 14024.; President of the Russian Federation."
+  },
+  {
+   "num": "40718",
+   "name": "PUBLIC JOINT STOCK COMPANY MTS BANK",
+   "remarks": "SWIFT/BIC MBRDRUMM; Website www.mtsbank.ru; Secondary sanctions risk: See Section 11 of Executive Order 14024.; alt. Secondary sanctions risk: Ukraine-/Russia-Related Sanctions Regulations, 31 CFR 589.201 and/or 589.209; Organization Established Date 29 Jan 1993; Target Type Financial Institution; Tax ID No. 7702045051 (Russia); Legal Entity Number 2534005803A5MMD61T78; Registration Number 1027739053704 (Russia)."
+  },
+  {
+   "num": "44259",
+   "name": "T-BANK",
+   "remarks": "SWIFT/BIC TICSRUMM; Website www.tinkoff.ru; Secondary sanctions risk: See Section 11 of Executive Order 14024.; alt. Secondary sanctions risk: Ukraine-/Russia-Related Sanctions Regulations, 31 CFR 589.201 and/or 589.209; Target Type Financial Institution; Tax ID No. 7710140679 (Russia); Identification Number TQWL8F.99999.SL.643 (Russia); Legal Entity Number 2534000KL0PLD6KG7T76; Registration Number 1027739642281 (Russia)."
+  },
+  {
+   "num": "45391",
+   "name": "ZHANG, Wei",
+   "remarks": "DOB 16 Jun 1977; POB Hebei, China; nationality China; citizen China; Gender Male; Digital Currency Address - XBT 3NU9zkD8CCVGVmYnNNSN7PbU9sSFQBm5UV; Digital Currency Address - ETH 0x961c5be54a2ffc17cf4cb021d863c42dacd47fc1; Digital Currency Address - TRX TRBACioxdrdsYEZHvJWiUDZcMdBPpEe5Ub; National ID No. 130502197706161537 (China); Linked To: HEBEI CROVELL BIOTECH CO., LTD."
+  },
+  {
+   "num": "46521",
+   "name": "RIF CORPORATION",
+   "remarks": "Secondary sanctions risk: See Section 11 of Executive Order 14024.; Tax ID No. 3665009866 (Russia); Registration Number 1023601542546 (Russia)."
+  },
+  {
+   "num": "47682",
+   "name": "KONDRATIEV, Ivan Gennadievich",
+   "remarks": "DOB 08 Apr 1996; nationality Russia; Email Address sinner4iter@gmail.com; Gender Male; Digital Currency Address - XBT bc1q5jqgm7nvrhaw2rh2vk0dk8e4gg5g373g0vz07r; alt. Digital Currency Address - XBT 32pTjxTNi7snk8sodrgfmdKao3DEn1nVJM; alt. Digital Currency Address - XBT 15cRqR3TXS1JehBGWERuxFE8NhWZzfoeeU; alt. Digital Currency Address - XBT 1A7SKE2dQtezLktCY8peLsdAtkqxV9r1dC; alt. Digital Currency Address - XBT bc1q8ew45w2agdffrnwp6adt2gqrc9n4mkev9ns29c; alt. Digital Currency Address - XBT bc1qagp0gy58v8hqvw4p2wsphcxg067rrppp45hexr; alt. Digital Currency Address - XBT bc1qn6segn8km4nfdp9vueu6msfjsaxaqgun9h60n9; alt. Digital Currency Address - XBT bc1qx9upga7f09tsetqf78wa3qrmcjar58mkwz6ng6; Digital Currency Address - ETH 0xf3701f445b6bdafedbca97d1e477357839e4120d; Secondary sanctions risk: Ukraine-/Russia-Related Sanctions Regulations, 31 CFR 589.201; Passport 7019934211 (Russia); a.k.a. 'BASSTERLORD'; a.k.a. 'FISHEYE'; a.k.a. 'EDITOR'; a.k.a. '@AL3XL7'; a.k.a. 'JACKROCK#3337'; a.k.a. '@"
+  },
+  {
+   "num": "51071",
+   "name": "HORNET",
+   "remarks": "Vessel Registration Identification IMO 9197844; MMSI 6987100; Linked To: GABBARO SHIP SERVICES PVT LTD."
+  },
+  {
+   "num": "51536",
+   "name": "UDS NEFT",
+   "remarks": "Secondary sanctions risk: See Section 11 of Executive Order 14024.; alt. Secondary sanctions risk: Ukraine-/Russia-Related Sanctions Regulations, 31 CFR 589.201 and/or 589.209; Tax ID No. 1840040191 (Russia); Registration Number 1151840005690 (Russia)."
+  },
+  {
+   "num": "55505",
+   "name": "CHEN, Zhi",
+   "remarks": "DOB 16 Dec 1987; POB Fujian, China; nationality China; citizen Cambodia; alt. citizen Vanuatu; alt. citizen Cyprus; Gender Male; Digital Currency Address - XBT bc1qeth6n6ryxexvkx34wnx3nuynun4474h3j0gkhw; alt. Digital Currency Address - XBT bc1q2we5eqjj8je6lz9xwjattpc3pn4jejc5h0s70f; alt. Digital Currency Address - XBT bc1qnujzvts45qka3cr2eqqw8ur3q6g6s0ze2wlk5m; alt. Digital Currency Address - XBT bc1qw4fxztd5u3sl7vrcqwk2a8v5zh5dllvckx3tlt; alt. Digital Currency Address - XBT 3EynPFpoGTPxU9m5bPaEDEUxUanzh7vgQP; alt. Digital Currency Address - XBT 3FoD1f6Tfnq3s8MYHgJqFPWv9cUrtUdBSv; alt. Digital Currency Address - XBT 3MKXKqPXf6VxTLkVSXuDKzaTiZZaz5AmiK; alt. Digital Currency Address - XBT 386sPhHBbLidzPnoxUH74jiiYkHYtobefQ; alt. Digital Currency Address - XBT 35irs2AU6pVgenYbWvMRz22avDBLC9XMkd; alt. Digital Currency Address - XBT 36ia8qAE1k1PKQePdXENCm1YKLXxZyVnnc; alt. Digital Currency Address - XBT 374RguZDMNW5Zh5ouW3KhKDcrerKusmsuk; alt. Digital Currency Address - XBT 3CuqLrZWn5oCe6DR"
+  },
+  {
+   "num": "58490",
+   "name": "BANCO EXTERIOR DE CUBA",
+   "remarks": "SWIFT/BIC BECUCUHH; Website bancoexteriorcuba.cu; Organization Established Date 29 Feb 2000; Target Type Financial Institution; Entity Code 259 (Cuba)."
+  }
+ ]
+}

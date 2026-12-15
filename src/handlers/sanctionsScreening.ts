@@ -84,12 +84,17 @@ async function fetchText(url: string, timeoutMs: number = SOURCE_TIMEOUT_MS): Pr
 // The parsing/matching primitives live in the pure module ./sanctionsMatch
 // (shared with the research desk's independent primary recompute). The
 // re-export keeps this module's public surface unchanged.
-import { matchScore, normalizeName, parseAlt, parseEu, parseSdn, parseUn, type ListEntry } from "./sanctionsMatch";
+import { matchScore, normalizeName, parseAlt, parseCsvLine, parseEu, parseSdn, parseUn, type ListEntry } from "./sanctionsMatch";
+import { buildIdentifierIndex, describeIdentifierHit, matchIdentifiers, type IdentifierIndex } from "./sanctionsIdentifiers";
 export { matchScore, normalizeName, parseAlt, parseCsvLine, parseEu, parseSdn, parseUn } from "./sanctionsMatch";
 export type { ListEntry } from "./sanctionsMatch";
 
 interface ListState {
   entries: ListEntry[];
+  /** Exact-match index over every published identifier class, built with the list cache. */
+  identifierIndex: IdentifierIndex;
+  /** Entry number -> the name the list publishes for it, for naming an identifier hit's subject. */
+  namesById: Map<string, string>;
   hashes: { list: string; url: string; sha256: string; fetchedAt: string; published: string }[];
   /** The lists actually screened for this response, named in the answer. */
   screened: string[];
@@ -237,13 +242,25 @@ async function fetchFreshLists(startedGeneration: number): Promise<ListState> {
     if (parent) entries.push({ list: "OFAC Consolidated (non-SDN)", name: a.name, raw: `${a.raw} (alias of Consolidated #${a.altNum} "${parent}")`, kind: "alias", ...(consPrim.meta.get(a.altNum) ?? {}) });
   }
   if (euState) for (const e of euState.entries) entries.push(e);
+  // The identifier index is built from the primary SDN and Consolidated rows, whose remarks column carries every
+  // published identifier. Aliases share their parent's identifiers, so indexing the primaries covers them.
+  const remarksOf = (line: string | undefined): string => {
+    if (!line) return "";
+    const f = parseCsvLine(line);
+    return f[11] ?? "";
+  };
+  const identifierRows: { id: string; remarks: string }[] = [];
+  const namesById = new Map<string, string>();
+  for (const [num, name] of sdn.entries) { namesById.set(num, name); identifierRows.push({ id: num, remarks: remarksOf(sdn.lines.get(num)) }); }
+  for (const [num, name] of consPrim.entries) { namesById.set(num, name); identifierRows.push({ id: num, remarks: remarksOf(consPrim.lines.get(num)) }); }
+  const identifierIndex = buildIdentifierIndex(identifierRows);
   const screened = [
     "OFAC SDN (and its published aliases)",
     "OFAC Consolidated (non-SDN) (and its published aliases)",
     "UN Consolidated",
     ...(euScreened ? ["EU Consolidated (FSF)"] : []),
   ];
-  const state: ListState = { entries, screened, degraded, hashes: [
+  const state: ListState = { entries, identifierIndex, namesById, screened, degraded, hashes: [
     { list: "OFAC SDN", url: SDN_URL, sha256: sha256Hex(Buffer.from(sdnRaw, "utf8")), fetchedAt, published: "current publication preview" },
     { list: "OFAC SDN aliases", url: ALT_URL, sha256: sha256Hex(Buffer.from(altRaw, "utf8")), fetchedAt, published: "current publication preview" },
     { list: "UN Consolidated", url: UN_URL, sha256: sha256Hex(Buffer.from(unRaw, "utf8")), fetchedAt, published: unDate },
@@ -372,13 +389,21 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     if (err instanceof Error && "status" in err) throw err;
     throw upstreamUnavailable("SANCTIONS_LISTS_UNREACHABLE", `sanctions list fetch failed: ${err instanceof Error ? err.message : "unknown error"}`);
   });
+  // Identifiers are exact, and they are tried before names: the request carries no type, so every class is
+  // asked, and an exact hit on a published identifier is a different kind of finding from a name that looks
+  // similar. Neither path hides the other.
+  const identifierHits = matchIdentifiers(name, state.identifierIndex);
+  const identifierSentences = identifierHits.map((hit) =>
+    describeIdentifierHit(hit, hit.entry_ids.map((id) => `#${id} "${state.namesById.get(id) ?? "unnamed entry"}"`), hit.entry_ids.length > 10));
+  const identifierMatched = identifierHits.length > 0;
   const scored = state.entries
     .map((e) => ({ e, score: matchScore(name, e.name) }))
     .filter((x) => x.score >= CANDIDATE_FLOOR)
     .sort((a, b) => b.score - a.score)
     .slice(0, MAX_REPORTED);
   const best = scored[0]?.score ?? 0;
-  const matched = best >= MATCH_THRESHOLD;
+  const nameMatched = best >= MATCH_THRESHOLD;
+  const matched = nameMatched || identifierMatched;
   const asOf = new Date().toISOString();
   // OFAC packs several programmes into one field with bracket separators ("MAGNIT] [GLOMAG] [RUSSIA-EO14024").
   // Only the separators change for display; the published string is kept verbatim in program_raw.
@@ -414,6 +439,7 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     matches: matches.map((m) => ({ list: m.list, name: m.name, kind: m.kind, type: m.type, program: m.program,
       ...("program_raw" in m ? { program_raw: (m as { program_raw?: string }).program_raw } : {}), score: m.score })),
     near_misses: nearMisses.map((m) => ({ list: m.list, name: m.name, kind: m.kind, score: m.score })),
+    identifier_matches: identifierHits.map((h) => ({ field: h.field, ...(h.asset ? { asset: h.asset } : {}), listed_value: h.listed_value, entry_ids: h.entry_ids })),
     candidate_raw_lines: scored.map((x) => x.e.raw) });
   const receipt = makeReceipt(INTENT, SDN_URL, evidence, `${state.screened.join(", ")}; list SHA-256 hashes + candidate raw lines; name similarity only${state.degraded ? "; " + state.degraded : ""}`);
   receipt.fetched_at = state.hashes[0]?.fetchedAt ?? asOf;
@@ -444,8 +470,12 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     lists: mainLists, alias_lists: aliasLists,
     program: top?.program ?? null, ...(top && "program_raw" in top ? { program_raw: (top as { program_raw?: string }).program_raw } : {}),
     type: top?.type ?? null, reason: top?.reason ?? null,
-    match_score: best }, receipt, {
+    identifier_matches: identifierHits.map((h) => ({ field: h.field, ...(h.asset ? { asset: h.asset } : {}), listed_value: h.listed_value, entry_ids: h.entry_ids })),
+    match_score: nameMatched ? best : (identifierMatched ? 1 : best) }, receipt, {
     answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against ${state.screened.join(", ")}. ` +
+      (identifierMatched
+        ? `Identifier path: ${identifierSentences.join(" ")} This is an exact match on a published identifier, not a name similarity, and the class named is the field the list publishes it under. `
+        : `Identifier path: the query is not a published identifier value in any class this screen indexes (digital currency address, passport, national ID, registration number, tax ID, IMO, MMSI, SWIFT/BIC, email, phone, aircraft tail, call sign, vessel type, website). `) +
       `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens). ` +
       `Candidates: ${matchDesc}. ` +
       (matches.length ? `${matches[0].reason} ` : "") +
@@ -455,7 +485,7 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
       "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone." +
       `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice.`,
     verdict: matched ? "match" : "no_match",
-    confidence: 0.9,
+    confidence: identifierMatched ? 1 : 0.9,
     source: `${SDN_URL} + ${ALT_URL} + ${UN_URL} + ${CONS_PRIM_URL} + ${CONS_ALT_URL}${state.screened.includes("EU Consolidated (FSF)") ? ` + ${EU_URL}` : ""}; lists hashed (SHA-256 in receipt) and cached ${CACHE_TTL_MS / 3600000}h; name similarity only, not identity; checked ${asOf}`,
   });
 }
