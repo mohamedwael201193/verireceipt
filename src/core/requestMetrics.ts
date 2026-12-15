@@ -397,6 +397,19 @@ export function unmappedMethodClass(method: unknown): UnmappedMethodClass {
   return m === "GET" ? "get" : m === "POST" ? "post" : m === "HEAD" ? "head" : m === "OPTIONS" ? "options" : "other";
 }
 const UNMAPPED_LOG_EVERY_MS = 60_000;
+/**
+ * The TVL ask itself, logged verbatim (2026-12-15). Every other route logs only the shape of its input, and that
+ * rule stays: this is the one exception, and it is deliberate. Without the protocol string a resolution cannot be
+ * audited after the fact - the log records that an ask arrived and what it resolved to, never what was asked, so a
+ * wrong resolution is invisible and indistinguishable from a right one at scoring time. Input string only: no
+ * headers, no addresses, nothing personal, and a public protocol identifier is not personal data.
+ */
+function tvlAsk(route: string | undefined, query: unknown): Record<string, string> {
+  if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
+  const protocol = ownString(query, "protocol");
+  return protocol === undefined ? {} : { protocol };
+}
+
 const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
 export function recordRequestArrival(route?: string, query?: unknown, shape?: { method?: unknown; url?: unknown }): void {
   try {
@@ -412,6 +425,7 @@ export function recordRequestArrival(route?: string, query?: unknown, shape?: { 
       param_keys: query && typeof query === "object" ? KNOWN_QUERY_KEYS.filter(key => Object.hasOwn(query, key)) : [],
       ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(query, "target")) } : {}),
       ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(query, "host")) } : {}),
+      ...tvlAsk(route, query),
       input_enums: safeRequestEnums(route!, query) }));
   } catch { /* observability never changes a response */ }
 }
@@ -457,6 +471,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
+        ...tvlAsk(route, details.query),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }
