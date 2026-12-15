@@ -67,7 +67,7 @@ import { handleEventOutcome } from "./handlers/eventOutcome";
 import { handleTravelDisruption } from "./handlers/travelDisruption";
 import { handleEmailSecurity } from "./handlers/emailSecurity";
 import { exactQuery, firstValueQuery, ignoredQueryKeys, repeatedQueryKeys, withIgnoredKeys, withQueryNotes } from "./core/exactQuery";
-import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
+import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestCompletion, requestMetricsSnapshot, feedReadRefusalSnapshot } from "./core/requestMetrics";
 import { handleMacro } from "./handlers/macroEconomic";
 import { handleWashTrading } from "./handlers/washTrading";
 import { handleTokenHolders, holderUpstreamForQuery, startHolderBootWarm, stopHolderBootWarm } from "./handlers/tokenHolders";
@@ -359,6 +359,9 @@ export function buildServer(): FastifyInstance {
       // /health never awaits the database.
       storage: getStorageHealth(),
       requests: requestMetricsSnapshot(),
+      // ADDITIVE. Counters incremented elsewhere and read here: no allocation, no I/O and no throw on this path, because
+      // a health check that fails marks the service unhealthy and takes it out of rotation.
+      feed_read_refusals: feedReadRefusalSnapshot(),
     };
   });
 

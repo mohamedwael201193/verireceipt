@@ -2,6 +2,7 @@ import { targetShapeOf, targetOtherClass } from '../handlers/packageSecurity';
 import {sanitizeAnswerClass} from "./answerClass";
 import {refusalParamClass,requestShape,REFUSAL_INTENTS} from "./refusalClass";
 import { hostClassOf } from "./hostClass";
+import { budgetMsFor } from "./requestBudget";
 // Fixed-label observability. Only route-owned closed enums may expose canonical values.
 // Never retain free text, URL/query strings, bodies, headers, IPs or user ids.
 import { EDGAR_FORM_TYPES } from "../handlers/edgarFormTypes";
@@ -329,12 +330,12 @@ const DIAGNOSTIC_ERROR_CODES = new Set([
 export function diagnosticErrorCode(value: unknown): string {
   return typeof value === "string" && DIAGNOSTIC_ERROR_CODES.has(value) ? value : "OTHER_ERROR";
 }
-interface Counts { arrived: number; completed: number; total_latency_ms: number; max_latency_ms: number; statuses: Record<string, number> }
+interface Counts { arrived: number; completed: number; total_latency_ms: number; max_latency_ms: number; statuses: Record<string, number>; near_deadline: number; over_budget: number }
 const counts = new Map<string, Counts>();
 export function intentFor(route: string | undefined): string { return route && Object.hasOwn(ROUTE_INTENTS, route) ? ROUTE_INTENTS[route] : "other"; }
 function bucket(intent: string): Counts {
   let value = counts.get(intent);
-  if (!value) { value = { arrived: 0, completed: 0, total_latency_ms: 0, max_latency_ms: 0, statuses: {} }; counts.set(intent, value); }
+  if (!value) { value = { arrived: 0, completed: 0, total_latency_ms: 0, max_latency_ms: 0, statuses: {}, near_deadline: 0, over_budget: 0 }; counts.set(intent, value); }
   return value;
 }
 const CHAIN_ROUTES = new Set(["/v1/tx", "/v1/gas-price", "/v1/transaction-risk", "/v1/balance", "/v1/token-supply", "/v1/token-holders", "/v1/onchain-metric"]);
@@ -422,6 +423,12 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
     const code = Number.isInteger(status) && status >= 100 && status <= 599 ? String(status) : "other";
     const latency = Number.isFinite(latencyMs) ? Math.max(0, Math.round(latencyMs * 10) / 10) : 0;
     row.completed++; row.total_latency_ms += latency; row.max_latency_ms = Math.max(row.max_latency_ms, latency);
+    // How close an answer came to its own ceiling. A mean cannot answer this and a max answers it only for the single
+    // worst request, so the count is the instrument: an answer inside 500 ms of its budget is one step from a refusal,
+    // and a climbing counter is the warning that a feed is about to be lost. Two integer increments, no allocation.
+    const budget = budgetMsFor(intent);
+    if (latency >= budget) row.over_budget += 1;
+    else if (latency >= budget - 500) row.near_deadline += 1;
     row.statuses[code] = (row.statuses[code] ?? 0) + 1;
     // Emitted just before request_complete so the completion line stays the last line of a request.
     const nullAnswer=status===200&&route==='/v1/liquidity'&&details.disclosedNull===true;
@@ -467,6 +474,26 @@ export function requestMetricsSnapshot(): Record<string, unknown> {
     arrived: row.arrived, completed: row.completed, in_flight: Math.max(0, row.arrived - row.completed),
     statuses: { ...row.statuses }, max_latency_ms: row.max_latency_ms,
     mean_latency_ms: row.completed ? Math.round(row.total_latency_ms / row.completed * 10) / 10 : 0,
+    near_deadline: row.near_deadline, over_budget: row.over_budget,
   }]));
 }
-export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); }
+/** Refusals that happened BEFORE any upstream request was made, because an in-flight key for that feed was still held.
+ *  Invisible in every other surface: from the outside it is indistinguishable from an upstream failure, and from the
+ *  inside it used to leave no trace at all. Keyed by fixed labels only (feed, leg host, selector), bounded so a broken
+ *  feed cannot grow the map without limit. */
+const FEED_REFUSAL_LIMIT = 64;
+interface FeedRefusal { count: number; last_holder_age_ms: number; last_at: string }
+const feedRefusals = new Map<string, FeedRefusal>();
+export function recordFeedReadRefusal(feed: string, leg: string, selector: string, holderAgeMs: number, now = new Date()): void {
+  try {
+    const key = `${feed}|${leg}|${selector}`;
+    const row = feedRefusals.get(key);
+    if (row) { row.count += 1; row.last_holder_age_ms = Math.max(0, Math.round(holderAgeMs)); row.last_at = now.toISOString(); return; }
+    if (feedRefusals.size >= FEED_REFUSAL_LIMIT) return; // bounded: an unbounded key space is a memory leak, not a metric
+    feedRefusals.set(key, { count: 1, last_holder_age_ms: Math.max(0, Math.round(holderAgeMs)), last_at: now.toISOString() });
+  } catch { /* observability never changes a response */ }
+}
+export function feedReadRefusalSnapshot(): Record<string, unknown> {
+  return { total: [...feedRefusals.values()].reduce((n, r) => n + r.count, 0), by_feed_leg_selector: Object.fromEntries([...feedRefusals].map(([k, r]) => [k, { ...r }])) };
+}
+export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); feedRefusals.clear(); }
