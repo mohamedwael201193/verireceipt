@@ -43,8 +43,8 @@ export interface DailyObservation {
     /** The source's own daily weather code for that day, described. Absent when the source reported none. */
     condition?: string;
     attributes: Record<string, string>;
-    reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day';
-    method?:'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match';
+    reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day'|'place-local calendar day (forecast)';
+    method?:'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match'|'open_meteo_forecast_daily';
 }
 export interface DailyNoRecord {
     noRecord: true;
@@ -97,4 +97,15 @@ export function parseNoaaDaily(raw: string, station: string, date: string): Dail
     function coordinate(k: string, min: number, max: number): number { if (typeof r[k] !== 'string' || !/^[-+]?\d+(?:\.\d+)?$/.test(r[k]))
         throw new Error('station coordinate missing'); return finite(Number(r[k]), min, max); }
     return { station, name: r.NAME, date, latitude: coordinate('LATITUDE', -90, 90), longitude: coordinate('LONGITUDE', -180, 180), tempMaxC: values[0], tempMinC: values[1], precipitationMm: values[2], tracePrecipitation: trace, attributes, reportingPeriod: 'station-labelled climate day, not necessarily local midnight' };
+}
+
+/** The forecast window Open-Meteo serves from /v1/forecast, in whole days from today. */
+export const FORECAST_HORIZON_DAYS = 15;
+/** A day strictly after today and inside the forecast window. The archive cannot serve it (its own allowed range ends
+ * at today), so a future ask is a forecast ask - and it must never be described as an observation. */
+export function withinForecastWindow(date: string, now: Date = new Date()): boolean {
+  const today = now.toISOString().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date <= today) return false;
+  const days = (Date.parse(date + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000;
+  return days >= 1 && days <= FORECAST_HORIZON_DAYS;
 }

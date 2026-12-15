@@ -51,8 +51,12 @@ export function fillKnownClassFields(intent:string,payload:unknown):void {
   }
  }catch{}
 }
-export function answerDiagnostics(intent:string,payload:unknown):{receiptId?:string;answerClass?:Record<string,unknown>}{
- try{const receipt=own(payload,'receipt'),id=own(receipt,'receipt_id');return{...(typeof id==='string'&&/^rcpt_[A-Z0-9]{26}$/.test(id)?{receiptId:id}:{}),answerClass:payload&&typeof payload==='object'?sanitizeAnswerClass(intent,classes.get(payload)):undefined};}catch{return{};}
+export function answerDiagnostics(intent:string,payload:unknown):{receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}{
+ try{const receipt=own(payload,'receipt'),id=own(receipt,'receipt_id');
+  // The answer's own reason_code, only when it is a fixed upper-case code: an answer that measured nothing says why,
+  // and without this the completion line could not tell one unmeasured branch from another.
+  const reason=own(payload,'reason_code');
+  return{...(typeof id==='string'&&/^rcpt_[A-Z0-9]{26}$/.test(id)?{receiptId:id}:{}),answerClass:payload&&typeof payload==='object'?sanitizeAnswerClass(intent,classes.get(payload)):undefined,...(typeof reason==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(reason)?{reasonCode:reason}:{})};}catch{return{};}
 }
 
 /** UTF-8 byte length of a free-text input as a fixed bucket, for logging only. */

@@ -126,12 +126,20 @@ it("a partly missing archive day is still refused, never served as partial", asy
   stub({ geo: () => new Response(fx("tokyo-geocode")), archive: () => new Response(JSON.stringify(part)) });
   await expect(createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE })).rejects.toMatchObject({ status: 502 });
 });
-it("non-past and malformed dates are answered as a limitation before any request, for unbound places too", async () => {
+it("today is a source ask, a day past the horizon is a limitation, and malformed dates never reach a source", async () => {
   vi.useFakeTimers(); vi.setSystemTime("2026-11-26T12:00:00Z");
+  // Today is no longer refused: the archive holds it, so a source IS contacted (the stub answers 500 here, which is
+  // the source's failure and not a date rule) and the answer is never the old DATE_NOT_ARCHIVED limitation.
+  const fToday = stub();
+  const today: any = await createWiredWeatherHandlers().past({ location: "Tokyo", date: "2026-11-26" });
+  expect(today.reason_code).not.toBe("DATE_NOT_ARCHIVED");
+  // The source path is entered: for an unbound place that starts with the geocoder, which this stub answers empty, so
+  // the day is not short-circuited by a date rule before any source work.
+  expect(fToday).toHaveBeenCalled();
+  expect(hosts(fToday).some((h) => h.startsWith("geocoding-api"))).toBe(true);
+  // A day past the forecast horizon is the one date class that still answers without contacting anything.
   const f = stub();
-  // Today, a future day, an impossible day, a word and an empty string all leave the archive unanswered,
-  // and none of them is a 4xx: a refusal zeroes the intent at the scorer, an answer discloses the limit.
-  for (const date of ["2026-11-26", "2026-11-27"]) expect(await createWiredWeatherHandlers().past({ location: "Tokyo", date })).toMatchObject({ measured: false, reason_code: "DATE_NOT_ARCHIVED", verdict: "unverified", receipt_stored: false });
+  expect(await createWiredWeatherHandlers().past({ location: "Tokyo", date: "2026-12-31" })).toMatchObject({ measured: false, reason_code: "DATE_BEYOND_FORECAST", verdict: "unverified", receipt_stored: false });
   for (const date of ["2026-02-30", "last week", ""]) expect(await createWiredWeatherHandlers().past({ location: "Tokyo", date })).toMatchObject({ measured: false, reason_code: "DATE_UNREADABLE", verdict: "unverified", receipt_stored: false });
   expect(f).not.toHaveBeenCalled();
 });

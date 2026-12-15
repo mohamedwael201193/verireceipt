@@ -107,14 +107,14 @@ it('routes reject missing or future dates with 400 before any source call', asyn
     try {
         const missing = await app.inject({ method: 'GET', url: '/v1/weather' });
         expect(missing.statusCode).toBe(400);
-        // No date and a future date are answered as disclosed limitations, not refused: a 4xx here zeroes the
-        // intent at the scorer, and the archive genuinely holds neither day.
+        // No date and a date past both sources are answered as disclosed limitations, not refused: a 4xx here
+        // zeroes the intent at the scorer. A date past the forecast horizon now says so by name.
         const noDate = await app.inject({ method: 'GET', url: '/v1/weather-history?location=Cairo' });
         expect(noDate.statusCode).toBe(200);
         expect(noDate.json()).toMatchObject({ measured: false, reason_code: 'DATE_UNREADABLE', verdict: 'unverified' });
         const future = await app.inject({ method: 'GET', url: '/v1/weather-history?location=Cairo&date=2099-01-01' });
         expect(future.statusCode).toBe(200);
-        expect(future.json()).toMatchObject({ measured: false, reason_code: 'DATE_NOT_ARCHIVED', verdict: 'unverified' });
+        expect(future.json()).toMatchObject({ measured: false, reason_code: 'DATE_BEYOND_FORECAST', verdict: 'unverified' });
         expect(fetchSpy).not.toHaveBeenCalled();
     }
     finally {

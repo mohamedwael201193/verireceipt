@@ -1,0 +1,88 @@
+// The date rule used to refuse anything at or after today before contacting a source. That was a rule we invented:
+// the archive holds today, and a future day inside the forecast window is answerable as a forecast. These tests pin
+// the three routings and the claim each answer makes - one number, one claim, and never a forecast called an
+// observation.
+import { readFileSync } from "node:fs";
+import { it, expect, vi, afterEach } from "vitest";
+vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => {}) }));
+import { createWiredWeatherHandlers } from "../src/handlers/weatherWired";
+import { answerDiagnostics } from "../src/core/answerClass";
+import { recordRequestCompletion } from "../src/core/requestMetrics";
+
+const raw = readFileSync("tests/fixtures/weather-archive/cairo-era5.json", "utf8");
+const day = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+
+/** Both sources stubbed at fetch level, so the real source readers run. The archive and the forecast each answer a
+ * single-day body for the date asked; every URL is recorded so a test can prove which source was contacted. */
+function setup() {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (u: unknown, init?: { body?: string }) => {
+    const url = String(u);
+    calls.push(url);
+    if (url.includes("ncei")) return new Response("[]");
+    const body = JSON.parse(raw);
+    const asked = new URL(url).searchParams.get("start_date")!;
+    body.daily.time = [asked];
+    if (url.includes("/v1/forecast")) { body.daily.temperature_2m_max = [9.9]; body.daily.temperature_2m_min = [5.4]; }
+    void init;
+    return new Response(JSON.stringify(body));
+  }));
+  return calls;
+}
+
+it("a today-dated ask is answered from the archive and says the day is still in progress", async () => {
+  const calls = setup();
+  const out = await createWiredWeatherHandlers().past({ location: "Cairo", date: day(0) }) as Record<string, unknown>;
+  expect(out.status).toBe("verified");
+  expect(out.receipt).toBeTruthy();
+  expect(out.day_in_progress).toBe(true);
+  expect(String(out.answer)).toContain("The day is still in progress, so this is the archive's current value for it and it can change as the day completes.");
+  expect(String(out.answer)).toContain("archive best-match series");
+  // The forecast is never consulted for a day the archive owns, and its number never appears beside the archive's.
+  expect(calls.some((u) => u.includes("/v1/forecast"))).toBe(false);
+  expect(String(out.answer)).not.toContain("forecast high");
+});
+
+it("a day inside the forecast window is answered as a forecast and never described as an observation", async () => {
+  const calls = setup();
+  const out = await createWiredWeatherHandlers().past({ location: "Cairo", date: day(3) }) as Record<string, unknown>;
+  expect(out.status).toBe("verified");
+  expect(out.source_method).toBe("open_meteo_forecast_daily");
+  expect(out.claim).toBe("forecast, not an observation");
+  expect(String(out.answer)).toContain("forecast high 9.9 C");
+  expect(String(out.answer)).toContain("This is a forecast, not an observation and not a measured station record.");
+  // Absence, not just presence: no observation language may ride along with a forecast.
+  expect(String(out.answer)).not.toContain("Recorded at");
+  expect(String(out.answer)).not.toContain("archive best-match series");
+  expect(String(out.answer)).not.toContain("reanalysis");
+  expect(String(out.answer)).not.toContain("The day is still in progress");
+  // The archive is never asked for a day it cannot serve.
+  expect(calls.some((u) => u.includes("archive-api"))).toBe(false);
+});
+
+it("a day past the forecast horizon is answered honestly, with the horizon named and no receipt", async () => {
+  const calls = setup();
+  const out = await createWiredWeatherHandlers().past({ location: "Cairo", date: day(30) }) as Record<string, unknown>;
+  expect(out.reason_code).toBe("DATE_BEYOND_FORECAST");
+  expect(out.receipt_stored).toBe(false);
+  // The limitation answer carries an UNSTORED receipt marker, never a receipt id: nothing was measured.
+  expect((out.receipt as { receipt_id?: string } | undefined)?.receipt_id).toBeUndefined();
+  expect(String(out.answer)).toContain("the forecast reaches 15 days ahead");
+  expect(String(out.answer)).toContain("no receipt was written for this answer");
+  expect(calls).toHaveLength(0);
+  // The body of an unmeasured answer keeps exactly the fields it had: this change adds no field to it.
+  expect(Object.keys(out).sort()).toEqual(["answer", "checked_at", "condition", "confidence", "data_status", "date", "location", "measured", "precipitation_mm", "reason", "reason_code", "receipt", "receipt_stored", "source", "status", "summary", "temp_max_c", "temp_min_c", "verdict"]);
+});
+
+it("the unmeasured completion line carries the reason_code, and the answer is unchanged by it", () => {
+  const payload = { reason_code: "DATE_BEYOND_FORECAST", receipt_stored: false, answer: "No weather was measured" };
+  const before = JSON.stringify(payload);
+  expect(answerDiagnostics("WEATHER_FORECAST_VERIFY_GENERAL", payload).reasonCode).toBe("DATE_BEYOND_FORECAST");
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  recordRequestCompletion("/v1/weather-history", 200, 12, { query: { location: "Cairo", date: "2027-01-14" }, ...answerDiagnostics("WEATHER_FORECAST_VERIFY_GENERAL", payload) });
+  const line = JSON.parse(log.mock.calls[log.mock.calls.length - 1][0] as string);
+  expect(line.reason_code).toBe("DATE_BEYOND_FORECAST");
+  expect(JSON.stringify(payload)).toBe(before);
+  log.mockRestore();
+});

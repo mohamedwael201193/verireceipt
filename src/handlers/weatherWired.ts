@@ -1,4 +1,4 @@
-import {openMeteoArchive} from './openMeteoArchive';
+import {openMeteoArchive,openMeteoForecastDay} from './openMeteoArchive';
 import {openMeteoArchiveWithFallback} from './nasaPowerArchive';
 // WIRED measured-weather configuration (expansion slice, 2026-11-23).
 //
@@ -84,10 +84,10 @@ export interface WiredWeatherHandlers {
 export function createWiredWeatherHandlers(options:{archiveFallback?:boolean,boundNoaaFirst?:boolean}={}): WiredWeatherHandlers {
     const noaa = noaaWeatherSources(WEATHER_STATION_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
     const archive = noaaWeatherSources(PAST_WEATHER_BINDINGS, { current: NOAA_METAR_APPROVAL, past: NOAA_NCEI_APPROVAL });
-    const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[archive.past]:[archive.past,openMeteoArchiveWithFallback] }, weatherHistoryClass);
+    const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[archive.past]:[archive.past,openMeteoArchiveWithFallback], forecastDay: [openMeteoForecastDay] }, weatherHistoryClass);
     // Locations without a reviewed NOAA binding: a single source, Open-Meteo archive at a geocoded point, never blended.
     const bound = new Set(PAST_WEATHER_BINDINGS.map(b => b.location.toLowerCase()));
-    const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback] }, weatherHistoryClass);
+    const unbound = createWeatherObservationHandlers({ current: [], past: [openMeteoArchiveWithFallback], forecastDay: [openMeteoForecastDay] }, weatherHistoryClass);
     return {
         current: handlers.current,
         // WEATHER_FORECAST_VERIFY reads the Open-Meteo archive at the geocoded point for every place, including the

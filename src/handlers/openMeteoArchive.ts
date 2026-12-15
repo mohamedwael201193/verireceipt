@@ -1,6 +1,6 @@
 import {weatherSourceBody} from './noaaWeatherSources';
 import {weatherIdentity,type PastWeatherQuery} from './weatherSources';
-import type {DailyArchiveResult} from './weatherObservations';
+import { withinForecastWindow, type DailyArchiveResult } from './weatherObservations';
 import type {ObservationSource} from '../core/observedSources';
 import coordinates from '../data/weatherArchiveCoordinates.json';
 import {withAnswerClass} from '../core/answerClass';
@@ -164,4 +164,27 @@ export const openMeteoArchive:ObservationSource<PastWeatherQuery,DailyArchiveRes
  name:'Open-Meteo archive daily best-match series',
  approval:{termsUrl:'https://open-meteo.com/en/terms',checkedAt:'2026-11-26',commercialUse:false,redistribution:false,ownerRiskAcceptance:{sourceReference:'owner-approved-source-policy',scope:'testnet-hackathon',acceptedAt:'2026-11-26'}},
  async read(q,signal){return readArchiveAt(q,signal,await resolveArchiveLocation(q,signal));}
+};
+
+/** One Open-Meteo forecast read for a single day, with the same identity and unit checks the archive read makes.
+ * The response is a forecast for that day; nothing here may be labelled an observation. */
+export async function readForecastDay(q: PastWeatherQuery, signal: AbortSignal, loc: ArchiveLocation) {
+  const { name, c, geo, binding } = loc;
+  const params: Record<string, string> = { latitude: String(c.latitude), longitude: String(c.longitude), start_date: q.date, end_date: q.date, daily: 'temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code', timezone: 'auto', temperature_unit: 'celsius', precipitation_unit: 'mm' };
+  const url = 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams(params);
+  const raw = await weatherSourceBody(url, signal), d = JSON.parse(raw), daily = d.daily;
+  if (d.error || typeof d.timezone !== 'string' || !d.timezone || !Number.isFinite(d.utc_offset_seconds) || typeof d.latitude !== 'number' || typeof d.longitude !== 'number' || !Number.isFinite(d.latitude) || !Number.isFinite(d.longitude) || Math.abs(d.latitude - c.latitude) > .3 || Math.abs(d.longitude - c.longitude) > .3 || d.daily_units?.time !== 'iso8601' || d.daily_units?.temperature_2m_max !== '°C' || d.daily_units?.temperature_2m_min !== '°C' || d.daily_units?.precipitation_sum !== 'mm' || !Array.isArray(daily?.time) || daily.time.length !== 1 || daily.time[0] !== q.date) throw Error('forecast identity or units mismatch');
+  const values = ['temperature_2m_max', 'temperature_2m_min', 'precipitation_sum'].map((k) => { if (!Array.isArray(daily[k]) || daily[k].length !== 1) throw Error('forecast day shape'); return daily[k][0]; });
+  const fetchedAt = new Date().toISOString();
+  const value: DailyArchiveResult = { station: 'FORECAST000', name: name + ' Open-Meteo forecast grid point (not a station)', date: q.date, latitude: d.latitude, longitude: d.longitude, tempMaxC: values[0], tempMinC: values[1], precipitationMm: values[2], tracePrecipitation: false, ...(dayCondition(d) ? { condition: dayCondition(d) } : {}), attributes: { model: 'forecast', ...(geo ? { resolved_place: name } : {}), ...(geo?.ambiguity ? { place_ambiguity: geo.ambiguity } : {}) }, reportingPeriod: 'place-local calendar day (forecast)', method: 'open_meteo_forecast_daily' };
+  return { identity: weatherIdentity(q), sourceUrl: url, rawBody: JSON.stringify({ source_raw_body: raw, requested_coordinates: c, ...(geo ? { geocoder_url: geo.url, geocoder_raw_body: geo.raw, geocoder_pick: geo.pick } : {}), location_binding: binding, method: 'Open-Meteo forecast for a single future day, place-local calendar day; a forecast, never an observation' }), observedAt: fetchedAt, fetchedAt, value };
+}
+export const openMeteoForecastDay: ObservationSource<PastWeatherQuery, DailyArchiveResult> = {
+  name: 'Open-Meteo forecast daily (future days only)',
+  approval: { termsUrl: 'https://open-meteo.com/en/terms', checkedAt: '2026-12-15', commercialUse: false, redistribution: false, ownerRiskAcceptance: { sourceReference: 'owner-approved-source-policy', scope: 'testnet-hackathon', acceptedAt: '2026-11-26' } },
+  async read(q, signal) {
+    // A day the archive owns is never read from here: this source exists only for days the archive cannot serve.
+    if (!withinForecastWindow(q.date)) return { identity: weatherIdentity(q), sourceUrl: 'local:not-in-forecast-window', rawBody: JSON.stringify({ reason: 'date is not inside the forecast window; this source did not read it' }), observedAt: new Date().toISOString(), fetchedAt: new Date().toISOString(), value: { noRecord: true, station: 'FORECAST000', date: q.date } };
+    return readForecastDay(q, signal, await resolveArchiveLocation(q, signal));
+  },
 };

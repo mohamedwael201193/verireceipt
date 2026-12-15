@@ -258,7 +258,7 @@ export function buildServer(): FastifyInstance {
   const requestRawErrors = new WeakMap<object, string>(); // server-owned error constants, for the refusal_param_class log line only
   const requestErrorFields = new WeakMap<object, Record<string, string | number>>(); // ApiError.logFields, validated again before logging
   const requestErrorLabels = new WeakMap<object, string>(); // fixed internal ApiError.logLabel values, for the refusal_param_class log line only
-  const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>}>();
+  const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}>();
   const requestNullAnswers = new WeakMap<object, {disclosedNull:true;nullStatus:string}>(); // any 200 payload whose own liquidity_usd is null; only /v1/liquidity consumes it (requestMetrics), fixed labels only
   app.addHook("preSerialization",async(request,reply,payload)=>{
     try { if(reply.statusCode===200){const intent=payload && typeof payload==='object' ? Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(payload,'receipt')?.value??{},'intent')?.value : undefined;
