@@ -32,12 +32,10 @@ import {withIgnoredKeys} from '../core/exactQuery';
 // Sanity bound (intent contract range): a leg above 100000 gwei is
 // absurd on every supported chain and is dropped as malformed, so the
 // served answer is always inside the contract range by construction.
-// G3: a served value of exactly 0 gwei fails closed with 502
-// IMPLAUSIBLE_ZERO on every chain — an agreeing raw 0x0, or a dust
-// value that rounds to 0 at the served 6dp precision, is a degenerate
-// fee answer even where it is the true eth_gasPrice state (testnets
-// with no fee market). A partial-zero split still serves the non-zero
-// agreement.
+// G3: an agreeing raw 0x0 fails closed with 502 IMPLAUSIBLE_ZERO on every chain. Since the 2026-12-15 precision
+// rule (nine decimals, exact wei / 1e9) that is the ONLY value the guard can refuse: nothing above zero rounds to
+// zero any more, so a dust agreement such as 19 wei is served as 1.9e-8 rather than refused. A partial-zero split
+// still serves the non-zero agreement.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex, type Receipt } from "../core/receipt";
 import { CHAIN_RPCS } from "../config/chains";
@@ -82,9 +80,9 @@ const GAS_ONLY_RPCS: Record<string, string[]> = {
   gnosis: ["https://rpc.gnosischain.com", "https://gnosis-rpc.publicnode.com", "https://1rpc.io/gnosis"],
 };
 
-/** Chains whose fees are below the six-decimal gwei floor the other chains print at: a real fee there
- *  would round to 0.000000 gwei, which reads as a zero fee. These print gwei at the precision the value
- *  has and carry gas_price_wei, and only an exactly-zero wei price is refused. */
+/** Chains whose fees are far below a gwei. Since 2026-12-15 every chain prints nine decimals, so this set no longer
+ *  selects a precision - it is kept only because these chains also carry gas_price_wei, which is the field the
+ *  original six-decimal rule needed to make their fee readable at all. */
 const SUB_GWEI_CHAINS = new Set(["gnosis"]);
 
 /** Extra names for gas requests only (txLookup's alias table is unchanged). */
@@ -435,7 +433,7 @@ async function handleGasPriceCore(
     );
   }
 
-  // Mainnet G3 keeps six-decimal zero refusal. Testnets refuse exact zero only.
+  // Every chain refuses exactly-zero wei only (2026-12-15): there is no per-chain zero rule left.
   const testnet = chain === 'sepolia' || chain === 'base-sepolia';
   const winner = round.successes.find((leg) => leg.weiHex === pair!.weiHex)!;
   const subGwei = !testnet && SUB_GWEI_CHAINS.has(chain);
@@ -443,14 +441,19 @@ async function handleGasPriceCore(
   // is 1e9 wei, so wei / 1e9 is an exact multiple of 1e-9: nine decimal places represents every possible gas price
   // on every chain with no rounding at all. The old rule rounded to 6dp on mainnet, which is not a precision choice
   // but a lossy conversion of an exact integer - 1e-6 gwei is 1000 wei of resolution, so gnosis at 17 wei and
-  // sepolia at 19 wei were unrepresentable and base's 0.006001294 became 0.006 (21 to 73 bps wrong). The testnet and
+  // sepolia at 19 wei were unrepresentable. Base is the measured case: its true value ranged 0.006001294 to
+  // 0.006043921 in the diagnosis agent's live sample on 2026-12-15, and printing 0.006 is 2.1 to 73 bps low across
+  // that range (the 0.006001286 fixture is 2.14 bps). The testnet and
   // sub-gwei branches existed only to dodge that rounding; with no rounding there is nothing to dodge, so all three
   // collapse into this one expression and no chain branches on precision.
   const gasPriceGwei = Number(winner.wei) / 1e9;
-  if (winner.wei === 0n || gasPriceGwei === 0) {
+  // `gasPriceGwei === 0` used to sit beside this test, and a second message branch described "N wei, which rounds to
+  // 0 gwei". Both were UNREACHABLE for any wei >= 1 once the value stopped being rounded: wei / 1e9 is zero only when
+  // the wei is zero, which the first test already catches. Removed rather than left as a claim no input can produce.
+  if (winner.wei === 0n) {
     throw upstreamUnavailable(
       "IMPLAUSIBLE_ZERO",
-      `implausible eth_gasPrice 0 gwei on ${chain}: ${pair.count} of ${total} sources agreed on ${winner.weiHex === "0x0" ? "exactly zero" : `${winner.wei} wei, which rounds to 0 gwei`}; refusing to serve an implausible fee level`,
+      `implausible eth_gasPrice 0 gwei on ${chain}: ${pair.count} of ${total} sources agreed on exactly zero (${winner.weiHex}); refusing to serve an implausible fee level`,
     );
   }
   const votes = pair.note;

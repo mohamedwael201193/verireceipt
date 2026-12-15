@@ -1,7 +1,8 @@
 // One precision rule for every chain (2026-12-15): eth_gasPrice is an exact integer number of wei and one gwei is
 // 1e9 wei, so wei / 1e9 is an exact multiple of 1e-9 and nine decimals represents every possible gas price on every
 // chain with no rounding. The old rule rounded mainnet to 6dp (1000 wei of resolution), which made gnosis's 17 wei and
-// sepolia's 19 wei unrepresentable and misreported base by 21 to 73 bps.
+// sepolia's 19 wei unrepresentable. Base's live value ranged 0.006001294 to 0.006043921 in the diagnosis
+// agent's 2026-12-15 sample, so printing 0.006 is 2.1 to 73 bps low across that range; the fixture below is 2.14.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const saveReceipt = vi.hoisted(() => vi.fn(async () => undefined));
@@ -28,7 +29,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('every chain uses the same nine-decimal rule', () => {
   it('serves base at its exact wei instead of the 6dp 0.006', async () => {
-    // 0x5b9286 is 6,001,286 wei = 0.006001286 gwei: the value the 6dp rule misreported as 0.006 (21 bps low).
+    // 0x5b9286 is 6,001,286 wei = 0.006001286 gwei: the 6dp rule printed 0.006, which is 2.14 bps low here.
     vi.stubGlobal('fetch', quorum('base', '0x5b9286'));
     const out = (await handleGasPrice({ chain: 'base' })) as Record<string, unknown>;
     expect(out.gas_price_gwei).toBe(0.006001286);
