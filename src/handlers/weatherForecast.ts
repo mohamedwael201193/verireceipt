@@ -79,7 +79,10 @@ const WMO_CONDITIONS: Record<number, string> = {
   95: "thunderstorm", 96: "thunderstorm with slight hail", 99: "thunderstorm with heavy hail",
 };
 
-interface GeoHit { name: string; latitude: number; longitude: number; country?: string; admin1?: string; country_code?: string; timezone?: string; selection?: string }
+interface GeoHit { name: string; latitude: number; longitude: number; country?: string; admin1?: string; country_code?: string; timezone?: string; selection?: string;
+  /** The next-best PLACE the same name also matched, when the answer must admit the ambiguity. Absent for a name that
+   *  matched only one plausible place. */
+  ambiguity?: { name: string; country?: string } }
 
 export function haversineKm(aLat: number, aLon: number, bLat: number, bLon: number): number {
   const rad = Math.PI / 180;
@@ -134,13 +137,50 @@ export function qualifierConfirms(qualifier: string, hit: { country?: string; co
 }
 
 /** Resolve provider rank 1 and disclose its limits. Exported for tests. */
+/**
+ * The next-best candidate the SAME NAME also matches, when the answer has to admit it (2026-12-15).
+ *
+ * WHY THIS EXISTS: the epoch-197 ask was a bare "Vancouver". The provider returned ten matches ranked by population and
+ * we took rank 1 - Vancouver, British Columbia (662,248) over Vancouver, Washington (196,442). The two differ by 3.0 C on
+ * the high and 29 points on precipitation probability, and a reference that resolves US places would have meant the other
+ * one. The resolution policy stays rank 1; what changes is that the answer now says so.
+ *
+ * WHAT COUNTS AS PLAUSIBLE, and why each part is there:
+ *   - the candidate's name must EQUAL the queried name, case-folded. "Vancouver Island" and "Vancouver Lake Park" are
+ *     different places with a different name; a reference reading "Vancouver" would not have meant either.
+ *   - it must be a POPULATED PLACE: feature_code starts with PPL and it carries a positive population. That is what
+ *     excludes Mansfield's other three matches - a heliport, a regional airport and a hospital heliport - and Nakhon
+ *     Ratchasima's second match, an airport. Those are single-plausible-place asks and must read exactly as they did.
+ *   - and it must either sit in a DIFFERENT COUNTRY, or carry at least half the chosen place's population. A same-country
+ *     rival of comparable size is just as ambiguous; a same-country hamlet is not.
+ * This is a disclosure rule, not a resolution rule. It never changes which place is used.
+ */
+function plausibleAlternative(body: string, chosen: GeoHit): { name: string; country?: string } | undefined {
+  type Candidate = GeoHit & { population?: number; feature_code?: string };
+  let results: Candidate[];
+  try { results = JSON.parse(body).results as Candidate[]; } catch { return undefined; }
+  if (!Array.isArray(results) || results.length < 2) return undefined;
+  const wanted = chosen.name.trim().toLowerCase();
+  const chosenPop = typeof (chosen as { population?: number }).population === 'number' ? (chosen as { population?: number }).population! : 0;
+  const rivals = results.filter((r, index) => index > 0
+    && typeof r.name === 'string' && r.name.trim().toLowerCase() === wanted
+    && typeof r.feature_code === 'string' && r.feature_code.startsWith('PPL')
+    && typeof r.population === 'number' && r.population > 0
+    && (r.country_code !== chosen.country_code || (chosenPop > 0 && r.population >= chosenPop / 2)));
+  if (rivals.length === 0) return undefined;
+  const best = rivals.reduce((a, b) => ((b.population ?? 0) > (a.population ?? 0) ? b : a));
+  return { name: best.name, country: best.country ?? best.country_code };
+}
+
+/** Resolve provider rank 1 and disclose its limits. Exported for tests. */
 export function resolveGeocode(body: string, queried: string): GeoHit {
   let ranked;
   try { ranked = parseRankedLocation(body, "Open-Meteo"); }
   catch { throw upstreamUnavailable("GEOCODER_MALFORMED", "the geocoder returned an invalid top result; refusing to guess a location"); }
   if (!ranked) throw unprocessable("PLACE_NOT_FOUND", `no place matching "${queried}"; qualify the name or pass "lat,lon"`);
   const top = JSON.parse(body).results[0] as GeoHit;
-  return { ...top, selection: `chose ${ranked.label} at ${ranked.latitude},${ranked.longitude} of ${ranked.count} matches returned (rank 1, provider order; not confirmed unique)` };
+  const ambiguity = plausibleAlternative(body, top);
+  return { ...top, selection: `chose ${ranked.label} at ${ranked.latitude},${ranked.longitude} of ${ranked.count} matches returned (rank 1, provider order; not confirmed unique)`, ...(ambiguity ? { ambiguity } : {}) };
 }
 
 /** How significant a WMO weather code is, in the order a person reads a forecast: thunder, freezing,
@@ -450,6 +490,9 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
 
   // Resolve the location: direct coordinates, or the keyless geocoder.
   let locationSelection: string | null = null;
+  // The plausible rival the same name also matched, if any. Set only on the plain rank-1 path: a qualifier or a country
+  // filter has already resolved the ambiguity, so no clause is added there.
+  let locationAmbiguity: { name: string; country?: string } | null = null;
   let lat: number, lon: number, resolvedName: string, geoBody: string | null = null, geoUrl: string | null = null;
   let geoPlace: { name: string; region: string | null; country: string | null; country_code: string | null } | null = null;
   let geoMatchedOn = "name";
@@ -486,6 +529,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
       const hit = resolveGeocode(first.body, location);
       rememberForecastSource('geocode',first.url,first);
       geoUrl = first.url; geoBody = first.body; locationSelection = hit.selection!;
+      locationAmbiguity = hit.ambiguity ?? null;
       geoPlace = { name: hit.name, region: hit.admin1 ?? null, country: hit.country ?? null, country_code: hit.country_code ?? null };
       resolved = { lat: hit.latitude, lon: hit.longitude, name: nameOf(hit) };
     } catch (e) {
@@ -704,7 +748,7 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   const when = `${isoUtc(windowStartUtcMs)}/${isoUtc(windowStartUtcMs + windowHours * 3600 * 1000)}`;
 
   const evidence = JSON.stringify({
-    location_queried: location, resolved: resolvedName, location_selection: locationSelection, grid_point: { latitude: fc.latitude, longitude: fc.longitude },
+    location_queried: location, resolved: resolvedName, location_selection: locationSelection, ambiguous_with: locationAmbiguity, grid_point: { latitude: fc.latitude, longitude: fc.longitude },
     window_hours: windowHours, when, timezone: tzName,
     temp_max_c: tempMax, temp_min_c: tempMin,
     precipitation_probability_pct: precipPeak, precip_hours_reporting: precipVals.length,
@@ -791,13 +835,20 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
   // The local span the window covers, stated in the answer as well as in the field, so a prose-only reader
   // sees the same window the fields carry.
   const windowPhrase = windowLabel.replace(/\s*\(next \d+ hours\)$/, "");
+  // DISCLOSURE, NOT A RESOLUTION RULE (2026-12-15): when the same name also matches another populated place, the answer
+  // says which one it used and which other one a reference could have meant. One clause, no hedging, and absent entirely
+  // for a name that matched only one plausible place - a clause on a single-match ask is noise and makes the honest ones
+  // harder to trust.
+  const ambiguityClause = locationAmbiguity === null
+    ? ""
+    : ` The name also matches ${locationAmbiguity.name}${locationAmbiguity.country ? `, ${locationAmbiguity.country}` : ""}, which a different reference could have meant; this answer is for the place named above.`;
   const answer =
     `${resolvedName}, next ${windowHours} hours (${windowPhrase}): ${conditionPhrase.charAt(0).toUpperCase()}${conditionPhrase.slice(1)}, ` +
     `high ${tempMax} °C, low ${tempMin} °C` +
     (precipPeak !== null ? `, chance of precipitation up to ${precipPeak}%` : "") +
     (windMax !== null ? `, winds up to ${windMax} km/h` : "") +
     gustClause(windMax, gustMax) +
-    `.`;
+    `.` + ambiguityClause;
   const limitations: string[] = [
     ...(windowClampNote === null ? [] : [windowClampNote]),
     ...(locationNote === null ? [] : [locationNote]),
