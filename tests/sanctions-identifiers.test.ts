@@ -86,7 +86,8 @@ describe("the list's own annotation does not hide the number", () => {
 
   it("parses the annotation out of the value and keeps it for display", () => {
     const parsed = parseIdentifiers("Passport 7019934211 (Russia).");
-    expect(parsed).toEqual([{ field: "Passport", value: "7019934211", note: "Russia" }]);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toEqual({ field: "Passport", value: "7019934211", note: "Russia", published: "7019934211 (Russia)" });
   });
 });
 
@@ -112,5 +113,55 @@ describe("ambiguity is reported, never resolved by picking one", () => {
     expect(sentence).toContain("on 12 listed entries");
     expect(sentence).toContain("does not identify anyone on its own");
     expect(sentence).not.toContain("#1");
+  });
+});
+
+// The first parse of the annotation was anchored to the end of the value, which only handles "484824 (Egypt)".
+// OFAC also prints "Passport 484824 (Egypt) issued 18 Jan 1984", and 1,262 published passport values are in that
+// form. The cases below are the published strings themselves, copied from today's SDN.CSV.
+describe("the list's 'issued' annotation form does not hide the number", () => {
+  it.each([
+    "Passport 484824 (Egypt) issued 18 Jan 1984",
+    "Passport 27082171 (United States) issued 21 Jun 1992",
+    "Passport 541939 (Yemen) issued 31 Jul 2000",
+    "Passport 3943074 (Bosnia and Herzegovina) issued 27 Sep 2002",
+    "Passport 790015037 (United Kingdom) issued 10 Jul 1998 expires 10 Jul 2008",
+  ])("%s keys on the number, not the annotation", (published) => {
+    const parsed = parseIdentifiers(published);
+    expect(parsed).toHaveLength(1);
+    const expected = /^Passport\s+(\S+)\s*\(/.exec(published)![1];
+    expect(parsed[0].field).toBe("Passport");
+    expect(parsed[0].value).toBe(expected);
+    // The published string is kept whole for display, annotation and issue date included.
+    const idx = buildIdentifierIndex([{ id: "published", remarks: published }]);
+    const hits = matchIdentifiers(expected, idx);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].entry_ids).toEqual(["published"]);
+    expect(hits[0].listed_value).toBe(published.replace(/^Passport\s+/, ""));
+    expect(hits[0].listed_value).toContain("(");
+  });
+});
+
+describe("a document number is the same number with or without the list's spacing", () => {
+  it("matches the spaced published form and the plain form to the same entry", () => {
+    const row = frozen.rows.find((r) => r.num === "7898")!;
+    const parsed = parseIdentifiers(row.remarks);
+    const national = parsed.find((p) => p.field === "National ID No.")!;
+    // The list publishes this one in four groups, and that is the string an answer must show back.
+    expect(national.value).toBe("050 796 318 3954");
+    expect(normalizeIdentifier("National ID No.", "050 796 318 3954")).toBe("0507963183954");
+    for (const typed of ["050 796 318 3954", "0507963183954", " 050 796 318 3954 "]) {
+      const hits = matchIdentifiers(typed, index);
+      expect(hits).toHaveLength(1);
+      expect(hits[0].field).toBe("National ID No.");
+      expect(hits[0].entry_ids).toEqual(["7898"]);
+      // The published spacing is what gets displayed, whatever the user typed.
+      expect(hits[0].listed_value).toBe("050 796 318 3954");
+    }
+  });
+
+  it("does not collapse spacing into a different number", () => {
+    const idx = buildIdentifierIndex([{ id: "1", remarks: "Passport 050 796 319" }]);
+    expect(matchIdentifiers("050796318", idx)).toEqual([]);
   });
 });

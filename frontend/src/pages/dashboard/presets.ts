@@ -576,13 +576,6 @@ export const DESK_PRESETS: DeskPreset[] = [
       // retrieval — VERIFIED, never an evidence-complete verdict.
       const rollingWindow = /^last 12 months$/i.test(period.trim());
       const ruleApplies = asked === "10-Q" && rollingWindow;
-      const identifierMatches = Array.isArray((sBody as { identifier_matches?: unknown })?.identifier_matches)
-        ? ((sBody as { identifier_matches?: { field?: string; listed_value?: string; entry_ids?: unknown[] }[] }).identifier_matches ?? [])
-        : [];
-      const identifierHit = identifierMatches.length > 0;
-      const identifierSummary = identifierHit
-        ? ` (${identifierMatches[0].field ?? "identifier"} ${identifierMatches[0].listed_value ?? ""}${identifierMatches[0].entry_ids && identifierMatches[0].entry_ids.length > 1 ? `, carried by ${identifierMatches[0].entry_ids.length} listed entries` : ""})`
-        : "";
       const count = verified ? filingsBody!.filing_count : null;
       const why: WhyCard[] = [
         {
@@ -700,6 +693,13 @@ export const DESK_PRESETS: DeskPreset[] = [
       const sBody = sanctions ? bodyOf<SanctionsScreenResponse>(sanctions) : null;
       const sanctionsOk = !!sanctions && isVerified(sanctions.receipt) && typeof sBody?.matched === "boolean";
       const matched = sanctionsOk ? sBody!.matched === true : null;
+      const identifierMatches = Array.isArray((sBody as { identifier_matches?: unknown })?.identifier_matches)
+        ? ((sBody as { identifier_matches?: { field?: string; listed_value?: string; entry_ids?: unknown[] }[] }).identifier_matches ?? [])
+        : [];
+      const identifierHit = identifierMatches.length > 0;
+      const identifierSummary = identifierHit
+        ? ` (${identifierMatches[0].field ?? "identifier"} ${identifierMatches[0].listed_value ?? ""}${identifierMatches[0].entry_ids && identifierMatches[0].entry_ids.length > 1 ? `, carried by ${identifierMatches[0].entry_ids.length} listed entries` : ""})`
+        : "";
       const rBody = registry ? bodyOf<CorporateRegistryResponse>(registry) : null;
       const registryOk =
         !!registry &&
@@ -1524,6 +1524,16 @@ export const DESK_PRESETS: DeskPreset[] = [
       const sBody = sanctions ? bodyOf<SanctionsScreenResponse>(sanctions) : null;
       const sanctionsOk = !!sanctions && isVerified(sanctions.receipt) && typeof sBody?.match_score === "number";
       const sScore = sanctionsOk ? sBody!.match_score! : null;
+      // An exact hit on a published identifier is not a name similarity and it is not scored: the envelope reports
+      // it beside match_score. Reading only match_score here let a payee whose passport number is on the SDN list
+      // print "settlement authorized" while the API envelope said MATCH.
+      const identifierMatches = Array.isArray((sBody as { identifier_matches?: unknown })?.identifier_matches)
+        ? ((sBody as { identifier_matches?: { field?: string; listed_value?: string; entry_ids?: unknown[] }[] }).identifier_matches ?? [])
+        : [];
+      const identifierHit = identifierMatches.length > 0;
+      const identifierSummary = identifierHit
+        ? ` (${identifierMatches[0].field ?? "identifier"} ${identifierMatches[0].listed_value ?? ""}${identifierMatches[0].entry_ids && identifierMatches[0].entry_ids.length > 1 ? `, carried by ${identifierMatches[0].entry_ids.length} listed entries` : ""})`
+        : "";
       const rBody = reserve ? bodyOf<ReserveAttestationResponse>(reserve) : null;
       // Freshness metadata is part of verification: without feed age and
       // heartbeat the screen cannot prove the attestation is fresh, so the
@@ -1537,14 +1547,16 @@ export const DESK_PRESETS: DeskPreset[] = [
       const rMicro = reserveOk ? rBody!.attested_reserve! : null;
       const sanctionsHit = sanctionsOk && sScore! >= SANCTIONS_THRESHOLD;
       const stale = reserveOk && rBody!.feed_age_seconds! > rBody!.heartbeat_seconds!;
-      const sanctionsPass = sanctionsOk && !sanctionsHit;
+      const sanctionsPass = sanctionsOk && !sanctionsHit && !identifierHit;
       const reservePass = reserveOk && !stale && rMicro! >= RESERVE_FLOOR_MICRO;
       const why: WhyCard[] = [
         {
           k: "Sanctions Screen",
           v: !sanctionsOk
             ? "not verified"
-            : sanctionsHit
+            : identifierHit
+              ? `MATCH on a published identifier${identifierSummary}${sBody?.checked_at ? ` · as of ${sBody.checked_at}` : ""} — an exact identifier match is not a name similarity, and it blocks an automatic pass`
+              : sanctionsHit
               ? `MATCH at or above threshold (best ${sScore})${sBody?.checked_at ? ` · as of ${sBody.checked_at}` : ""} — a fuzzy match is not identity confirmation, but it blocks an automatic pass`
               : `best match score ${sScore} · ${sBody?.lists?.length ? `${sBody.lists.length} lists` : "OFAC + UN lists"}${sBody?.checked_at ? ` · as of ${sBody.checked_at}` : ""} — declared threshold ${SANCTIONS_THRESHOLD}; a non-match is not legal clearance`,
           ok: sanctionsPass,
@@ -1562,6 +1574,16 @@ export const DESK_PRESETS: DeskPreset[] = [
           verdict: "HOLD",
           score: scoreOf((sanctionsOk ? 1 : 0) + (reserveOk ? 1 : 0), 2),
           headline: "Evidence did not verify — the simulated settlement is not authorized. Review the rows before relying on this screen.",
+          why,
+        };
+      }
+      if (identifierHit) {
+        // A published identifier on the payee is the strongest signal this screen can produce, and it is not a score:
+        // the payee's own document number is on the list, so the settlement is blocked whatever match_score says.
+        return {
+          verdict: "HOLD",
+          score: scoreOf(1, 2),
+          headline: `NEEDS REVIEW: payee matched a published identifier on the sanctions list${identifierSummary} — an exact identifier match is not a name similarity. The simulated settlement is blocked pending review; no funds move.`,
           why,
         };
       }

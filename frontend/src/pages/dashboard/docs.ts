@@ -1961,6 +1961,13 @@ export const DOC_SNIPPETS: Record<DocTabId, string> = {
     '      match_score:\n' +
     '        path: match_score\n' +
     '        unit: "fraction (0-1)"\n' +
+    '      identifier_matches:\n' +
+    '        path: identifier_matches\n' +
+    '      match_basis:\n' +
+    '        path: match_basis\n' +
+    '      identifier_entry_count:\n' +
+    '        path: identifier_entry_count\n' +
+    '        unit: "entries"\n' +
     '\n' +
     '  SLA_COMPLIANCE_GENERAL:\n' +
     '    endpoint: /v1/sla-compliance\n' +
@@ -2426,6 +2433,5 @@ export const DOC_SNIPPETS: Record<DocTabId, string> = {
     '        path: unit\n' +
     '      observed_at:\n' +
     '        path: observed_at\n',
-
   cast: REGISTRATION_CAST_SNIPPET,
 };

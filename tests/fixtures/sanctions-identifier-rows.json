@@ -9,17 +9,17 @@
   {
    "num": "475",
    "name": "CASA DE CUBA",
-   "remarks": "-0- "
+   "remarks": "-0-"
   },
   {
    "num": "1042",
    "name": "INSTITUTO NACIONAL DE TURISMO DE CUBA",
-   "remarks": "-0- "
+   "remarks": "-0-"
   },
   {
    "num": "7658",
    "name": "BIO CORPORATION",
-   "remarks": "-0- "
+   "remarks": "-0-"
   },
   {
    "num": "17619",
@@ -170,6 +170,16 @@
    "num": "17022",
    "name": "ROSNEFT",
    "remarks": ""
+  },
+  {
+   "num": "6905",
+   "name": "HUSAYN, Zayn al-Abidin Muhammad",
+   "remarks": "DOB 12 Mar 1971; POB Riyadh, Saudi Arabia; nationality Palestinian; Gender Male; Secondary sanctions risk: section 1(b) of Executive Order 13224, as amended by Executive Order 13886; Passport 484824 (Egypt) issued 18 Jan 1984; a.k.a. 'ABU ZUBAIDA'; a.k.a. 'ABU ZUBAYDAH'."
+  },
+  {
+   "num": "7898",
+   "name": "SPASOJEVIC, Dragon",
+   "remarks": "DOB 05 Jul 1965; National ID No. 050 796 318 3954."
   }
  ],
  "note": "OFAC SDN.CSV publication preview, frozen 2026-12-15; includes the ten baseline top names, ent 47682, and one entry per plain document number 7019934211 / 1084010 / 100036386 / 26740"

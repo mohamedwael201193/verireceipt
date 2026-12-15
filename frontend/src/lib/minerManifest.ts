@@ -61,4 +61,4 @@ export const DECLARED_INTENTS = [
   "SENSOR_TELEMETRY_VERIFY_GENERAL"
 ] as const;
 export const DECLARED_INTENT_COUNT = DECLARED_INTENTS.length;
-export const MINER_YAML_SHA256 = "0xc334c69ccae79480fe5ff9726d91d3f0efee7b87d60bcc8edea2d5c6a5ab9ad9";
+export const MINER_YAML_SHA256 = "0xfdfd275267c476265ae0a1d49ce3d9c0693211f6b1aa4230d60c04dd8fc8badb";

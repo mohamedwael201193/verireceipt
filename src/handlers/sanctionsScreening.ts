@@ -476,7 +476,7 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     match_basis: identifierMatched && nameMatched ? "both" : identifierMatched ? "identifier" : "name",
     // The identity question, kept out of confidence (a coarse trust marker) and out of match_score (a name
     // similarity that never happened): how many listed entries carry the value.
-    identifier_ambiguity: identifierMatched ? { entries: Math.max(...identifierHits.map((h) => h.entry_ids.length)) } : null,
+    identifier_entry_count: identifierMatched ? Math.max(...identifierHits.map((h) => h.entry_ids.length)) : null,
     match_score: best }, receipt, {
     answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against ${state.screened.join(", ")}. ` +
       (identifierMatched

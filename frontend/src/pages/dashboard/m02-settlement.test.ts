@@ -212,3 +212,48 @@ describe("M02 pre-settlement compliance screen preset", () => {
     expect(typeof getReserveAttestation).toBe("function");
   });
 });
+
+// A payee whose published document number is on the list, with a name score that clears the threshold. The
+// envelope reports the identifier hit beside match_score; reading only match_score printed "settlement
+// authorized" for exactly the case the screen exists to stop.
+describe("M02 settlement preset and published-identifier hits", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const IDENTIFIER_BODY = {
+    ...SANCTIONS_BODY,
+    match_score: 0.62,
+    identifier_matches: [
+      { field: "Passport", listed_value: "484824 (Egypt)", entry_ids: ["ofac-12345", "ofac-67890"] },
+    ],
+    match_basis: "identifier",
+    identifier_entry_count: 2,
+  };
+  const okIdentifier = () => verified("SANCTIONS_SCREENING_MATCH_GENERAL", S_URL, IDENTIFIER_BODY, SANCTIONS_RECEIPT);
+
+  it("HOLDs a settlement whose payee matches a published identifier even below the name threshold", () => {
+    const out = preset("m02-settlement").evaluate([okIdentifier(), okReserve()]);
+    expect(out.verdict).toBe("HOLD");
+    expect(out.headline).not.toContain("Simulated settlement authorized");
+    expect(out.headline).toContain("published identifier");
+    expect(out.headline).toContain("Passport 484824 (Egypt)");
+    expect(out.headline).toContain("no funds move");
+    expect(out.headline).toContain("carried by 2 listed entries");
+  });
+
+  it("names the identifier basis on the sanctions card instead of the score", () => {
+    const out = preset("m02-settlement").evaluate([okIdentifier(), okReserve()]);
+    const sCard = out.why.find((c) => c.k === "Sanctions Screen")!;
+    expect(sCard.ok).toBe(false);
+    expect(sCard.v).toContain("MATCH on a published identifier");
+    expect(sCard.v).toContain("Passport 484824 (Egypt)");
+  });
+
+  it("still APPROVEs when the envelope reports an empty identifier list", () => {
+    const out = preset("m02-settlement").evaluate([
+      verified("SANCTIONS_SCREENING_MATCH_GENERAL", S_URL, { ...SANCTIONS_BODY, identifier_matches: [] }, SANCTIONS_RECEIPT),
+      okReserve(),
+    ]);
+    expect(out.verdict).toBe("APPROVE");
+    expect(out.headline).toContain("Simulated settlement authorized");
+  });
+});

@@ -202,7 +202,7 @@ export const OUTPUT_MAPPING: Record<string, Record<string, OutputMapping>> = {
     match_score: { path: "match_score", unit: "fraction (0-1)" },
     identifier_matches: { path: "identifier_matches" },
     match_basis: { path: "match_basis" },
-    identifier_ambiguity: { path: "identifier_ambiguity" },
+    identifier_entry_count: { path: "identifier_entry_count", unit: "entries" },
   },
   SLA_COMPLIANCE_GENERAL: {
     service: { path: "service" },
@@ -533,7 +533,7 @@ export const FIELD_FORMAT: Record<string, Record<string, FieldFormat>> = {
     match_score: { type: "number" },
     identifier_matches: { type: "list" },
     match_basis: { type: "string" },
-    identifier_ambiguity: { type: "string" },
+    identifier_entry_count: { type: "number" },
   },
   SLA_COMPLIANCE_GENERAL: {
     service: { type: "string" },

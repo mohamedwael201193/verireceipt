@@ -37,6 +37,11 @@ export interface ParsedIdentifier {
   value: string;
   /** What the list published beside the value, kept for display: "Russia" in "7019934211 (Russia)". */
   note?: string;
+  /**
+   * The published string exactly as the list printed it, annotation and trailing text included
+   * ("484824 (Egypt) issued 18 Jan 1984"). This is what an answer shows; `value` is what it keys on.
+   */
+  published?: string;
 }
 
 const ALT_PREFIX = /^(alt\.|formerly|f\.k\.a\.|a\.k\.a\.)\s*/i;
@@ -62,17 +67,22 @@ export function parseIdentifiers(remarks: string): ParsedIdentifier[] {
         // "Passport - 12345" style separators.
         rest = rest.replace(/^-\s*/, "").trim();
       }
-      const raw = rest.replace(/^[:\s]+/, "").replace(/[;,]+$/, "").trim();
+      const raw = rest.replace(/^[:\s]+/, "").replace(/[;,.]+$/, "").trim();
       if (!raw || raw === "-0-") continue;
       // The lists annotate document numbers with the issuing country in parentheses ("7019934211 (Russia)"),
       // and 90-odd percent of passport, national ID, tax ID and registration values carry one. The number is the
       // identifier; the annotation is a display note. Keying the annotated string is what made a plain number
       // unmatchable, which is the false negative this whole path exists to fix.
-      const annotated = /^(.*?)\s*\(([^()]*)\)\s*\.?$/.exec(raw);
+      // OFAC prints the annotation in two forms: "484824 (Egypt)" and "484824 (Egypt) issued 18 Jan 1984". The
+      // number is what precedes the FIRST parenthetical; everything after it is the list's own note, kept whole
+      // for display. Anchoring this to the end of the string left 1,262 published passport values unmatchable.
+      const annotated = /^(.*?)\s*\(([^()]*)\)(.*)$/.exec(raw);
       const value = (annotated ? annotated[1] : raw).replace(/\s*\.$/, "").trim();
-      const note = annotated ? annotated[2].trim() : undefined;
+      const tail = annotated ? annotated[3].replace(/[;,.]+$/, "").trim() : "";
+      const note = annotated ? `${annotated[2].trim()}${tail ? ` ${tail}` : ""}`.trim() : undefined;
       if (!value) continue;
-      out.push({ field, ...(asset ? { asset } : {}), value, ...(note ? { note } : {}) });
+      const published = annotated ? `${value} (${annotated[2].trim()})${tail ? ` ${tail}` : ""}` : raw;
+      out.push({ field, ...(asset ? { asset } : {}), value, ...(note ? { note } : {}), ...(published !== value ? { published } : {}) });
       break;
     }
   }
@@ -101,8 +111,9 @@ export function normalizeIdentifier(field: string, value: string): string {
       return v.toUpperCase().replace(/[^A-Z0-9]/g, "");
     default:
       // Passport, National ID No., Registration Number, Tax ID No., Call Sign, Aircraft Tail Number: document
-      // numbers are published in upper case and compared that way; internal spacing is part of the value.
-      return v.toUpperCase();
+      // numbers are compared upper case with internal spaces dropped, because the lists print the same number as
+      // "472410022" and "472 410 022" and a person typing one form must match the other. No other edit is made.
+      return v.toUpperCase().replace(/\s+/g, "");
   }
 }
 
@@ -132,7 +143,7 @@ export function buildIdentifierIndex(entries: { id: string; remarks: string }[])
       const k = keyOf(id.field, normalized);
       let byValue = index.get(id.field);
       if (!byValue) { byValue = new Map(); index.set(id.field, byValue); }
-      const slot = byValue.get(normalized) ?? { field: id.field, asset: id.asset, value: id.note ? `${id.value} (${id.note})` : id.value, entryIds: [] };
+      const slot = byValue.get(normalized) ?? { field: id.field, asset: id.asset, value: id.published ?? id.value, entryIds: [] };
       if (!slot.entryIds.includes(entry.id)) slot.entryIds.push(entry.id);
       byValue.set(normalized, slot);
     }
@@ -158,9 +169,6 @@ export function matchIdentifiers(query: string, index: IdentifierIndex): Identif
   // Currency addresses first, then document numbers: an address is the most specific identifier a screen sees.
   return hits.sort((a, b) => (a.field === "Digital Currency Address" ? -1 : 0) - (b.field === "Digital Currency Address" ? -1 : 0));
 }
-
-/** The classes this index can report, derived from the constant so the prose can never drift from the code. */
-export const IDENTIFIER_CLASSES: readonly string[] = IDENTIFIER_FIELDS;
 
 /** The sentence a hit earns: it names the class it matched, and never calls a shared value a single person. */
 export function describeIdentifierHit(hit: IdentifierHit, entryNames: string[], moreThanTen: boolean): string {
