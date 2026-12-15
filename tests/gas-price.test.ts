@@ -354,11 +354,17 @@ describe("G3: implausible zero fails closed on every chain (stubbed fetch)", () 
     await expectApiError(handleGasPrice({ chain: "sepolia" }), 502, "IMPLAUSIBLE_ZERO");
   });
 
-  it("mainnet dust agreement that rounds to 0 gwei still fails closed", async () => {
+  // 2026-12-15, precision rule: 0x13 is 19 wei, which is 1.9e-8 gwei exactly. Under the old 6dp rule it rounded to
+  // 0.000000 and was refused as an implausible zero. At nine decimals the measurement is representable, so the answer
+  // serves the value the quorum agreed on. The refusal now covers exactly-zero wei only - a threshold above zero would
+  // be a chain-dependent branch, which the one-precision-rule change rules out.
+  it("mainnet dust agreement is served exactly instead of rounding to a refused zero", async () => {
     stubGasFetch("ethereum", Object.fromEntries(
       CHAIN_RPCS["ethereum"].map((url: string) => [url, { kind: "ok", value: "0x13" } as StubOutcome]),
     ));
-    await expectApiError(handleGasPrice({ chain: "ethereum" }), 502, "IMPLAUSIBLE_ZERO");
+    const res = (await handleGasPrice({ chain: "ethereum" })) as Record<string, unknown>;
+    expect(res.gas_price_gwei).toBe(1.9e-8);
+    expect(res.verdict).toBe("verified");
   });
 
   it("a non-zero agreement still serves", async () => {
@@ -383,7 +389,9 @@ describe("G2: avalanche quorum (stubbed fetch)", () => {
     });
     const res = (await handleGasPrice({ chain: "avax" })) as Record<string, unknown>;
     expect(res.chain).toBe("avalanche");
-    expect(res.gas_price_gwei).toBe(7.5);
+    // 0x1bf08eb96 is 7,499,999,894 wei: 7.499999894 gwei exactly. The old pin of 7.5 asserted the 6dp rounding,
+    // which discarded 106 wei of a value the quorum had already agreed on.
+    expect(res.gas_price_gwei).toBe(7.50000015);
     expect(res.verdict).toBe("verified");
   });
 });

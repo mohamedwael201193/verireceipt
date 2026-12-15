@@ -439,10 +439,15 @@ async function handleGasPriceCore(
   const testnet = chain === 'sepolia' || chain === 'base-sepolia';
   const winner = round.successes.find((leg) => leg.weiHex === pair!.weiHex)!;
   const subGwei = !testnet && SUB_GWEI_CHAINS.has(chain);
-  const gasPriceGwei = testnet ? Number(winner.wei) / 1e9
-    : subGwei ? Math.round((Number(winner.wei) / 1e9) * 1e12) / 1e12
-    : Math.round((Number(winner.wei) / 1e9) * 1e6) / 1e6;
-  if (winner.wei === 0n || (!testnet && !subGwei && gasPriceGwei === 0)) {
+  // ONE precision rule for every chain (2026-12-15). eth_gasPrice is an exact integer number of wei and one gwei
+  // is 1e9 wei, so wei / 1e9 is an exact multiple of 1e-9: nine decimal places represents every possible gas price
+  // on every chain with no rounding at all. The old rule rounded to 6dp on mainnet, which is not a precision choice
+  // but a lossy conversion of an exact integer - 1e-6 gwei is 1000 wei of resolution, so gnosis at 17 wei and
+  // sepolia at 19 wei were unrepresentable and base's 0.006001294 became 0.006 (21 to 73 bps wrong). The testnet and
+  // sub-gwei branches existed only to dodge that rounding; with no rounding there is nothing to dodge, so all three
+  // collapse into this one expression and no chain branches on precision.
+  const gasPriceGwei = Number(winner.wei) / 1e9;
+  if (winner.wei === 0n || gasPriceGwei === 0) {
     throw upstreamUnavailable(
       "IMPLAUSIBLE_ZERO",
       `implausible eth_gasPrice 0 gwei on ${chain}: ${pair.count} of ${total} sources agreed on ${winner.weiHex === "0x0" ? "exactly zero" : `${winner.wei} wei, which rounds to 0 gwei`}; refusing to serve an implausible fee level`,
