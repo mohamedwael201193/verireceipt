@@ -329,12 +329,12 @@ const DIAGNOSTIC_ERROR_CODES = new Set([
 export function diagnosticErrorCode(value: unknown): string {
   return typeof value === "string" && DIAGNOSTIC_ERROR_CODES.has(value) ? value : "OTHER_ERROR";
 }
-interface Counts { arrived: number; completed: number; total_latency_ms: number; max_latency_ms: number; statuses: Record<string, number> }
+interface Counts { arrived: number; completed: number; aborted: number; total_latency_ms: number; max_latency_ms: number; statuses: Record<string, number> }
 const counts = new Map<string, Counts>();
 export function intentFor(route: string | undefined): string { return route && Object.hasOwn(ROUTE_INTENTS, route) ? ROUTE_INTENTS[route] : "other"; }
 function bucket(intent: string): Counts {
   let value = counts.get(intent);
-  if (!value) { value = { arrived: 0, completed: 0, total_latency_ms: 0, max_latency_ms: 0, statuses: {} }; counts.set(intent, value); }
+  if (!value) { value = { arrived: 0, completed: 0, aborted: 0, total_latency_ms: 0, max_latency_ms: 0, statuses: {} }; counts.set(intent, value); }
   return value;
 }
 const CHAIN_ROUTES = new Set(["/v1/tx", "/v1/gas-price", "/v1/transaction-risk", "/v1/balance", "/v1/token-supply", "/v1/token-holders", "/v1/onchain-metric"]);
@@ -462,9 +462,18 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
     }
   } catch { /* never log an exception or request content */ }
 }
+/** A request that arrived and will never complete: the client closed the connection before its response was sent. It is
+ *  counted separately rather than as a completion, because it is not an answer and must not land in statuses. */
+export function recordRequestAbort(route?: string): void {
+  try { bucket(intentFor(route)).aborted += 1; } catch { /* observability never changes a response */ }
+}
 export function requestMetricsSnapshot(): Record<string, unknown> {
   return Object.fromEntries([...counts].map(([intent, row]) => [intent, {
-    arrived: row.arrived, completed: row.completed, in_flight: Math.max(0, row.arrived - row.completed),
+    arrived: row.arrived, completed: row.completed, aborted: row.aborted,
+    // in_flight is DERIVED, so it can only be right if every arrival is accounted for. A client that disconnects before
+    // its response is sent never reaches onResponse, and until now nothing recorded it: the difference grew by one and
+    // stayed, reporting a request that has been running for half an hour on a process whose requestTimeout is 25 s.
+    in_flight: Math.max(0, row.arrived - row.completed - row.aborted),
     statuses: { ...row.statuses }, max_latency_ms: row.max_latency_ms,
     mean_latency_ms: row.completed ? Math.round(row.total_latency_ms / row.completed * 10) / 10 : 0,
   }]));

@@ -67,7 +67,7 @@ import { handleEventOutcome } from "./handlers/eventOutcome";
 import { handleTravelDisruption } from "./handlers/travelDisruption";
 import { handleEmailSecurity } from "./handlers/emailSecurity";
 import { exactQuery, firstValueQuery, ignoredQueryKeys, repeatedQueryKeys, withIgnoredKeys, withQueryNotes } from "./core/exactQuery";
-import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
+import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestAbort, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
 import { handleMacro } from "./handlers/macroEconomic";
 import { handleWashTrading } from "./handlers/washTrading";
 import { handleTokenHolders, holderUpstreamForQuery, startHolderBootWarm, stopHolderBootWarm } from "./handlers/tokenHolders";
@@ -272,10 +272,16 @@ export function buildServer(): FastifyInstance {
   app.addHook("onRequest", async (request) => {
     requestStart.set(request, process.hrtime.bigint());
     recordRequestArrival(request.routeOptions.url, request.query, { method: request.method, url: request.url });
+    request.raw.once("close", () => { if (!recordedCompletions.has(request)) recordRequestAbort(request.routeOptions.url); });
   });
+  // A request whose socket closes before its response is sent never reaches onResponse, so its completion is recorded
+  // here instead: the raw socket always emits close, whatever happened to the handler. recordedCompletions makes the two
+  // paths mutually exclusive so no request is counted twice.
+  const recordedCompletions = new WeakSet<object>();
   app.addHook("onResponse", async (request, reply) => {
     const started = requestStart.get(request);
     const elapsedMs = started === undefined ? 0 : Number(process.hrtime.bigint() - started) / 1e6;
+    recordedCompletions.add(request);
     recordRequestCompletion(request.routeOptions.url, reply.statusCode, elapsedMs, { query: request.query, errorCode: requestErrors.get(request), rawErrorCode: requestRawErrors.get(request), errorLabel: requestErrorLabels.get(request), errorFields: requestErrorFields.get(request), ...requestAnswers.get(request), ...requestNullAnswers.get(request) });
   });
 
