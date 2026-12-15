@@ -271,3 +271,31 @@ describe("what a lease key must name", () => {
     expect(vi.getTimerCount(), 'no timer left behind by the join path').toBe(0);
   }, 30000);
 });
+
+describe("a joiner keeps its OWN deadline, not its holder's", () => {
+  it("A fails at its deadline and B fails at its own, eight seconds later", async () => {
+    vi.useFakeTimers();
+    resetReserveFeedReadsForTests();
+    // Every leg hangs, so nothing settles until a deadline does it.
+    const never: Promise<Response> = new Promise<Response>(() => {});
+    vi.stubGlobal("fetch", async () => await never);
+    let aSettled = false;
+    let bSettled = false;
+    const a = handleReserveAttestation({ asset: 'WBTC' }).then((x) => { aSettled = true; return x; }, (e) => { aSettled = true; return e; });
+    await vi.advanceTimersByTimeAsync(8000);
+    // B arrives eight seconds in, while A's leases are still live, so B joins them. B's own budget still gives it nine
+    // seconds from now - its deadline is t=17000, not A's t=9000.
+    const b = handleReserveAttestation({ asset: 'WBTC' }).then((x) => { bSettled = true; return x; }, (e) => { bSettled = true; return e; });
+    await vi.advanceTimersByTimeAsync(1001); // t = 9001
+    const aOut: any = await a;
+    expect(aSettled).toBe(true);
+    expect(aOut).toMatchObject({ measured: false, reason_code: 'REQUEST_BUDGET_EXCEEDED' });
+    // M40: giving the join race the HOLDER's expiry instead of the caller's deadline makes B give up here, having spent
+    // one second of its nine. This assertion is the one that fails.
+    expect(bSettled, 'B still has eight seconds of its own budget').toBe(false);
+    await vi.advanceTimersByTimeAsync(8000); // t = 17001
+    const bOut: any = await b;
+    expect(bSettled).toBe(true);
+    expect(bOut).toMatchObject({ measured: false, reason_code: 'REQUEST_BUDGET_EXCEEDED' });
+  }, 30000);
+});
