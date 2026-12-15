@@ -82,7 +82,11 @@ export const POR_FEEDS: Record<string, PorFeed> = {
   // reserveCoverage was settled by reading all eighteen feeds on 2026-12-15. WBTC's attestation covers
   // Ethereum-native issuance, the same scope as the supply denominator, so its ratio is a collateral ratio.
   // cbBTC is issued on Base as well and Coinbase's feed covers all of it; TUSD is multi-chain. Dividing
-  // either by Ethereum-only supply would report 195.95% or 159.28% coverage, so neither publishes one.
+  // either by Ethereum-only supply reports coverage above 100%, so neither publishes a ratio. The figures are not
+  // timeless and must not be quoted as if they were: on the fixtures committed under tests/fixtures the division
+  // yields 207.81% for cbBTC and 159.28% for TUSD, while a live read on 2026-12-15 yielded 195.95% for cbBTC - the
+  // percentage moves with the supply at read time. What does not move is the reason: the numerator covers issuance
+  // the denominator cannot see, so the number is coverage of a different scope, not a collateral ratio.
   WBTC: { asset: "WBTC", proxy: "0xa81FE04086865e63E12dD3776978E49DEEa2ea4e", feedName: "WBTC Proof of Reserves", issuer: "BitGo", reserveCoverage: "ethereum" },
   CBBTC: { asset: "cbBTC", proxy: "0xcBe87Dc0Cf9d807848a3E703B01A90B28eCFb2a7", feedName: "cbBTC Reserves", issuer: "Coinbase", reserveCoverage: "all_chains" },
   // The TUSD feed docs name TrueUSD/TrueUSDB tokens and attestor Moore Hong Kong,
@@ -506,6 +510,9 @@ export async function handleReserveAttestation(query: Record<string, string | un
   return withAnswerClass(envelope(INTENT, {
     attested_reserve: Number(micro),
     asset: feed.asset,
+    // Additive, and true only here: this path serves an issuer attestation, so the flag a reader compares against the
+    // feedless path (which serves none and says false) is present on both sides rather than on one.
+    attestation_held: true,
     reserve_units: human, reserve_unit: reserveUnit, ethereum_total_supply: ethereumSupply,
     reserve_vs_ethereum_supply_pct: ethereumRatio, collateral_ratio_pct: collateralRatio,
     collateral_ratio_scope: collateralRatioScope, reserve_coverage: reserveCoverage,
