@@ -48,7 +48,8 @@ it.each(CITIES)("%s (unbound) is served from the Open-Meteo archive at the geoco
   expect(String(out.answer)).toContain("a grid estimate at grid point");
   expect(String(out.answer)).toContain("not a measured station record");
   expect(String(out.answer)).toContain("for the place-local calendar day");
-  expect(String(out.answer)).toContain("Source time is retrieval freshness");
+  // Folded into the source clause rather than standing as its own sentence.
+  expect(String(out.answer)).toContain("source time is retrieval freshness, not when the weather happened");
   expect(String(out.source)).toContain("Open-Meteo archive");
   // single source, never blended: one geocoder call then one archive call, no NOAA fetch for an unbound place
   expect(hosts(f)).toEqual(["geocoding-api.open-meteo.com", "archive-api.open-meteo.com"]);

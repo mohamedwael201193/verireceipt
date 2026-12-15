@@ -75,6 +75,24 @@ it("a day past the forecast horizon is answered honestly, with the horizon named
   expect(Object.keys(out).sort()).toEqual(["answer", "checked_at", "condition", "confidence", "data_status", "date", "location", "measured", "precipitation_mm", "reason", "reason_code", "receipt", "receipt_stored", "source", "status", "summary", "temp_max_c", "temp_min_c", "verdict"]);
 });
 
+it("the answer states the weather and the source, not how we build the answer", async () => {
+  setup();
+  const out = await createWiredWeatherHandlers().past({ location: "Cairo", date: day(0) }) as Record<string, unknown>;
+  const answer = String(out.answer);
+  // Engineering rules belong in the code, not in a scored answer: our best-scoring intent carries one sentence with
+  // the number, the source and the read time, and this answer should carry no more policy than that.
+  for (const phrase of [
+    "Single named source only",
+    "A fallback read names its substitution",
+    "No condition is inferred from extrema or precipitation",
+  ]) expect(answer).not.toContain(phrase);
+  // What must survive: value, source with the claim type, then the day note. (The condition sentence depends on the
+  // fixture carrying a weather_code and is pinned in weather-archive-condition.test.ts.)
+  expect(answer.startsWith(`Cairo, ${day(0)}: high `)).toBe(true);
+  expect(answer).toContain("not a measured station record");
+  expect(answer).toContain("The day is still in progress");
+});
+
 it("the unmeasured completion line carries the reason_code, and the answer is unchanged by it", () => {
   const payload = { reason_code: "DATE_BEYOND_FORECAST", receipt_stored: false, answer: "No weather was measured" };
   const before = JSON.stringify(payload);

@@ -129,7 +129,7 @@ export async function observeFromSources<Q, T>(query: Q, sources: readonly Obser
             // after an uncertain/failed save, which could create a second receipt.
             await saveReceipt(receipt, evidence);
             const claim=policy.claim?.(observation.value,{sourceName:observation.provider??source.name,sourceUrl:observation.sourceUrl,observedAt:observation.observedAt,fetchedAt:observation.fetchedAt,failed}),noData=policy.noData?.(observation.value);
-            const answer=policy.answer(observation.value)+(claim?.answerClause?` ${claim.answerClause}`:'')+` Source observed ${observation.observedAt}. ${policy.scope}`;
+            const answer=policy.answer(observation.value)+(claim?.answerClause?` ${claim.answerClause}`:'')+` Source observed ${observation.observedAt}.`+(policy.scope?` ${policy.scope}`:'');
             return tag(envelope(policy.intent, {...policy.fields(observation.value),...(noData?{}:claim?.fields??{})}, receipt, { answer, verdict: noData ? 'no_data' : claim?.verdict ?? 'verified', confidence: noData ? 0 : claim?.confidence ?? (failed.length ? .85 : .95), source: `${source.name}: ${observation.sourceUrl}; observed ${observation.observedAt}; fetched ${observation.fetchedAt}; ${failed.length ? 'fallback' : 'primary'}; no averaging.` }),noData?'no_record':'value');};
             if(policy.deferNoData&&policy.noData?.(observation.value)){noRecords.push({provider:source.name,raw_body:observation.rawBody,source_url:observation.sourceUrl});deferred=finish;failed.push(source.name+':no_record');continue;}
             return await finish();

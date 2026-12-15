@@ -59,7 +59,8 @@ it("leads with the numbers, names the day convention, and stays a sentence", asy
   expect(answer).toContain("Source: Open-Meteo archive best-match series");
   expect(answer).toContain("for the place-local calendar day");
   expect(answer).toContain("not a measured station record");
-  expect(answer).toContain("Source time is retrieval freshness");
+  // Folded into the source clause rather than standing as its own sentence: same claim, less padding.
+  expect(answer).toContain("source time is retrieval freshness, not when the weather happened");
   expect(answer.length).toBeLessThan(550);
 });
 
