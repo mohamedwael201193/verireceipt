@@ -37,6 +37,7 @@ import {withIgnoredKeys} from '../core/exactQuery';
 // zero any more, so a dust agreement such as 19 wei is served as 1.9e-8 rather than refused. A partial-zero split
 // still serves the non-zero agreement.
 import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { withServedChain } from "../core/servedChain";
 import { envelope, makeReceipt, sha256Hex, type Receipt } from "../core/receipt";
 import { CHAIN_RPCS } from "../config/chains";
 import { saveReceipt } from "../core/storage";
@@ -426,7 +427,7 @@ async function handleGasPriceCore(
     const splitReceipt = makeReceipt(INTENT, `local:${code.toLowerCase()}`, evidence, reason);
     const servedSplit = unstoredReceipt(splitReceipt);
     servedSplit.quorum_votes = null as unknown as string;
-    return envelope(
+    return withServedChain(envelope(
       INTENT,
       { chain, gas_price_gwei: null, measured: false, reason_code: code, data_status: "upstream_unavailable", reason, quorum_votes: null, receipt_stored: false },
       servedSplit as unknown as Receipt,
@@ -438,7 +439,7 @@ async function handleGasPriceCore(
         confidence: 0,
         source: `no verified value; ${code} at ${checkedAt}`,
       },
-    );
+    ), chain);
   }
 
   // Every chain refuses exactly-zero wei only (2026-12-15): there is no per-chain zero rule left.
@@ -558,10 +559,10 @@ async function handleGasPriceCore(
   const answer = testnet
     ? `${chain === "sepolia" ? "Sepolia" : "Base Sepolia"} testnet gas price is ${winner.wei} wei (${plain(gasPriceGwei)} gwei).`
     : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${subGweiClause}${usdClause}. Read at ${asOf}.`;
-  return envelope(INTENT, { ...fields, limitations }, receiptDoc, {
+  return withServedChain(envelope(INTENT, { ...fields, limitations }, receiptDoc, {
     answer,
     verdict: "verified",
     confidence: pair.count === total ? 1.0 : 0.9,
     source: `quorum rule: 2 of ${total} agreeing; EVM RPC reads on ${chain}`,
-  });
+  }), chain);
 }

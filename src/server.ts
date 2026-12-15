@@ -88,6 +88,7 @@ import {
 import { installGracefulShutdown } from "./core/shutdown";
 import { maybeMigrateOnBoot } from "./tools/bootMigrate";
 import { registerReceiptRoutes } from "./core/receiptRoutes";
+import { servedChainOf } from "./core/servedChain";
 import { envelope, makeReceipt, sha256Hex } from "./core/receipt";
 import { saveReceipt } from "./core/storage";
 import { registerAccuracyRoute } from "./core/accuracy";
@@ -258,12 +259,12 @@ export function buildServer(): FastifyInstance {
   const requestRawErrors = new WeakMap<object, string>(); // server-owned error constants, for the refusal_param_class log line only
   const requestErrorFields = new WeakMap<object, Record<string, string | number>>(); // ApiError.logFields, validated again before logging
   const requestErrorLabels = new WeakMap<object, string>(); // fixed internal ApiError.logLabel values, for the refusal_param_class log line only
-  const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}>();
+  const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string;servedChain?:string}>();
   const requestNullAnswers = new WeakMap<object, {disclosedNull:true;nullStatus:string}>(); // any 200 payload whose own liquidity_usd is null; only /v1/liquidity consumes it (requestMetrics), fixed labels only
   app.addHook("preSerialization",async(request,reply,payload)=>{
     try { if(reply.statusCode===200){const intent=payload && typeof payload==='object' ? Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(payload,'receipt')?.value??{},'intent')?.value : undefined;
       const routeIntent=intentFor(request.routeOptions.url);
-      if(typeof intent==='string'||routeIntent!=='other'){const intentName=typeof intent==='string'?intent:routeIntent;requestAnswers.set(request,answerDiagnostics(intentName,payload));
+      if(typeof intent==='string'||routeIntent!=='other'){const intentName=typeof intent==='string'?intent:routeIntent;requestAnswers.set(request,{...answerDiagnostics(intentName,payload),servedChain:servedChainOf(payload)});
         // The class we log and the body a grader reads come from the same payload, so a declared scored field the
         // body left absent or null is filled here, once, for every intent rather than per handler.
         fillKnownClassFields(intentName,payload);}
