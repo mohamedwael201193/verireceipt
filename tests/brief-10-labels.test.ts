@@ -68,7 +68,10 @@ describe("wallet_quorum_failed", () => {
     // The pin refusal now carries the counts it measured (2026-12-06): one head answered and every other
     // candidate failed in a way no fixed class covers, which is what "other" means here. The old pin could
     // only assert null because the pin had no per-leg counts to report.
-    expect(l).toEqual({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_unavailable", chain_class: "ethereum",
+    // 2026-12-16: pin_failure is now three facts instead of one string - heads_unavailable when the legs ran out of
+    // time, heads_refused when they answered but none supplied a usable head (this case), capacity_wait when no free
+    // leg slot could be had before the answer had to reply. The field used to be heads_unavailable for all three.
+    expect(l).toEqual({ event: "wallet_quorum_failed", stage: "pin", reason: "pin_failed", pin_failure: "heads_refused", chain_class: "ethereum",
       leg_count: 3, answered_count: 1, leg_classes: { other: 4 }, elapsed_ms_bucket: "le_4000", is_native: true });
     expectClosed(l);
   });

@@ -2421,7 +2421,10 @@ async function refusePair(
 // logs or stores any message text, URL or host.
 export const LEG_FAILURE_CLASSES = [
   "http_429", "http_403", "http_5xx", "http_other",
-  "timeout", "timeout_pending", "transport", "garbage", "other",
+  "timeout", "timeout_pending", "transport", "garbage",
+  // 2026-12-16: a leg refused by our own capacity gate (the wallet leg's bounded wait for a free slot) had no class of
+  // its own and fell into "other", where it was indistinguishable from an unexplained failure.
+  "capacity", "other",
 ] as const;
 export type LegFailureClass = typeof LEG_FAILURE_CLASSES[number];
 export function classifyLegFailure(err: unknown): LegFailureClass {

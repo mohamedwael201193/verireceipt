@@ -85,6 +85,11 @@ export async function readPublicBody(url: string, maxBytes = 1_000_000, timeoutM
 export class StartBudget {
   private starts: number[] = [];
   constructor(readonly limit: number, readonly windowMs: number, private now: () => number = Date.now) {}
+  /** Non-consuming check, so a caller can test two budgets before spending either one. */
+  available(): boolean {
+    const now = this.now();
+    return this.starts.filter(t => t > now - this.windowMs).length < this.limit;
+  }
   take(): boolean {
     const now = this.now(); this.starts = this.starts.filter(t => t > now - this.windowMs);
     if (this.starts.length >= this.limit) return false;

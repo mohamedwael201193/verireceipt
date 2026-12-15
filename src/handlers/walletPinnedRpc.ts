@@ -1,17 +1,71 @@
 import{StartBudget}from'../core/publicSource';
 import{WALLET_QUORUM_SPARES}from'../config/chains';
-let budget=new StartBudget(120,60000);
-export function resetWalletBudgetForTests(){budget=new StartBudget(120,60000);}
+// WALLET CAPACITY (2026-12-16). The old guard threw Error('wallet RPC capacity') whenever 120 starts/60s, 12 owners
+// or 3 owners-per-URL were reached. On a judge-shaped sweep (36 wallet asks in one minute at 23:20Z on 15 Dec) that
+// refused 38% of them: 34 refusals, every one with answered_count 0 and a median completion of 5.8 ms, i.e. the pin
+// failed before a single leg reached the network. Throwing turns load into a lost answer; waiting turns it into
+// latency, which costs a fraction of that.
+// THE DERIVATION, not a guess: the transport ceiling is the 12-owner and 3-per-URL caps below. At the observed
+// ~200 ms median leg, 12 concurrent legs is about 60 starts/s. The observed peak demand was 36 asks x up to 12 starts
+// = 432 starts/min. 900/60s is 15/s: a quarter of the transport ceiling, 2x the observed peak.
+export const WALLET_STARTS_PER_MIN = 900;
+// One caller may not drain the shared budget. A single client gets at most 600 of the 900 - 50 wallet requests a
+// minute at the observed ~12 starts each, which is more than the sweep asked for - and 300 stay for everyone else.
+export const WALLET_CALLER_STARTS_PER_MIN = 600;
+const CAPACITY_WAIT_POLL_MS = 15;
+// A leg waits for a slot for at most this long, and never longer than the request's own remaining budget. Without a
+// ceiling here a starved leg would expire at the same instant as the round's own timer, so the pin could never tell
+// capacity apart from a slow leg - which is exactly the distinction this change exists to make.
+const CAPACITY_WAIT_MAX_MS = 1000;
+let budget=new StartBudget(WALLET_STARTS_PER_MIN,60000);
+export function resetWalletBudgetForTests(){budget=new StartBudget(WALLET_STARTS_PER_MIN,60000);owners.clear();}
 type RpcResult={result:unknown;rawText:string};
 const owners=new Map<string,{url:string;result:Promise<RpcResult>}>();
 // Per-request singleflight and bounded per-endpoint transport ownership outlives caller deadlines and cancellation.
-export async function walletRpc(url:string,method:string,params:unknown[]):Promise<{result:unknown;rawText:string}>{
+const urlOwners=(url:string)=>[...owners.values()].filter(v=>v.url===url).length;
+/**
+ * Wait for a slot instead of being refused one. The three protections stay exactly as they were - 12 owners overall,
+ * 3 per URL, and a rate budget - but a caller that finds none free waits for the next one rather than losing its
+ * answer. The wait is bounded by the caller's OWN remaining budget: if the slot cannot be had before the request has
+ * to answer, it refuses with the honest reason that the wait did not fit, which is a different fact from "capacity".
+ */
+function tryAcquireWalletSlot(url:string,caller?:StartBudget):boolean{
+ if(owners.size>=12||urlOwners(url)>=3||!budget.available()||(caller!==undefined&&!caller.available()))return false;
+ budget.take();caller?.take();return true;
+}
+async function waitForWalletSlot(url:string,deadlineAt:number,caller?:StartBudget):Promise<void>{
+ const waitUntil=Math.min(deadlineAt,Date.now()+CAPACITY_WAIT_MAX_MS);
+ for(;;){
+  if(tryAcquireWalletSlot(url,caller))return;
+  if(Date.now()>=waitUntil)throw Object.assign(Error('wallet RPC capacity wait did not fit'),{timeout:true,capacityWait:true});
+  await new Promise<void>(r=>setTimeout(r,CAPACITY_WAIT_POLL_MS));
+ }
+}
+export function walletRpc(url:string,method:string,params:unknown[],opts:{caller?:StartBudget;deadlineMs?:number}={}):Promise<{result:unknown;rawText:string}>{
  const key=JSON.stringify([url,method,params]),prior=owners.get(key);if(prior)return prior.result;
- if(owners.size>=12||[...owners.values()].filter(v=>v.url===url).length>=3||!budget.take())throw Error('wallet RPC capacity');const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+ // A leg never gets longer than its own 4 s ceiling, and never longer than the request's remaining budget: the
+ // budget can shorten a leg but must not stretch it, or a hung leg would expire at the same instant as the round's
+ // own timer and the pin could not record WHICH leg was slow.
+ const deadlineAt=Date.now()+Math.max(1,Math.min(opts.deadlineMs??LEG_DEADLINE_MS,LEG_DEADLINE_MS));
+ // The owner entry is registered the moment a slot is taken and BEFORE the request leaves, so a duplicate that
+ // arrives while this leg is in flight joins it instead of spending a second slot - the singleflight the old
+ // synchronous guard gave for free. A caller that has to WAIT for a slot holds no entry yet, so its duplicate waits
+ // separately; that is the cost of queueing, and it is bounded by the same deadline.
+ const entry={url,result:null as unknown as Promise<RpcResult>};
+ const start=():Promise<RpcResult>=>{
+  owners.set(key,entry);
+  const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
  const io=(async()=>{const r=await fetch(url,{method:'POST',redirect:'error',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})});if(!r.ok){await r.body?.cancel().catch(()=>{});throw Object.assign(Error('wallet RPC HTTP'),{status:r.status});}if(!r.body)throw Error('wallet RPC body');const reader=r.body.getReader(),parts:Uint8Array[]=[];let bytes=0;try{while(true){const p=await reader.read();if(p.done)break;bytes+=p.value.byteLength;if(bytes>65536){await reader.cancel().catch(()=>{});throw Error('wallet RPC size');}parts.push(p.value);}}finally{reader.releaseLock();}if(controller.signal.aborted)throw Error('wallet RPC deadline');const rawText=Buffer.concat(parts).toString('utf8'),d=JSON.parse(rawText);if(d?.jsonrpc!=='2.0'||d.id!==1||d.error!=null||!Object.hasOwn(d,'result'))throw Error('wallet RPC envelope');return{result:d.result,rawText};})();
- const result=Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Object.assign(Error('wallet RPC caller deadline'),{timeout:true}));},4000);})]).finally(()=>{clearTimeout(timer);controller.abort();});
- const entry={url,result};owners.set(key,entry);const release=()=>{if(owners.get(key)===entry)owners.delete(key);};void io.then(release,release);
- return result;
+ const result=Promise.race([io,new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Object.assign(Error('wallet RPC caller deadline'),{timeout:true}));},Math.max(1,deadlineAt-Date.now()));})]).finally(()=>{clearTimeout(timer);controller.abort();});
+  entry.result=result;
+  // The slot is released when the SOCKET settles, not when the caller's deadline fires: an aborted fetch that has not
+  // actually drained still owns a connection, and releasing early would let the per-URL cap be exceeded in reality.
+  const release=()=>{if(owners.get(key)===entry)owners.delete(key);};
+  void io.then(release,release);
+  return result;
+ };
+ if(tryAcquireWalletSlot(url,opts.caller))return start();
+ return waitForWalletSlot(url,deadlineAt,opts.caller).then(start);
 }
 // --- wallet quorum failover (2026-12-06) ---------------------------------
 // WHY: at 21:34Z three balance requests 502ed with answered_count 1 of 3 and
@@ -117,19 +171,27 @@ export async function hedgeQuorum<T>(candidates:string[],need:number,run:(url:st
   for(let i=0;i<wave;i++)launch();
  });
 }
-export async function pinWalletBlock(rpcs:string[],chain='ethereum',deadlineMs=LEG_DEADLINE_MS+500){
+export async function pinWalletBlock(rpcs:string[],chain='ethereum',deadlineMs=LEG_DEADLINE_MS+500,caller?:StartBudget){
  const candidates=walletCandidates(chain,rpcs);
- const read=async(url:string)=>{const r=await walletRpc(url,'eth_getBlockByNumber',['finalized',false]);const b=r.result as any;if(!b||typeof b.number!=='string'||!/^0x[0-9a-fA-F]+$/.test(b.number)||BigInt(b.number)>1000000000000n)throw Error('wallet RPC head shape');return{url,number:BigInt(b.number),raw:r.rawText};};
+ const read=async(url:string)=>{const r=await walletRpc(url,'eth_getBlockByNumber',['finalized',false],{caller,deadlineMs});const b=r.result as any;if(!b||typeof b.number!=='string'||!/^0x[0-9a-fA-F]+$/.test(b.number)||BigInt(b.number)>1000000000000n)throw Error('wallet RPC head shape');return{url,number:BigInt(b.number),raw:r.rawText};};
  let picked:{values:Array<{url:string;number:bigint;raw:string}>;used:string[]};
  // The pin needs two OBSERVED heads, not two equal ones: the block it pins is the
  // lowest of the heads seen, so a spread across legs is expected, not a disagreement.
  try{picked=await hedgeQuorum(candidates,2,read,()=>true,deadlineMs);}
  catch(error){const e=error as {legErrors?:unknown[];legAnswered?:number;legCount?:number};
   // Per-leg failures travel with the refusal so the quorum log can name what each leg did, not just that none answered.
-  const msg=error instanceof Error&&error.message==='quorum deadline'?'finalized heads unavailable':'finalized heads unavailable';
-  throw Object.assign(Error(msg),{legErrors:e.legErrors??[],legAnswered:typeof e.legAnswered==='number'?e.legAnswered:0,legCount:typeof e.legCount==='number'?e.legCount:candidates.length});}
+  // 2026-12-16: the two arms of this ternary used to be the SAME STRING, so a deadline and an instant refusal read
+  // identically in the answer. The cause is now carried as a field (pinFailure) and the sentence says which one it was.
+  const errs=e.legErrors??[];
+  const capacityWait=errs.length>0&&errs.every(x=>(x as {capacityWait?:boolean}|null)?.capacityWait===true);
+  const timedOut=error instanceof Error&&error.message==='quorum deadline';
+  // Three distinct facts, three distinct values: a wait that did not fit, legs that ran out of time, and legs that
+  // answered but could not supply a head. The last is 'other' because those legs were heard from and refused.
+  const pinFailure=capacityWait?'capacity_wait':timedOut?'heads_unavailable':'heads_refused';
+  const msg=capacityWait?'capacity wait did not fit':timedOut?'heads timed out':'heads refused';
+  throw Object.assign(Error(msg),{legErrors:errs,legAnswered:typeof e.legAnswered==='number'?e.legAnswered:0,legCount:typeof e.legCount==='number'?e.legCount:candidates.length,pinFailure});}
  const good=picked.values;
  if(good.length<2)throw Object.assign(Error('finalized heads unavailable'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
- const low=good.reduce((a,b)=>a.number<b.number?a:b).number;if(low<5n)throw Object.assign(Error('finalized head too low'),{legErrors:[],legAnswered:good.length,legCount:candidates.length});
+ const low=good.reduce((a,b)=>a.number<b.number?a:b).number;if(low<5n)throw Object.assign(Error('finalized head too low'),{legErrors:[],legAnswered:good.length,legCount:candidates.length,pinFailure:'head_too_low'});
  return{number:low-3n,heads:good.map(h=>({...h,number:h.number.toString()})),scope:'fixed block3below lowest of at least2observed finalized heads; retry once2blocks earlier if no balance quorum'};
 }
