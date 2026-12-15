@@ -430,7 +430,7 @@ export function recordRequestArrival(route?: string, query?: unknown, shape?: { 
   } catch { /* observability never changes a response */ }
 }
 
-export function recordRequestCompletion(route: string | undefined, status: number, latencyMs: number, details: { query?: unknown; errorCode?: unknown; receiptId?:unknown; answerClass?:unknown; reasonCode?:unknown; rawErrorCode?:unknown; errorLabel?:unknown; errorFields?:unknown; disclosedNull?:unknown; nullStatus?:unknown; servedChain?:unknown } = {}): void {
+export function recordRequestCompletion(route: string | undefined, status: number, latencyMs: number, details: { query?: unknown; errorCode?: unknown; receiptId?:unknown; answerClass?:unknown; reasonCode?:unknown; rawErrorCode?:unknown; errorLabel?:unknown; errorFields?:unknown; disclosedNull?:unknown; nullStatus?:unknown; resolvedChain?:unknown } = {}): void {
   try {
     const intent = intentFor(route), row = bucket(intent);
     const code = Number.isInteger(status) && status >= 100 && status <= 599 ? String(status) : "other";
@@ -473,15 +473,23 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
         ...tvlAsk(route, details.query),
         // TWO DIFFERENT FACTS, DELIBERATELY NOT CONFUSABLE: `input_enums.chain` on the arrival line is the INPUT
-        // classification (the caller's string bucketed to a closed name or "other"), and `served_chain` here is OUR
-        // resolution - the chain the handler actually served. Same cause-versus-vocabulary split recorded for
+        // classification (the caller's string bucketed to a closed name or "other"), and `resolved_chain` here is OUR
+        // resolution - the chain the handler resolved. Same cause-versus-vocabulary split recorded for
         // WEATHER_SOURCE_BUSY and WEATHER_SOURCES_BUSY.
-        // Why this one is clear of the untrusted-text policy (2026-12-15): the protocol field had to stay out of the log
-        // because it echoed what the caller typed. This value is drawn from a closed set we own - the chains this
-        // handler serves - so it cannot echo input. It is logged POST-VALIDATION: anything outside that set lands in
-        // "other" rather than passing through, and the caller's raw string never appears on the line. A refusal that
-        // never resolved a chain attaches nothing, so this key is absent - the absence is the record, not a guess.
-        ...(route === "/v1/gas-price" && typeof details.servedChain === "string" ? { served_chain: CHAINS.has(details.servedChain) ? details.servedChain : "other" } : {}),
+        // NAMED resolved_chain, not served_chain, because the quorum-refusal branch resolves a chain and then fails to
+        // serve a value: the row carries resolved_chain beside measured false and gas_price_gwei null, and "served"
+        // would read as a claim that we served a quote for it. resolved_chain is accurate on both paths and keeps the
+        // useful fact on a refusal - which chain we resolved before failing.
+        // WHY THIS IS CLEAR OF THE UNTRUSTED-TEXT POLICY: the protocol field had to stay out of the log because it echoed
+        // what the caller typed, and a caller's string can be anything. This value is written POST-VALIDATION through the
+        // log vocabulary's chain enum, so the field means "resolved to a chain the service knows" - NOT "a chain this
+        // handler serves". The enum is deliberately wider than this route (it holds linea, scroll, zksync-era and mantle
+        // beside the seven gas serves), and it is not narrowed here, because the wide set is what makes the guard safe for
+        // any caller: the worst a second caller can do is log a wrong-but-closed value, never the caller's text. Anything
+        // outside the enum lands in "other", and the caller's raw string never appears on the line. A refusal that never
+        // resolved a chain attaches nothing, so the key is absent - omission is the record, not a guess, and it matches
+        // receipt_id (omitted when there is none) rather than error_code (always present, null when empty).
+        ...(route === "/v1/gas-price" && typeof details.resolvedChain === "string" ? { resolved_chain: CHAINS.has(details.resolvedChain) ? details.resolvedChain : "other" } : {}),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }
