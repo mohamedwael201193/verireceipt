@@ -190,8 +190,14 @@ type BlockSpec = { kind: 'explicit'; block: bigint } | { kind: 'latest' };
 // Every field a caller reads for a result stays present and null when nothing was
 // measured: unknown is not zero, and a refusal is not an answer.
 function noValue(over: Record<string, unknown> = {}): Record<string, unknown> {
+    // The unit belongs to the chain being read, and this is the line that sets it for every limitation and
+    // every unmeasured answer: a bsc refusal is BNB, not ETH. (Line 431's archive envelope already took the
+    // unit from NATIVE and was never the defect; a fix aimed there would edit working code and leave this
+    // one saying ETH.)
+    const unitChain = typeof over.chain === 'string' ? over.chain : null;
     return {address: null, chain: null, block: null, block_source: null, block_hash: null,
-        balance_gwei: null, balance_wei: null, balance_eth: null, balance_eth_unit: 'ETH',
+        balance_gwei: null, balance_wei: null, balance_eth: null,
+        balance_eth_unit: unitChain === null ? 'ETH' : NATIVE[unitChain] ?? 'ETH',
         tx_count: null, metric: null, status: 'no_data', ...over};
 }
 /** The lowest finalized head any source reports. Every source is at or past it, so a
@@ -350,11 +356,19 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
     const primaryUrls = METRIC_RPCS[chain];
     const pendingUrls = [...primaryUrls];
     let extrasQueued = false;
+    // What was actually polled. pendingUrls is the configured list and grows when the extras are queued, so
+    // reporting its length claimed sources we never asked: the bsc replay answered "0 of 3" while exactly two
+    // URLs had been requested.
+    let attempted = 0;
     for (let urlIndex = 0; urlIndex < pendingUrls.length; urlIndex++) {
         const url = pendingUrls[urlIndex];
+        // Counted at the FIRST call to this URL, not at the top of the iteration: a URL that is never contacted
+        // (the deadline lands first, or the request never leaves) was not polled and must not be reported as if
+        // it had been. That is the difference the sentence used to get wrong when it said "0 of 3" about two.
+        let contacted = false;
         try {
             const raw: string[] = [];
-            const request = async (m: string, p: unknown[]) => { const x = await call(url, m, p, deadline); raw.push(x.raw); return x.result; };
+            const request = async (m: string, p: unknown[]) => { if (!contacted) { contacted = true; attempted++; } const x = await call(url, m, p, deadline); raw.push(x.raw); return x.result; };
             if (qty(await request('eth_chainId', [])) !== qty(IDS[chain]))
                 throw new MetricProviderFailure('wrong_chain','wrong chain');
             const finalized = await request('eth_getBlockByNumber', ['finalized', false]);
@@ -390,7 +404,11 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
         }
         const wins = [...groups.values()].find(v => v.length >= 2);
         if (!wins) {
-            if (!extrasQueued && urlIndex === primaryUrls.length - 1 && legs.length < 2 && !deadlineHit && archiveEvidence.length === 0) {
+            // Archive errors used to suppress the third opinion entirely: `archiveEvidence.length === 0` meant
+            // that two primaries answering "missing trie node" were exactly the case where the extras were
+            // never asked, which is the one case they exist for. A source that could not serve the block is a
+            // reason to ask another, not a reason to stop asking.
+            if (!extrasQueued && urlIndex === primaryUrls.length - 1 && legs.length < 2 && !deadlineHit) {
                 extrasQueued = true;
                 pendingUrls.push(...(metricExtras[chain] ?? []));
             }
@@ -467,15 +485,31 @@ async function runMetricWorkflow(address:string,block:bigint,chain:string,metric
             {finalized_heads: heads.map(h => h.toString()), provider_failures: providerFailures});
     }
     const answered = legs.length;
+    // The refusal sentence has to name the failures that happened rather than a count of sources that did not
+    // produce a leg: "0 of 3 answered" was false twice over on the bsc replay, where two sources answered with
+    // archive errors and the third was never asked, and it hides a wrong-chain answer behind an archive claim.
+    const archiveCount = archiveEvidence.length;
+    const wrongChainCount = providerFailures.filter(f => f === 'wrong_chain').length;
+    const otherFailureCount = Math.max(0, errors.length - archiveCount - wrongChainCount);
+    const failureMix: string[] = [];
+    if (archiveCount > 0) failureMix.push(`${archiveCount} returned an archive-state error`);
+    if (wrongChainCount > 0) failureMix.push(`${wrongChainCount} answered about a different chain`);
+    if (otherFailureCount > 0) failureMix.push(`${otherFailureCount} failed for another reason`);
+    const mixText = failureMix.length ? ` (${failureMix.join(', ')})` : '';
+    const answeredText = answered === 0
+        ? `no source returned a value${mixText}`
+        : answered === 1
+            ? `one source returned a value and no second source agreed${mixText}`
+            : `${answered} of ${attempted} sources returned a value and none agreed${mixText}`;
     const notices: Record<string, string> = {
         deadline: `No verified value was measured for this address at block ${block} on ${chain}: the read did not finish inside its time budget, and ${answered} of ${pendingUrls.length} sources produced a leg. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
-        insufficient_providers: `No verified value was measured for this address at block ${block} on ${chain}: ${answered} of ${pendingUrls.length} sources answered, so no two-source agreement was reached. Unavailable is not zero.`,
+        insufficient_providers: `No verified value was measured for this address at block ${block} on ${chain}: of ${attempted} sources asked, ${answeredText}. No two-source agreement was reached and no value is claimed. Unavailable is not zero.`,
         hash_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered returned different block identities for that block, so no two-source agreement was reached. Unavailable is not zero.`,
         balance_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered agreed on the block but reported different balances, so no value is claimed. Unavailable is not zero.`,
         nonce_mismatch: `No verified value was measured for this address at block ${block} on ${chain}: the sources that answered agreed on the block and the balance but reported different transaction counts, so no value is claimed. Unavailable is not zero.`,
     };
     return limitation('METRIC_QUORUM_UNAVAILABLE', 'unavailable', notices[limitationReason] ?? notices.insufficient_providers,
-        {sources_answered: answered, sources_attempted: pendingUrls.length,
+        {sources_answered: answered, sources_attempted: attempted,
             distinct_block_identities: new Set(legs.map(l => l.hash)).size},
         {legs: legs.map(l => ({url: l.url, hash: l.hash, balance: l.balance, nonce: l.nonce})),
             unavailable_sources: errors, provider_failures: providerFailures});

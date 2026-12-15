@@ -56,7 +56,10 @@ describe("the fallback tier carries a quorum when primaries fail", () => {
     expect(urls.some(isFallback)).toBe(false);
   });
 
-  it("an archive-state failure does not pull in the fallback tier", async () => {
+  // Reversed on 2026-12-15: an archive-state failure used to be the one case where the extra tier was never
+  // asked, which is the case it exists for. It is asked now; when every source is out of archive state the
+  // answer is still the disclosed no_data rather than a value, because no leg was produced.
+  it("an archive-state failure asks the fallback tier, and an all-archive scan stays a disclosed no_data", async () => {
     const archive = JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "missing trie node" } });
     const f = vi.fn(async (_u: string, o: any) => {
       const q = JSON.parse(o.body);
@@ -67,7 +70,8 @@ describe("the fallback tier carries a quorum when primaries fail", () => {
     const out = await handleOnchainMetric({ address, block: "100" });
     expect(out.status).toBe("no_data");
     expect(out.reason_code).toBe("archive_state_unavailable");
-    expect(f.mock.calls.every(([u]) => !isFallback(String(u)))).toBe(true);
+    expect(String(out.answer)).toContain("Archive-block disclosure");
+    expect(f.mock.calls.some(([u]) => isFallback(String(u)))).toBe(true);
   });
 });
 
