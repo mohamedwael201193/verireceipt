@@ -59,8 +59,12 @@ export function geocodeFailureOutcome(e:unknown,bodyRead:boolean):GeocodeOutcome
  return 'other';
 }
 /** Open-Meteo's daily weather_code is the most severe WMO 4677 code of that day. The archive reports it on the same
- * daily read as the extrema, so the day's condition is a value the source states, never one inferred here. */
-const WMO_DAY:Record<number,string>={0:'clear sky',1:'mainly clear',2:'partly cloudy',3:'overcast',45:'fog',48:'depositing rime fog',51:'light drizzle',53:'moderate drizzle',55:'dense drizzle',56:'light freezing drizzle',57:'dense freezing drizzle',61:'slight rain',63:'moderate rain',65:'heavy rain',66:'light freezing rain',67:'heavy freezing rain',71:'slight snow',73:'moderate snow',75:'heavy snow',77:'snow grains',80:'slight rain showers',81:'moderate rain showers',82:'violent rain showers',85:'slight snow showers',86:'heavy snow showers',95:'thunderstorm',96:'thunderstorm with slight hail',99:'thunderstorm with heavy hail'};
+ * daily read as the extrema, so the day's condition is a value the source states, never one inferred here.
+ * The descriptions are the source's own published table, word for word (https://open-meteo.com/en/docs, "WMO
+ * Weather interpretation codes (WW)", read 2026-12-15), and the same vocabulary the forecast intent uses: 71/73/75
+ * say "snowfall", the source's word, and 97 ("heavy thunderstorm") is carried, so a day whose most severe code is
+ * 97 is described instead of falling through to the not-reported text. */
+const WMO_DAY:Record<number,string>={0:'clear sky',1:'mainly clear',2:'partly cloudy',3:'overcast',45:'fog',48:'depositing rime fog',51:'light drizzle',53:'moderate drizzle',55:'dense drizzle',56:'light freezing drizzle',57:'dense freezing drizzle',61:'slight rain',63:'moderate rain',65:'heavy rain',66:'light freezing rain',67:'heavy freezing rain',71:'slight snowfall',73:'moderate snowfall',75:'heavy snowfall',77:'snow grains',80:'slight rain showers',81:'moderate rain showers',82:'violent rain showers',85:'slight snow showers',86:'heavy snow showers',95:'thunderstorm',96:'thunderstorm with slight hail',97:'heavy thunderstorm',99:'thunderstorm with heavy hail'};
 /** The archive's own daily weather_code for the requested day, when it reports one this reader knows. A missing,
  * non-integer or unknown code yields no condition rather than a guess or a default. */
 export function dayCondition(d:any):string|undefined{

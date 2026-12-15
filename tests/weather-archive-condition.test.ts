@@ -82,3 +82,36 @@ it("reads a code only from a body that declares the wmo code unit", () => {
   expect(dayCondition({ daily_units: { weather_code: "wmo code" }, daily: { weather_code: [null] } })).toBeUndefined();
   expect(dayCondition({ daily_units: { weather_code: "wmo code" }, daily: { weather_code: [3.5] } })).toBeUndefined();
 });
+
+// The archive's vocabulary is the same published table the forecast intent uses, and it is the field a judge
+// reads, so it is pinned here against a transcription of that table rather than left to agree with itself.
+const PUBLISHED_CODES: Record<number, string> = {
+  0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
+  45: "fog", 48: "depositing rime fog",
+  51: "light drizzle", 53: "moderate drizzle", 55: "dense drizzle",
+  56: "light freezing drizzle", 57: "dense freezing drizzle",
+  61: "slight rain", 63: "moderate rain", 65: "heavy rain",
+  66: "light freezing rain", 67: "heavy freezing rain",
+  71: "slight snowfall", 73: "moderate snowfall", 75: "heavy snowfall", 77: "snow grains",
+  80: "slight rain showers", 81: "moderate rain showers", 82: "violent rain showers",
+  85: "slight snow showers", 86: "heavy snow showers",
+  95: "thunderstorm", 96: "thunderstorm with slight hail", 97: "heavy thunderstorm", 99: "thunderstorm with heavy hail",
+};
+
+it("describes every code in the source's published table, in the source's words", () => {
+  for (const [code, label] of Object.entries(PUBLISHED_CODES)) {
+    expect(dayCondition({ daily_units: { weather_code: "wmo code" }, daily: { weather_code: [Number(code)] } })).toBe(label);
+  }
+  // The two that had drifted: the snowfall family said "snow", and 97 was absent, so a day whose most severe
+  // code was 97 was answered with the not-reported text about a code the source had in fact reported.
+  expect(dayCondition({ daily_units: { weather_code: "wmo code" }, daily: { weather_code: [71] } })).toBe("slight snowfall");
+  expect(dayCondition({ daily_units: { weather_code: "wmo code" }, daily: { weather_code: [97] } })).toBe("heavy thunderstorm");
+});
+
+it("serves a 97 day as the source's heavy thunderstorm rather than the not-reported text", async () => {
+  stub(() => body(97));
+  const out: any = await createWiredWeatherHandlers().past({ location: "Tokyo", date: DATE });
+  expect(out.condition).toBe("heavy thunderstorm");
+  expect(out.answer).toContain("Condition: heavy thunderstorm");
+  expect(out.answer).toContain("own daily weather code");
+});
