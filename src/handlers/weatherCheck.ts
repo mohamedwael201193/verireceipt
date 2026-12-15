@@ -193,6 +193,23 @@ const MODEL_TIMEOUT_MS = 6000;
 const MODEL_BUDGET_FLOOR_MS = 1200;
 const MODEL_UA = 'VeriReceipt/1.0 (weather check model temperature)';
 
+/** How long one model read is reused for the exact coordinate it was read for. Open-Meteo's `current` block advances
+ * every 15 minutes, so a minute of reuse cannot serve an observation the upstream has already moved past, and the
+ * served answer still reports the observation time it actually carries. The key is the exact coordinate pair the caller
+ * asked for: two different coordinates never share an entry, because rounding them together would serve one grid cell's
+ * value under another cell's name. */
+const MODEL_CACHE_TTL_MS = 60_000;
+const MODEL_CACHE_MAX = 64;
+interface CachedModelRead { value: ModelTemperature; fetchedAt: string; storedAtMs: number }
+const modelCache = new Map<string, CachedModelRead>();
+/** Test-only: drop every cached read so one test cannot inherit another's entry. */
+export function resetModelCacheForTests(): void { modelCache.clear(); }
+/** The cache key. Exported so a test can assert two coordinates produce two keys rather than trusting the shape. */
+export function modelCacheKey(lat: number, lon: number): string { return `${lat},${lon}`; }
+/** A model read plus what a reader needs to know about how it was obtained: the time the upstream was actually read, and
+ * whether the bytes came from the cache. A cached answer must never present the cache's clock as a fresh fetch. */
+export interface ModelRead { fetchedAt: string; cache: { hit: boolean; stored_at: string | null; age_ms: number } }
+
 /** The Open-Meteo current temperature for a grid cell. `current=temperature_2m` with an explicit GMT/unixtime frame is
  * the shape this reads, and the unit is checked rather than assumed: an answer in Fahrenheit is not served as Celsius. */
 export function modelTemperatureUrl(lat: number, lon: number): string {
@@ -236,6 +253,28 @@ async function readModelTemperature(lat: number, lon: number, timeoutMs = MODEL_
   return body === null ? null : parseModelTemperature(body);
 }
 
+/** The model value for one coordinate, reusing a read made less than MODEL_CACHE_TTL_MS ago for that same coordinate.
+ * A FAILED read is never cached: an upstream that did not answer must be asked again on the next request rather than
+ * having its failure replayed as if it were a fresh answer. The returned fetchedAt is always the time the upstream was
+ * actually read, never the time this call ran, so a cache hit cannot claim a fresh fetch in the receipt. */
+async function readModelTemperatureCached(lat: number, lon: number, timeoutMs = MODEL_TIMEOUT_MS): Promise<{ model: ModelTemperature | null } & ModelRead> {
+  const key = modelCacheKey(lat, lon);
+  const now = Date.now();
+  const cached = modelCache.get(key);
+  if (cached && now - cached.storedAtMs < MODEL_CACHE_TTL_MS) {
+    return { model: cached.value, fetchedAt: cached.fetchedAt, cache: { hit: true, stored_at: new Date(cached.storedAtMs).toISOString(), age_ms: now - cached.storedAtMs } };
+  }
+  const model = await readModelTemperature(lat, lon, timeoutMs);
+  const fetchedAt = new Date().toISOString();
+  if (model) {
+    if (modelCache.size >= MODEL_CACHE_MAX) { const oldest = modelCache.keys().next().value; if (oldest !== undefined) modelCache.delete(oldest); }
+    modelCache.set(key, { value: model, fetchedAt, storedAtMs: Date.now() });
+  } else {
+    modelCache.delete(key);
+  }
+  return { model, fetchedAt, cache: { hit: false, stored_at: null, age_ms: 0 } };
+}
+
 /** Coordinates for a place name, from the same Open-Meteo geocoder the station path already calls. */
 async function geocodeForModel(text: string): Promise<{ lat: number; lon: number; place: string } | null> {
   const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(text)}&count=1&language=en&format=json`;
@@ -251,7 +290,7 @@ async function geocodeForModel(text: string): Promise<{ lat: number; lon: number
 /** The answer this intent serves: the model's decimal value for the location and time, with the station reading kept as a
  * disclosed cross-check in its own field. The prose says which quantity is which, because they are not the same thing. */
 async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: number; place: string | null } | null,
-  station: Record<string, unknown> | null): Promise<Record<string, unknown>> {
+  station: Record<string, unknown> | null, read: ModelRead): Promise<Record<string, unknown>> {
   const rawStation = station && station.measured !== false ? station.temperature_c : null;
   const stationValue = typeof rawStation === 'number' && Number.isFinite(rawStation) ? rawStation : null;
   const stationId = stationValue !== null && typeof station?.station === 'string' ? station.station : null;
@@ -264,11 +303,14 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
     ? ` Cross-check, a different quantity: the nearest METAR station${stationId ? `, ${stationId}${stationName ? ` (${stationName})` : ''},` : ''} reported ${stationValue} C at ${stationAt}. A station reading and a grid-cell model value are not the same measurement, so a gap between them is expected.`
     : ' No METAR station reading was available for this location and time, so no station cross-check is shown.';
   const answer = `Model temperature ${model.temperatureC} C for ${where} at ${model.observedAt}, from the Open-Meteo model on the ${grid} grid cell, in degrees Celsius with its decimals intact. This is a model analysis for that location and time, not a station observation.${crossCheck}`;
-  const fetchedAt = new Date().toISOString();
+  // The read time, not the time this answer was assembled: a cache hit carries the upstream read it came from, so the
+  // receipt cannot show a fresher fetch than actually happened.
+  const fetchedAt = read.fetchedAt;
   const evidence = JSON.stringify({
     model: { source: 'Open-Meteo forecast current temperature_2m', url, temperature_c: model.temperatureC, observed_at: model.observedAt, grid: { latitude: model.gridLat, longitude: model.gridLon } },
     station_cross_check: stationValue !== null ? { station: stationId, name: stationName, temperature_c: stationValue, observed_at: stationAt } : 'unavailable',
     source_policy: 'the served value is the model analysis for the location and time; a METAR station reading is disclosed beside it as a cross-check and never substituted silently',
+    cache: { hit: read.cache.hit, stored_at: read.cache.stored_at, age_ms: read.cache.age_ms, ttl_ms: MODEL_CACHE_TTL_MS },
     fetched_at: fetchedAt,
   });
   const receipt = makeReceipt(INTENT, url, evidence, 'Open-Meteo model analysis, decimals intact; METAR station reading kept as a disclosed cross-check');
@@ -288,7 +330,7 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
     ...(point ? { resolved_place: point.place } : {}),
     ...(typeof station?.station_distance_km === 'number' ? { station_distance_km: station.station_distance_km } : {}),
   }, receipt, { answer, verdict: 'verified', confidence: 0.9,
-    source: `${url}; Open-Meteo model analysis; fetched ${fetchedAt}` });
+    source: `${url}; Open-Meteo model analysis; ${read.cache.hit ? `served from a process cache entry stored ${read.cache.stored_at}, upstream read at ${fetchedAt}` : `fetched ${fetchedAt}`}` });
 }
 
 async function weatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -475,9 +517,10 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   // A model read the remaining budget cannot finish is not started: under the floor it would run past the source budget
   // and land the answer late, so the station path serves with its own sentence instead.
   const modelBudgetMs = sourceDeadline - Date.now();
-  const model = modelPoint && modelBudgetMs >= MODEL_BUDGET_FLOOR_MS
-    ? await readModelTemperature(modelPoint.lat, modelPoint.lon, Math.min(MODEL_TIMEOUT_MS, modelBudgetMs))
+  const modelRead = modelPoint && modelBudgetMs >= MODEL_BUDGET_FLOOR_MS
+    ? await readModelTemperatureCached(modelPoint.lat, modelPoint.lon, Math.min(MODEL_TIMEOUT_MS, modelBudgetMs))
     : null;
+  const model = modelRead?.model ?? null;
   if (winner === null && !model) {
     const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
       reason, fetchClass: lastFetchClass ?? "none", firstFailClass, failClassCounts, attemptsStarted, budgetLeftAtFirstFailMs, stationRankOfFirstFail, tried: tried.length, candidates: candidates.length,
@@ -507,7 +550,7 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
       ? { station: winner, station_name: run.obs.name, temperature_c: run.obs.temperatureC,
           observed_at: run.obs.observedAt, station_distance_km: resolved ? resolved.distanceKm : undefined }
       : null;
-    return modelAnswer(model, modelPoint, crossCheck);
+    return modelAnswer(model, modelPoint, crossCheck, modelRead ?? { fetchedAt: new Date().toISOString(), cache: { hit: false, stored_at: null, age_ms: 0 } });
   }
   station = winner!;
   const observation = obs!;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 const scratch = mkdtempSync("/tmp/weather-shapes-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); state.failSave = false; });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); state.failSave = false; resetModelCacheForTests(); });
 
 const state = vi.hoisted(() => ({ failSave: false }));
 vi.mock("../src/core/storage", async (orig) => {
@@ -17,7 +17,7 @@ vi.mock("../src/core/storage", async (orig) => {
     },
   };
 });
-import { handleWeatherCheck, resetWeatherSourcesForTests } from "../src/handlers/weatherCheck";
+import { handleWeatherCheck, resetModelCacheForTests, resetWeatherSourcesForTests } from "../src/handlers/weatherCheck";
 import { buildServer } from "../src/server";
 
 const heca = readFileSync(join(__dirname, "fixtures/weather-check/metar-heca.json"), "utf8");

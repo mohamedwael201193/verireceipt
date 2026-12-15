@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleWeatherCheck, modelTemperatureUrl, parseModelTemperature } from '../src/handlers/weatherCheck';
+import { handleWeatherCheck, modelTemperatureUrl, parseModelTemperature, resetModelCacheForTests } from '../src/handlers/weatherCheck';
 
 const heca = readFileSync(join(__dirname, 'fixtures/weather-check/metar-heca.json'), 'utf8');
 const stations = JSON.stringify([{ icaoId: 'HECA', siteType: ['METAR'], lat: 30.133, lon: 31.405, site: 'Cairo Intl' }]);
@@ -37,7 +37,7 @@ function stubModel(opts: { model: string | 'ERR'; station: string | 'ERR' }) {
 }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-23T00:00:00Z')); });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); resetModelCacheForTests(); });
 
 describe('the model value is served, the station reading is the cross-check', () => {
   it('a place name answers with the model temperature and discloses the station beside it', async () => {
