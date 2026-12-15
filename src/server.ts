@@ -271,8 +271,11 @@ export function buildServer(): FastifyInstance {
         // ANSWER CAPTURE (2026-12-15): record what we SAID beside the receipt that proves the evidence behind it, because
         // the receipt holds the upstream body and not the question or the answer. Fire-and-forget by contract - it is
         // started, never awaited, and captureAnswer swallows every failure - so no answer can be delayed or failed by it.
-        // After fillKnownClassFields so the recorded class is the one the served body carries.
-        void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: saveAnswerCapture });}
+        // It records the answer_class we LOGGED, which for most intents is not a field the served body carries.
+        // setImmediate, because on the SQLite backend saveAnswerCapture is synchronous up to its first suspension, so a
+        // direct call would run the write inside preSerialization and could block the reply; deferred, the promise starts
+        // after this hook returns and "started, never awaited" is true on both backends rather than on the one we run.
+        setImmediate(() => { void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: saveAnswerCapture }); });}
       if(payload&&typeof payload==='object'){const d=Object.getOwnPropertyDescriptor(payload,'liquidity_usd');if(d&&'value' in d&&d.value===null){const s=Object.getOwnPropertyDescriptor(payload,'data_status')?.value;requestNullAnswers.set(request,{disclosedNull:true,nullStatus:typeof s==='string'?s:'other'});}}} }catch{}return payload;
   });
   app.addHook("onRequest", async (request) => {

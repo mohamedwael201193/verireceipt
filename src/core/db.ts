@@ -1,4 +1,5 @@
 import {proofReceiptIds,evidenceBudgetBytes,logEvidencePrune} from './evidencePins';
+import {ANSWER_CAPTURE_MAX_ROWS, ANSWER_CAPTURE_RETENTION_DAYS} from './answerCapture';
 import {
   accessSync,
   closeSync,
@@ -804,6 +805,7 @@ export function getDb(): Database.Database {
       answer_truncated INTEGER NOT NULL DEFAULT 0,
       answer_class_json TEXT,
       receipt_id TEXT,
+      receipt_state TEXT NOT NULL DEFAULT 'none',
       served_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
@@ -1894,8 +1896,8 @@ export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRo
   database
     .prepare(
       `INSERT OR IGNORE INTO answer_captures
-       (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.capture_id,
@@ -1907,8 +1909,17 @@ export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRo
       row.answer_truncated,
       row.answer_class_json,
       row.receipt_id,
+      row.receipt_state,
       row.served_at,
     );
+  // Bounded retention, and only for this table: rows older than ANSWER_CAPTURE_RETENTION_DAYS or beyond
+  // ANSWER_CAPTURE_MAX_ROWS are deleted oldest first. miner_receipts and its evidence are never touched from here.
+  database
+    .prepare(`DELETE FROM answer_captures WHERE served_at < ?`)
+    .run(new Date(Date.now() - ANSWER_CAPTURE_RETENTION_DAYS * 86_400_000).toISOString());
+  database
+    .prepare(`DELETE FROM answer_captures WHERE capture_id NOT IN (SELECT capture_id FROM answer_captures ORDER BY served_at DESC, rowid DESC LIMIT ?)`)
+    .run(ANSWER_CAPTURE_MAX_ROWS);
 }
 
 /** Captures newest first, for the reader and the tests. */
@@ -1916,7 +1927,7 @@ export function readAnswerCaptures(limit = 100): import("./answerCapture").Answe
   const database = getDb();
   return database
     .prepare(
-      `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at
+      `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at
        FROM answer_captures ORDER BY served_at DESC, rowid DESC LIMIT ?`,
     )
     .all(limit) as import("./answerCapture").AnswerCaptureRow[];

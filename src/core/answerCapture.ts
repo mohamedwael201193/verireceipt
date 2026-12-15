@@ -34,12 +34,33 @@ export interface AnswerCaptureRow {
   answer_truncated: number;
   answer_class_json: string | null;
   receipt_id: string | null;
+  /** THREE STATES, because two of them look identical in a row: `written` when the answer carries a receipt id,
+   *  `unstored` when the handler tried to store one and could not (the body says receipt_stored false, and unstoredReceipt
+   *  has already deleted the id by then), `none` when the answer carries no receipt object at all. Without this, a measured
+   *  answer whose receipt failed to store and an answer that measured nothing produce byte-identical rows, and the field
+   *  that tells them apart is not stored anywhere. */
+  receipt_state: string;
   served_at: string;
 }
 
+/** How long a capture is kept, and how many. The capture table is our AUDIT LOG, not a proof: pruning it costs fidelity on
+ *  old rows and nothing else, and it is bounded so the table cannot grow without limit. It never touches miner_receipts -
+ *  the evidence store holds proofs and is not pruned by anything here. */
+export const ANSWER_CAPTURE_RETENTION_DAYS = 14;
+export const ANSWER_CAPTURE_MAX_ROWS = 20000;
+
+/** Cut to at most `max` BYTES without splitting a code point.
+ *
+ *  subarray(0, max) on the UTF-8 buffer splits a multi-byte character in half, and toString turns the remains into U+FFFD -
+ *  three bytes of a character we never served, on top of the cap the value claims to respect. So the cut backs off to the
+ *  last complete code point: UTF-8 continuation bytes are 10xxxxxx, and the first byte that is not one is the boundary. The
+ *  stored text is then always a prefix of what we served, and never longer than the cap. */
 function cap(value: string, max: number): { text: string; truncated: number } {
-  if (Buffer.byteLength(value, "utf8") <= max) return { text: value, truncated: 0 };
-  return { text: Buffer.from(value, "utf8").subarray(0, max).toString("utf8"), truncated: 1 };
+  const buf = Buffer.from(value, "utf8");
+  if (buf.length <= max) return { text: value, truncated: 0 };
+  let end = max;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return { text: buf.subarray(0, end).toString("utf8"), truncated: 1 };
 }
 
 function own(value: unknown, key: string): unknown {
@@ -71,7 +92,12 @@ export function buildAnswerCapture(input: {
       return JSON.stringify(seen);
     } catch { return "{}"; }
   })();
+  // params_json is ALWAYS valid JSON. A cut JSON document is not JSON at all, so an over-long parameter set is stored as
+  // an explicit wrapper carrying a capped prefix rather than as a truncated object that JSON.parse throws on.
   const cappedParams = cap(params, MAX_PARAMS_BYTES);
+  const paramsJson = cappedParams.truncated === 0
+    ? params
+    : JSON.stringify({ truncated: true, prefix: cap(params, MAX_PARAMS_BYTES - 64).text });
   let answerField: string | null = null;
   let answerText: string | null = null;
   for (const field of ANSWER_FIELDS) {
@@ -81,16 +107,19 @@ export function buildAnswerCapture(input: {
   const cappedAnswer = answerText === null ? { text: null as string | null, truncated: 0 } : cap(answerText, MAX_ANSWER_BYTES);
   const receipt = own(input.payload, "receipt");
   const receiptId = typeof own(receipt, "receipt_id") === "string" ? (own(receipt, "receipt_id") as string) : null;
+  const receiptStored = own(input.payload, "receipt_stored");
+  const receiptState = receiptId !== null ? "written" : receiptStored === false ? "unstored" : receipt !== undefined ? "unstored" : "none";
   return {
     capture_id: input.id ?? captureId(),
     intent: input.intent,
-    params_json: cappedParams.text,
+    params_json: paramsJson,
     params_truncated: cappedParams.truncated,
     answer_field: answerField,
     answer_text: cappedAnswer.text,
     answer_truncated: cappedAnswer.truncated,
     answer_class_json: input.answerClass ? JSON.stringify(input.answerClass) : null,
     receipt_id: receiptId,
+    receipt_state: receiptState,
     served_at: input.now ?? new Date().toISOString(),
   };
 }

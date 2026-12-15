@@ -1,4 +1,5 @@
 import {proofReceiptIds,logEvidencePrune} from './evidencePins';
+import {ANSWER_CAPTURE_MAX_ROWS, ANSWER_CAPTURE_RETENTION_DAYS} from './answerCapture';
 // PG-MIGRATE (2026-11-21): Postgres storage backend.
 //
 // WHY THIS EXISTS: the SQLite file lived on a Render persistent disk, and
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS answer_captures (
   answer_truncated INTEGER NOT NULL DEFAULT 0,
   answer_class_json TEXT,
   receipt_id TEXT,
+  receipt_state TEXT NOT NULL DEFAULT 'none',
   served_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
@@ -795,16 +797,23 @@ export async function getGridRangePg(nodeOrZone:string):Promise<{oldest:string|n
 export async function saveAnswerCapturePg(row: import("./answerCapture").AnswerCaptureRow): Promise<void> {
   await q(
     `INSERT INTO answer_captures
-     (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (capture_id) DO NOTHING`,
-    [row.capture_id, row.intent, row.params_json, row.params_truncated, row.answer_field, row.answer_text, row.answer_truncated, row.answer_class_json, row.receipt_id, row.served_at],
+     (capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (capture_id) DO NOTHING`,
+    [row.capture_id, row.intent, row.params_json, row.params_truncated, row.answer_field, row.answer_text, row.answer_truncated, row.answer_class_json, row.receipt_id, row.receipt_state, row.served_at],
+  );
+  // Bounded retention for THIS table only, oldest first. The evidence store is not touched: it holds proofs.
+  await q(`DELETE FROM answer_captures WHERE served_at < $1`, [new Date(Date.now() - ANSWER_CAPTURE_RETENTION_DAYS * 86_400_000).toISOString()]);
+  await q(
+    `DELETE FROM answer_captures WHERE capture_id IN (
+       SELECT capture_id FROM answer_captures ORDER BY served_at DESC, capture_id DESC OFFSET $1
+     )`, [ANSWER_CAPTURE_MAX_ROWS],
   );
 }
 
 export async function readAnswerCapturesPg(limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> {
   return await q<import("./answerCapture").AnswerCaptureRow>(
-    `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, served_at
-     FROM answer_captures ORDER BY served_at DESC LIMIT $1`,
+    `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, served_at
+     FROM answer_captures ORDER BY served_at DESC, capture_id DESC LIMIT $1`,
     [limit],
   );
 }
