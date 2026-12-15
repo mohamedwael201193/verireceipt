@@ -81,29 +81,16 @@ describe("/health serves both without work on the request path", () => {
   });
 });
 
-describe("the refusal counter counts something in production today", () => {
-  it("a second identical read refused by the in-flight set is counted, with an unknown holder age", async () => {
-    const { resetReserveFeedReadsForTests, handleReserveAttestation } = await import("../src/handlers/reserveAttestation");
-    const { recordRequestArrival } = await import("../src/core/requestMetrics");
-    resetRequestMetricsForTests();
-    resetReserveFeedReadsForTests();
-    vi.useFakeTimers();
-    const never: Promise<Response> = new Promise<Response>(() => {});
-    vi.stubGlobal("fetch", async () => await never);
-    const a = handleReserveAttestation({ asset: "WBTC" }).catch((e) => e);
-    const b = handleReserveAttestation({ asset: "WBTC" }).catch((e) => e);
-    await vi.advanceTimersByTimeAsync(9001);
-    await Promise.all([a, b]);
-    vi.useRealTimers();
-    resetReserveFeedReadsForTests();
-    const snap = feedReadRefusalSnapshot() as { total: number; by_feed_leg_selector: Record<string, { count: number; last_holder_age_ms: number }> };
-    // This is the mechanism the lease will replace: the second read is refused before any request is made. The counter
-    // must see it on the code that is live today, or the 10:28Z field would be a permanent zero.
-    expect(snap.total).toBeGreaterThan(0);
-    const entry = Object.entries(snap.by_feed_leg_selector)[0];
-    expect(entry[0].startsWith("WBTC|")).toBe(true);
-    // The old set keeps no start time, so the age is -1 (unknown) rather than a zero that would read as a live holder.
-    expect(entry[1].last_holder_age_ms).toBe(-1);
-    void recordRequestArrival;
-  }, 30000);
+describe("the refusal counter after the lease", () => {
+  // The test that lived here asserted that a second identical read is REFUSED by the in-flight set. The lease replaces
+  // that with joining, so on this branch the property moved: tests/feed-read-lease.test.ts asserts a shared read counts
+  // as a share and a refusal as a refusal, and that a refusal before any request is made is still counted. Keeping this
+  // block would have been a test asserting the mechanism this branch removes.
+  it("still exports a snapshot with both totals", async () => {
+    const { feedReadRefusalSnapshot, recordFeedReadRefusal } = await import("../src/core/requestMetrics");
+    recordFeedReadRefusal("WBTC", "eth.drpc.org", "0xfeaf968c", -1);
+    const snap = feedReadRefusalSnapshot() as { total: number; shared_total: number };
+    expect(snap.total).toBe(1);
+    expect(typeof snap.shared_total).toBe("number");
+  });
 });
