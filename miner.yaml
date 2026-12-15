@@ -2233,6 +2233,10 @@ intent_mapping:
         unit: "mm"
       condition:
         path: condition
+      day_in_progress:
+        path: day_in_progress
+      claim:
+        path: claim
 
   RETURN_POLICY_VERIFY_GENERAL:
     endpoint: /v1/return-policy

@@ -45,6 +45,9 @@ export interface DailyObservation {
     attributes: Record<string, string>;
     reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day'|'place-local calendar day (forecast)';
     method?:'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match'|'open_meteo_forecast_daily';
+    /** The place's UTC offset as the source reported it. "Today" is a place-local fact: at 23:30Z it is already
+     * tomorrow in Cairo, and a claim about the day in progress must use the place's calendar, not UTC's. */
+    utcOffsetSeconds?: number;
 }
 export interface DailyNoRecord {
     noRecord: true;

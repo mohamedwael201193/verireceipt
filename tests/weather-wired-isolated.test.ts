@@ -100,7 +100,7 @@ it('routes /v1/weather and /v1/weather-history are wired: current fails closed, 
     }
 });
 
-it('routes reject missing or future dates with 400 before any source call', async () => {
+it('routes refuse a missing date with 400 and answer dates past the horizon without a source call', async () => {
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
     const app = buildServer();

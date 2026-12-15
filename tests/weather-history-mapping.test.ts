@@ -22,7 +22,12 @@ it('declares the measured route with canonical location and date inputs and exac
   expect(mapping.output[field.name]).toEqual({path:field.name,...(field.unit?{unit:field.unit}:{})});
   expect(FIELD_FORMAT[intent][field.name].type).toBe(field.type);
  }
- expect(Object.keys(mapping.output)).toEqual(contract.response.fields.map((f:any)=>f.name));
+ // The official fields are declared exactly, and the only extras are the two this handler adds to carry its own
+ // claim: day_in_progress and claim. A field nobody declared is a field downstream cannot read, so the extras are
+ // named here rather than tolerated by a loose comparison.
+ const official=contract.response.fields.map((f:any)=>f.name);
+ const extras=Object.keys(mapping.output).filter((k)=>!official.includes(k));
+ expect(extras.sort()).toEqual(['claim','day_in_progress']);
  expect(endpoint.description).toContain('Missing or quality-failed days are refused');
 });
 it('a real archive capture supplies every mapped official field without inventing condition',async()=>{
@@ -30,8 +35,13 @@ it('a real archive capture supplies every mapped official field without inventin
  const row=capture.rows.find((r:any)=>r.location==='New York JFK');
  vi.stubGlobal('fetch',async(url:unknown)=>{expect(String(url)).toBe(row.url);return new Response(row.raw);});
  const out=await createWiredWeatherHandlers({boundNoaaFirst:true}).past({location:'New York JFK',date:'2026-11-01'});
+ // day_in_progress and claim are present only when they are true: a completed day carries neither, and their
+ // absence is the claim that the day is finished.
+ const optional=new Set(['day_in_progress','claim']);
  for(const [field,mapping] of Object.entries(OUTPUT_MAPPING[intent])){
-  const value=readPath(out,mapping.path);expect(valueMatchesFormat(value,FIELD_FORMAT[intent][field],field),field).toBe(true);
+  const value=readPath(out,mapping.path);
+  if(value===undefined&&optional.has(field))continue;
+  expect(valueMatchesFormat(value,FIELD_FORMAT[intent][field],field),field).toBe(true);
  }
  expect(out.temp_max_c).toBe(14.4);expect(out.temp_min_c).toBe(5.6);expect(out.precipitation_mm).toBe(0);
  expect(out.condition).toContain('not reported');expect(saveReceipt).toHaveBeenCalledTimes(1);

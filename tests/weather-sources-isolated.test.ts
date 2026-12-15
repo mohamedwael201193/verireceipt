@@ -10,5 +10,13 @@ it('invalid dates and dates past the horizon answer the limitation before any so
     expect(await h.past({ location: 'Synthetic City', date })).toMatchObject({ measured: false, verdict: 'unverified', receipt_stored: false }); expect(read).not.toHaveBeenCalled();
   // Today is a day the archive owns, so it is read rather than refused - the rule this change removed.
   const today = new Date().toISOString().slice(0, 10);
-  await h.past({ location: 'Synthetic City', date: today }).catch(() => undefined);
-  expect(read).toHaveBeenCalledTimes(1); });
+  const now = new Date().toISOString();
+  // A source that returns a valid record for today: the answer must carry the value and the in-progress claim, not
+  // merely prove that some read happened.
+  const good = { name: 'synthetic', approval, read: async () => ({ identity: weatherIdentity({ location: 'Synthetic City', date: today }), sourceUrl: 'https://example.org/daily', rawBody: 'synthetic', observedAt: now, fetchedAt: now, value: { station: 'USW00000000', name: 'Synthetic Station', date: today, latitude: 0, longitude: 0, tempMaxC: 20, tempMinC: 10, precipitationMm: 0, tracePrecipitation: false, attributes: {}, reportingPeriod: 'station-labelled climate day, not necessarily local midnight', utcOffsetSeconds: 0 } }) };
+  const h2 = createWeatherObservationHandlers({ current: [], past: [good as any] });
+  const answered: any = await h2.past({ location: 'Synthetic City', date: today });
+  expect(answered.temp_max_c).toBe(20);
+  expect(answered.day_in_progress).toBe(true);
+  expect(String(answered.answer)).toContain('recorded high so far 20 C');
+  expect(String(answered.answer)).toContain("still in progress at this place"); });

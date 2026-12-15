@@ -7,11 +7,12 @@ import { it, expect, vi, afterEach } from "vitest";
 vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => {}) }));
 import { createWiredWeatherHandlers } from "../src/handlers/weatherWired";
 import { answerDiagnostics } from "../src/core/answerClass";
+import { resetArchiveCacheForTests } from "../src/handlers/nasaPowerArchive";
 import { recordRequestCompletion } from "../src/core/requestMetrics";
 
 const raw = readFileSync("tests/fixtures/weather-archive/cairo-era5.json", "utf8");
 const day = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
-afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers(); resetArchiveCacheForTests(); });
 
 /** Both sources stubbed at fetch level, so the real source readers run. The archive and the forecast each answer a
  * single-day body for the date asked; every URL is recorded so a test can prove which source was contacted. */
@@ -37,7 +38,8 @@ it("a today-dated ask is answered from the archive and says the day is still in 
   expect(out.status).toBe("verified");
   expect(out.receipt).toBeTruthy();
   expect(out.day_in_progress).toBe(true);
-  expect(String(out.answer)).toContain("The day is still in progress, so this is the archive's current value for it and it can change as the day completes.");
+  expect(String(out.answer)).toContain("The day is still in progress at this place, so this is the archive's current value for it and it can change as the day completes.");
+  expect(String(out.answer)).toContain("high so far");
   expect(String(out.answer)).toContain("archive best-match series");
   // The forecast is never consulted for a day the archive owns, and its number never appears beside the archive's.
   expect(calls.some((u) => u.includes("/v1/forecast"))).toBe(false);
@@ -57,6 +59,9 @@ it("a day inside the forecast window is answered as a forecast and never describ
   expect(String(out.answer)).not.toContain("archive best-match series");
   expect(String(out.answer)).not.toContain("reanalysis");
   expect(String(out.answer)).not.toContain("The day is still in progress");
+  // A forecast has not happened yet, so the archive's "not when the weather happened" caveat does not belong here.
+  expect(String(out.answer)).not.toContain("not when the weather happened");
+  expect(String(out.answer)).toContain("when we fetched the forecast, not the day it describes");
   // The archive is never asked for a day it cannot serve.
   expect(calls.some((u) => u.includes("archive-api"))).toBe(false);
 });
@@ -73,6 +78,31 @@ it("a day past the forecast horizon is answered honestly, with the horizon named
   expect(calls).toHaveLength(0);
   // The body of an unmeasured answer keeps exactly the fields it had: this change adds no field to it.
   expect(Object.keys(out).sort()).toEqual(["answer", "checked_at", "condition", "confidence", "data_status", "date", "location", "measured", "precipitation_mm", "reason", "reason_code", "receipt", "receipt_stored", "source", "status", "summary", "temp_max_c", "temp_min_c", "verdict"]);
+});
+
+it("decides 'today' on the place's calendar, not UTC's", async () => {
+  // 23:30Z on the 15th is already 01:30 on the 16th in Cairo. The reviewer's frozen-clock case: Cairo's yesterday
+  // (2026-12-15) must NOT claim to be in progress, and Cairo's today (2026-12-16) must - even though UTC still says
+  // the 15th. The number is right for the date asked; the claim has to follow the place.
+  vi.useFakeTimers(); vi.setSystemTime("2026-12-15T23:30:00Z");
+  vi.stubGlobal("fetch", vi.fn(async (u: unknown) => {
+    const url = String(u);
+    if (url.includes("ncei")) return new Response("[]");
+    const body = JSON.parse(raw);
+    body.daily.time = [new URL(url).searchParams.get("start_date")!];
+    body.timezone = "Africa/Cairo"; body.utc_offset_seconds = 7200;
+    return new Response(JSON.stringify(body));
+  }));
+  try {
+    const yesterday = await createWiredWeatherHandlers().past({ location: "Cairo", date: "2026-12-15" }) as Record<string, unknown>;
+    expect(yesterday.day_in_progress).toBeUndefined();
+    expect(String(yesterday.answer)).not.toContain("still in progress");
+    expect(String(yesterday.answer)).not.toContain("so far");
+    const localToday = await createWiredWeatherHandlers().past({ location: "Cairo", date: "2026-12-16" }) as Record<string, unknown>;
+    expect(localToday.day_in_progress).toBe(true);
+    expect(String(localToday.answer)).toContain("already today at this place");
+    expect(String(localToday.answer)).toContain("so far");
+  } finally { vi.useRealTimers(); }
 });
 
 it("the answer states the weather and the source, not how we build the answer", async () => {
