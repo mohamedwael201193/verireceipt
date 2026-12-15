@@ -25,6 +25,18 @@ const GEO_VANCOUVER = readFileSync(join(FX, 'geocode-vancouver.json'), 'utf8');
 const GEO_MANSFIELD = readFileSync(join(FX, 'geocode-mansfield.json'), 'utf8');
 const GEO_NAKHON = readFileSync(join(FX, 'geocode-nakhon.json'), 'utf8');
 const FC_CAIRO = readFileSync(join(FX, 'forecast-cairo.json'), 'utf8');
+// TWO SYNTHETIC BODIES, and they say so in their names: the real ones are redundant across the three clauses of the rule,
+// so no single mutation of one clause can be observed on them - Mansfield's rivals fail the name test AND the population
+// test, Vancouver Island's fails the feature-code test. Each synthetic body isolates one clause:
+//   - springfield-nopop: a same-name rival in ANOTHER COUNTRY with a PPL code and NO population. It is a rival only if the
+//     population requirement is dropped, so it proves that requirement is what keeps a bare PPL code from being enough.
+//   - springfield-prefix: a same-country rival with a comparable population whose name merely STARTS with the queried
+//     name. It is a rival only if the exact-name requirement is dropped.
+const GEO_SPRINGFIELD_NOPOP = readFileSync(join(FX, 'geocode-springfield-nopop.json'), 'utf8');
+const GEO_SPRINGFIELD_PREFIX = readFileSync(join(FX, 'geocode-springfield-prefix.json'), 'utf8');
+//   - springfield-notplace: same name, same country, a real population, and feature_code ISL. It clears the name and the
+//     population branches and is excluded only by the populated-place requirement.
+const GEO_SPRINGFIELD_NOTPLACE = readFileSync(join(FX, 'geocode-springfield-notplace.json'), 'utf8');
 const FROZEN_UTC = '2026-11-23T10:00:00Z';
 
 function stub(geoBody: string) {
@@ -56,6 +68,24 @@ describe('the rule: which second candidate is plausible', () => {
     expect(resolveGeocode(GEO_NAKHON, 'Nakhon Ratchasima, Thailand').ambiguity).toBeUndefined();
   });
 
+  it('does not treat a bare PPL code with no population as a populated place', () => {
+    // Synthetic: same name, another country, PPL feature code, population absent. Without the population requirement this
+    // would be disclosed on the different-country branch alone.
+    expect(resolveGeocode(GEO_SPRINGFIELD_NOPOP, 'Springfield').ambiguity).toBeUndefined();
+  });
+
+  it('does not treat a name that merely STARTS with the queried name as a rival', () => {
+    // Synthetic: same country, PPL, 60,000 against the chosen 114,394 - it would clear the population branch if the name
+    // test were dropped.
+    expect(resolveGeocode(GEO_SPRINGFIELD_PREFIX, 'Springfield').ambiguity).toBeUndefined();
+  });
+
+  it('does not treat a non-place with the same name and a population as a populated place', () => {
+    // Synthetic: feature_code ISL, so the name and the population both pass and only the populated-place requirement keeps
+    // it out of the disclosure.
+    expect(resolveGeocode(GEO_SPRINGFIELD_NOTPLACE, 'Springfield').ambiguity).toBeUndefined();
+  });
+
   it('does not treat a different NAME as a rival, however large', () => {
     // Vancouver Island (748,937) outranks the chosen city by population and is not a candidate: a reference reading
     // "Vancouver" did not mean the island.
@@ -78,7 +108,13 @@ describe('the sentence', () => {
   it('says nothing extra for a name that matched one plausible place', async () => {
     stub(GEO_MANSFIELD);
     const out = (await handleWeatherForecast({ location: 'Mansfield, Ohio', window_hours: '24' })) as Record<string, any>;
-    expect(String(out.answer)).not.toContain('The name also matches');
+    const answer = String(out.answer);
+    // The SHAPE first, so a handler that fell over while building the clause cannot pass this test by producing no
+    // sentence at all: a real answer starts with the resolved place and carries the high and the low.
+    expect(answer).toMatch(/^Mansfield, Ohio, United States/);
+    expect(answer).toContain('high ');
+    expect(answer).toContain('low ');
+    expect(answer).not.toContain('The name also matches');
   });
 
   it('records the disclosed alternative in the evidence, not only in the sentence', async () => {
