@@ -990,8 +990,11 @@ export function parentChildrenCheck(
   if (children.length === 0) return null;
   const byChain: Record<string, number> = {};
   for (const child of children) {
-    const split = fullChainSplit(child.chainTvls);
-    if (split === null) continue;
+    // The per-chain map comes from the split cache, NOT from the entry: the cache holds STRIPPED entries, which never
+    // carry chainTvls, so reading child.chainTvls here could never fire in production even though it fires in a test
+    // that seeds raw entries. That is why the green suite was over a shape production does not have (2026-12-15).
+    const split = listsChainSplitFull.get(child.slug);
+    if (split === undefined) continue;
     for (const [chain, value] of Object.entries(split)) byChain[chain] = (byChain[chain] ?? 0) + value;
   }
   if (Object.keys(byChain).length === 0) return null;
@@ -1681,6 +1684,23 @@ export function __clearTvlCachesForTests(): void {
   protocolFillGen++;
 }
 
+/**
+ * Test hook that mirrors the FETCH path exactly (2026-12-15): the cache holds STRIPPED entries while both split maps
+ * are derived from the raw catalog, which is what production does. Seeding raw entries through
+ * __seedTvlCachesForTests proves the derivation and not the wiring - which is why a parent-split that could never fire
+ * in production shipped green - so any test of a cache-derived field must seed through this.
+ */
+export function __seedTvlListsAsFetchedForTests(
+  raw: ProtocolEntry[],
+  chains: ChainEntry[],
+  fetchedAtMs: number = Date.now(),
+): void {
+  protocolsCache = { data: stripProtocolEntries(raw), fetchedAt: fetchedAtMs };
+  chainsCache = { data: chains, fetchedAt: fetchedAtMs };
+  installListsChainSplit(deriveListsChainSplit(raw), fetchedAtMs);
+  installListsChainSplitFull(deriveListsChainSplitFull(raw));
+}
+
 /** Test hook: seed the in-memory lists caches (avoids live list fetches). */
 export function __seedTvlCachesForTests(
   protocols: ProtocolEntry[],
@@ -1707,10 +1727,14 @@ export function __seedTvlCachesForTests(
 // stale reuse on a failed refresh) — it never serves a request.
 
 interface CatalogChainSplits {
-  version: 1;
+  version: 2;
   source: typeof PROTOCOLS_URL;
   fetched_at: number;
+  /** Dominant chain per slug (the chain_tvl_usd source). */
   values: [string, number][];
+  /** Full per-chain split per slug (2026-12-15). The stripped cache entries never carry chainTvls, so this map is the
+   *  only way a restarted process can serve a split without waiting for a fresh /protocols fetch. */
+  full: [string, Record<string, number>][];
 }
 
 interface DiskListsEntry<T> {
@@ -1729,7 +1753,7 @@ function restoreListsChainSplit(entry: DiskListsEntry<ProtocolEntry>): void {
   const snapshot = candidate as Partial<CatalogChainSplits>;
   const age = Date.now() - entry.fetchedAt;
   if (
-    snapshot.version !== 1 || snapshot.source !== PROTOCOLS_URL ||
+    snapshot.version !== 2 || snapshot.source !== PROTOCOLS_URL ||
     !Number.isSafeInteger(entry.fetchedAt) || snapshot.fetched_at !== entry.fetchedAt ||
     age < 0 || age >= LISTS_TTL_MS || !Array.isArray(snapshot.values) ||
     snapshot.values.length > entry.data.length
@@ -1746,6 +1770,38 @@ function restoreListsChainSplit(entry: DiskListsEntry<ProtocolEntry>): void {
   // older disk state. A newer empty source snapshot deliberately clears it.
   if (listsChainSplitFetchedAt !== null && listsChainSplitFetchedAt >= entry.fetchedAt) return;
   installListsChainSplit(values, entry.fetchedAt);
+  // The full split is restored from the same file, under the same clock. Without this the split is empty after every
+  // restart until a fresh fetch, which on a day we deploy several times is most of the time we are being scored.
+  if (!Array.isArray(snapshot.full)) return;
+  const full = new Map<string, Record<string, number>>();
+  for (const pair of snapshot.full) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || !slugs.has(pair[0]) || full.has(pair[0])) return;
+    const chains = pair[1];
+    if (chains === null || typeof chains !== 'object' || Array.isArray(chains)) return;
+    const kept: Record<string, number> = {};
+    for (const [chain, value] of Object.entries(chains as Record<string, unknown>)) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return;
+      kept[chain] = value;
+    }
+    if (Object.keys(kept).length === 0) return;
+    full.set(pair[0], kept);
+  }
+  installListsChainSplitFull(full);
+}
+
+/**
+ * True when a persisted snapshot predates the current stripped-entry shape (2026-12-15). Such a file is still served
+ * for what it holds - slug, name, tvl, category - but it can never answer the 1d/7d change or the chain split, and the
+ * age-based refresh would not replace it for up to 23 hours. A stale-shape boot therefore starts the normal
+ * BACKGROUND fetch at once instead of waiting; the answer never blocks on it and serves the honest absence line
+ * meanwhile.
+ */
+function listsShapeIsStale(entry: DiskListsEntry<ProtocolEntry> | undefined): boolean {
+  if (entry === undefined) return false;
+  const first = entry.data[0] as unknown as Record<string, unknown> | undefined;
+  if (first === undefined || !Object.hasOwn(first, 'change_1d')) return true;
+  const snapshot = entry.chainSplits as Partial<CatalogChainSplits> | null | undefined;
+  return snapshot === null || snapshot === undefined || typeof snapshot !== 'object' || snapshot.version !== 2;
 }
 
 /** Test-only override for the disk-cache directory (tests use a temp dir). */
@@ -2281,9 +2337,11 @@ async function fetchListsLive(
         installListsChainSplit(splits, fetchedAt);
         // Chain-scoped "X on Y" must be answerable from the same raw
         // catalog, not only after a /protocol/{slug} fill.
-        installListsChainSplitFull(deriveListsChainSplitFull(raw));
-        freshChainSplits = { version: 1, source: PROTOCOLS_URL,
-          fetched_at: fetchedAt, values: [...splits] };
+        const full = deriveListsChainSplitFull(raw);
+        installListsChainSplitFull(full);
+        // Persisted with the catalog, so a restarted process can serve a split without waiting for a fresh fetch.
+        freshChainSplits = { version: 2, source: PROTOCOLS_URL,
+          fetched_at: fetchedAt, values: [...splits], full: [...full] };
       },
     ),
     loadOneList<ChainEntry>(
@@ -2415,13 +2473,20 @@ async function loadListsFromCache(
     protocolsCache = { data: disk.protocols.data, fetchedAt: disk.protocols.fetchedAt };
     chainsCache = { data: disk.chains.data, fetchedAt: disk.chains.fetchedAt };
     restoreListsChainSplit(disk.protocols);
-    // Oldest fetchedAt (see above): the cache is only as fresh as its
-    // stalest list.
-    maybeRefreshListsInBackground(
-      fetchImpl,
-      Math.min(disk.protocols.fetchedAt, disk.chains.fetchedAt),
-      disk,
-    );
+    if (listsShapeIsStale(disk.protocols)) {
+      // An old-shape snapshot can never answer the 1d/7d change or the split, and the age rule would leave it in place
+      // for up to 23 hours. Start the normal BACKGROUND fetch now: the answer serves what the file holds - slug, name,
+      // total, category - with the honest absence line, and never blocks on the ~9.9 MB read.
+      refreshListsInBackground(fetchImpl, disk);
+    } else {
+      // Oldest fetchedAt (see above): the cache is only as fresh as its
+      // stalest list.
+      maybeRefreshListsInBackground(
+        fetchImpl,
+        Math.min(disk.protocols.fetchedAt, disk.chains.fetchedAt),
+        disk,
+      );
+    }
     return { protocols: disk.protocols.data, chains: disk.chains.data };
   }
   // A5: bundled seed (same < 24h freshness bound as the disk cache) — a
@@ -2575,6 +2640,9 @@ export async function warmLists(
     // is absent, partial, or inside the 23h refresh lead.
     if (
       seededFetchedAt !== null &&
+      // A stale-shape snapshot is not a reason to skip the fetch: it cannot answer the change or the split, and
+      // waiting on the 23h refresh lead would leave those fields empty until tomorrow (2026-12-15).
+      !listsShapeIsStale(disk.protocols) &&
       now - seededFetchedAt < LISTS_TTL_MS - LISTS_REFRESH_LEAD_MS
     ) {
       return;

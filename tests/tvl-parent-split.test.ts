@@ -21,6 +21,7 @@ import {
   __awaitTvlProtocolFillForTests,
   __clearTvlCachesForTests,
   __seedTvlCachesForTests,
+  __seedTvlListsAsFetchedForTests,
   handleTvl,
   parentChildrenCheck,
 } from '../src/handlers/tvl';
@@ -71,7 +72,7 @@ afterAll(async () => {
 describe('a parent whose children reproduce its published total', () => {
   it('serves the children sum as the split, names the sum, and records the children and the diff', async () => {
     const snapshot = Date.now() - 60_000;
-    __seedTvlCachesForTests(COMPOUND_CHILDREN, CHAINS, snapshot);
+    __seedTvlListsAsFetchedForTests(COMPOUND_CHILDREN, CHAINS, snapshot);
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
 
@@ -102,7 +103,7 @@ describe('a parent whose children reproduce its published total', () => {
 describe('a parent whose children cannot account for its published total', () => {
   it('keeps the absence line and records the diff that disqualified the sum', async () => {
     const snapshot = Date.now() - 60_000;
-    __seedTvlCachesForTests(MORPHO_CHILDREN, CHAINS, snapshot);
+    __seedTvlListsAsFetchedForTests(MORPHO_CHILDREN, CHAINS, snapshot);
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'morpho' }, { fetchImpl: transport(calls, { tvl: { morpho: MORPHO_TOTAL } }) })) as Record<string, unknown>;
 
@@ -164,7 +165,7 @@ describe('the derivation never displaces a source that already answers', () => {
 
   it('lets a landed fill outrank the derived children sum on the next ask', async () => {
     const snapshot = Date.now() - 60_000;
-    __seedTvlCachesForTests(COMPOUND_CHILDREN, CHAINS, snapshot);
+    __seedTvlListsAsFetchedForTests(COMPOUND_CHILDREN, CHAINS, snapshot);
     const calls: string[] = [];
     // A /protocol payload with a real two-point history: parseProtocolReading refuses a history it cannot date,
     // and a refused parse would drop the fill instead of exercising the priority ladder this test is about.
@@ -190,7 +191,7 @@ describe('the derivation never displaces a source that already answers', () => {
 describe('the derivation costs no request-time fetch', () => {
   it('answers a parent from the snapshot alone, and still kicks the background fill without waiting for it', async () => {
     const snapshot = Date.now() - 60_000;
-    __seedTvlCachesForTests(COMPOUND_CHILDREN, CHAINS, snapshot);
+    __seedTvlListsAsFetchedForTests(COMPOUND_CHILDREN, CHAINS, snapshot);
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
 
@@ -206,6 +207,8 @@ describe('the derivation costs no request-time fetch', () => {
 
 describe('parentChildrenCheck decides the rule on the numbers alone', () => {
   it('reports balanced when the children sum to the total and unbalanced when they exceed it', () => {
+    // The check reads the split maps, so they must hold what a fetch would have derived.
+    __seedTvlListsAsFetchedForTests(COMPOUND_CHILDREN, CHAINS, Date.now() - 60_000);
     const compound = parentChildrenCheck('parent#compound-finance', COMPOUND_TOTAL, COMPOUND_CHILDREN);
     expect(compound).not.toBeNull();
     expect(compound!.balanced).toBe(true);
@@ -215,6 +218,7 @@ describe('parentChildrenCheck decides the rule on the numbers alone', () => {
     expect(compound!.byChain['Ethereum-borrowed']).toBeUndefined();
     expect(compound!.sumUsd).toBeCloseTo(COMPOUND_TOTAL, 4);
 
+    __seedTvlListsAsFetchedForTests(MORPHO_CHILDREN, CHAINS, Date.now() - 60_000);
     const morpho = parentChildrenCheck('parent#morpho', MORPHO_TOTAL, MORPHO_CHILDREN);
     expect(morpho).not.toBeNull();
     expect(morpho!.balanced).toBe(false);
@@ -225,6 +229,7 @@ describe('parentChildrenCheck decides the rule on the numbers alone', () => {
     expect(morphoChains.length).toBe(35);
     expect(morphoChains).toEqual(expect.arrayContaining(['Ethereum', 'Base', 'Robinhood Chain']));
 
+    __seedTvlListsAsFetchedForTests(COMPOUND_CHILDREN, CHAINS, Date.now() - 60_000);
     expect(parentChildrenCheck('parent#nothing', COMPOUND_TOTAL, COMPOUND_CHILDREN)).toBeNull();
   });
 });

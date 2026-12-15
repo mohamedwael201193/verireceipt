@@ -5152,7 +5152,12 @@ describe('catalog parent protocol resolution (epoch-35 Curve Finance regression)
       const out = await handleTvl({ protocol: 'Curve Finance' }, { fetchImpl: transport(calls) });
       expect(out.protocol_or_chain).toBe('curve-finance');
       expect(out.tvl_usd).toBe(Number(total));
-      expect(calls).not.toContain('https://api.llama.fi/protocols');
+      // REVERSED for the DISK mode (2026-12-15): a file in the old shape can never answer the 1d/7d change or the
+      // split, so the background fetch starts at once instead of the age rule leaving it in place for up to 23 hours.
+      // Memory seeding reads no file, so it still fetches nothing.
+      await __awaitTvlBackgroundRefreshForTests();
+      if (mode === 'disk') expect(calls).toContain('https://api.llama.fi/protocols');
+      else expect(calls).not.toContain('https://api.llama.fi/protocols');
       await __awaitTvlProtocolFillForTests();
     });
   }

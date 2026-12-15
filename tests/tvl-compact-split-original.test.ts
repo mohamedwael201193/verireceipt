@@ -37,9 +37,15 @@ let cacheDir: string;
 const protocolPath = () => join(cacheDir, 'tvl-protocols.json');
 function disk(): Record<string, any> { return JSON.parse(readFileSync(protocolPath(), 'utf8')); }
 function persist(value: unknown) { writeFileSync(protocolPath(), JSON.stringify(value)); }
+const NON_CHAIN = /(?:^|-)(?:borrowed|staking|pool2|vesting|offers|treasury|owntokens)$/i;
+/** The persisted snapshot shape (version 2, 2026-12-15): the dominant map plus the FULL per-chain map, so a restarted
+ *  process can serve a split without waiting for a fresh fetch. */
 function metadata(at: number = NOW): Record<string, any> {
-  return { version: 1, source: PROTOCOLS, fetched_at: at,
-    values: subjects.map(s => [s.entry.slug, s.expected_chain_tvl_usd]) };
+  return { version: 2, source: PROTOCOLS, fetched_at: at,
+    values: subjects.map(s => [s.entry.slug, s.expected_chain_tvl_usd]),
+    full: subjects.map(s => [s.entry.slug, Object.fromEntries(
+      Object.entries(s.entry.chainTvls ?? {}).filter(([k, v]) => !NON_CHAIN.test(k) && typeof v === 'number' && v > 0),
+    )]) };
 }
 function transport(lists: boolean) {
   const calls: string[] = [];
@@ -125,7 +131,11 @@ describe('ordinary-source compact split persistence', () => {
     await warmLists({ fetchImpl: local.fetchImpl });
     const out = await handleTvl({ protocol: entries[0].slug }, { fetchImpl: local.fetchImpl });
     await assertReceipt(out, subjects[0], null);
-    expect(local.calls.filter(url => url === PROTOCOLS || url === CHAINS)).toEqual([]);
+    // REVERSED 2026-12-15: a snapshot without the current shape can never answer the change or the split, and the age
+    // rule would leave it in place for up to 23h, so the background fetch is STARTED. The old assertion here demanded
+    // that nothing be fetched, which is the rule that kept the split empty after every deploy.
+    await __awaitTvlBackgroundRefreshForTests();
+    expect(local.calls.filter(url => url === PROTOCOLS || url === CHAINS).length).toBeGreaterThan(0);
   });
   it('an older disk snapshot does not replace a newer in-memory source projection', async () => {
     await capture(NOW - 2 * HOUR); __clearTvlCachesForTests();
@@ -155,7 +165,7 @@ describe('ordinary-source compact split persistence', () => {
 });
 
 const invalidMetadata: [string, (value: Record<string, any>) => void][] = [
-  ['unknown version', m => { m.version = 2; }],
+  ['unknown version', m => { m.version = 3; }],
   ['wrong source', m => { m.source = CHAINS; }],
   ['mismatched older source timestamp', m => { m.fetched_at -= 1; }],
   ['mismatched newer source timestamp', m => { m.fetched_at += 1; }],
@@ -176,7 +186,13 @@ for (const [name, corrupt] of invalidMetadata) it(`ignores optional metadata wit
   __clearTvlCachesForTests(); const local = transport(false);
   await warmLists({ fetchImpl: local.fetchImpl });
   expect(__getTvlChainSplitForTests(entries[0].slug)).toBeUndefined();
-  expect(local.calls).toEqual([]);
+  // Metadata we cannot read never yields a split, and it never breaks the list. Whether a fetch starts depends on
+  // whether the file still LOOKS like the current shape (2026-12-15): a wrong version is shape-stale and refreshes at
+  // once (tests/tvl-lists-disk-shape.test.ts pins that), while a current-shape file with one corrupt tuple keeps the
+  // ordinary age-based refresh. This loop asserts only what holds for every case.
+  // A wrong VERSION is shape-stale, so that one case starts the fetch at once; every other corruption leaves the file
+  // looking current and keeps the ordinary age-based refresh.
+  expect(local.calls.filter((url) => url === PROTOCOLS)).toHaveLength(name === 'unknown version' ? 1 : 0);
 });
 for (const [name, age] of [['exactly 24h old', 24 * HOUR], ['seven days old', 7 * 24 * HOUR], ['future dated', -1000]] as const) {
   it(`does not restore context from a ${name} source snapshot`, async () => {
