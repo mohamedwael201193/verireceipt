@@ -87,7 +87,7 @@ it('a fallback read of a day that already ended at the place is not called a day
   const answer=String(out.answer);
   expect(answer).not.toContain('still in progress');
   expect(answer).not.toContain('so far');
-  expect(answer).not.toContain("archive's current value");
+  expect(answer).not.toContain('current value from the archive');
   expect(answer).toContain('best_match');
   expect(calls.some(u=>u.includes('models=best_match'))).toBe(true);
 });
@@ -102,8 +102,8 @@ it('a fallback read of a day still in progress at the place names the source tha
   expect(out).toMatchObject({source_method:'open_meteo_best_match',day_in_progress:true});
   const answer=String(out.answer);
   expect(answer).toContain('high so far 8.8 C');
-  expect(answer).toContain("best_match model analysis's current value");
-  expect(answer).not.toContain("the archive's current value");
+  expect(answer).toContain('the current value from that best_match model analysis for it');
+  expect(answer).not.toContain('current value from the archive');
   expect(String(out.claim)).toContain('best_match');
 });
 

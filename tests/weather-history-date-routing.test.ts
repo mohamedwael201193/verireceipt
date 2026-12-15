@@ -38,7 +38,7 @@ it("a today-dated ask is answered from the archive and says the day is still in 
   expect(out.status).toBe("verified");
   expect(out.receipt).toBeTruthy();
   expect(out.day_in_progress).toBe(true);
-  expect(String(out.answer)).toContain("The day is still in progress at this place, so this is the archive's current value for it and it can change as the day completes.");
+  expect(String(out.answer)).toContain("The day is still in progress at this place, so this is the current value from the archive for it and it can change as the day completes.");
   expect(String(out.answer)).toContain("high so far");
   expect(String(out.answer)).toContain("archive best-match series");
   // The forecast is never consulted for a day the archive owns, and its number never appears beside the archive's.

@@ -19,4 +19,8 @@ it('invalid dates and dates past the horizon answer the limitation before any so
   expect(answered.temp_max_c).toBe(20);
   expect(answered.day_in_progress).toBe(true);
   expect(String(answered.answer)).toContain('recorded high so far 20 C');
-  expect(String(answered.answer)).toContain("still in progress at this place"); });
+  expect(String(answered.answer)).toContain("still in progress at this place");
+  // The station variant of the note used to end "the station's record for it so far", a second "so far" after the
+  // three that belong to the measured high, low and precipitation. Exactly three is the claim: one per measured field.
+  expect(String(answered.answer)).toContain('this is the station record for it and it can change as the day completes');
+  expect((String(answered.answer).match(/so far/g) ?? []).length).toBe(3); });

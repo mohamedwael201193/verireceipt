@@ -79,10 +79,10 @@ const inProgressNote = (v: { date: string; utcOffsetSeconds?: number; method?: s
   if (!isDayInProgress(v)) return '';
   const tail = ' and it can change as the day completes.';
   if (v.method === 'open_meteo_forecast_daily') return ' This day is today at this place, so the forecast covers a day still in progress' + tail;
-  if (v.method === 'open_meteo_best_match') return " The day is still in progress at this place, so this is the best_match model analysis's current value for it" + tail;
-  if (v.method === 'open_meteo_archive_default') return " The day is still in progress at this place, so this is the archive's current value for it" + tail;
-  if (v.method === 'nasa_power_merra2') return ' The day is still in progress at this place, so this is the MERRA-2 reanalysis current value for it' + tail;
-  return " The day is still in progress at this place, so this is the station's record for it so far" + tail;
+  if (v.method === 'open_meteo_best_match') return ' The day is still in progress at this place, so this is the current value from that best_match model analysis for it' + tail;
+  if (v.method === 'open_meteo_archive_default') return ' The day is still in progress at this place, so this is the current value from the archive for it' + tail;
+  if (v.method === 'nasa_power_merra2') return ' The day is still in progress at this place, so this is the current value from the MERRA-2 reanalysis for it' + tail;
+  return ' The day is still in progress at this place, so this is the station record for it' + tail;
 };
 
 export function dateNotArchivedAnswer(location: string, date: string, reasonCode: 'DATE_NOT_ARCHIVED' | 'DATE_UNREADABLE' | 'DATE_BEFORE_ARCHIVE' | 'DATE_BEYOND_FORECAST', classify?: WeatherRefusalClass, horizonDays?: number): Record<string, unknown> {
