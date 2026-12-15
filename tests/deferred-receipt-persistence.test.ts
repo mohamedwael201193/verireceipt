@@ -14,6 +14,7 @@ vi.mock("../src/core/storage", async original => {
   return { ...actual, saveReceipt: vi.fn(actual.saveReceipt) };
 });
 import { saveReceipt, getReceiptEvidence, closeStorage } from "../src/core/storage";
+import { resetReachabilityForTests } from "../src/core/sourceReachability";
 import { sha256Hex, type Receipt } from "../src/core/receipt";
 import { handleGasPrice } from "../src/handlers/gasPrice";
 import { handleMacro, resetMacroCachesForTests } from "../src/handlers/macroEconomic";
@@ -45,22 +46,38 @@ for (const name of ['macro_latest','macro_year']) {
   item.expected_fields.value=rows.find((row: {date:string})=>Number(row.date)===item.expected_fields.year).value;
   item.expected_fields.unit='% of total labour force';
 }
-fixture.scenarios.gas.expected_fields.fee_context_scope='fee context unavailable; no agreeing fixed-block hash/base fee quorum, capacity or source unavailable; nothing estimated';
-const responses = fixture.responses as RecordedResponse[];
+// The fee-context scope used to be pinned here as "fee context unavailable" because the capture it came from had no
+// agreeing base-fee quorum. The 2026-12-15 capture does have one (3/3), so the field is the capture's own value now:
+// the fixture is the witness, and an override here would assert a stale sentence against a real capture.
+const responses = fixture.responses as (RecordedResponse & { scenario?: string })[];
+// The JSON-RPC id is a per-call correlator, not part of what was asked, so it is normalized out of the replay key: the
+// handler numbers its calls, and a capture that keyed on the id would miss its own recorded response on replay.
 const key = (url: string, method: string, body: unknown) => JSON.stringify([url, method, body]);
+/** Tagged rows are matched with the JSON-RPC id normalized out: the handler numbers its calls, so a capture that keyed
+ * on the id would miss its own recorded response on replay. The untagged prior rows are matched exactly as before, so
+ * the wallet replay keeps the byte-exact sequence it was captured with. */
+const taggedKey = (url: string, method: string, body: unknown) =>
+  JSON.stringify([url, method, body && typeof body === "object" ? { ...(body as Record<string, unknown>), id: 0 } : body]);
+// Rows are served per scenario first. A single untagged list cannot replay these captures faithfully: the cursor
+// resets per scenario, so a key two scenarios share (eth_blockNumber, eth_gasPrice) would hand the second scenario the
+// first scenario's row, and the evidence bytes then differ from what the capture recorded. Untagged rows are the
+// legacy worldbank capture the Aruba no-data control replays.
 const responseMap = new Map<string, RecordedResponse[]>();
+const legacyMap = new Map<string, RecordedResponse[]>();
 for (const row of responses) {
   if (sha256Hex(row.raw_text) !== row.sha256) throw new Error("Captured source bytes changed");
   const k = key(row.url, row.method, row.body);
-  responseMap.set(k, [...(responseMap.get(k) ?? []), row]);
+  if (row.scenario) { const tagged = row.scenario + "||" + taggedKey(row.url, row.method, row.body); responseMap.set(tagged, [...(responseMap.get(tagged) ?? []), row]); }
+  else legacyMap.set(k, [...(legacyMap.get(k) ?? []), row]);
 }
 let cursors = new Map<string, number>();
+let currentTag = "";
 const transport: typeof fetch = async (input, init) => {
   const url = String(input);
   const method = init?.method ?? "GET";
   const body = init?.body ? JSON.parse(String(init.body)) : null;
   const k = key(url, method, body);
-  const rows = responseMap.get(k);
+  const rows = responseMap.get(currentTag + "||" + taggedKey(url, method, body)) ?? legacyMap.get(k);
   // A native RPC leg without a captured response stays UNKNOWN, never a
   // fabricated vote. All served values/quorum counts must match the real run.
   if (!rows) throw new Error("No recorded source response for offline control");
@@ -70,23 +87,27 @@ const transport: typeof fetch = async (input, init) => {
   return new Response(row.raw_text, { status: row.status });
 };
 interface Scenario { name: string; route: string; captured: CapturedCase; handler: (query: Record<string, string | undefined>) => Promise<Record<string, unknown>> }
-const cases: Scenario[] = [
-  { name: "gas quorum", route: "/v1/gas-price", captured: fixture.scenarios.gas, handler: handleGasPrice },
-  { name: "macro latest published", route: "/v1/macro", captured: fixture.scenarios.macro_latest, handler: handleMacro },
-  { name: "macro explicit year", route: "/v1/macro", captured: fixture.scenarios.macro_year, handler: handleMacro },
-  { name: "token supply quorum", route: "/v1/token-supply", captured: fixture.scenarios.supply, handler: handleTokenSupply },
-  { name: "native wallet balance", route: "/v1/balance", captured: fixture.scenarios.balance_native, handler: handleBalance },
-  { name: "ERC20 wallet balance", route: "/v1/balance", captured: fixture.scenarios.balance_token, handler: handleBalance },
+const cases: (Scenario & { tag: string })[] = [
+  { name: "gas quorum", tag: "gas", route: "/v1/gas-price", captured: fixture.scenarios.gas, handler: handleGasPrice },
+  { name: "macro latest published", tag: "macro_latest", route: "/v1/macro", captured: fixture.scenarios.macro_latest, handler: handleMacro },
+  { name: "macro explicit year", tag: "macro_year", route: "/v1/macro", captured: fixture.scenarios.macro_year, handler: handleMacro },
+  { name: "token supply quorum", tag: "supply", route: "/v1/token-supply", captured: fixture.scenarios.supply, handler: handleTokenSupply },
+  { name: "native wallet balance", tag: "balance_native", route: "/v1/balance", captured: fixture.scenarios.balance_native, handler: handleBalance },
+  { name: "ERC20 wallet balance", tag: "balance_token", route: "/v1/balance", captured: fixture.scenarios.balance_token, handler: handleBalance },
 ];
 const expected = { status: 502, code: "RECEIPT_PERSIST_FAILED", message: "receipt evidence could not be stored; answer unavailable" };
 /** The supply intent answers 200 with nothing measured instead of a 502. */
 const unmeasuredSupply = { measured: false, reason_code: "RECEIPT_PERSIST_FAILED", total_supply: null, verdict: "unverified", confidence: 0 };
 const isSupply = (item: Scenario) => item.route === "/v1/token-supply";
-const call = (item: Scenario) => { cursors = new Map(); return item.handler(item.captured.query); };
+const call = (item: Scenario & { tag: string }) => { cursors = new Map(); currentTag = item.tag; return item.handler(item.captured.query); };
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.mocked(saveReceipt).mockReset().mockResolvedValue(undefined);
   resetMacroCachesForTests(); cursors = new Map();
+  currentTag = "";
+  // A scenario whose replay hits an unrecorded leg marks that endpoint unreachable, and the next scenario then routes
+  // around it and misses its own rows. Each scenario starts from a clean reachability table.
+  resetReachabilityForTests();
   vi.stubGlobal("fetch", transport);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "info").mockImplementation(() => {});
@@ -121,10 +142,10 @@ for (const item of cases) describe(item.name, () => {
     const LITERAL_SUMMARIES: Record<string, string> = {
       "macro latest published": "Mapping: unemployment rate -> World Bank SL.UEM.TOTL.ZS.",
       "macro explicit year": "Mapping: unemployment rate -> World Bank SL.UEM.TOTL.ZS.",
-      "token supply quorum": "DAI total supply on ethereum: 4360447151.513438 (finalized block, 2/3 sources agreed).",
-      "gas quorum": "Base fee, priority fee and block context unavailable; not estimated.",
-      "native wallet balance": "0x881d40237659c251811cec9c364ef91dc08d300c holds 0 ETH on ethereum (fixed block 26497442, selected below observed finalized heads, 3/3 sources agreed).",
-      "ERC20 wallet balance": "0x881d40237659c251811cec9c364ef91dc08d300c holds 475.040409 DAI on ethereum (fixed block 26497442, selected below observed finalized heads, 3/3 sources agreed).",
+      "token supply quorum": "DAI total supply on ethereum: 4224856598.671856 (finalized block, 3/3 sources agreed).",
+      "gas quorum": "Gas price on ethereum: 0.087328 gwei, so a 21,000-gas transfer costs about $0.002501.",
+      "native wallet balance": "0x881d40237659c251811cec9c364ef91dc08d300c holds 0 ETH on ethereum (fixed block 26634316, selected below observed finalized heads, 3/3 sources agreed).",
+      "ERC20 wallet balance": "0x881d40237659c251811cec9c364ef91dc08d300c holds 475.040409 DAI on ethereum (fixed block 26634316, selected below observed finalized heads, 3/3 sources agreed).",
     };
     const captured = item.captured.expected_fields as { answer: string; verdict: string };
     expect(fields).toEqual({ ...item.captured.expected_fields, checked_at: item.captured.clock,
@@ -162,6 +183,7 @@ for (const item of cases) describe(item.name, () => {
   });
   it("returns fixed HTTP502 without an answer, receipt or storage detail", async () => {
     vi.mocked(saveReceipt).mockRejectedValue(new Error("original-http-storage-detail"));
+    cursors = new Map(); currentTag = item.tag;
     const app = buildServer();
     try {
       const response = await app.inject({ method: "GET", url: item.route + "?" + new URLSearchParams(item.captured.query) });
