@@ -86,6 +86,8 @@ export interface PlaceAmbiguity {
   name: string;
   admin1?: string;
   country?: string;
+  /** The ISO region code the country label was built from, kept so the evidence names the source value as well. */
+  country_code?: string;
   description: string;
 }
 
@@ -101,10 +103,34 @@ export function haversineKm(aLat: number, aLon: number, bLat: number, bLon: numb
   return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-/** Fold a place string to a comparable form: lower case, accents and diacritics stripped, punctuation
- *  to spaces. */
-function foldPlace(value: string): string {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** Letters with a stroke or a ligature that NFD does NOT decompose into a base letter plus a combining mark. Without this
+ *  map the punctuation sweep below DELETES them: "Bodo" with an o-slash folds to "bod", "Sonderborg" to "s nderborg",
+ *  "Lodz" to "odz". That both loses the match against the same name spelled without the stroke and truncates the folded
+ *  string into collisions - "Bodo" folding to the same key as "Bod" is a latent wrong match, not a cosmetic one. */
+const STROKED_LETTERS: Record<string, string> = {
+  "\u00f8": "o", "\u00d8": "o",   // o-slash
+  "\u0142": "l", "\u0141": "l",   // l-stroke
+  "\u0111": "d", "\u0110": "d",   // d-stroke
+  "\u00f0": "d", "\u00d0": "d",   // eth
+  "\u00fe": "th", "\u00de": "th", // thorn
+  "\u00df": "ss",                  // eszett
+  "\u00e6": "ae", "\u00c6": "ae", // ae ligature
+  "\u0153": "oe", "\u0152": "oe", // oe ligature
+  "\u0127": "h",                   // h-stroke
+  "\u0131": "i",                   // dotless i
+  "\u0167": "t",                   // t-stroke
+};
+
+/** Fold a place string to a comparable form: stroked letters mapped to their base letter, then lower case, accents and
+ *  diacritics stripped, punctuation to spaces. Exported so a test can print the folded pairs the rule compares. */
+export function foldPlace(value: string): string {
+  return value
+    .replace(/[\u00f8\u00d8\u0142\u0141\u0111\u0110\u00f0\u00d0\u00fe\u00de\u00df\u00e6\u00c6\u0153\u0152\u0127\u0131\u0167]/g, (c) => STROKED_LETTERS[c] ?? c)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
 }
 /** The common endonym and exonym pairs for one country, mapped to a single spelling. Conservative and
  *  explicit: only pairs that name the same country, never a guess about a region or a city. */
@@ -224,6 +250,9 @@ function plausibleAlternative(body: string, chosen: GeoHit): PlaceAmbiguity | un
     name: best.name.trim(),
     admin1: best.admin1,
     country: best.country ?? countryLabelFromCode(best.country_code),
+    // The code stays beside the label: the sentence's country name comes from CLDR, and an ICU upgrade that renames a
+    // region must not change what the receipt says without a code change someone can see.
+    country_code: best.country_code,
     description: rivalDescription(best),
   };
 }
@@ -546,8 +575,10 @@ async function weatherForecast(query: Record<string, string | undefined>): Promi
 
   // Resolve the location: direct coordinates, or the keyless geocoder.
   let locationSelection: string | null = null;
-  // The plausible rival the same name also matched, if any. Set only on the plain rank-1 path: a qualifier or a country
-  // filter has already resolved the ambiguity, so no clause is added there.
+  // The plausible rival the same name also matched, if any. Set on the FIRST geocode path from whatever body came back,
+  // and a qualifier does NOT suppress it: "Portland, United States" still gets the clause naming Portland, Maine, because
+  // a country qualifier does not tell the reader which Portland was meant. Measured through the handler on the real
+  // bodies, and pinned by a test, because this comment used to claim the opposite and the code never did it.
   let locationAmbiguity: PlaceAmbiguity | null = null;
   let lat: number, lon: number, resolvedName: string, geoBody: string | null = null, geoUrl: string | null = null;
   let geoPlace: { name: string; region: string | null; country: string | null; country_code: string | null } | null = null;

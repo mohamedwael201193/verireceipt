@@ -38,6 +38,9 @@ const GEO_CAIRO = readFileSync(join(FX, 'geocode-cairo.json'), 'utf8');
 const GEO_SAO_PAULO = readFileSync(join(FX, 'geocode-sao-paulo.json'), 'utf8');
 const GEO_BUENOS_AIRES = readFileSync(join(FX, 'geocode-buenos-aires.json'), 'utf8');
 const GEO_VICTORIA = readFileSync(join(FX, 'geocode-victoria.json'), 'utf8');
+const GEO_SPRINGFIELD_ORED_RATIO = readFileSync(join(FX, 'geocode-springfield-ored-ratio.json'), 'utf8');
+const GEO_BODO = readFileSync(join(FX, 'geocode-bodo.json'), 'utf8');
+const GEO_BOD = readFileSync(join(FX, 'geocode-bod.json'), 'utf8');
 const FC_CAIRO = readFileSync(join(FX, 'forecast-cairo.json'), 'utf8');
 // SYNTHETIC BODIES, and they say so in their names: on the real bodies more than one clause excludes the same rival at
 // once, so no single mutation of one clause can be observed there - Mansfield's rivals fail the name test AND the
@@ -95,8 +98,9 @@ describe('the rule: which second candidate is plausible', () => {
   });
 
   it('matches a name across its diacritics - San Jose finds the Costa Rican capital', () => {
-    // Real body: rank 1 San Jose, California (997,368); the rival is "San Jose" in the source and "San Jose" in the ask,
-    // and a plain trim().toLowerCase() comparison cannot see it. It is a national capital at 335,007.
+    // Real body: rank 1 San Jose, California (997,368); the rival is spelled "San Jose" WITH the accent in the source and
+    // the ask has none, and a plain trim().toLowerCase() comparison cannot cross that. It is a national capital at 335,007,
+    // which is the whole reason the fold exists.
     const hit = resolveGeocode(GEO_SAN_JOSE, 'San Jose');
     expect(hit.ambiguity?.description).toBe('San José, Provincia de San José, Costa Rica');
   });
@@ -165,6 +169,20 @@ describe('the rule: which second candidate is plausible', () => {
     expect(resolveGeocode(GEO_SPRINGFIELD_NOPOP_SAME, 'Springfield').ambiguity).toBeUndefined();
   });
 
+  it('does not disclose a same-country rival under the floor, however large a fraction it is', () => {
+    // Synthetic, and it is the ONLY fixture that catches the ratio being ORed back in beside the floor: chosen 40,000,
+    // rival 22,000 - under the floor, but over half the chosen, so a rule that widened on either test would disclose it.
+    expect(resolveGeocode(GEO_SPRINGFIELD_ORED_RATIO, 'Springfield').ambiguity).toBeUndefined();
+  });
+
+  it('matches a stroked letter against its plain spelling, and does not truncate it away', () => {
+    // Synthetic. NFD does not decompose o-slash, so a punctuation sweep DELETES it: "Bodo" would fold to "bod" and never
+    // match the same name spelled with an o, while "Bod" would fold to the same "bod" and become a false rival.
+    expect(resolveGeocode(GEO_BODO, 'Bodo').ambiguity?.description).toBe('Bodo, Rogaland, Norway');
+    // The collision the truncation would create: "Bod" must not match a chosen "Bodo".
+    expect(resolveGeocode(GEO_BOD, 'Bodo').ambiguity).toBeUndefined();
+  });
+
   it('does not treat a different NAME as a rival, however large', () => {
     // Vancouver Island (748,937) outranks the chosen city by population and is not a candidate: a reference reading
     // "Vancouver" did not mean the island.
@@ -199,6 +217,14 @@ describe('the sentence', () => {
     expect(answer).toMatch(/chance of precipitation up to \d+%\.$/);
   });
 
+  it('still discloses when the ask carries a country qualifier - a qualifier does not say which Portland', async () => {
+    // The comment in the handler used to claim a qualifier had already resolved the ambiguity. It has not: a country
+    // qualifier narrows the country, not the city, so the clause stays and this pins it through the handler.
+    stub(GEO_PORTLAND);
+    const out = (await handleWeatherForecast({ location: 'Portland, United States', window_hours: '24' })) as Record<string, any>;
+    expect(String(out.answer)).toContain('The name also matches Portland, Maine, United States');
+  });
+
   it('records the disclosed alternative in the evidence, not only in the sentence', async () => {
     stub(GEO_VANCOUVER);
     const out = (await handleWeatherForecast({ location: 'Vancouver', window_hours: '24' })) as Record<string, any>;
@@ -211,5 +237,7 @@ describe('the sentence', () => {
     const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : Array.isArray(bytes) ? Buffer.from(bytes).toString('utf8') : String(bytes);
     expect(text).toContain('ambiguous_with');
     expect(text).toContain('"description":"Vancouver, Washington, United States"');
+    // The code travels with the label, so a CLDR rename cannot change the receipt's text without a code change.
+    expect(text).toContain('"country_code":"US"');
   });
 });
