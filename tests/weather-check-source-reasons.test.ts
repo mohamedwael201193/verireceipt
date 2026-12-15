@@ -10,9 +10,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __setWeatherSourceInFlightForTests,
+  __weatherReasonCodesForTests,
   handleWeatherCheck,
   resetWeatherSourcesForTests,
 } from '../src/handlers/weatherCheck';
+import { sanitizeAnswerClass } from '../src/core/answerClass';
+import { INTENT } from '../src/handlers/weatherCheck';
 
 const heca = readFileSync(join(__dirname, 'fixtures/weather-check/metar-heca.json'), 'utf8');
 const stations = JSON.stringify([{ icaoId: 'HECA', siteType: ['METAR'], lat: 30.133, lon: 31.405, site: 'Cairo Intl' }]);
@@ -62,5 +65,28 @@ describe('each weather source failure says which failure it was', () => {
     expect(answer).toContain('an upstream did not answer or answered unusably');
     expect(answer).not.toContain('time budget');
     expect(out.reason_code).toBe('WEATHER_SOURCES_UNAVAILABLE');
+  });
+});
+
+// The structural guard, worth more than the fix it accompanies (2026-12-15): the answer text and the log are two
+// different lists. weatherReason can serve a code the body states honestly while sanitizeAnswerClass drops the class,
+// leaving the completion row with no reason_code and no answer_class - a capacity refusal indistinguishable from any
+// other unmeasured answer, which is the defect 75e8528 fixed for MISSING_LOCATION.
+//
+// The code list is DERIVED from the reason table in the handler (__weatherReasonCodesForTests), not copied here, so
+// adding a reason code without adding it to allowed.weather_unmeasured_reason fails this test instead of silently
+// disappearing from the log. The audit script in scripts/audit-answer-class-keys.mjs is silent on this by design: it
+// compares keys-map NAMES and says in its own header that a field missing from `allowed` is invisible to it, so its
+// exit 0 is not coverage of this.
+describe('every reason code survives the sanitizer', () => {
+  it('keeps every code weatherReason can return', () => {
+    const codes = __weatherReasonCodesForTests();
+    // A derivation that returns nothing would pass a loop over nothing.
+    expect(codes.length).toBeGreaterThanOrEqual(9);
+    for (const code of codes) {
+      const cls = sanitizeAnswerClass(INTENT, { weather_unmeasured_reason: code });
+      expect(cls, `${code} is returned by weatherReason but dropped by sanitizeAnswerClass - add it to allowed.weather_unmeasured_reason in src/core/answerClass.ts`).toBeTruthy();
+      expect(cls!.weather_unmeasured_reason).toBe(code);
+    }
   });
 });

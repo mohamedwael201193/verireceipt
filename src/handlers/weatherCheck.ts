@@ -176,29 +176,46 @@ function logWeatherCheckFailed(l: WeatherCheckLog): void {
 }
 
 const WEATHER_EMPTY = { temperature_c: null, location: null, station_name: null, latitude: null, longitude: null, observed_at: null, resolved_place: null, station_distance_km: null };
+/** One entry per ApiError code this handler can throw. The value maps the caller's message to the reason we serve, so
+ *  the set of reason codes is DERIVED from this table (see __weatherReasonCodesForTests) instead of copied into a
+ *  second list that can drift. */
+type WeatherReasonFn = (own: string) => [string, string];
+const WEATHER_REASONS: Record<string, WeatherReasonFn> = {
+  MISSING_PARAM: () => ["MISSING_LOCATION", "no location was supplied, so no temperature was measured; send an ICAO station code, a place name or lat,lon"],
+  BAD_LOCATION: () => ["UNREADABLE_LOCATION", "the location could not be read as a station code, a place name or latitude,longitude, so no temperature was measured"],
+  INVALID_LOCATION: () => ["UNREADABLE_LOCATION", "the location could not be read as a station code, a place name or latitude,longitude, so no temperature was measured"],
+  // A four-letter token that binds no place: the refusal names the form that would have worked.
+  PLACE_NOT_FOUND: (own) => ["PLACE_NOT_FOUND", own.includes("icao:") ? own : "the geocoder returned no place for that location, so no temperature was measured; a place name with its country, or lat,lon, may resolve"],
+  AMBIGUOUS_LOCATION: (own) => ["AMBIGUOUS_LOCATION", own],
+  STATION_NOT_FOUND: (own) => ["STATION_NOT_FOUND", own],
+  NO_USABLE_OBSERVATION: (own) => ["NO_USABLE_OBSERVATION", own],
+  // The budget paths keep the reason code they have always had, so nothing downstream sees a new vocabulary for the
+  // same outcome: the deadline was already gone, or a read hit its own deadline.
+  WEATHER_BUDGET_EXHAUSTED: () => ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read within the time budget, so no temperature was measured"],
+  // Capacity, not time. A 642 ms refusal cannot be a budget overrun, and saying it was told the asker something false.
+  WEATHER_SOURCE_BUSY: () => ["WEATHER_SOURCES_BUSY", "the service was already reading as many weather sources as it allows at once, so no temperature was measured; that is a capacity limit and not a timeout, and the same request should read normally shortly"],
+  // Genuinely unavailable upstreams. This sentence no longer claims a time budget it did not exceed.
+  METAR_UNREACHABLE: () => ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"],
+  UPSTREAM_UNREACHABLE: () => ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"],
+  GEOCODER_MALFORMED: () => ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"],
+  STATIONINFO_MALFORMED: () => ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"],
+  RECEIPT_PERSIST_FAILED: () => ["RECEIPT_PERSIST_FAILED", "the observation could not be evidenced because the receipt could not be stored, so no result is claimed"],
+};
+const WEATHER_REASON_FALLBACK: [string, string] = ["WEATHER_UNAVAILABLE", "the temperature read could not be completed, so no temperature was measured"];
 function weatherReason(code: string, message: string): [string, string] {
   const own = message.replace(/[.\s]+$/, "");
-  switch (code) {
-    case "MISSING_PARAM": return ["MISSING_LOCATION", "no location was supplied, so no temperature was measured; send an ICAO station code, a place name or lat,lon"];
-    case "BAD_LOCATION": case "INVALID_LOCATION": return ["UNREADABLE_LOCATION", "the location could not be read as a station code, a place name or latitude,longitude, so no temperature was measured"];
-    case "PLACE_NOT_FOUND": return ["PLACE_NOT_FOUND", own.includes("icao:")
-      // A four-letter token that binds no place: the refusal names the form that would have worked.
-      ? own
-      : "the geocoder returned no place for that location, so no temperature was measured; a place name with its country, or lat,lon, may resolve"];
-    case "AMBIGUOUS_LOCATION": return ["AMBIGUOUS_LOCATION", own];
-    case "STATION_NOT_FOUND": return ["STATION_NOT_FOUND", own];
-    case "NO_USABLE_OBSERVATION": return ["NO_USABLE_OBSERVATION", own];
-    // The budget paths keep the reason code they have always had, so nothing downstream sees a new vocabulary for the
-    // same outcome: the deadline was already gone, or a read hit its own deadline.
-    case "WEATHER_BUDGET_EXHAUSTED": return ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read within the time budget, so no temperature was measured"];
-    // Capacity, not time. A 642 ms refusal cannot be a budget overrun, and saying it was told the asker something false.
-    case "WEATHER_SOURCE_BUSY": return ["WEATHER_SOURCES_BUSY", "the service was already reading as many weather sources as it allows at once, so no temperature was measured; that is a capacity limit and not a timeout, and the same request should read normally shortly"];
-    // Genuinely unavailable upstreams. This sentence no longer claims a time budget it did not exceed.
-    case "METAR_UNREACHABLE": case "UPSTREAM_UNREACHABLE": case "GEOCODER_MALFORMED": case "STATIONINFO_MALFORMED": return ["WEATHER_SOURCES_UNAVAILABLE", "the weather sources could not be read: an upstream did not answer or answered unusably, so no temperature was measured"];
-    case "RECEIPT_PERSIST_FAILED": return ["RECEIPT_PERSIST_FAILED", "the observation could not be evidenced because the receipt could not be stored, so no result is claimed"];
-    default: return ["WEATHER_UNAVAILABLE", "the temperature read could not be completed, so no temperature was measured"];
-  }
+  const entry = WEATHER_REASONS[code];
+  return entry ? entry(own) : WEATHER_REASON_FALLBACK;
 }
+/** Every reason code weatherReason can return, DERIVED from the table above plus its fallback, so a new code cannot be
+ *  added without appearing here. Used by tests/weather-check-source-reasons.test.ts to assert each one survives
+ *  sanitizeAnswerClass: a code that is served honestly but dropped by the sanitizer leaves the log saying nothing, and
+ *  nothing else keeps that vocabulary in sync with allowed.weather_unmeasured_reason in src/core/answerClass.ts. */
+export function __weatherReasonCodesForTests(): string[] {
+  const sample = "icao:ZZZZ no place matched";
+  return [...new Set([...Object.values(WEATHER_REASONS).map((f) => f(sample)[0]), WEATHER_REASON_FALLBACK[0]])].sort();
+}
+
 export async function handleWeatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   try { return await weatherCheck(query ?? {}); }
   catch (error) {
