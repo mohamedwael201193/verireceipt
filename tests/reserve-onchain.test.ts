@@ -41,11 +41,17 @@ function stubChain(legs: Record<number, Leg>, seen: Array<{ url: string; block: 
 }
 
 describe("an asset with no proof-of-reserve feed answers from the chain", () => {
-  it("serves USDC total supply in micro-units at a pinned finalized block", async () => {
+  it("serves USDC total supply at a pinned finalized block, in a supply field and never in attested_reserve", async () => {
     const seen: Array<{ url: string; block: unknown; selector: string }> = [];
     stubChain({ 0: {}, 1: {}, 2: {} }, seen);
     const out = (await handleReserveAttestation({ asset: "USDC" })) as Record<string, any>;
-    expect(out.attested_reserve).toBe(68426454149800000);
+    // The contract defines attested_reserve as an attestation; on-chain totalSupply is not one, so it stays null and the
+    // verified supply is published under a field that names it.
+    expect(out.attested_reserve).toBeNull();
+    expect(out.attestation_held).toBe(false);
+    expect(out.onchain_supply_micro_units).toBe("68426454149800000");
+    expect(out.onchain_total_supply_exact).toBe("68426454149.8");
+    expect(out.reason_code).toBe("onchain_supply_only_no_attestation");
     expect(out.asset).toBe("USDC");
     expect(out.block).toBe(`block ${BLOCK} (finalized)`);
     expect(out.status).toBe("onchain_supply");
@@ -63,11 +69,13 @@ describe("an asset with no proof-of-reserve feed answers from the chain", () => 
   it("answers PYUSD and USDT the same way, each with its own figure", async () => {
     stubChain({ 0: { supply: uint(528000000000000n) }, 1: { supply: uint(528000000000000n) }, 2: { supply: uint(528000000000000n) } });
     const pyusd = (await handleReserveAttestation({ asset: "PYUSD" })) as Record<string, any>;
-    expect(pyusd.attested_reserve).toBe(528000000000000);
+    expect(pyusd.attested_reserve).toBeNull();
+    expect(pyusd.onchain_supply_micro_units).toBe("528000000000000");
     expect(String(pyusd.answer)).toContain("528000000 tokens");
     stubChain({ 0: { supply: uint(183000000000000000n) }, 1: { supply: uint(183000000000000000n) }, 2: { supply: uint(183000000000000000n) } });
     const usdt = (await handleReserveAttestation({ asset: "USDT" })) as Record<string, any>;
-    expect(usdt.attested_reserve).toBe(183000000000000000);
+    expect(usdt.attested_reserve).toBeNull();
+    expect(usdt.onchain_supply_micro_units).toBe("183000000000000000");
     expect(String(usdt.answer)).toContain("183000000000 tokens");
   }, 20000);
 
@@ -103,7 +111,8 @@ describe("an asset with no proof-of-reserve feed answers from the chain", () => 
     const raw = 10_000_000n * 10n ** 2n;
     stubChain({ 0: { supply: uint(raw), decimals: uint(2n) }, 1: { supply: uint(raw), decimals: uint(2n) }, 2: { supply: uint(raw), decimals: uint(2n) } });
     const out = (await handleReserveAttestation({ asset: "DAI" })) as Record<string, any>;
-    expect(out.attested_reserve).toBe(10000000000000);
+    expect(out.attested_reserve).toBeNull();
+    expect(out.onchain_supply_micro_units).toBe("10000000000000");
     expect(out.total_supply_exact).toBe("10000000");
     expect(String(out.answer)).toContain("10000000000000 micro-units");
   }, 20000);
@@ -121,9 +130,9 @@ describe("an asset with no proof-of-reserve feed answers from the chain", () => 
     const raw = 68426454149800901n;
     stubChain({ 0: { supply: uint(raw), decimals: uint(6n) }, 1: { supply: uint(raw), decimals: uint(6n) }, 2: { supply: uint(raw), decimals: uint(6n) } });
     const out = (await handleReserveAttestation({ asset: "USDC" })) as Record<string, any>;
-    expect(out.attested_reserve_exact).toBe("68426454149800901");
+    expect(out.onchain_supply_micro_units).toBe("68426454149800901");
     expect(String(out.answer)).toContain("(68426454149800901 micro-units)");
-    expect(String(out.answer)).toContain("the exact figure is attested_reserve_exact");
+    expect(String(out.answer)).toContain("the exact figure is onchain_total_supply_exact");
     expect(out.total_supply_exact).toBe("68426454149.800901");
   }, 20000);
 
@@ -131,7 +140,7 @@ describe("an asset with no proof-of-reserve feed answers from the chain", () => 
     const raw = 5000000n * 10n ** 18n + 1n;
     stubChain({ 0: { supply: uint(raw), decimals: uint(18n) }, 1: { supply: uint(raw), decimals: uint(18n) }, 2: { supply: uint(raw), decimals: uint(18n) } });
     const out = (await handleReserveAttestation({ asset: "DAI" })) as Record<string, any>;
-    expect(out.attested_reserve_exact).toBe("5000000000000");
+    expect(out.onchain_supply_micro_units).toBe("5000000000000");
     expect(String(out.answer)).toContain("floored from the base-unit read");
   }, 20000);
 
@@ -139,7 +148,8 @@ describe("an asset with no proof-of-reserve feed answers from the chain", () => 
     const raw = 68426454149800900n;
     stubChain({ 0: { supply: uint(raw), decimals: uint(6n) }, 1: { supply: uint(raw), decimals: uint(6n) }, 2: { supply: uint(raw), decimals: uint(6n) } });
     const out = (await handleReserveAttestation({ asset: "USDC" })) as Record<string, any>;
-    expect(out.attested_reserve).toBe(68426454149800900);
+    expect(out.attested_reserve).toBeNull();
+    expect(out.onchain_supply_micro_units).toBe("68426454149800900");
     expect(out.total_supply_exact).toBe("68426454149.8009");
     expect(String(out.answer)).toContain("68426454149.8009 tokens");
     expect(String(out.answer)).not.toContain("68426454149.800896");
@@ -162,7 +172,8 @@ describe("an asset with no proof-of-reserve feed answers from the chain", () => 
     const raw = 5000000n * 10n ** 18n;
     stubChain({ 0: { supply: uint(raw), decimals: uint(18n) }, 1: { supply: uint(raw), decimals: uint(18n) }, 2: { supply: uint(raw), decimals: uint(18n) } });
     const out = (await handleReserveAttestation({ asset: "DAI" })) as Record<string, any>;
-    expect(out.attested_reserve).toBe(5000000000000);
+    expect(out.attested_reserve).toBeNull();
+    expect(out.onchain_supply_micro_units).toBe("5000000000000");
     expect(String(out.answer)).toContain("5000000 tokens");
     expect(String(out.answer)).toContain("5000000000000 micro-units");
   }, 20000);
