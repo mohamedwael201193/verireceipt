@@ -50,6 +50,37 @@ const UA = "VeriReceipt/2.0 sanctions-screening observer (+https://verireceipt.v
 const MATCH_THRESHOLD = 0.85;
 const CANDIDATE_FLOOR = 0.5;
 const MAX_REPORTED = 5;
+/**
+ * The name scan is the only synchronous CPU work on the request path: it scores the request against every listed
+ * name, and on the current lists that is ~19.6k comparisons. Run in one pass it held the event loop for 932ms on a
+ * process that had served a single sanctions request (1044ms), which turns one slow request into every concurrent
+ * request being late. Scoring is therefore done in chunks with the loop released between them: same work, same
+ * order, same answer, but no single block longer than one chunk.
+ */
+export const SCAN_CHUNK_SIZE = 2000;
+/** Release the loop between chunks. setImmediate rather than a timer: it runs after pending I/O, so a waiting
+ * request is served before the scan continues, and it costs no timer allocation. */
+const releaseLoop = () => new globalThis.Promise<void>((resolve) => setImmediate(resolve));
+export async function scoreListedNames(
+  name: string,
+  entries: readonly ListEntry[],
+  options: { chunkSize?: number; onChunk?: () => void } = {},
+) {
+  const chunkSize = Math.max(1, Math.floor(options.chunkSize ?? SCAN_CHUNK_SIZE));
+  const candidates: { e: ListEntry; score: number }[] = [];
+  for (let start = 0; start < entries.length; start += chunkSize) {
+    const end = Math.min(start + chunkSize, entries.length);
+    for (let i = start; i < end; i += 1) {
+      const e = entries[i];
+      const score = matchScore(name, e.name);
+      if (score >= CANDIDATE_FLOOR) candidates.push({ e, score });
+    }
+    options.onChunk?.();
+    if (end < entries.length) await releaseLoop();
+  }
+  // Same ordering as the single pass it replaces: a stable descending sort, then the reported top five.
+  return candidates.sort((a, b) => b.score - a.score).slice(0, MAX_REPORTED);
+}
 
 const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV";
 const ALT_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/ALT.CSV";
@@ -396,11 +427,7 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
   const identifierSentences = identifierHits.map((hit) =>
     describeIdentifierHit(hit, hit.entry_ids.map((id) => `#${id} "${state.namesById.get(id) ?? "unnamed entry"}"`), hit.entry_ids.length > 10));
   const identifierMatched = identifierHits.length > 0;
-  const scored = state.entries
-    .map((e) => ({ e, score: matchScore(name, e.name) }))
-    .filter((x) => x.score >= CANDIDATE_FLOOR)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_REPORTED);
+  const scored = await scoreListedNames(name, state.entries);
   const best = scored[0]?.score ?? 0;
   const nameMatched = best >= MATCH_THRESHOLD;
   const matched = nameMatched || identifierMatched;
