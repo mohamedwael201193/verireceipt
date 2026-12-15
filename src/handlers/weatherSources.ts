@@ -69,13 +69,16 @@ export type WeatherRefusalClass = (query: Record<string, string | undefined>) =>
  * at 23:30Z it is already tomorrow in Cairo, and the in-progress claim must follow the place's calendar, not UTC's. */
 const placeLocalToday = (utcOffsetSeconds?: number): string => new Date(Date.now() + (utcOffsetSeconds ?? 0) * 1000).toISOString().slice(0, 10);
 const isDayInProgress = (v: { date: string; utcOffsetSeconds?: number }): boolean => v.date === placeLocalToday(v.utcOffsetSeconds);
-/** A day in progress has no final extremes: the number is what the day has reached so far. */
-const soFar = (v: { date: string; utcOffsetSeconds?: number }): string => (isDayInProgress(v) ? ' so far' : '');
+/** "So far" belongs only to a RECORDED reading - the archive's max over the hours that have happened. A forecast for
+ * a day in progress is still a prediction for the whole day, and calling it "so far" would describe a prediction as a
+ * partial measurement. So the switch is the source, not the day. */
+const soFar = (v: { date: string; utcOffsetSeconds?: number; method?: string }): string =>
+  (isDayInProgress(v) && v.method !== 'open_meteo_forecast_daily' ? ' so far' : '');
 /** The in-progress note names the source that actually answered, and says nothing at all for a completed day. */
 const inProgressNote = (v: { date: string; utcOffsetSeconds?: number; method?: string }): string => {
   if (!isDayInProgress(v)) return '';
   return v.method === 'open_meteo_forecast_daily'
-    ? " That day is already today at this place, so this is the forecast's current reading for a day still in progress and it can change as the day completes."
+    ? " That day is already today at this place, so this is the forecast for a day still in progress and it can change as the day completes."
     : " The day is still in progress at this place, so this is the archive's current value for it and it can change as the day completes.";
 };
 

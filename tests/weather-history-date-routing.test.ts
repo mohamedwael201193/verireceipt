@@ -101,7 +101,11 @@ it("decides 'today' on the place's calendar, not UTC's", async () => {
     const localToday = await createWiredWeatherHandlers().past({ location: "Cairo", date: "2026-12-16" }) as Record<string, unknown>;
     expect(localToday.day_in_progress).toBe(true);
     expect(String(localToday.answer)).toContain("already today at this place");
-    expect(String(localToday.answer)).toContain("so far");
+    // The archive has no coverage for this date, so the local today is answered by the forecast. A prediction for a
+    // day in progress is still a prediction for the whole day: it carries no "so far" and the in-progress sentence
+    // carries the caveat instead.
+    expect(String(localToday.answer)).toContain("forecast high");
+    expect(String(localToday.answer)).not.toContain("so far");
   } finally { vi.useRealTimers(); }
 });
 

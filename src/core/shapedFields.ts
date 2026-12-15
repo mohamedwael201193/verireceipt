@@ -345,8 +345,6 @@ export const OUTPUT_MAPPING: Record<string, Record<string, OutputMapping>> = {
     temp_min_c: {"path": "temp_min_c", "unit": "degrees Celsius"},
     precipitation_mm: {"path": "precipitation_mm", "unit": "mm"},
     condition: {"path": "condition"},
-    day_in_progress: {"path": "day_in_progress"},
-    claim: {"path": "claim"},
   },
 
 };
@@ -674,8 +672,6 @@ export const FIELD_FORMAT: Record<string, Record<string, FieldFormat>> = {
   WEATHER_FORECAST_VERIFY_GENERAL: {
     location: { type: "string" },
     date: { type: "date" },
-    day_in_progress: { type: "bool" },
-    claim: { type: "string" },
     temp_max_c: { type: "number" },
     temp_min_c: { type: "number" },
     precipitation_mm: { type: "number" },

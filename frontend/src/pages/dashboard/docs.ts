@@ -2381,10 +2381,6 @@ export const DOC_SNIPPETS: Record<DocTabId, string> = {
     '        unit: "mm"\n' +
     '      condition:\n' +
     '        path: condition\n' +
-    '      day_in_progress:\n' +
-    '        path: day_in_progress\n' +
-    '      claim:\n' +
-    '        path: claim\n' +
     '\n' +
     '  RETURN_POLICY_VERIFY_GENERAL:\n' +
     '    endpoint: /v1/return-policy\n' +
