@@ -41,9 +41,10 @@ import { unmeasuredAnswer } from "../core/params";
 import { readPublicBody } from '../core/publicSource';
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
+import { withAnswerClass } from "../core/answerClass";
 import { saveReceipt } from "../core/storage";
 import { parseMetar } from "./weatherObservations";
-import { haversineKm, resolveGeocode } from "./weatherForecast";
+import { haversineKm, placeLabel, resolveGeocode } from "./weatherForecast";
 
 const SOURCE_TIMEOUT_MS = 10000;
 const UA = "VeriReceipt/2.0 weather-check observer (+https://verireceipt.vercel.app)";
@@ -185,7 +186,11 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
   catch (error) {
     if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "weather_check_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = weatherReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
-    return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
+    const unmeasured = await unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
+    // Log-only: the completion line names the branch an unmeasured answer came from, so the next one can be traced
+    // without guessing. The class rides the same process-local metadata the other intents use; the response body is
+    // untouched and no receipt row is written here (unmeasuredAnswer already declines to store one).
+    return withAnswerClass(unmeasured, INTENT, { weather_unmeasured_reason: code });
   }
 }
 const MODEL_TIMEOUT_MS = 6000;
@@ -258,7 +263,13 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
   const stationName = stationValue !== null && typeof station?.station_name === 'string' ? station.station_name : null;
   const stationAt = stationValue !== null && typeof station?.observed_at === 'string' ? station.observed_at : null;
   const grid = `${model.gridLat}, ${model.gridLon}`;
-  const where = point && point.place ? `${point.place} (${point.lat}, ${point.lon})` : point ? `${point.lat}, ${point.lon}` : `${grid} grid cell`;
+  // One coordinate pair, one precision. A resolved place already carries its own pair ("London, England, United Kingdom
+  // (51.5085, -0.1257)"), so appending the exact pair again printed the same point twice at two precisions. placeLabel
+  // is the same dedupe the forecast intent uses for "Istanbul, Istanbul"; here it guards the label, and the pair is
+  // appended only when the label does not already name the point.
+  const pair = `${point?.lat}, ${point?.lon}`;
+  const label = point?.place ? placeLabel([point.place]) ?? point.place : null;
+  const where = label ? (label.includes('(') ? label : `${label} (${pair})`) : point ? pair : `${grid} grid cell`;
   const url = modelTemperatureUrl(point?.lat ?? model.gridLat, point?.lon ?? model.gridLon);
   const crossCheck = stationValue !== null
     ? ` Cross-check, a different quantity: the nearest METAR station${stationId ? `, ${stationId}${stationName ? ` (${stationName})` : ''},` : ''} reported ${stationValue} C at ${stationAt}. A station reading and a grid-cell model value are not the same measurement, so a gap between them is expected.`
@@ -284,7 +295,11 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
     station_temperature_c: stationValue,
     station: stationId,
     station_name: stationName,
-    observed_at: stationAt,
+    // observed_at belongs to the value that was served - the model analysis hour this answer is built on. The METAR
+    // cross-check is a different quantity with its own time, and it keeps that time in its own field rather than
+    // lending it to the answer's observed_at.
+    observed_at: model.observedAt,
+    station_observed_at: stationAt,
     ...(point ? { resolved_place: point.place } : {}),
     ...(typeof station?.station_distance_km === 'number' ? { station_distance_km: station.station_distance_km } : {}),
   }, receipt, { answer, verdict: 'verified', confidence: 0.9,

@@ -449,6 +449,9 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(answerClass?{answer_class:answerClass}:{}),
+        // An unmeasured answer names its branch on the completion line. The value already passed the intent's closed
+        // vocabulary in sanitizeAnswerClass, so this copies a fixed label and never free text.
+        ...(answerClass && typeof answerClass.weather_unmeasured_reason === "string" ? { reason_code: answerClass.weather_unmeasured_reason } : {}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }
   } catch { /* never log an exception or request content */ }
