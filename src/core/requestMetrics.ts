@@ -51,6 +51,14 @@ const KNOWN_QUERY_KEYS = [
   "company", "entity", "event", "form_type", "form", "cik", "patch", "from", "game", "jurisdiction", "destination", "host", "indicator", "lat", "location", "lon", "window_hours", "ip", "interval_start", "node_or_zone",
   "service", "metric", "origin", "pair", "period", "symbol", "protocol", "query", "question", "quote", "record_type", "reference", "route_or_flight",
   "target", "ticker", "to", "token", "topic", "url", "transaction", "tx_hash", "validator_index", "year",
+  "currency",
+  "cve_id",
+  "from_currency",
+  "name",
+  "pool",
+  "project",
+  "subject",
+  "to_currency",
 ] as const;
 // Fixed internal categories only. A regex alone could admit a secret-looking code.
 const DIAGNOSTIC_ERROR_CODES = new Set([

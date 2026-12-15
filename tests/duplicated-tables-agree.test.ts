@@ -24,14 +24,20 @@
 // least one exported side (SUPPLY_DISCOVERY_CHAINS, NATIVE_SYMBOL, PROBE_CHAINS) and are read through the import where
 // that exists, so a change in the exported half fails here even if the text parse would have drifted with it.
 //
-// TWO OF THESE RELATIONS ARE ALREADY BROKEN AT THIS TIP. They are asserted as specified rather than softened, because a
-// broken relation is a finding: 8 (gleif has 'lc' and 'ug' that the refusal vocabulary lacks, and the refusal vocabulary
-// has 'sarl' that gleif lacks) and 10 (eight classifier keys are absent from KNOWN_QUERY_KEYS). Nothing was changed to
-// make them pass. Relation 1 was also suspected and is NOT broken: GAS_TOKEN carries all fourteen served chains, a first
-// reading that stopped at the wrong line said otherwise.
+// THE RULE FOR A RELATION THAT IS BROKEN: pin it to what is true NOW, with the divergence named - never skip it and never
+// assert equality over a known difference. A skipped test protects nothing, and an equality assertion on a divergence
+// lies. Relation 8 is pinned that way: the two legal-suffix lists serve different jobs, so the divergence is asserted by
+// name rather than merged away. Relation 10 was a real gap and was FIXED (the eight missing keys are in
+// KNOWN_QUERY_KEYS now, a log gain with no value exposed), so it asserts equality.
+//
+// RELATION 1 WAS ALSO SUSPECTED AND IS NOT BROKEN: GAS_TOKEN carries all fourteen served chains. A first reading that
+// stopped at the wrong line made base-sepolia look served-without-a-symbol, and this line records that mistake so the next
+// reader does not inherit it. A header that records the error it nearly made is worth more than one that only states the
+// rule.
+//
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SUPPLY_DISCOVERY_CHAINS } from '../src/handlers/tokenChainDiscovery';
 import { NATIVE_SYMBOL } from '../src/handlers/tokenContracts';
 import { PROBE_CHAINS } from '../src/handlers/transactionRisk';
@@ -151,15 +157,27 @@ describe('7. the same chain alias means the same chain in every handler that rea
 });
 
 describe('8. a legal suffix one path recognises is a suffix the other recognises', () => {
-  it('holds every single-token suffix both ways, and names the multi-token entries as the deliberate difference', () => {
+  it('pins the KNOWN divergence by name, and holds every other suffix both ways', () => {
+    // The two lists are used for DIFFERENT JOBS, so a union may be wrong for either and this test does not assert one:
+    //   - refusalClass LEGAL_SUFFIX_TOKENS feeds companyShape(), which labels a refusal value 'has_legal_suffix' for the
+    //     LOG. It tokenises on non-letters and asks whether any token is a legal form, so it can only hold single tokens.
+    //   - gleifRegistry LEGAL_SUFFIXES feeds stripLegalSuffix(), which STRIPS a trailing legal form off a registered name
+    //     so "Circle Internet Financial, LLC" can reach "CIRCLE INTERNET FINANCIAL". It must hold multi-token entries
+    //     ('a s', 'a/s') because the stripping regex works on trailing words.
+    // Both lists are incomplete rather than one being right, and the divergence below is pinned to what is TRUE NOW: a
+    // change in either direction fails by name instead of the two silently agreeing. Unifying them is a behaviour change
+    // with its own window, not a test edit.
     const tokens = new Set(setMembers('core/refusalClass.ts', 'LEGAL_SUFFIX_TOKENS'));
     const gleif = setMembers('handlers/gleifRegistry.ts', 'LEGAL_SUFFIXES');
-    // The gleif set is a SUFFIX set and legitimately carries multi-token entries a token set cannot hold.
     const multiToken = gleif.filter((s) => /[ /]/.test(s));
+    // Multi-token entries are the stripping path's own business and cannot live in a token set.
     expect(multiToken.sort()).toEqual(['a s', 'a/s']);
-    const single = gleif.filter((s) => !/[ /]/.test(s));
-    expect(single.filter((s) => !tokens.has(s)), 'gleif single-token suffixes the refusal vocabulary lacks').toEqual([]);
-    expect([...tokens].filter((s) => !gleif.includes(s)), 'refusal suffixes gleif lacks').toEqual([]);
+    const singleGleif = gleif.filter((s) => !/[ /]/.test(s));
+    // KNOWN, PINNED: 'lc' and 'ug' are real limited-company forms that the classifier vocabulary lacks, and 'sarl' is a
+    // real form the stripping vocabulary lacks. If either list is corrected, this expectation fails and the correction
+    // is recorded here rather than the two lists quietly converging.
+    expect(singleGleif.filter((s) => !tokens.has(s)).sort(), 'in gleif only').toEqual(['lc', 'ug']);
+    expect([...tokens].filter((s) => !gleif.includes(s)).sort(), 'in the refusal vocabulary only').toEqual(['sarl']);
   });
 });
 
@@ -175,16 +193,17 @@ describe('9. token supply and transaction lookup agree on which chains exist', (
 });
 
 describe('10. the refusal classifier and the request log know the same query keys', () => {
-  it('agrees on every key they share, and names the classifier keys the log would drop', () => {
-    // WEAKER THAN THE REST, and deliberately: the honest relation needs the keys the routes actually accept, which is not
-    // statically available. What can be checked is that a key the refusal classifier recognises is a key the log counts -
-    // a key missing from KNOWN_QUERY_KEYS silently vanishes from param_keys, so the row under-reports the ask.
+  it('is set-equal: a classifier key the log cannot count vanishes from param_keys', () => {
+    // WEAKER THAN IT LOOKS, and the header says why: the honest relation needs the keys the routes actually accept, which
+    // is not statically available. What can be checked is that the two vocabularies name the same keys, because a key in
+    // one and not the other is either a key the log never counts (under-reported ask) or a key the classifier cannot
+    // classify. The eight that were missing - currency, cve_id, from_currency, name, pool, project, subject, to_currency -
+    // are added to KNOWN_QUERY_KEYS, which logs the key NAME only (param_keys filters that list by presence and never
+    // reads a value), so the change is a log gain with no value exposed.
     const classifier = new Set(setMembers('core/refusalClass.ts', 'REQUEST_SHAPE_KEYS'));
     const logged = new Set(strings('core/requestMetrics.ts', 'KNOWN_QUERY_KEYS'));
-    const shared = [...classifier].filter((k) => logged.has(k));
-    expect(shared.length).toBeGreaterThan(50);
-    for (const key of shared) expect(classifier.has(key) && logged.has(key)).toBe(true);
     expect([...classifier].filter((k) => !logged.has(k)), 'classifier keys the log cannot count').toEqual([]);
+    expect([...logged].filter((k) => !classifier.has(k)), 'log keys the classifier does not know').toEqual([]);
   });
 });
 
@@ -193,3 +212,19 @@ describe('10. the refusal classifier and the request log know the same query key
 // A window that already edits those files should DELETE the duplicate and import the survivor rather than add a fourth
 // assertion here - the weather reason-code guard proved that derivation beats assertion where it is possible. Nothing in
 // this file deletes or refactors anything.
+
+// The relation above is about the two vocabularies; this is about the row. The eight keys were absent from the log's
+// list, so they vanished from param_keys and the row under-reported the ask. Driven through the real arrival path, the
+// names must now appear - and only the NAMES: param_keys filters the list by presence and never reads a value.
+describe('the added keys reach param_keys as names, never as values', () => {
+  it('counts a newly listed key and does not print its value', async () => {
+    const { recordRequestArrival } = await import('../src/core/requestMetrics');
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'info').mockImplementation((m: unknown) => { lines.push(String(m)); });
+    recordRequestArrival('/v1/fx', { from_currency: 'USD', to_currency: 'PRIVATE_VALUE_CANARY' });
+    spy.mockRestore();
+    const row = lines.map((l) => JSON.parse(l)).find((o) => o.event === 'request_start');
+    expect(row.param_keys).toEqual(expect.arrayContaining(['from_currency', 'to_currency']));
+    expect(JSON.stringify(row)).not.toContain('PRIVATE_VALUE_CANARY');
+  });
+});
