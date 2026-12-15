@@ -1,5 +1,6 @@
 import { unstoredReceipt } from '../core/receipt';
-import {walletRpc as rpcCall,pinWalletBlock,walletCandidates,hedgeQuorum} from './walletPinnedRpc';
+import {walletRpc as rpcCall,pinWalletBlock,walletCandidates,hedgeQuorum,WALLET_CALLER_STARTS_PER_MIN} from './walletPinnedRpc';
+import {StartBudget} from '../core/publicSource';
 // WALLET_BALANCE_CHECK_GENERAL — GET /v1/balance?address=&chain=&token=
 //
 // Zero-LLM. Answers the current native-coin or ERC-20 balance of one
@@ -492,9 +493,10 @@ async function fetchBalanceLeg(
   address: string,
   contract: string | null,
   blockTag:string,
+  opts:{caller?:StartBudget;deadlineMs?:number}={},
 ): Promise<BalanceLeg> {
   if (contract === null) {
-    const { result } = await rpcCall(rpcUrl, "eth_getBalance", [address, blockTag]);
+    const { result } = await rpcCall(rpcUrl, "eth_getBalance", [address, blockTag], opts);
     const balance = decodeUint256(result, "eth_getBalance result", rpcUrl);
     return {
       rpcUrl,
@@ -509,12 +511,12 @@ async function fetchBalanceLeg(
   const { result: balResult } = await rpcCall(rpcUrl, "eth_call", [
     { to: contract, data },
     blockTag,
-  ]);
+  ], opts);
   const balance = decodeUint256(balResult, "balanceOf result", rpcUrl);
   const { result: decResult } = await rpcCall(rpcUrl, "eth_call", [
     { to: contract, data: SELECTOR_DECIMALS },
     blockTag,
-  ]);
+  ], opts);
   const decimals = Number(decodeUint256(decResult, "decimals result", rpcUrl));
   if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 36) {
     throw new Error(`implausible decimals ${decimals} from ${rpcUrl}`);
@@ -522,7 +524,7 @@ async function fetchBalanceLeg(
   const { result: symResult } = await rpcCall(rpcUrl, "eth_call", [
     { to: contract, data: SELECTOR_SYMBOL },
     blockTag,
-  ]);
+  ], opts);
   const symbol = decodeAbiString(symResult, rpcUrl);
   return {
     rpcUrl,
@@ -569,12 +571,14 @@ type WalletQuorumLog = {
   legCount: number;
   answered: number | null;
   classes: LegFailureClass[] | null;
-  pinFailure?: "heads_unavailable" | "head_too_low" | "other";
+  // heads_unavailable: the legs ran out of time. heads_refused: the legs answered but none supplied a usable head.
+  // capacity_wait: no free leg slot before this answer had to reply. Three facts that used to be one string.
+  pinFailure?: "heads_unavailable" | "heads_refused" | "head_too_low" | "capacity_wait" | "other";
   startedAtMs: number;
   isNative: boolean;
 };
 /** Fixed-label class of one pin leg's failure, from the same vocabulary as the route legs. */
-function pinLegFailureClass(error: unknown): LegFailureClass {
+export function pinLegFailureClass(error: unknown): LegFailureClass {
   const prop = (key: string): unknown => { try { const d = error && typeof error === "object" ? Object.getOwnPropertyDescriptor(error, key) : undefined; return d && "value" in d ? d.value : undefined; } catch { return undefined; } };
   const status = prop("status");
   if (status === 429) return "http_429";
@@ -584,6 +588,11 @@ function pinLegFailureClass(error: unknown): LegFailureClass {
   if (prop("timeout") === true) return "timeout";
   const message = error instanceof Error ? error.message : "";
   if (message === "wallet RPC envelope" || message === "wallet RPC size" || message === "wallet RPC body" || message === "wallet RPC head shape") return "garbage";
+  // Our own capacity vocabulary, checked before the fall-through to another client's message shapes: a leg that
+  // waited for a free slot and ran out of budget is a capacity fact, and it used to be logged as "other" - the same
+  // bucket as an unexplained failure - while isThrottleOrTimeout spent a spare on it.
+  if (message === "wallet RPC capacity" || message === "wallet RPC capacity wait did not fit") return "capacity";
+  if (message === "wallet RPC deadline" || message === "wallet RPC caller deadline") return "timeout";
   return classifyLegFailure(error);
 }
 function logWalletQuorumFailed(l: WalletQuorumLog): void {
@@ -628,13 +637,14 @@ async function fetchRound(
   contract: string | null,
   blockTag:string,
   deadlineMs: number,
+  caller?: StartBudget,
 ): Promise<Round> {
   const candidates = walletCandidates(chain, rpcs);
   try {
     const picked = await hedgeQuorum(
       candidates,
       2,
-      (rpcUrl) => fetchBalanceLeg(rpcUrl, address, contract, blockTag),
+      (rpcUrl) => fetchBalanceLeg(rpcUrl, address, contract, blockTag, { caller, deadlineMs }),
       legsAgree,
       deadlineMs,
     );
@@ -772,9 +782,11 @@ export async function handleBalance(
   const startedAtMs = Date.now();
   const chainClass = SUPPORTED_CHAINS.includes(chain) ? chain : "other";
   const budgetLeft=(floor:number):number=>Math.max(floor,REQUEST_DEADLINE_MS-(Date.now()-startedAtMs));
-  try{pin=await pinWalletBlock(rpcs,chain,budgetLeft(STAGE_FLOOR_MS));}catch(pinErr){
+  // One budget per request, so a caller that sweeps us cannot drain the shared wallet budget away from everyone else.
+  const caller=new StartBudget(WALLET_CALLER_STARTS_PER_MIN,60000);
+  try{pin=await pinWalletBlock(rpcs,chain,budgetLeft(STAGE_FLOOR_MS),caller);}catch(pinErr){
     // pinWalletBlock swallows per-leg errors, so only its own fixed refusal strings are labelled here.
-    const pm = pinErr instanceof Error ? pinErr.message : "";
+    const pinFailure = (pinErr as {pinFailure?:unknown}|null)?.pinFailure;
     const legErrors = (pinErr as { legErrors?: unknown[] } | null)?.legErrors;
     const legAnswered = (pinErr as { legAnswered?: number } | null)?.legAnswered;
     // Only legs that actually failed are classified: a leg that answered leaves an undefined slot, and
@@ -782,17 +794,28 @@ export async function handleBalance(
     const classes = Array.isArray(legErrors) ? legErrors.filter((e) => e !== undefined).map((e) => pinLegFailureClass(e)) : null;
     logWalletQuorumFailed({ stage: "pin", reason: "pin_failed", chainClass, legCount: total, answered: typeof legAnswered === "number" ? legAnswered : null,
       classes: classes !== null && classes.length > 0 ? classes : null,
-      pinFailure: pm === "finalized heads unavailable" ? "heads_unavailable" : pm === "finalized head too low" ? "head_too_low" : "other",
+      pinFailure: pinFailure === "capacity_wait" ? "capacity_wait" : pinFailure === "head_too_low" ? "head_too_low" : pinFailure === "heads_unavailable" ? "heads_unavailable" : pinFailure === "heads_refused" ? "heads_refused" : "other",
       startedAtMs, isNative: contract === null });
+    // 2026-12-16: the sentence a judge reads used to be jargon ("no source block could be pinned: at least two legs
+    // must answer a finalized head ..."). It now says what happened in plain words, that it is a refusal rather than a
+    // reading, and which of the three causes it was; the technical detail stays in the fields beside it.
+    const pinCause =
+      pinFailure === "capacity_wait"
+        ? "the service was at its own capacity limit and could not get a free RPC leg before this answer had to reply"
+        : pinFailure === "head_too_low"
+          ? "the RPC sources answered, but the block they agreed on was too early in the chain to read a balance at"
+          : pinFailure === "heads_unavailable"
+            ? "the RPC sources did not answer with a recent block in time, and at least two of them must agree on one before a balance is read"
+            : "the RPC sources answered but none supplied a usable recent block, and at least two must agree on one";
     return quorumUnresolvedAnswer(
       "PIN_HEADS_UNAVAILABLE",
-      `no source block could be pinned: at least two legs must answer a finalized head below which the balance can be read, and the pin stage got ${pm === "finalized heads unavailable" ? "finalized heads from fewer than two legs" : pm === "finalized head too low" ? "a finalized head too low to read at" : "no usable finalized head"}`,
+      `the balance could not be verified on this attempt: ${pinCause}. This is a refusal, not a reading - no balance is claimed.`,
       { chain, chain_class: chainClass, stage: "pin", legs_total: total,
         legs_answered: typeof legAnswered === "number" ? legAnswered : 0,
         legs_failed: total - (typeof legAnswered === "number" ? legAnswered : 0) },
     );}
   let blockNumber=pin.number,blockTag='0x'+blockNumber.toString(16);
-  let round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS));
+  let round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS),caller);
   let pair = agreeingPair(round.successes);
   // Round 1's own answer count, kept because the re-poll overwrites `round`: a split that degrades to
   // too-few-legs at block-2 is still a split, and its code must not collapse into the unreachable one.
@@ -803,7 +826,7 @@ export async function handleBalance(
     if (budgetLeft(0) > REPOLL_DELAY_MS + STAGE_FLOOR_MS) {
       await sleep(REPOLL_DELAY_MS);
       blockNumber-=2n;blockTag='0x'+blockNumber.toString(16);
-      round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS));
+      round = await fetchRound(rpcs, chain, address, contract,blockTag,budgetLeft(STAGE_FLOOR_MS),caller);
       pair = agreeingPair(round.successes);
     }
   }
@@ -836,7 +859,7 @@ export async function handleBalance(
   const asOf = new Date().toISOString();
   const votes = `${pair.count}/${total} sources agreed`;
 
-  const context = await walletContext(rpcs, address, blockTag, Math.max(500, Math.min(2000, REQUEST_DEADLINE_MS - (Date.now() - startedAtMs))));
+  const context = await walletContext(rpcs, address, blockTag, Math.max(500, Math.min(2000, REQUEST_DEADLINE_MS - (Date.now() - startedAtMs))), caller);
   const { context_evidence,block_number:contextBlockNumber, ...accountContext } = context;
   const fields: Record<string, unknown> = {
     ...accountContext,

@@ -248,7 +248,10 @@ describe("handleBalance native coin (stubbed quorum)", () => {
     // leg counts, keeps the split's reason code apart from the pin's, and stores the evidence.
     expect(out).toMatchObject({ measured: false, reason_code: "PIN_HEADS_UNAVAILABLE", balance: null, verdict: "unverified", receipt_stored: true });
     expect(out.quorum).toMatchObject({ stage: "pin", legs_total: 3, legs_answered: 0, legs_failed: 3 });
-    expect(String(out.answer)).toContain("no source block could be pinned");
+    // 2026-12-16: the sentence was jargon; it now says plainly that this is a refusal, not a reading, and names the
+    // cause. The shape assertion is on both halves, because a reader must be able to tell a refusal from a reading.
+    expect(String(out.answer)).toContain("the balance could not be verified on this attempt");
+    expect(String(out.answer)).toContain("This is a refusal, not a reading");
     const stored = await getReceiptEvidence((out.receipt as any).receipt_id);
     const ev = JSON.parse(Buffer.from(stored.evidence!).toString());
     expect(ev).toMatchObject({ reason_code: "PIN_HEADS_UNAVAILABLE", stage: "pin", measured: false, fetched_at: null, balance: null, legs_answered: 0, legs_failed: 3 });

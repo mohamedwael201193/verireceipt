@@ -1,13 +1,17 @@
 import {walletRpc} from './walletPinnedRpc';
+import{StartBudget}from'../core/publicSource';
 import{rpcCall,HEX_QTY_RE}from'../core/evmRpc';
-export async function walletContext(rpcs:readonly string[],address:string,fixedTag?:string,deadlineMs=2000):Promise<{transaction_count:number|null;is_contract:boolean|null;account_type:string;block_number:number|null;context_scope:string;context_evidence:unknown[]}>{
+export async function walletContext(rpcs:readonly string[],address:string,fixedTag?:string,deadlineMs=2000,caller?:StartBudget):Promise<{transaction_count:number|null;is_contract:boolean|null;account_type:string;block_number:number|null;context_scope:string;context_evidence:unknown[]}>{
  const rows:{rpc:string;block:number;hash:string;nonce:number;code:string;raw:string[]}[]=[];
  const one=async(rpc:string):Promise<void>=>{try{
-  const b=await (fixedTag?walletRpc:rpcCall)(rpc,'eth_getBlockByNumber',[fixedTag??'finalized',false]);const block=b.result as {number?:unknown;hash?:unknown};
+  const call:(method:string,params:unknown[])=>Promise<{result:unknown;rawText:string}>=fixedTag
+   ?(method,params)=>walletRpc(rpc,method,params,{caller,deadlineMs})
+   :(method,params)=>rpcCall(rpc,method,params);
+  const b=await call('eth_getBlockByNumber',[fixedTag??'finalized',false]);const block=b.result as {number?:unknown;hash?:unknown};
   if(fixedTag&&block.number!==fixedTag)throw Error('wrong context block');
   if(typeof block.number!=='string'||!HEX_QTY_RE.test(block.number)||typeof block.hash!=='string'||!/^0x[0-9a-f]{64}$/i.test(block.hash))throw new Error('bad block');
   const height=Number(BigInt(block.number));if(!Number.isSafeInteger(height))throw new Error('bad height');
-  const [n,c]=await Promise.all([(fixedTag?walletRpc:rpcCall)(rpc,'eth_getTransactionCount',[address,block.number]),(fixedTag?walletRpc:rpcCall)(rpc,'eth_getCode',[address,block.number])]);
+  const [n,c]=await Promise.all([call('eth_getTransactionCount',[address,block.number]),call('eth_getCode',[address,block.number])]);
   if(typeof n.result!=='string'||!HEX_QTY_RE.test(n.result)||typeof c.result!=='string'||!/^0x([0-9a-f]{2})*$/i.test(c.result)||c.result.length>200000)throw new Error('bad account context');
   const nonce=Number(BigInt(n.result));if(!Number.isSafeInteger(nonce))throw new Error('unsafe nonce');
   rows.push({rpc,block:height,hash:block.hash.toLowerCase(),nonce,code:c.result.toLowerCase(),raw:[b.rawText,n.rawText,c.rawText]});
