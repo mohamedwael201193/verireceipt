@@ -17,7 +17,12 @@ function replay(chain:string){const f=fixture(chain),counts=new Map<string,numbe
 // (publicnode) holding a real balance. onchainMetric.ts:393 consults the extras only when there is no archive
 // evidence, so those archive errors suppress the third opinion and the row is a quorum refusal, not a reading.
 // Do not re-add count or unit assertions here until the 01:28Z fix lands: today's answer says "0 of 3 sources
-// answered" and reports balance_eth_unit ETH on a bsc ask (onchainMetric.ts:431, NATIVE[chain] ?? 'ETH').
+// answered" and reports balance_eth_unit ETH on a bsc ask. The ETH does NOT come from line 431: that is the
+// archive-disclosure envelope and it already takes NATIVE[chain] ?? 'ETH', which is why a bsc archive refusal
+// already says BNB. It comes from noValue() at onchainMetric.ts:194, which hardcodes balance_eth_unit 'ETH' for
+// every limitation, and the quorum refusal reaches it through limitation() at 306, which spreads only the count
+// fields on top. Verified by running the handler on this fixture: balance_eth_unit ETH, sources_attempted 3,
+// and two upstream URLs requested.
 it('a bsc replay whose primaries lack archive state is a quorum refusal, not a reading',async()=>{
   const {f}=replay('bsc');
   const r=await handleOnchainMetric({chain:'bsc',address,block:f.block});
