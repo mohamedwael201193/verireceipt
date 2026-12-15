@@ -66,7 +66,7 @@ const answerClass = readFileSync(answerClassPath, 'utf8');
 const DECLARATION = /const\s+keys\s*:\s*Record<string,\s*string\[\]>\s*=\s*\{/;
 const decl = answerClass.match(DECLARATION);
 if (!decl) {
-  console.error('could not find `const keys:Record<string,string[]>={` in answerClass.ts - the map may have been renamed or retyped. Refusing to report a clean run.');
+  console.error('AUDIT COULD NOT RUN (exit 2, not a defect finding): the declaration anchor `const keys:Record<string,string[]>={` was not found in answerClass.ts. The map may have been renamed or retyped. Restore that declaration text, or update DECLARATION here in the same change. No conclusion about the map was reached.');
   process.exit(2);
 }
 const keysBody = answerClass.slice(decl.index + decl[0].length);
@@ -78,9 +78,14 @@ const keys = new Set([
 // A FLOOR, because the quiet failure is a parse that lands on the wrong text and finds almost nothing. The map holds 36
 // entries today; 20 is a tripwire chosen to be far below any real map and far above a stray match, not a claim that 20
 // is meaningful. If the map legitimately shrinks below this, lower it deliberately in the same commit that shrinks it.
+//
+// THE FLOOR IS NOT A SHAPE CHECK. It catches one thing only: a parse that found almost nothing. A map that legitimately
+// grows or shrinks stays above the floor and is none of this script's business, which is why there is deliberately NO
+// upper bound - growth is not a defect, and an upper bound would fail a correct map that added intents. Do not tighten
+// this into a size assertion; if you want to know the map's size, print it, which the first line already does.
 const MIN_ENTRIES = 20;
 if (keys.size < MIN_ENTRIES) {
-  console.error(`parsed only ${keys.size} entries from the keys map (floor ${MIN_ENTRIES}, 36 on 2026-12-15). That is far more likely a bad parse than a shrunken map. Refusing to report a clean run.`);
+  console.error(`AUDIT COULD NOT RUN (exit 2, not a defect finding): parsed only ${keys.size} entries from the keys map, below the floor of ${MIN_ENTRIES} (36 on 2026-12-15). That is far more likely a bad parse than a shrunken map. No conclusion about the map was reached.`);
   process.exit(2);
 }
 
@@ -123,4 +128,7 @@ if (unmatched.length) {
 } else console.log('\nEvery map name matches an intent literal.');
 
 console.log('\nNames only. A correctly named key list holding the wrong fields, and any field missing from `allowed`, both pass this audit.');
+console.log(failed
+  ? 'AUDIT FOUND A DEFECT (exit 1): a keys-map name cannot reach the intent it is meant for, so the class is dropped.'
+  : 'AUDIT RAN AND FOUND NOTHING (exit 0). Exit 2 would mean the audit could not run at all.');
 process.exit(failed ? 1 : 0);
