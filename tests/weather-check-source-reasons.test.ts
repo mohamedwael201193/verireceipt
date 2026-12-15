@@ -81,8 +81,15 @@ describe('each weather source failure says which failure it was', () => {
 describe('every reason code survives the sanitizer', () => {
   it('keeps every code weatherReason can return', () => {
     const codes = __weatherReasonCodesForTests();
-    // A derivation that returns nothing would pass a loop over nothing.
-    expect(codes.length).toBeGreaterThanOrEqual(9);
+    // THE FLOOR. The derivation returns TEN codes at this tip (2026-12-15, after WEATHER_SOURCES_BUSY was added); it was
+    // nine before that and this floor was left behind at 9, which let the fallback be dropped - leaving exactly nine and
+    // WEATHER_UNAVAILABLE unchecked with the suite still green. So: 10.
+    //
+    // WHAT IT IS NOT: not a shape assertion and not a completeness check. It catches a broken derivation - a code that
+    // stopped being produced, so a loop over fewer codes would pass while a reason went unchecked. There is deliberately
+    // NO UPPER BOUND: growth is not a defect, and an upper bound would fail a correct table that gained a reason. A
+    // legitimate shrink lowers this number in the same commit that shrinks the table, and says why.
+    expect(codes.length).toBeGreaterThanOrEqual(10);
     for (const code of codes) {
       const cls = sanitizeAnswerClass(INTENT, { weather_unmeasured_reason: code });
       expect(cls, `${code} is returned by weatherReason but dropped by sanitizeAnswerClass - add it to allowed.weather_unmeasured_reason in src/core/answerClass.ts`).toBeTruthy();
