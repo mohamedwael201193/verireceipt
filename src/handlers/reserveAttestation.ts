@@ -38,6 +38,7 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { envelope, makeReceipt, sha256Hex, unstoredReceipt } from "../core/receipt";
 import { elapsedMs, budgetExpired, startBudget, type RequestBudget } from "../core/requestBudget";
 import { saveReceipt } from "../core/storage";
+import { recordFeedReadRefusal } from "../core/requestMetrics";
 import { CHAIN_RPCS } from "../config/chains";
 
 // The request ceiling lives on the shared budget wrapper (src/core/requestBudget.ts), keyed by this intent.
@@ -97,13 +98,46 @@ const activeSupplyReads = new Set<string>();
 // One required operation per URL/feed, held until underlying I/O really settles.
 // The closed feed set and configured RPC URLs bound required in-flight keys.
 const activeFeedReads = new Set<string>();
-export function resetReserveFeedReadsForTests() { activeFeedReads.clear(); }
-export function resetReserveSupplyReadsForTests() { activeSupplyReads.clear(); }
+/** A LEASE, not a membership flag (2026-12-15). The old set was registered under [url, to] for a required read and
+ *  released only in the io's own finally, so an io that never settled - a socket that ignores its abort - held the key
+ *  for the life of the process and every later read of that feed on that leg was refused before any request was made.
+ *  One hung call took a feed out until the next deploy. Three properties replace it: the key names the SELECTOR, so one
+ *  hung call cannot refuse a different one; the lease carries its own expiry, so a holder cannot outlive the deadline it
+ *  was given; and an expired lease is reclaimable by the next reader, so the next reader is never blocked by a dead one. */
+interface ReadLease { startedAt: number; expiresAt: number }
+const feedLeases = new Map<string, ReadLease>();
+const supplyLeases = new Map<string, ReadLease>();
+export function resetReserveFeedReadsForTests() { feedLeases.clear(); }
+/** Test-only view of the required-read leases: the keys that are held and their expiry. A behavioural test cannot see
+ *  the difference between a lease released at its deadline and one released when a dead socket finally closes, and the
+ *  three mutations that separate them all survived the behavioural set - so the state itself is what gets asserted. */
+export function __feedLeaseStateForTests(): { key: string; expiresAt: number }[] {
+  return [...feedLeases].map(([key, lease]) => ({ key, expiresAt: lease.expiresAt }));
+}
+export function resetReserveSupplyReadsForTests() { supplyLeases.clear(); }
+/** The asset a contract address belongs to, for the refusal label. Falls back to the address itself, never to a guess. */
+function feedLabelFor(to: string): string {
+  const lower = to.toLowerCase();
+  for (const feed of Object.values(POR_FEEDS)) if (feed.proxy.toLowerCase() === lower) return feed.asset;
+  return lower;
+}
+function legLabel(url: string): string { try { return new URL(url).host; } catch { return "unknown"; } }
 async function boundedRpcCall(url: string, data: string, to: string, deadline: number, required: boolean, block = "latest"): Promise<{body: string; result: string}> {
-  const active = required ? activeFeedReads : activeSupplyReads;
-  const key = JSON.stringify(required ? [url, to] : [url, data, to]);
-  if (Date.now() >= deadline || active.has(key) || (!required && active.size >= 16)) throw Error("reserve source unavailable");
-  active.add(key);
+  const leases = required ? feedLeases : supplyLeases;
+  const key = JSON.stringify(required ? [url, to, data] : [url, data, to]);
+  const now = Date.now();
+  if (now >= deadline) throw Error("reserve source unavailable");
+  const held = leases.get(key);
+  if (held && held.expiresAt > now) {
+    // Refused before any request is made, which from the outside is indistinguishable from an upstream failure. It is
+    // counted so it is visible, and the age says whether the holder is live or has outlived its own deadline.
+    if (required) recordFeedReadRefusal(feedLabelFor(to), legLabel(url), data, now - held.startedAt);
+    throw Error("reserve source unavailable");
+  }
+  if (held) leases.delete(key); // expired: reclaimable, so a dead holder cannot block the next reader
+  if (!required && leases.size >= 16) throw Error("reserve source unavailable");
+  const lease: ReadLease = { startedAt: now, expiresAt: deadline };
+  leases.set(key, lease);
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const io = (async () => {
@@ -126,11 +160,20 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
       const parsed = JSON.parse(body);
       if (parsed.error || typeof parsed.result !== "string" || !/^0x[0-9a-fA-F]*$/.test(parsed.result)) throw Error("reserve RPC invalid envelope");
       return {body, result: parsed.result.toLowerCase()};
-    } finally { active.delete(key); }
+    } finally {
+      // Only if the lease is still ours: a reader that reclaimed this key after our expiry must keep its own lease, so a
+      // late arrival from a dead read cannot delete the new holder's key.
+      if (leases.get(key) === lease) leases.delete(key);
+    }
   })();
   try {
     return await Promise.race([io, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { abort.abort(); reject(Error("reserve RPC deadline")); }, Math.max(0, deadline - Date.now()));
+      timer = setTimeout(() => {
+        abort.abort();
+        // Deadline-driven release: the lease ends here whether or not the io ever settles, which is the whole fix.
+        if (leases.get(key) === lease) leases.delete(key);
+        reject(Error("reserve RPC deadline"));
+      }, Math.max(0, deadline - Date.now()));
     })]);
   } finally { clearTimeout(timer); }
 }
