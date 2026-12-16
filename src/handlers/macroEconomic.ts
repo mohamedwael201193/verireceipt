@@ -124,6 +124,14 @@ export const FRED_SERIES: Record<string, { id: string; unit: string; scopeIso3: 
     covers: "the United States effective federal funds rate",
   },
 };
+// A publisher leg is stopped BEFORE the socket timer, not at the same moment. The server sets
+// connectionTimeout to 10,000 ms (src/server.ts), which is a socket INACTIVITY timer: a request that writes
+// nothing for ten seconds has its socket destroyed and the fronting proxy turns that into an HTML 502. The
+// leg deadline was 9,500 ms, and the answer path after a timeout - the persisted-series read, the answer and
+// the receipt - took about 0.7 s on top, so a timed-out ask landed at ~10.2 s and the client got HTML instead
+// of the JSON answer the handler had already built. Measured 16 Dec 2026 on 4a280d9: Vanuatu answered 200 at
+// 10.06 s, Lesotho died at 10.20 s, Aruba at 10.22 s. 8,500 ms leaves the answer path inside the window.
+const MACRO_LEG_DEADLINE_MS = 8500;
 const CATALOG_TTL_MS = 60 * 60 * 1000;
 /** The catalog body is persisted under its own URL, like an observation; same 24h stale ceiling. */
 const CATALOG_URL = `${WB_BASE}/country?format=json&per_page=400`;
@@ -377,7 +385,7 @@ async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Prom
   }
   let raw: string;
   try {
-    raw = await readMacroText(CATALOG_URL,Math.min(deadline,Date.now()+9500));
+    raw = await readMacroText(CATALOG_URL,Math.min(deadline,Date.now()+MACRO_LEG_DEADLINE_MS));
   } catch (error) {
     if ((error as {retryable?:boolean})?.retryable === false || Date.now() >= deadline || !canStart()) throw error;
     try {
@@ -550,7 +558,7 @@ async function policyRateAnswer(
     : `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${fred.id}&cosd=${requestedYear}-01-01&coed=${requestedYear}-12-31`;
   let rawText: string;
   try {
-    rawText = await readMacroText(url, Math.min(deadline, Date.now() + 9500));
+    rawText = await readMacroText(url, Math.min(deadline, Date.now() + MACRO_LEG_DEADLINE_MS));
   } catch (error) {
     logMacroStage("fred_fetch", macroFetchClass(error));
     throw upstreamUnavailable("FRED_UNAVAILABLE", "FRED series API is unreachable");
@@ -789,11 +797,17 @@ export async function handleMacro(
       // stays WORLD_BANK_UNAVAILABLE: the node grades on that vocabulary.
       const publisherStatus = (fetchError as { status?: unknown } | null)?.status;
       const bodyDefect = fetchError instanceof Error && /^invalid macro (source payload|observation)$/.test(fetchError.message);
+      // A publisher that did not answer is not an unreachable publisher: we stopped waiting, and the sentence
+      // says so with the number. "Unreachable" was reachable by code but wrong for this case, and on the old
+      // 9,500 ms leg deadline the answer never reached the client at all - the socket timer cut it first.
+      const timedOut = macroFetchClass(fetchError) === "timeout";
       const cause = typeof publisherStatus === "number"
         ? `the World Bank indicator API answered HTTP ${publisherStatus} for this series`
         : bodyDefect
           ? "the World Bank indicator API returned a body this intent cannot read as a series observation"
-          : "the World Bank indicator API is unreachable";
+          : timedOut
+            ? `the World Bank indicator API did not answer within ${MACRO_LEG_DEADLINE_MS} ms, so the read was stopped rather than left to run past the response window`
+            : "the World Bank indicator API is unreachable";
       return await macroSourceUnavailable(
         "WORLD_BANK_UNAVAILABLE",
         `${cause}, and no stored observation for this series covers the request`,
