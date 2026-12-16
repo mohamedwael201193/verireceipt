@@ -50,6 +50,22 @@
       "bytes": 164356,
       "ledger_task_id": "m13-filings-aapl-10q-2025",
       "provenance": "repo fixture tests/fixtures/corporate-registry/edgar-submissions-apple.json, byte-identical"
+    },
+    {
+      "receipt_id": "rcpt_4AUKPBP15S31VTSUL4P7EWIBDA",
+      "sha256": "0c1387e50f40f3f27703174163e9c467ee48a705aa1f5854b32e226fd79cf351",
+      "bytes": 1180,
+      "intent": "TVL_LOOKUP_GENERAL",
+      "fetched_at": "2026-12-15T23:25:07.242Z",
+      "provenance": "live service GET https://verireceipt.onrender.com/receipts/rcpt_4AUKPBP15S31VTSUL4P7EWIBDA/raw at 2026-12-16T01:27Z, 1180 bytes served, sha256 equal to the stored row's raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_HDH7D9G4JWVQM5CL9ZRSA29KIZ",
+      "sha256": "d696c02204b6bb20a37baecbf1c4f05977c743120a2843055f32bb126c7d4575",
+      "bytes": 947,
+      "intent": "CRYPTO_PRICE_USD",
+      "fetched_at": "2026-12-15T23:37:59.516Z",
+      "provenance": "live service GET https://verireceipt.onrender.com/receipts/rcpt_HDH7D9G4JWVQM5CL9ZRSA29KIZ/raw at 2026-12-16T01:27Z, 947 bytes served, sha256 equal to the stored row's raw_response_sha256"
     }
   ],
   "not_restored": [
