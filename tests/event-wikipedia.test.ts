@@ -6,7 +6,7 @@ vi.mock('../src/core/storage', () => ({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
 import {sha256Hex} from '../src/core/receipt';
 import {handleEventOutcome} from '../src/handlers/eventOutcome';
-import {electionWinner,electionQuestion} from '../src/handlers/eventWikipedia';
+import {candidateVerdict,electionWinner,electionQuestion} from '../src/handlers/eventWikipedia';
 const read=(name:string)=>readFileSync(join(__dirname,'fixtures/event-wikipedia',name+'.json'),'utf8');
 const title='2020 United States presidential election';
 const summary=JSON.parse(read('summary'));
@@ -38,6 +38,26 @@ it('answers a yes/no question by comparing the named candidate with the winner t
  expect(String(yes.answer)).toContain('resolved YES');
  expect(saveReceipt).toHaveBeenCalledTimes(2);
  const [r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));
+});
+it('compares surnames the way people ask, and refuses a shared surname with a different full name',async()=>{
+ stub();
+ const surnameOnly=await handleEventOutcome({event:'Did Biden win the '+title+'?'});
+ expect(surnameOnly).toMatchObject({outcome:'yes',resolved_yes:true,winner:'Joe Biden'});
+ const differentSurname=await handleEventOutcome({event:'Did Trump win the '+title+'?'});
+ expect(differentSurname).toMatchObject({outcome:'no',resolved_yes:false,winner:'Joe Biden'});
+ const middleInitial=await handleEventOutcome({event:'Did Joseph R. Biden win the '+title+'?'});
+ expect(middleInitial).toMatchObject({outcome:'unresolved',resolved_yes:false});
+ // Two answers, not three: the shared-surname case asserts nothing, so it writes no receipt.
+ expect(saveReceipt).toHaveBeenCalledTimes(2);
+});
+it('candidateVerdict: same name yes, surname only yes, other surname no, same surname different name unresolved',()=>{
+ expect(candidateVerdict('Joe Biden','Joe Biden')).toBe('yes');
+ expect(candidateVerdict('Biden','Joe Biden')).toBe('yes');
+ expect(candidateVerdict('Kamala Harris','Joe Biden')).toBe('no');
+ expect(candidateVerdict('Donald Trump','Joe Biden')).toBe('no');
+ expect(candidateVerdict('Joseph R. Biden','Joe Biden')).toBe('unresolved');
+ expect(candidateVerdict('Donald J. Trump','Donald Trump')).toBe('unresolved');
+ expect(candidateVerdict('','Joe Biden')).toBe('unresolved');
 });
 it('maps the question to the page it names, never to the page the search happened to return',()=>{
  expect(electionQuestion('Did Joe Biden win the 2020 US presidential election?')).toEqual({title:'2020 United States presidential election',candidate:'Joe Biden'});
