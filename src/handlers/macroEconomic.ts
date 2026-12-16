@@ -508,11 +508,15 @@ export function resetMacroBootWarmForTests(): void {
   bootWarmStopped = true;
 }
 async function warmMacroBoot(): Promise<void> {
+  // THIS IS A BACKGROUND WARM LOOP, NOT A REQUEST. No socket is waiting on it, so it is not a handler deadline and
+  // MAX_HANDLER_DEADLINE_MS deliberately does not cover it: 120,000 is the largest number in the tree and a reader
+  // will notice that, which is why it is said here. The largest REQUEST deadline is MAX_HANDLER_DEADLINE_MS (20,000),
+  // and the two legs below are capped by it as well as by this run's own deadline.
   const deadline = Date.now() + 120000;
   const pause = () => new Promise<void>(r => { const timer=setTimeout(r,1000); timer.unref?.(); });
   try {
     // loadCatalog owns the sole retry budget. Never wrap it in another retry.
-    const countries = await loadCatalog(Math.min(deadline,Date.now()+20000),()=>!bootWarmStopped);
+    const countries = await loadCatalog(Math.min(deadline,Date.now()+MAX_HANDLER_DEADLINE_MS),()=>!bootWarmStopped);
     for (const iso of ['US','DE']) {
       const country=resolveCountry(countries,iso);
       if (!country) continue;
@@ -523,7 +527,7 @@ async function warmMacroBoot(): Promise<void> {
         // that asked with a selector the handler no longer sends would warm a URL nothing reads - which
         // is exactly the extra fetch the boot-warm and cold-start tests caught.
         const url = `${WB_BASE}/country/${encodeURIComponent(country.iso2Code || country.id)}/indicator/${SERIES[indicator].id}?format=json&per_page=100`;
-        try { await observeMacro(url,Math.min(deadline,Date.now()+20000),undefined,()=>!bootWarmStopped); }
+        try { await observeMacro(url,Math.min(deadline,Date.now()+MAX_HANDLER_DEADLINE_MS),undefined,()=>!bootWarmStopped); }
         catch { /* A failed series never prevents warming another explicit series. */ }
       }
     }

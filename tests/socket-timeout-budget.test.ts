@@ -29,3 +29,40 @@ it('the socket inactivity bound clears the largest handler deadline, with margin
   expect(SOURCE_TIMEOUT_MS).toBe(MAX_HANDLER_DEADLINE_MS);
   expect(RECEIPT_EXTRA_POLL_DEADLINE_MS).toBe(MAX_HANDLER_DEADLINE_MS);
 });
+
+// THE MECHANISM TEST. Everything above reads a property (app.server.timeout) and trusts the documentation that it maps
+// to Node's socket inactivity timer and that the timer destroys a socket mid-response. Nothing in the tree observes a
+// request that outlives ten seconds, so the whole change would rest on that assumption - the guard would pass unchanged
+// if the mapping were not what the docs say. This opens a real socket on the built app, holds the response for eleven
+// seconds, and asserts our JSON arrives. ELEVEN, not eight and a half: eleven is the direction that matters, because
+// eleven is what died on live 4a280d9 (Vanuatu answered 200 at 10.06 s; Lesotho died at 10.20 s).
+// It registers a route on the real app rather than driving a product handler, so the test does not depend on which
+// handler owns which internal deadline - the thing under test is the server's socket bound, and this is the smallest
+// arrangement that observes it.
+it('a response that takes eleven seconds arrives as JSON, not a dead socket', {timeout: 40_000}, async () => {
+  const app = buildServer();
+  app.get('/__slow_probe', async () => {
+    await new Promise(r => setTimeout(r, 11_000));
+    return {ok: true};
+  });
+  await app.listen({port: 0, host: '127.0.0.1'});
+  const address = app.server.address() as {port: number};
+  const started = Date.now();
+  let status = 0;
+  let body: unknown = null;
+  let failure = '';
+  try {
+    const res = await fetch(`http://127.0.0.1:${address.port}/__slow_probe`);
+    status = res.status;
+    body = await res.json();
+  } catch (err) {
+    failure = String(err);
+  }
+  const elapsed = Date.now() - started;
+  await app.close();
+  // A dead socket surfaces as a thrown fetch (ECONNRESET / socket hang up), never as our JSON.
+  expect(failure).toBe('');
+  expect(status).toBe(200);
+  expect(body).toEqual({ok: true});
+  expect(elapsed).toBeGreaterThanOrEqual(10_500);
+});
