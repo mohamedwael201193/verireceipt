@@ -76,6 +76,10 @@ import {
   timestampConsistencyToleranceSec,
   TIMESTAMP_CONSISTENCY_DRIFT_RATE,
   TIMESTAMP_CONSISTENCY_MAX_LAG_SEC,
+  BLOCK_TIME_SEC,
+  TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC,
+  TIMESTAMP_CONSISTENCY_MAX_LEAD_BLOCKS,
+  appliedTimestampConsistencyLeadSec,
   TIMESTAMP_CONSISTENCY_SLACK_SEC,
   buildGetStEthByWstEthCalldata,
   decodeCurveGetDyReturn,
@@ -4914,6 +4918,80 @@ describe("round 11 fix (A7-fix, J2 F1–F6): agreeing higher leg serves, determi
       } finally {
         await low.close();
         await high.close();
+      }
+    },
+  );
+});
+
+// Ported VERBATIM from the reviewer's branch 41815b1 (two files, route.test.ts hunks) on the parent's instruction, with
+// one rename: his timestampConsistencyAllowanceSec is this branch's appliedTimestampConsistencyLeadSec. These are the
+// handler-level layer that the pure-function test in tests/timestamp-consistency-cap.test.ts does not reach.
+describe("timestamp consistency cap (2026-12-16 review)", () => {
+  it("consistency allowance is capped in blocks, so the cross-check cannot expire as the checkpoint ages (2026-12-16 review)", () => {
+    // 200 days after the checkpoint the UNCAPPED drift term is 518,400 s
+    // (~43,200 blocks), larger than the whole 10,000-block past side of the
+    // anchor, so an uncapped tolerance refuses no fresh-timestamp forgery at
+    // all. The cap holds the applied allowance at 4,000 blocks.
+    const late = CHECKPOINT_TIMESTAMP_SEC + 200 * 86_400;
+    expect(timestampConsistencyToleranceSec(late)).toBeGreaterThan(TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC);
+    expect(appliedTimestampConsistencyLeadSec(late)).toBe(TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC);
+    expect(TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC).toBe(TIMESTAMP_CONSISTENCY_MAX_LEAD_BLOCKS * BLOCK_TIME_SEC);
+    // The cap must sit strictly below the anchor's past side, or the band it
+    // refuses is empty and the check is dead again.
+    expect(TIMESTAMP_CONSISTENCY_MAX_LEAD_BLOCKS).toBeLessThan(HEIGHT_ANCHOR_TOLERANCE_BLOCKS_PAST);
+    const expected = expectedBlockHeight(late);
+    // Boundary-inclusive: exactly 4,000 blocks behind with a fresh timestamp is
+    // served, 4,001 is refused.
+    expect(isQuorumBlockTimestampConsistent(expected - 4_000, late, late)).toBe(true);
+    expect(isQuorumBlockTimestampConsistent(expected - 4_001, late, late)).toBe(false);
+    // And the honest lag measured on mainnet 2026-12-16 (627 blocks) is served
+    // at that same late date, with 6.4x headroom under the cap.
+    expect(isQuorumBlockTimestampConsistent(expected - 627, late, late)).toBe(true);
+  });
+
+  it(
+    "late-date pair (2026-12-16 review): 200 days after the checkpoint the 5,000-block fresh-timestamp forgery is STILL refused, and an honest publisher 627 blocks behind the tip is still served at 1.0, cold, with no cache field",
+    { timeout: 15000 },
+    async () => {
+      const lateNow = CHECKPOINT_TIMESTAMP_SEC + 200 * 86_400;
+      const expected = expectedBlockHeight(lateNow);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(lateNow * 1000);
+      const mk = (n: number) =>
+        startStubRpc({
+          blockNumber: n,
+          blockHash: HASH,
+          failCalls: false,
+          v3AmountOut: 1_740_000_000n,
+          v2AmountOut: 1_740_000_000n,
+          blockTimestampSec: lateNow,
+        });
+      const fa = await mk(expected - 5_000);
+      const fb = await mk(expected - 5_000);
+      try {
+        await expect(
+          handleRouteWithRpcs({ pair: "ETH/USDC" }, [fa.url, fb.url]),
+        ).rejects.toMatchObject({ status: 502, code: "STALE_BLOCK_PIN" });
+      } finally {
+        await fa.close();
+        await fb.close();
+      }
+      // Honest shape at the same date: a publisher 627 blocks behind the tip
+      // (the lag measured on mainnet 2026-12-16) with its own fresh timestamp.
+      const ha = await mk(expected - 627);
+      const hb = await mk(expected - 627);
+      try {
+        const ok = await handleRouteWithRpcs({ pair: "ETH/USDC" }, [ha.url, hb.url]);
+        expect(ok.status).toBe("verified");
+        expect(ok.confidence).toBe(1);
+        // The route intent has no cache at all: assert the response carries no
+        // cache field rather than asserting a field that does not exist.
+        expect("cache_age_seconds" in ok).toBe(false);
+        expect("observation_cached" in ok).toBe(false);
+      } finally {
+        await ha.close();
+        await hb.close();
+        vi.useRealTimers();
       }
     },
   );
