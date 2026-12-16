@@ -57,6 +57,10 @@ const blob = (chain: string, data: string | null = erc20) => JSON.stringify({
   evidence: JSON.stringify({ chain, to: TO, data }),
 });
 
+// 2026-12-16: PROBE_CHAINS grew from five mainnet chains to seven, adding sepolia and base-sepolia at the END of the
+// order so no mainnet ask pays a new leg. Every count and scope string below moved with it: '1 of 5' is now '1 of 7',
+// the locator stage is '7-chain locator', and the full scope names the two testnets. The old promise - five chains and
+// nothing else - is what these assertions used to hold.
 describe("bare 64-hex hash: sequential single-probe locate", () => {
   it("locates the hash on base when ethereum has nothing, and grades on base's own quorum", async () => {
     const calls = stub({ holds: ["base"] });
@@ -94,8 +98,8 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     expect(out.subject_type).toBe("transaction");
     expect(Array.isArray(out.signals)).toBe(true);
     expect(out.signals.join(" ")).toContain("NOT_FOUND_ON_PROBED_CHAINS");
-    expect(out.signals.join(" ")).toContain("ethereum, base, arbitrum, optimism, polygon");
-    expect(String(out.summary)).toContain("ethereum, base, arbitrum, optimism, polygon");
+    expect(out.signals.join(" ")).toContain("ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia");
+    expect(String(out.summary)).toContain("ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia");
     expect(String(out.summary)).toContain("not proof it does not exist on another chain");
     expect(String(out.summary)).toContain("no risk level and no risk score are issued");
     expect(out.confidence).toBe(0);
@@ -122,7 +126,7 @@ describe("bare 64-hex hash: sequential single-probe locate", () => {
     expect(out.measured).toBe(false);
     expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
     expect(out.probe_chains_failed).toEqual(["polygon"]);
-    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (polygon)");
+    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 7 chains (polygon)");
     expect(String(out.answer)).toContain("absence from the probed chains is not established");
     expect(String(out.answer)).not.toContain("every probe answered cleanly");
     expect(out.verdict).not.toBe("low_risk");
@@ -178,7 +182,7 @@ describe("JSON blob: the blob's own chain key is screened", () => {
     const out = (await handleTransactionRisk({ transaction: blob("solana") })) as Record<string, any>;
     expect(out.assessment_mode).toBe("payment_context");
     expect(String(out.answer)).toContain('chain "solana" is not screened');
-    expect(String(out.answer)).toContain("screened chains: ethereum, base, arbitrum, optimism, polygon");
+    expect(String(out.answer)).toContain("screened chains: ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia");
     expect(String(out.answer)).not.toContain("WALLET_");
     expect(out.sanctions_screened).toBe(false);
     expect(calls.filter((c) => c.method !== "eth_getTransactionByHash").length).toBe(0);
@@ -285,7 +289,7 @@ describe("pins: unknown probe bodies and unread wallet state are never turned in
     expect(out.measured).toBe(false);
     expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
     expect(out.probe_chains_failed).toEqual(["base"]);
-    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (base)");
+    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 7 chains (base)");
     expect(String(out.answer)).toContain("absence from the probed chains is not established");
     expect(String(out.answer)).not.toContain("every probe answered cleanly");
     // the mismatched chain is unknown: never graded, never quorum-polled, no receipt read. Its legs are tried in
