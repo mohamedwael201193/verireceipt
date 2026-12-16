@@ -40,7 +40,7 @@ describe("ledger evidence restore", () => {
   // both cases the file on disk hashes to the digest the entry records". The ledger branch keeps exactly the
   // assertions it had, so nothing about the fixture entries is weakened.
   it("every manifest entry is backed by a ledger row or a recorded provenance, and its file hashes to it", () => {
-    expect(manifest.proofs.length).toBe(9);
+    expect(manifest.proofs.length).toBe(10);
     for (const p of manifest.proofs) {
       const b = readFileSync(join(EVID, `${p.receipt_id}.bin`));
       expect(sha256Hex(b)).toBe(p.sha256);
@@ -58,16 +58,16 @@ describe("ledger evidence restore", () => {
   it("restores every pruned blob, serves exact bytes, and is idempotent", async () => {
     for (const p of manifest.proofs) saveReceipt(seedFor(p));
     const c = await restoreLedgerEvidence(ledgerEvidenceDir());
-    expect(c).toEqual({ restored: 9, present: 0, no_row: 0, mismatch: 0, unreadable: 0 });
+    expect(c).toEqual({ restored: 10, present: 0, no_row: 0, mismatch: 0, unreadable: 0 });
     for (const p of manifest.proofs) {
       const e = getReceiptEvidence(p.receipt_id);
       expect(sha256Hex(e.evidence as Buffer)).toBe(p.sha256);
     }
-    expect((await restoreLedgerEvidence(ledgerEvidenceDir())).present).toBe(9);
+    expect((await restoreLedgerEvidence(ledgerEvidenceDir())).present).toBe(10);
   });
   it("never creates a row", async () => {
     const c = await restoreLedgerEvidence(ledgerEvidenceDir());
-    expect(c.no_row).toBe(9);
+    expect(c.no_row).toBe(10);
     expect(getDb().prepare("SELECT count(*) AS n FROM miner_receipts").get()).toEqual({ n: 0 });
   });
   it("refuses when the stored row digest differs (synthetic digest)", async () => {

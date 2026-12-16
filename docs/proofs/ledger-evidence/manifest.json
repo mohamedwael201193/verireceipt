@@ -66,6 +66,14 @@
       "intent": "CRYPTO_PRICE_USD",
       "fetched_at": "2026-12-15T23:37:59.516Z",
       "provenance": "live service GET https://verireceipt.onrender.com/receipts/rcpt_HDH7D9G4JWVQM5CL9ZRSA29KIZ/raw at 2026-12-16T01:27Z, 947 bytes served, sha256 equal to the stored row's raw_response_sha256"
+    },
+    {
+      "receipt_id": "rcpt_LW5OS81JFOMVDULBKDQN171ZOJ",
+      "sha256": "18139fa5791cb958ee9c119f4669555c0e59b7227342e1584d2f5470c6f37cfc",
+      "bytes": 187571,
+      "intent": "CORPORATE_REGISTRY_LOOKUP_GENERAL",
+      "fetched_at": "2026-12-16T01:28:17.934Z",
+      "provenance": "live service GET https://verireceipt.onrender.com/receipts/rcpt_LW5OS81JFOMVDULBKDQN171ZOJ/raw at 2026-12-16T01:29Z, 187571 bytes served, sha256 equal to the stored row's raw_response_sha256"
     }
   ],
   "not_restored": [
