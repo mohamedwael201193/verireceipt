@@ -47,6 +47,10 @@ function stub(plan: { holds: string[]; deadLegs: string[] }) {
   return calls;
 }
 
+// 2026-12-16: PROBE_CHAINS grew from five mainnet chains to seven, adding sepolia and base-sepolia at the END of the
+// order so no mainnet ask pays a new leg. Every count and scope string below moved with it: '1 of 5' is now '1 of 7',
+// the locator stage is '7-chain locator', and the full scope names the two testnets. The old promise - five chains and
+// nothing else - is what these assertions used to hold.
 describe("a locator leg that blinks", () => {
   it("is retried on the chain's next leg, and the receipt names the leg that answered", async () => {
     // base holds the transaction; its FIRST leg is the one that blinks.
@@ -89,7 +93,7 @@ describe("a locator leg that blinks", () => {
     expect(out.found).toBeNull();
     expect(out.probe_chains_failed).toEqual(["optimism"]);
     expect(out.probe_errors).toBe(1);
-    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (optimism)");;
+    expect(String(out.answer)).toContain("did not return a readable answer on 1 of 7 chains (optimism)");;
     expect(String(out.answer)).toContain("absence from the probed chains is not established");
     const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
     // A chain that never answered has no leg to name, so nothing is recorded as if it had.
