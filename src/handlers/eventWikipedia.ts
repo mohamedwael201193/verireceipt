@@ -25,6 +25,20 @@ export function electionQuestion(event: string): { title: string; candidate: str
     if (!/^[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}$/.test(candidate)) return null;
     return { title: `${m[2]} United States presidential election`, candidate };
 }
+/** How a question's candidate compares with the winner the page names. The surname is the last
+ *  normalised token, which is how a person is asked about ("Did Biden win"): same surname and the
+ *  same full name answers yes, a surname-only question answers yes, a different surname answers no,
+ *  and the same surname with a different full name answers nothing at all. That last case is where an
+ *  alias or a middle initial lands, and refusing it is the same answer this intent gave before
+ *  questions were supported, so the worst case is a refusal rather than a confident wrong no. */
+export function candidateVerdict(candidate: string, winner: string): 'yes' | 'no' | 'unresolved' {
+    const c = normalize(candidate), w = normalize(winner);
+    if (!c || !w) return 'unresolved';
+    if (c === w) return 'yes';
+    const tokens = c.split(' ');
+    if (tokens[tokens.length - 1] !== w.split(' ').slice(-1)[0]) return 'no';
+    return tokens.length === 1 ? 'yes' : 'unresolved';
+}
 export function namedEvent(event: string): string {
     const title = event.replace(/\bUS\b/gi, 'United States').replace(/^who won (?:the )?/i, '').replace(/\?$/, '').trim();
     if (/^(?:did|will|has|was|is|would|could|should|does|can)\b/i.test(title) || !/\b(?:19|20)\d{2}\b/.test(title))
@@ -58,6 +72,9 @@ export async function wikipediaEventOutcome(event: string, primaryBody: string, 
     const body = await eventBody(summaryUrl, deadlineAt);
     const summary = parseSource(body.raw, 'WIKIPEDIA_BAD_PAYLOAD');
     const result = electionWinner(summary, title);
+    const verdict = question ? candidateVerdict(question.candidate, result.winner) : 'yes';
+    if (verdict === 'unresolved')
+        throw unprocessable('EVENT_NOT_FOUND', `the question names ${question!.candidate}, which is not the winner's full name (${result.winner}); a shared surname alone is not enough to answer yes or no, so nothing is asserted`);
     const evidence = JSON.stringify({event, title: summary.title, winner: result.winner, source_url: result.sourceUrl,
         evidence_sentence: result.sentence, source_policy: 'Single-source Wikipedia summary; exact event title and explicit defeated sentence plus election-winner description; no independent corroboration. outcome yes means the named event completed with the cited winner, not an arbitrary proposition.',
         attribution: 'English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged',
@@ -69,11 +86,10 @@ export async function wikipediaEventOutcome(event: string, primaryBody: string, 
     // A question that named a candidate is answered by comparing that name with the winner the
     // summary establishes. Both names come from the same body, so "no" is a fact about the question
     // rather than a claim about the election.
-    const asked = question ? normalize(result.winner) === normalize(question.candidate) : null;
-    const outcome = asked === false ? 'no' : 'yes';
-    const answer = asked === null
+    const outcome = verdict;
+    const answer = question === null
         ? `${summary.title}: ${result.winner} won. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`
-        : `${summary.title}: Wikipedia names ${result.winner} the winner, so the question "${event}" resolved ${asked ? 'YES' : 'NO'}. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`;
-    return withAnswerClass(envelope('EVENT_OUTCOME_RESOLUTION_GENERAL', {event, outcome, resolved_yes:asked !== false, winner:result.winner, resolved_at:null, sources:[result.sourceUrl]}, receipt,
+        : `${summary.title}: Wikipedia names ${result.winner} the winner, so the question "${event}" resolved ${verdict === 'yes' ? 'YES' : 'NO'}. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`;
+    return withAnswerClass(envelope('EVENT_OUTCOME_RESOLUTION_GENERAL', {event, outcome, resolved_yes:verdict === 'yes', winner:result.winner, resolved_at:null, sources:[result.sourceUrl]}, receipt,
         {answer, verdict:'verified', confidence:0.75, source:result.sourceUrl + '; single-source Wikipedia; fetched ' + body.fetchedAt}),'EVENT_OUTCOME_RESOLUTION_GENERAL',{outcome,source:'wikipedia'});
 }
