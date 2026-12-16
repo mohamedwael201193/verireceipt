@@ -6,7 +6,7 @@ vi.mock('../src/core/storage', () => ({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
 import {sha256Hex} from '../src/core/receipt';
 import {handleEventOutcome} from '../src/handlers/eventOutcome';
-import {electionWinner} from '../src/handlers/eventWikipedia';
+import {electionWinner,electionQuestion} from '../src/handlers/eventWikipedia';
 const read=(name:string)=>readFileSync(join(__dirname,'fixtures/event-wikipedia',name+'.json'),'utf8');
 const title='2020 United States presidential election';
 const summary=JSON.parse(read('summary'));
@@ -25,8 +25,24 @@ it('real captured no-match falls back to explicit Wikipedia winner and preserves
 it('supports who-won phrasing without changing named-event meaning',async()=>{
  stub();expect((await handleEventOutcome({event:'Who won the '+title+'?'})).winner).toBe('Joe Biden');
 });
-it.each(['Did Donald Trump win the '+title+'?','Who won the '+title+' in Texas?','2020 United States presidential election and recount','United States presidential election'])('refuses unsupported conditions or incomplete identity: %s',async(event)=>{
+it.each(['Who won the '+title+' in Texas?','2020 United States presidential election and recount','United States presidential election','Will the Democratic candidate win the '+title+'?'])('refuses unsupported conditions or incomplete identity: %s',async(event)=>{
  stub();expect(await handleEventOutcome({event})).toMatchObject({outcome:'unresolved',resolved_yes:false});expect(saveReceipt).not.toHaveBeenCalled();
+});
+it('answers a yes/no question by comparing the named candidate with the winner the same body establishes',async()=>{
+ stub();
+ const no=await handleEventOutcome({event:'Did Donald Trump win the '+title+'?'});
+ expect(no).toMatchObject({outcome:'no',resolved_yes:false,winner:'Joe Biden'});
+ expect(String(no.answer)).toContain('resolved NO');
+ const yes=await handleEventOutcome({event:'Did Joe Biden win the '+title+'?'});
+ expect(yes).toMatchObject({outcome:'yes',resolved_yes:true,winner:'Joe Biden'});
+ expect(String(yes.answer)).toContain('resolved YES');
+ expect(saveReceipt).toHaveBeenCalledTimes(2);
+ const [r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));
+});
+it('maps the question to the page it names, never to the page the search happened to return',()=>{
+ expect(electionQuestion('Did Joe Biden win the 2020 US presidential election?')).toEqual({title:'2020 United States presidential election',candidate:'Joe Biden'});
+ expect(electionQuestion('Will Donald Trump win the 2024 United States presidential election')).toEqual({title:'2024 United States presidential election',candidate:'Donald Trump'});
+ for(const unsupported of ['Did the incumbent win the 2020 US presidential election?','Did Joe Biden win the 2020 Senate election?','Did Joe Biden win?','Did Joe Biden win the 2020 US presidential election in Texas?']) expect(electionQuestion(unsupported)).toBeNull();
 });
 it('refuses missing, negated, prospective or contradictory winner evidence',()=>{
  for(const changed of [
