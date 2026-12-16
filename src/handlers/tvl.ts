@@ -3416,6 +3416,9 @@ async function handleTvlRead(
           protocol_or_chain: target.slug,
           tvl_usd: tvlUsd,
           chain_tvl_usd: chainTvlUsdOut,
+          // Kept as metadata only, never in the sentence: it is the age of the protocol-list read, and the
+          // experiment has to be able to tell a shorter answer from a dropped stale timestamp.
+          ...(listsAsOf === null ? {} : { lists_as_of: listsAsOf }),
           ...(target.kind === 'protocol_on_chain'
             ? { scoped_chain: target.chainDisplayName }
             : {}),

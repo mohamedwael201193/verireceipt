@@ -80,7 +80,9 @@ describe('the answer serves the measured value and nothing older than its own re
     expect(out.category).toBeUndefined();
     expect(out.tvl_change_1d_pct).toBeUndefined();
     expect(out.tvl_change_7d_pct).toBeUndefined();
-    expect(out.lists_as_of).toBeUndefined();
+    // The list read's timestamp survives as metadata so the experiment can separate a shorter answer from a
+    // dropped stale timestamp; the sentence still does not mention it.
+    expect(out.lists_as_of).toBe(new Date(snapshot).toISOString());
     expect(String(out.answer)).not.toContain('classifies it as');
     expect(String(out.answer)).not.toContain('over 1 day');
     expect(String(out.answer)).not.toContain('read at');
