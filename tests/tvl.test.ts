@@ -846,7 +846,9 @@ describe('handleTvl with fixture transport', () => {
     const out = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: fixtureFetch() });
     expect(out.protocol_or_chain).toBe('aave-v3');
     expect(out.tvl_usd).toBe(15121752429);
-    expect(out.chain_tvl_usd).toBe(12931958948.41916);
+    // Shape experiment (16 Dec): the chain figure here came from the protocol list, so a plain protocol ask
+    // does not serve it. The evidence still records it.
+    expect(out.chain_tvl_usd).toBeNull();
     // A5-fix: the primary /tvl read carries no timestamp, so as_of is the
     // FETCH time (not the history-point date) — it must be a recent ISO
     // timestamp, and the answer carries the same date.
@@ -861,11 +863,10 @@ describe('handleTvl with fixture transport', () => {
     // lists category, the 1d/7d change and the per-chain split as separate named clauses, each with its own
     // source and snapshot time, so the register is anchored at the start rather than at the end.
     expect(out.answer).toMatch(/^Aave V3 has \$15,121,752,429 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
-    // The seeded fixture entry carries chainTvls but no category or change fields, so this ask gains the
-    // split clause and no lists clause: the category and 1d/7d assertions live in tvl-lists-context.test.ts,
-    // where the entry carries them. A clause is only ever served when its source has the number.
-    expect(String(out.answer)).toMatch(/ Of that, \$[\d,]+ USD on /);
-    expect(String(out.answer)).toContain('from the DeFiLlama protocol list read at ');
+    // Shape experiment (16 Dec): the trimmed answer carries no split clause and no lists clause at all. The
+    // category and 1d/7d assertions live in tvl-lists-context.test.ts, where they now assert absence.
+    expect(String(out.answer)).not.toMatch(/ Of that, \$[\d,]+ USD on /);
+    expect(String(out.answer)).not.toContain('from the DeFiLlama protocol list read at ');
     expect(String(out.answer)).not.toContain('classifies it as');
     expect(String(out.answer)).toContain(`read live at ${today}`);
     expect(String(out.answer)).not.toContain('$15.12B');
@@ -4409,9 +4410,10 @@ describe('handleTvl /tvl primary path (A5-fix)', () => {
       const out = await handleTvl({ protocol: 'Aave V3' }, { fetchImpl: fixtureFetch() });
       expect(out.protocol_or_chain).toBe('aave-v3');
       expect(out.tvl_usd).toBe(15121752429);
-      // The lists chain-split map (raw chainTvls, read before stripping):
-      // Ethereum 12931958948.41916 dominates.
-      expect(out.chain_tvl_usd).toBe(12931958948.41916);
+      // The lists chain-split map (raw chainTvls, read before stripping) carries Ethereum 12931958948.41916 as
+      // the dominant bucket, but it is a catalog read, so the trimmed answer does not serve it (16 Dec shape
+      // experiment). The evidence records it.
+      expect(out.chain_tvl_usd).toBeNull();
       expect(typeof out.as_of).toBe('string');
       expect(Math.abs(Date.now() - Date.parse(out.as_of as string))).toBeLessThan(60_000);
       expect(out.source).toBe('DeFiLlama API (https://api.llama.fi/tvl/aave-v3)');
@@ -4832,7 +4834,8 @@ describe('handleTvl A5-fix2 (J2-R2)', () => {
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'lido' }, { fetchImpl });
     expect(out.tvl_usd).toBe(15685455041.52);
-    expect(out.chain_tvl_usd).toBe(15718604133);
+    // The lists split is a catalog read, so it is not served on a plain protocol ask (shape experiment, 16 Dec).
+    expect(out.chain_tvl_usd).toBeNull();
   });
 
   it('F3: fallback split above the fallback total is dropped to null too', async () => {
@@ -4899,7 +4902,8 @@ describe('handleTvl A5-fix2 (J2-R2)', () => {
     }) as typeof fetch;
     const second = await handleTvl({ protocol: 'aave-v3' }, { fetchImpl: primaryFetch });
     expect(second.tvl_usd).toBe(1000);
-    expect(second.chain_tvl_usd).toBe(333);
+    // The split is a catalog number here, so the trimmed answer does not serve it (shape experiment, 16 Dec).
+    expect(second.chain_tvl_usd).toBeNull();
   });
 
   it('F6: a fresher fill cache wins over a staler lists split', async () => {

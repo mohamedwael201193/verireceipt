@@ -71,8 +71,11 @@ afterEach(async () => {
 afterAll(async () => {
   await closeStorage(); for (const suffix of ['', '-wal', '-shm']) rmSync(scratch + suffix, { force: true });
 });
-async function verifyStored(out: Record<string, unknown>, principal: number, context: number | null) {
-  expect(out.tvl_usd).toBe(principal); expect(out.chain_tvl_usd).toBe(context); expect(out.verdict).toBe('verified');
+async function verifyStored(out: Record<string, unknown>, principal: number, context: number | null, measured = false) {
+  // Shape experiment (16 Dec): chain_tvl_usd is served only when a measured per-protocol read produced it. A
+  // figure taken from the protocol list is a catalog number, so the field is null. The evidence below still pins
+  // the chain figure the handler knows, which is what keeps a metric from being read as chain context.
+  expect(out.tvl_usd).toBe(principal); expect(out.chain_tvl_usd).toBe(measured ? context : null); expect(out.verdict).toBe('verified');
   const receipt = out.receipt as { receipt_id: string; raw_response_sha256: string };
   const stored = await getReceiptEvidence(receipt.receipt_id); expect(stored.found).toBe(true);
   const bytes = stored.evidence!; expect(sha256Hex(bytes)).toBe(receipt.raw_response_sha256);
@@ -106,12 +109,15 @@ for (const mode of ['primary', 'fallback', 'fallback-then-primary'] as const) it
   const principal = mode === 'primary' ? JSON.parse(captured.raw_body) : latest.totalLiquidityUSD;
   const map = mode === 'primary' ? entry.chainTvls : payload.currentChainTvls;
   const names = mode === 'primary' ? entry.chains : payload.chains;
-  await verifyStored(first, principal, expectedNamed(map, names));
+  // mode 'primary' reads the catalog list; the fallback modes read the protocol record itself.
+  await verifyStored(first, principal, expectedNamed(map, names), mode !== 'primary');
   if (mode !== 'primary') expect(first.as_of).toBe(new Date(latest.date * 1000).toISOString());
   if (mode === 'fallback-then-primary') {
     inject503 = false;
     const next = await handleTvl(captured.query, { fetchImpl });
-    await verifyStored(next, JSON.parse(captured.raw_body), expectedNamed(payload.currentChainTvls, payload.chains));
+    // The second call reads the catalog, but the first call's protocol fill is still the fresher split, so the
+    // chain figure it serves is the measured one.
+    await verifyStored(next, JSON.parse(captured.raw_body), expectedNamed(payload.currentChainTvls, payload.chains), true);
   }
 });
 for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as const) it(`${kind}: keeps the captured principal identity, amount and receipt intact`, async () => {
@@ -137,7 +143,8 @@ for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as co
   const version = family.find(p => p.slug === resolvedSlug);
   const context = chain ? record.expected_principal : version ? expectedNamed(version.chainTvls, version.chains) : null;
   const principal = kind === 'parent-aggregate' ? versionRecord.expected_principal : record.expected_principal;
-  const pinned = await verifyStored(out, principal, context);
+  // Only a named-chain ask reads the chain figure out of a per-protocol fill; the others take it from the list.
+  const pinned = await verifyStored(out, principal, context, chain);
   expect(out.protocol_or_chain).toBe(kind === 'parent-aggregate' ? versionRecord.target.slug : record.target.slug ?? record.target.chain);
   // No aggregate is measured on that path any more, so no parent id may be claimed for it.
   if (kind === 'parent-aggregate') expect(pinned.resolution?.parent_id).toBeUndefined();

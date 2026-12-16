@@ -70,7 +70,9 @@ async function capture(at = NOW) {
 async function assertReceipt(out: Record<string, unknown>, subject: typeof subjects[number], context: number | null) {
   expect(out.verdict).toBe('verified');
   expect(out.tvl_usd).toBe(subject.entry.tvl);
-  expect(out.chain_tvl_usd).toBe(context);
+  // Shape experiment (16 Dec): the restored compact split is a catalog read, so the answer serves no chain
+  // figure for it. The evidence below still records the figure and the read that produced it.
+  expect(out.chain_tvl_usd).toBeNull();
   const receipt = out.receipt as { receipt_id: string; raw_response_sha256: string };
   const stored = await getReceiptEvidence(receipt.receipt_id);
   expect(stored.found).toBe(true);

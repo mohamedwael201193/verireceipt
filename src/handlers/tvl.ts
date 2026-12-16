@@ -1540,7 +1540,7 @@ function chainTvlUsdFor(
   slug: string,
   fetchImpl: typeof fetch,
   tvlUsd?: number,
-): number | null {
+): { value: number | null; measured: boolean } {
   const fill = protocolChainSplitCache.get(slug);
   // Context keeps its source age even if a later legacy catalog supplies
   // fresh identities without a split. A restart never renews this clock.
@@ -1567,10 +1567,13 @@ function chainTvlUsdFor(
     chosen = fromLists;
   } else {
     void startProtocolChainFill(slug, fetchImpl);
-    return null;
+    return { value: null, measured: false };
   }
-  if (tvlUsd !== undefined) return consistentChainSplit(chosen, tvlUsd);
-  return chosen;
+  // Which source answered: a /protocol fill is a read of this protocol, the list is a catalog row. The answer
+  // only serves the figure when it was measured, so the caller needs to know which one it got.
+  const measured = fill !== undefined && !(listsChainSplitFetchedAt !== null && listsChainSplitFetchedAt > fill.fetchedAt);
+  const value = tvlUsd !== undefined ? consistentChainSplit(chosen, tvlUsd) : chosen;
+  return { value, measured };
 }
 
 /**
@@ -1589,7 +1592,7 @@ function chainTvlOnChainFor(
   chainDisplayName: string,
   fetchImpl: typeof fetch,
   tvlUsd: number,
-): { state: 'value'; value: number } | { state: 'no_tvl' } | { state: 'unknown' } {
+): { state: 'value'; value: number; measured: boolean } | { state: 'no_tvl' } | { state: 'unknown' } {
   const fill = protocolChainSplitCache.get(slug);
   const fillSplit = fill?.byChain ?? undefined;
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
@@ -1613,7 +1616,8 @@ function chainTvlOnChainFor(
   if (value === null) return { state: 'no_tvl' };
   const checked = consistentChainSplit(value, tvlUsd);
   if (checked === null) return { state: 'unknown' };
-  return { state: 'value', value: checked };
+  const measured = fillSplit !== undefined && !(listsChainSplitFetchedAt !== null && fill !== undefined && listsChainSplitFetchedAt > fill.fetchedAt);
+  return { state: 'value', value: checked, measured };
 }
 
 /** Test hook: await the in-flight background chain-split fill(s). */
@@ -2998,24 +3002,27 @@ function scopedChainTvl(
   target: Extract<TvlTarget, { kind: 'protocol' | 'protocol_on_chain' }>,
   fetchImpl: typeof fetch,
   tvlUsd: number,
-): { value: number | null; unresolved: string } {
+): { value: number | null; unresolved: string; measured: boolean } {
   if (target.kind !== 'protocol_on_chain') {
-    return { value: chainTvlUsdFor(target.slug, fetchImpl, tvlUsd), unresolved: '' };
+    const plain = chainTvlUsdFor(target.slug, fetchImpl, tvlUsd);
+    return { value: plain.value, unresolved: '', measured: plain.measured };
   }
   const scoped = chainTvlOnChainFor(target.slug, target.chainDisplayName, fetchImpl, tvlUsd);
-  if (scoped.state === 'value') return { value: scoped.value, unresolved: '' };
+  if (scoped.state === 'value') return { value: scoped.value, unresolved: '', measured: scoped.measured };
   // The asked chain's share is unknown here. That is not a reason to refuse a request whose total we did read: the
   // total is served, chain_tvl_usd is null, and the sentence says which part could not be resolved. Never the
   // dominant chain, never an invented number.
   if (scoped.state === 'no_tvl') {
     return {
       value: null,
+      measured: false,
       unresolved: `DeFiLlama's current per-chain split records no TVL for ${target.displayName} on ${target.chainDisplayName}, so chain_tvl_usd is null.`,
     };
   }
   void startProtocolChainFill(target.slug, fetchImpl);
   return {
     value: null,
+    measured: false,
     unresolved: `The DeFiLlama per-chain split for ${target.displayName} is not available yet (background fill in progress), so chain_tvl_usd is null.`,
   };
 }
@@ -3315,10 +3322,13 @@ async function handleTvlRead(
       // A printed split makes the dominant chain knowable, so chain_tvl_usd must not stay null beside a sentence
       // that names that chain: the field and the sentence would contradict each other. Same derivation, no fetch,
       // and only where the field was null.
-      const chainTvlUsdOut =
-        chainTvlUsd === null && splitForAnswer !== null && splitForAnswer.source === 'lists_children'
-          ? consistentChainSplit(dominantChainTvl(splitForAnswer.byChain), tvlUsd)
-          : chainTvlUsd;
+      // Shape experiment (16 Dec): chain_tvl_usd is served only when the scoped read measured it. It is no
+      // longer derived from the protocol list, so the answer never carries a number older than its own reading.
+      // Shape experiment (16 Dec): for a plain protocol ask, chain_tvl_usd is served only when a measured
+      // per-protocol read produced it - a figure taken from the protocol list is a catalog number. A chain-scoped
+      // ask keeps its value whatever produced it, because there the chain figure is what the question asked for and
+      // the sentence prints it; a null field beside that sentence would contradict it.
+      const chainTvlUsdOut = target.kind === 'protocol_on_chain' || chainSplit.measured ? chainTvlUsd : null;
       const evidence = stableStringify({
         intent: INTENT,
         upstream_url: tvlUrl,
@@ -3327,8 +3337,9 @@ async function handleTvlRead(
           ? { scoped_chain: target.chainDisplayName }
           : {}),
         tvl_response: rawBody,
-        // Every number the sentence serves from a source other than the /tvl read is recorded with the
-        // snapshot it came from and a hash over the exact stripped entry used, so a reader can re-derive it.
+        // Shape experiment (16 Dec): the answer no longer serves these numbers, and the evidence still records the
+        // reads that were made, with the snapshot and a hash over the exact stripped entry, so a reader can audit
+        // what the handler looked at rather than only what it printed.
         ...(listsEntry === undefined
           ? {}
           : { lists: {
@@ -3385,7 +3396,11 @@ async function handleTvlRead(
         } } : {}),
         reading: {
           tvl_usd: tvlUsd,
-          chain_tvl_usd: chainTvlUsdOut,
+          // The evidence records the chain figure the handler computed and which read produced it, even when the
+          // answer does not serve it; served_chain_tvl_usd is what the response carried.
+          chain_tvl_usd: chainTvlUsd,
+          served_chain_tvl_usd: chainTvlUsdOut,
+          chain_tvl_measured: chainSplit.measured,
           as_of: asOf,
         },
       });
@@ -3401,9 +3416,6 @@ async function handleTvlRead(
           protocol_or_chain: target.slug,
           tvl_usd: tvlUsd,
           chain_tvl_usd: chainTvlUsdOut,
-          ...(listsEntry === undefined
-            ? {}
-            : { category: listsCategory, tvl_change_1d_pct: listsChange1d, tvl_change_7d_pct: listsChange7d, lists_as_of: listsAsOf }),
           ...(target.kind === 'protocol_on_chain'
             ? { scoped_chain: target.chainDisplayName }
             : {}),
@@ -3418,17 +3430,10 @@ async function handleTvlRead(
             ? chainTvlUsd === null
               ? `${formatAnswer(target.displayName, tvlUsd, tvlIdentifier(target), asOf)} ${chainSplit.unresolved}`
               : formatScopedAnswer(target.displayName, tvlUsd, tvlIdentifier(target), target.chainDisplayName, chainTvlUsd, asOf)
-            : `${formatAnswer(target.displayName, tvlUsd, tvlIdentifier(target), asOf)}` +
-              listsClause(listsCategory, listsChange1d, listsChange7d, listsAsOf) +
-              (splitForAnswer === null
-                ? ' The per-chain split is not available for this answer: it comes from a background read that has not completed, and this answer did not wait for one.'
-                : splitClause(splitForAnswer)),
+            : `${formatAnswer(target.displayName, tvlUsd, tvlIdentifier(target), asOf)}`,
           verdict: 'verified',
           confidence: target.confidence,
-          source:
-            listsEntry === undefined || (listsCategory === null && listsChange1d === null && listsChange7d === null)
-              ? `DeFiLlama API (${tvlUrl})`
-              : `DeFiLlama API (${tvlUrl}) for the total; category, 1d and 7d change from the DeFiLlama protocol list (${PROTOCOLS_URL})${listsAsOf === null ? '' : ` read at ${listsAsOf}`}; per-chain split from ${splitForAnswer === null ? 'a background read that had not completed' : `${splitForAnswer.source === 'lists' ? 'the DeFiLlama protocol list' : 'the DeFiLlama per-protocol record'} read at ${new Date(splitForAnswer.fetchedAt).toISOString()}`}`,
+          source: `DeFiLlama API (${tvlUrl})`,
         },
       );
     }

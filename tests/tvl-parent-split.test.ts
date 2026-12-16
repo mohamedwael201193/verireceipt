@@ -76,14 +76,12 @@ describe('a parent whose children reproduce its published total', () => {
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
 
-    // The split is served from the children: Ethereum is the dominant chain and chain_tvl_usd must agree with the
-    // sentence rather than staying null beside it.
-    // Pinned from the live snapshot: the three children's Ethereum buckets sum to 911,495,869.2432203.
-    expect(out.chain_tvl_usd).toBeCloseTo(911495869.2432203, 4);
-    expect(out.chain_tvl_usd).not.toBeNull();
-    // The clause must attribute the sum to the children, never to the list as if the list carried the parent row.
-    expect(String(out.answer)).toContain('the sum of its 3 listed sub-protocols in the DeFiLlama protocol list');
-    expect(String(out.answer)).toContain('on Ethereum');
+    // Shape experiment (16 Dec): the answer no longer prints the split, and the children sum is a catalog
+    // derivation, so chain_tvl_usd is null. The derivation itself is still recorded, which is what these
+    // assertions below pin - the answer stopped saying it, the handler did not stop checking it.
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).not.toContain('listed sub-protocols');
+    expect(String(out.answer)).not.toContain('on Ethereum');
     expect(String(out.answer)).not.toContain('per-chain split is not available');
 
     const evidence = await evidenceFor((out.receipt as Record<string, unknown>).receipt_id as string);
@@ -108,7 +106,8 @@ describe('a parent whose children cannot account for its published total', () =>
     const out = (await handleTvl({ protocol: 'morpho' }, { fetchImpl: transport(calls, { tvl: { morpho: MORPHO_TOTAL } }) })) as Record<string, unknown>;
 
     expect(out.chain_tvl_usd).toBeNull();
-    expect(String(out.answer)).toContain('The per-chain split is not available for this answer');
+    // The absence line went with the split: the trimmed answer says nothing about a split at all.
+    expect(String(out.answer)).not.toContain('The per-chain split is not available for this answer');
     expect(String(out.answer)).not.toContain('listed sub-protocols');
 
     const evidence = await evidenceFor((out.receipt as Record<string, unknown>).receipt_id as string);
@@ -131,7 +130,7 @@ describe('a parent whose children cannot account for its published total', () =>
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'empty-parent' }, { fetchImpl: transport(calls, { tvl: { 'empty-parent': 1000 } }) })) as Record<string, unknown>;
     expect(out.chain_tvl_usd).toBeNull();
-    expect(String(out.answer)).toContain('The per-chain split is not available for this answer');
+    expect(String(out.answer)).not.toContain('The per-chain split is not available for this answer');
   });
 });
 
@@ -155,8 +154,9 @@ describe('the derivation never displaces a source that already answers', () => {
     );
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'sky-lending' }, { fetchImpl: transport(calls, { tvl: { 'sky-lending': 4096928853.1321263 } }) })) as Record<string, unknown>;
-    expect(out.chain_tvl_usd).toBe(4096928853.1321263);
-    expect(String(out.answer)).toContain('from the DeFiLlama protocol list read at');
+    // A lists row is a catalog read, so the figure is not served; the evidence still names where it came from.
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).not.toContain('from the DeFiLlama protocol list read at');
     expect(String(out.answer)).not.toContain('listed sub-protocols');
     const evidence = await evidenceFor((out.receipt as Record<string, unknown>).receipt_id as string);
     expect(evidence.chain_split.source).toBe('lists');
@@ -184,7 +184,9 @@ describe('the derivation never displaces a source that already answers', () => {
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl })) as Record<string, unknown>;
     const evidence = await evidenceFor((out.receipt as Record<string, unknown>).receipt_id as string);
     expect(evidence.chain_split.source).toBe('protocol_fill');
-    expect(String(out.answer)).toContain('the DeFiLlama per-protocol record');
+    // A fill is a measured read, so the figure is served now even though the sentence no longer names it.
+    expect(out.chain_tvl_usd).toBeCloseTo(911495869.2432203, 4);
+    expect(String(out.answer)).not.toContain('the DeFiLlama per-protocol record');
   });
 });
 
@@ -197,7 +199,7 @@ describe('the derivation costs no request-time fetch', () => {
 
     // At the moment the answer exists, the only upstream read is the bare total: no /protocol on the request path.
     expect(calls).toEqual(['https://api.llama.fi/tvl/compound-finance']);
-    expect(String(out.answer)).toContain('sum of its 3 listed sub-protocols');
+    expect(String(out.answer)).not.toContain('listed sub-protocols');
 
     // The fill is still kicked for a parent slug (line 2870 is untouched), so this window does not remove it.
     await __awaitTvlProtocolFillForTests();

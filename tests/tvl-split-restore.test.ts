@@ -50,8 +50,9 @@ describe('the derivation reads the cache production holds, not raw entries', () 
     // The cache really is stripped: no entry carries chainTvls, exactly as in production.
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
-    expect(out.chain_tvl_usd).toBeCloseTo(911495869.2432203, 4);
-    expect(String(out.answer)).toContain('sum of its 3 listed sub-protocols');
+    // Shape experiment (16 Dec): the derived children sum is a catalog figure, so it is not served.
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).not.toContain('listed sub-protocols');
   });
 
   it('prints the honest absence line when only stripped entries are seeded, because entry.chainTvls is not a source', async () => {
@@ -62,6 +63,6 @@ describe('the derivation reads the cache production holds, not raw entries', () 
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
     expect(out.chain_tvl_usd).toBeNull();
-    expect(String(out.answer)).toContain('The per-chain split is not available for this answer');
+    expect(String(out.answer)).not.toContain('The per-chain split is not available for this answer');
   });
 });

@@ -1,6 +1,6 @@
-// TVL answer context (2026-12-15): the sentence names the protocol's category, its 1d/7d change and its
-// per-chain split, each attributed to the snapshot it came from, and the receipt records the lists snapshot
-// plus a hash over the exact stripped entry used.
+// TVL answer shape (16 Dec experiment): the answer serves the measured value, the time it was read, the source
+// and the receipt, and nothing that came from the protocol-list cache. The receipt still records the list read
+// and a hash over the exact stripped entry, so what the handler looked at stays auditable.
 //
 // The non-blocking rule these tests pin is the 2026-11-20 note at the top of src/handlers/tvl.ts: a blocking
 // GET /protocol/{slug} downloads up to 31 MB (aave-v3) and was measured 0/5 Aave V3 and 0/5 Lido at the 4.5 s
@@ -68,72 +68,40 @@ afterAll(async () => {
   rmSync(scratch, { force: true });
 });
 
-describe('the answer names the lists category and the 1d/7d change with their snapshot', () => {
-  it('serves the category and both changes, and names the snapshot they came from', async () => {
+describe('the answer serves the measured value and nothing older than its own reading', () => {
+  it('drops the catalog category, the 1d/7d change and the lists snapshot from the response and the sentence', async () => {
     const snapshot = Date.now() - 60_000;
     __seedTvlCachesForTests([entry()], CHAINS, snapshot);
     const calls: string[] = [];
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) });
 
-    expect(out.category).toBe('Lending');
-    expect(out.tvl_change_1d_pct).toBe(1.2345);
-    expect(out.tvl_change_7d_pct).toBe(-3.4);
-    expect(out.lists_as_of).toBe(new Date(snapshot).toISOString());
-    // The sign is part of the fact, so a positive change prints with one and a negative one keeps its own.
-    expect(String(out.answer)).toContain('classifies it as "Lending"');
-    expect(String(out.answer)).toContain('records +1.23% over 1 day and -3.40% over 7 days');
-    expect(String(out.answer)).toContain(`read at ${new Date(snapshot).toISOString()}`);
-    // The register still opens the answer, and the source names both reads.
+    // Shape experiment (16 Dec): these came from a protocol-list read that can be hours old, so the answer
+    // no longer carries them at all.
+    expect(out.category).toBeUndefined();
+    expect(out.tvl_change_1d_pct).toBeUndefined();
+    expect(out.tvl_change_7d_pct).toBeUndefined();
+    expect(out.lists_as_of).toBeUndefined();
+    expect(String(out.answer)).not.toContain('classifies it as');
+    expect(String(out.answer)).not.toContain('over 1 day');
+    expect(String(out.answer)).not.toContain('read at');
+    // What is served is the measured number, when it was read, and where from.
     expect(String(out.answer)).toMatch(
       /^Compound Finance has \$984,891,071 USD of total value locked \(TVL\) according to DefiLlama \(slug compound-finance\), read live at /,
     );
-    expect(String(out.source)).toContain('for the total; category, 1d and 7d change from the DeFiLlama protocol list');
-  });
-
-  it('says nothing about category or change when the entry carries none, and never invents a zero', async () => {
-    __seedTvlCachesForTests(
-      [entry({ category: null, change_1d: null, change_7d: null })],
-      CHAINS,
-      Date.now(),
-    );
-    const calls: string[] = [];
-    const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) });
-
-    expect(out.category).toBeNull();
-    expect(out.tvl_change_1d_pct).toBeNull();
-    expect(out.tvl_change_7d_pct).toBeNull();
-    expect(String(out.answer)).not.toContain('classifies it as');
-    expect(String(out.answer)).not.toContain('over 1 day');
-    // With nothing from the lists to serve, the source names only the read that produced the total.
+    expect(out.as_of).toBe(String((out as Record<string, unknown>).checked_at));
     expect(out.source).toBe('DeFiLlama API (https://api.llama.fi/tvl/compound-finance)');
+    expect(out.tvl_usd).toBe(984891071.4035865);
   });
-});
 
-describe('the answer names the per-chain split without ever reading /protocol on the request path', () => {
-  it('names the three largest chains and counts the rest rather than listing a wall of chains', async () => {
+  it('serves no per-chain number it did not measure, so a protocol target has a null chain_tvl_usd', async () => {
     __seedTvlCachesForTests([entry()], CHAINS, Date.now());
     const calls: string[] = [];
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) });
 
-    expect(String(out.answer)).toContain(
-      'Of that, $900,000,000 USD on Ethereum, $50,000,000 USD on Arbitrum and $30,000,000 USD on Base, with 1 other chain, from the DeFiLlama protocol list read at ',
-    );
-    // The split names the snapshot it came from, so the number is traceable to a time.
-    expect(out.chain_tvl_usd).toBe(900000000);
-    expect(calls.some((u) => u.startsWith('https://api.llama.fi/protocol/'))).toBe(false);
-  });
-
-  it('names the absence in one line instead of waiting, when no split is known', async () => {
-    __seedTvlCachesForTests([entry({ chainTvls: null })], CHAINS, Date.now());
-    const calls: string[] = [];
-    const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) });
-
-    expect(String(out.answer)).toContain(
-      'The per-chain split is not available for this answer: it comes from a background read that has not completed, and this answer did not wait for one.',
-    );
-    expect(String(out.answer)).not.toContain('Of that,');
+    // The split used to fill this field from the protocol list. It is a catalog read, so it is gone.
     expect(out.chain_tvl_usd).toBeNull();
-    // The background fill is kicked off for a later ask, and the answer itself blocked on nothing.
+    expect(String(out.answer)).not.toContain('Of that,');
+    expect(String(out.answer)).not.toContain('per-chain split');
     expect(calls.some((u) => u.startsWith('https://api.llama.fi/protocol/'))).toBe(false);
   });
 });

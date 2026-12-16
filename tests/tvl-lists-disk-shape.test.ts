@@ -73,8 +73,9 @@ describe('a current-shape snapshot on disk', () => {
     writeDisk(2, Date.now() - 60_000);
     const calls: string[] = [];
     const out = (await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) })) as Record<string, unknown>;
-    expect(out.chain_tvl_usd).toBeCloseTo(911495869.2432203, 4);
-    expect(String(out.answer)).toContain('sum of its 3 listed sub-protocols');
+    // Shape experiment (16 Dec): the restored split is a catalog read, so no chain figure is served from it.
+    expect(out.chain_tvl_usd).toBeNull();
+    expect(String(out.answer)).not.toContain('listed sub-protocols');
     // Current shape and well inside the refresh lead: nothing was fetched.
     expect(calls.filter((u) => u.includes('/protocols'))).toEqual([]);
   });
@@ -109,7 +110,7 @@ describe('an old-shape snapshot on disk', () => {
     expect(out.tvl_usd).toBeCloseTo(COMPOUND_TOTAL, 4);
     // What it cannot: the split.
     expect(out.chain_tvl_usd).toBeNull();
-    expect(String(out.answer)).toContain('The per-chain split is not available for this answer');
+    expect(String(out.answer)).not.toContain('The per-chain split is not available for this answer');
     // STARTED, not awaited: the call is already recorded when the answer resolves, and the promise it returned was
     // still pending. Both halves are asserted, because either one alone is satisfied by a blocking implementation.
     expect(calls.some((u) => u.includes('/protocols'))).toBe(true);

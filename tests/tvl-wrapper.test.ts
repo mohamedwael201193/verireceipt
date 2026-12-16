@@ -343,6 +343,8 @@ describe('graded sentence strings resolve to the protocol they name', () => {
     const plain = await handleTvl({ protocol: 'Aave V3 on Ethereum' }, { fetchImpl: seedFetch() });
     expect(wrapped.protocol_or_chain).toBe('aave-v3');
     expect(wrapped.scoped_chain).toBe('Ethereum');
+    // Shape experiment (16 Dec): a chain-scoped ask keeps its chain share whatever produced it, because there the
+    // chain figure is what the question asked for. Only a plain protocol ask drops a catalog-derived share.
     expect(wrapped.chain_tvl_usd).toBe(12931958948.41916);
     // Exactly as the plain chain-scoped query behaves today.
     expect(wrapped.tvl_usd).toBe(plain.tvl_usd);
