@@ -389,7 +389,7 @@ npm ci
 npm run build
 npm start          # Fastify on PORT, default 10000
 npm test           # the Vitest suite, over 500 files
-npm run typecheck
+npx tsc -p tsconfig.json --noEmit   # the build's typecheck; the same check npm run build runs
 ```
 
 Run the tests on Node 24. The prebuilt `better-sqlite3` binding in the lockfile
