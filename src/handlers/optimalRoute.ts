@@ -622,14 +622,27 @@ export const TIMESTAMP_CONSISTENCY_DRIFT_RATE = 0.03;
 export const TIMESTAMP_CONSISTENCY_SLACK_SEC = 600;
 /** Low side of the consistency window (seconds): the claimed timestamp may lag the implied timestamp by at most the age bound — deliberately the age bound itself, so the round-6 age-boundary pin (fresh block, timestamp 1799 s old) keeps passing. */
 export const TIMESTAMP_CONSISTENCY_MAX_LAG_SEC = MAX_BLOCK_AGE_SEC;
-/** High side CAP (seconds): the largest lead the consistency window may ever allow, MAX_BLOCK_AGE_SEC + SLACK = 2,400 s.
- *  WHY IT EXISTS: the drift tolerance above grows with wall-clock time while the height anchor stays fixed, so the
- *  high side had a DATED EXPIRY - on 2027-01-05T10:11Z it reaches the full 10,000-block past side and the check then
- *  refuses no fresh-timestamp forgery at all. Measured 2026-12-16: the same forged-fresh pin 5,000 blocks behind has a
- *  discrepancy of 60,000 s against a tolerance of 68,221 s and is served at confidence 1.0, where the identical
- *  forgery at checkpoint + 3 h is refused. The cap is min()ed with the drift tolerance on the high side only; the low
- *  side stays -TIMESTAMP_CONSISTENCY_MAX_LAG_SEC so the round-6 age-boundary pin keeps passing. */
-export const TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC = MAX_BLOCK_AGE_SEC + TIMESTAMP_CONSISTENCY_SLACK_SEC;
+/**
+ * High side CAP, in BLOCKS: the largest lead the consistency window may ever allow, 4,000 blocks = 48,000 s.
+ *
+ * WHY IT EXISTS: the drift tolerance above grows with wall-clock time while the height anchor stays fixed, so the high
+ * side had a DATED EXPIRY - on 2027-01-05T10:11Z it reaches the full 10,000-block past side and the check then refuses
+ * no fresh-timestamp forgery at all. The cap makes the guard time-invariant instead.
+ *
+ * WHY 4,000 AND NOT SOMETHING TIGHTER: measured against real mainnet headers on 2026-12-16, the honest tip sat 627
+ * blocks BEHIND the 12-second linear model from the 2026-11-20 checkpoint (block 26,642,389 carries timestamp
+ * 1,797,418,127; the model implies 1,797,410,604 - a 7,523 s discrepancy, 0.33% drift over 26.1 days). A 2,400 s cap
+ * (200 blocks) refused the honest tip on ETH/USDC, DAI/USDC and wstETH/ETH alike. 4,000 blocks is 6.4x today's measured
+ * honest lag and still strictly below the anchor's 10,000-block past side, so a fresh-timestamp forgery 4,001 to 10,000
+ * blocks behind stays refused at any date.
+ *
+ * THE REFRESH DEADLINE THIS CAP CREATES: a cap converts a silently dying guard into a checkpoint that must be refreshed.
+ * At today's measured 0.33% drift the honest lag reaches 48,000 s in about 168 days; at the round-7 measured 0.62% it is
+ * about 90 days. Both run from the checkpoint this file pins, 2026-11-20T08:38:00Z. Past those dates the cap starts
+ * refusing honest tips and the checkpoint has to be re-cut - that is a real operational date, not a hypothetical.
+ */
+export const TIMESTAMP_CONSISTENCY_MAX_LEAD_BLOCKS = 4_000;
+export const TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC = TIMESTAMP_CONSISTENCY_MAX_LEAD_BLOCKS * BLOCK_TIME_SEC;
 
 /**
  * High side of the consistency tolerance at `nowSec`: 3% of the seconds
@@ -640,6 +653,13 @@ export const TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC = MAX_BLOCK_AGE_SEC + TIMESTAMP_
  * "now − 12N s", so the check refuses fresh-timestamp forgeries staler
  * than the tolerance (~15 min today, ~7.8 h at Dec 1).
  */
+/** The allowance the predicate ACTUALLY applies on the high side: the drift tolerance capped. The refusal message
+ *  prints this rather than the uncapped tolerance, so a real 502 cannot claim an allowance 28x larger than the one that
+ *  fired. */
+export function appliedTimestampConsistencyLeadSec(nowSec: number): number {
+  return Math.min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC);
+}
+
 export function timestampConsistencyToleranceSec(nowSec: number): number {
   const elapsedSec = Math.max(0, nowSec - CHECKPOINT_TIMESTAMP_SEC);
   return Math.floor(TIMESTAMP_CONSISTENCY_DRIFT_RATE * elapsedSec) + TIMESTAMP_CONSISTENCY_SLACK_SEC;
@@ -660,7 +680,7 @@ export function isQuorumBlockTimestampConsistent(
   const discrepancy = blockTimestampSec - impliedBlockTimestamp(blockNumber);
   return (
     discrepancy >= -TIMESTAMP_CONSISTENCY_MAX_LAG_SEC &&
-    discrepancy <= Math.min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC)
+    discrepancy <= appliedTimestampConsistencyLeadSec(nowSec)
   );
 }
 
@@ -2961,7 +2981,7 @@ async function handleRouteCore(
       "STALE_BLOCK_PIN",
       `quorum block ${blockNumber} timestamp ${block.blockTimestamp} is inconsistent ` +
         `with its number (implied timestamp ${implied}, discrepancy ` +
-        `${block.blockTimestamp - implied}s, allowed -${TIMESTAMP_CONSISTENCY_MAX_LAG_SEC}..+${timestampConsistencyToleranceSec(nowSec)}s); ` +
+        `${block.blockTimestamp - implied}s, allowed -${TIMESTAMP_CONSISTENCY_MAX_LAG_SEC}..+${appliedTimestampConsistencyLeadSec(nowSec)}s); ` +
         `refusing a stale/forged pin`,
     );
   }
