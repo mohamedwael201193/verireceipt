@@ -21,7 +21,7 @@ compare.
 | --- | --- |
 | Registration | `6220`, `active`, Telegraph testnet (Ethereum Sepolia) |
 | Intents registered | 59, served by 57 endpoints |
-| Registration probes | 32 approved, 13 rejected at registration, 14 not yet probed. All 59 stay registered and routable |
+| Registration probes | 32 approved, 13 rejected at registration, 14 inconclusive - the node could not validate those on its own side, and each one's reason is in the `validation` array of the miner record. All 59 stay registered and routable |
 | Epoch 136 (newest closed at the time of writing; epoch 137 was still filling at 08:55 UTC on 2026-12-07) | 47 intents scored, all 47 ranked, of the 133 intents the node graded: 1st on 4, 2nd or 3rd on 9 more, 20 of the 47 at or above 0.5 |
 | Price | 10,000 μUSDC ($0.01) per call, the protocol minimum |
 | Bond | 5,300,000 Test USDC base units ($5.30): `minerBond(6220)` = `quoteMinerBond(59)`, read by `eth_call` on Sepolia at block 12,284,652, and again at head block 12,287,781 on 2026-12-07, both returning 5,300,000 |
@@ -41,8 +41,10 @@ probes, recorded against a fixed set of test questions at registration time. The
 not removed intents. Every one of the 59 stays registered and routable, and several of
 the rejected ones carry a rank in epoch 136, with TVL 7th, gas price 13th and event
 outcome 30th among them. Those three placements sit on scores under 0.01, so they say the
-node graded the answer, not that the answer was strong. The 14 not-yet-probed intents
-have had no probe ask, so their verdict is simply unset.
+node graded the answer, not that the answer was strong. The 14 inconclusive intents were
+queued and the node could not decide them on its own side - its record gives the last cause
+for each (`not_loaded`, `ours` or `adapter`) - so their verdict is unset rather than failed,
+and the fix for them is a re-run rather than a change on our side.
 
 ## The build that serves traffic, read 2026-12-07 08:27 UTC
 
