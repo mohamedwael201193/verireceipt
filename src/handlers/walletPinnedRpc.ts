@@ -9,9 +9,13 @@ import{WALLET_QUORUM_SPARES}from'../config/chains';
 // ~200 ms median leg, 12 concurrent legs is about 60 starts/s. The observed peak demand was 36 asks x up to 12 starts
 // = 432 starts/min. 900/60s is 15/s: a quarter of the transport ceiling, 2x the observed peak.
 export const WALLET_STARTS_PER_MIN = 900;
-// One caller may not drain the shared budget. A single client gets at most 600 of the 900 - 50 wallet requests a
-// minute at the observed ~12 starts each, which is more than the sweep asked for - and 300 stay for everyone else.
-export const WALLET_CALLER_STARTS_PER_MIN = 600;
+// A PER-REQUEST ceiling, not a per-client one. handleBalance creates this budget inside the request, so every call
+// starts fresh at 600 and the ceiling cannot bind at the observed spend of ~6-12 starts per balance request. The
+// protection that actually bounds traffic is the global WALLET_STARTS_PER_MIN (900 per 60 s). A single sweeping
+// client is NOT bounded by this constant: it can still take roughly 432 of the 900 starts in a minute, and the 300
+// that remain are what protects everyone else. A per-client budget keyed by client class is the change that would
+// implement a real per-client limit; it is not this one, and the constant is named for what it is.
+export const WALLET_REQUEST_STARTS_PER_MIN = 600;
 const CAPACITY_WAIT_POLL_MS = 15;
 // A leg waits for a slot for at most this long, and never longer than the request's own remaining budget. Without a
 // ceiling here a starved leg would expire at the same instant as the round's own timer, so the pin could never tell

@@ -1,5 +1,5 @@
 import { unstoredReceipt } from '../core/receipt';
-import {walletRpc as rpcCall,pinWalletBlock,walletCandidates,hedgeQuorum,WALLET_CALLER_STARTS_PER_MIN} from './walletPinnedRpc';
+import {walletRpc as rpcCall,pinWalletBlock,walletCandidates,hedgeQuorum,WALLET_REQUEST_STARTS_PER_MIN} from './walletPinnedRpc';
 import {StartBudget} from '../core/publicSource';
 // WALLET_BALANCE_CHECK_GENERAL — GET /v1/balance?address=&chain=&token=
 //
@@ -783,7 +783,8 @@ export async function handleBalance(
   const chainClass = SUPPORTED_CHAINS.includes(chain) ? chain : "other";
   const budgetLeft=(floor:number):number=>Math.max(floor,REQUEST_DEADLINE_MS-(Date.now()-startedAtMs));
   // One budget per request, so a caller that sweeps us cannot drain the shared wallet budget away from everyone else.
-  const caller=new StartBudget(WALLET_CALLER_STARTS_PER_MIN,60000);
+  // Per REQUEST, not per client: this budget is created inside the request and cannot bind at the observed spend.
+  const caller=new StartBudget(WALLET_REQUEST_STARTS_PER_MIN,60000);
   try{pin=await pinWalletBlock(rpcs,chain,budgetLeft(STAGE_FLOOR_MS),caller);}catch(pinErr){
     // pinWalletBlock swallows per-leg errors, so only its own fixed refusal strings are labelled here.
     const pinFailure = (pinErr as {pinFailure?:unknown}|null)?.pinFailure;
