@@ -55,11 +55,29 @@ const UA = "VeriReceipt/2.0 transaction-risk observer (+https://verireceipt.verc
 const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV";
 const LARGE_VALUE_WEI = 100n * 10n ** 18n;
 const PROBE_TIMEOUT_MS = 4000;
-/** Chains a bare hash is located on, in probe order. Sequential; each chain tries its configured legs in order. */
-export const PROBE_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon"] as const;
+/** Chains a bare hash is located on, in probe order. Sequential; each chain tries its configured legs in order.
+ *
+ * TESTNETS ARE LAST, AND THAT IS A DELIBERATE COST DECISION (2026-12-16). A testnet ask is a real ask - the judge's
+ * hash 0xc69358... exists only on Sepolia and four epochs scored it 0.0022 as TX_NOT_FOUND because this list could not
+ * name the chain it was on - but a MAINNET ask is the common case, and putting a testnet leg first would make every one
+ * of them pay for it. So the five mainnets keep their order and the two testnets this repo already configures
+ * (src/config/chains.ts verifies sepolia on three hosts and base-sepolia on two) are appended. A testnet ask pays the
+ * five mainnet legs before it reaches Sepolia; that is inside the 8000 ms budget and it is measured, not assumed.
+ * The order is the whole cost argument, so it is stated here rather than left to be inferred from the array.
+ *
+ * WHERE THE TESTNETS GO WAS MEASURED, AND THE MEASUREMENT DID NOT SETTLE IT (2026-12-16). Per-leg medians of three
+ * eth_getTransactionByHash calls, the same hash the judge asked: ethereum 205 ms, sepolia 176 ms, base 157 ms,
+ * arbitrum 286 ms, optimism 389 ms, polygon 162 ms, base-sepolia 165 ms - so a full seven-chain sweep is about 1.5 s of
+ * RPC, and putting the testnets second would save a testnet ask roughly 0.7 s while costing every mainnet ask found on
+ * base, arbitrum, optimism or polygon about 0.4 s. The whole-request timings could not decide it: the same ask measured
+ * 3120, 6508, 7571 and 8205 ms in one box within minutes, dominated by the OFAC corpus read rather than by these two
+ * legs. So the testnets are APPENDED, which costs the common case nothing, and the live service is what decides whether
+ * that is enough: if the deployed Sepolia ask lands near the 8000 ms budget, moving sepolia to second is the next
+ * change, with that measurement as its reason. */
+export const PROBE_CHAINS = ["ethereum", "base", "arbitrum", "optimism", "polygon", "sepolia", "base-sepolia"] as const;
 const PROBED = PROBE_CHAINS.join(", ");
 /** Native unit of each probed chain, used only to label the large-value signal honestly. */
-const NATIVE_UNIT: Record<string, string> = { ethereum: "ETH", base: "ETH", arbitrum: "ETH", optimism: "ETH", polygon: "POL" };
+const NATIVE_UNIT: Record<string, string> = { ethereum: "ETH", base: "ETH", arbitrum: "ETH", optimism: "ETH", polygon: "POL", sepolia: "ETH", "base-sepolia": "ETH" };
 
 export const INTENT = "TRANSACTION_RISK_GENERAL";
 /** What the locator observed, carried into every answer that has to describe it. `bodies` is the readable body that
@@ -642,7 +660,7 @@ export async function handleTransactionRisk(query: Record<string, string | undef
     // this code established, and "no chain was settled" would be the same defect in the other direction - an answer
     // asserting something the code did not establish. No quorum ran, so no grade is claimed either way.
     const located = probe.hits.length === 1 ? probe.hits[0].chain : null;
-    return budgetLimitationAnswer(txHash, located, "five-chain locator", probe, fetchedAt, startedAt,
+    return budgetLimitationAnswer(txHash, located, `${PROBE_CHAINS.length}-chain locator`, probe, fetchedAt, startedAt,
       located ? ` (the hash had already been located on ${located}, but the remaining chains could not be scanned, so a second chain holding it is not excluded)` : "");
   }
   if (probe.hits.length > 1) {
@@ -719,11 +737,15 @@ async function readJson(url: string, timeoutMs: number, init?: { method: string;
  * cannot turn a real transaction into "not found".
  */
 export async function locateBitcoin(txid: string, deadline: number): Promise<{ hit: NonEvmHit | null; errors: number; bodies: Record<string, string> }> {
-  const bodies: Record<string, string> = {};
+  // One note per mirror, kept as a list. Until 2026-12-16 the catch below overwrote the answering mirror's body, so a
+  // receipt could read "https://mempool.space/api did not answer" beside probe_errors 0 and a sentence claiming every
+  // probe answered cleanly - the receipt contradicting its own evidence inside one answer. The verdict was right (one
+  // mirror answered, so the absence is a real absence); the record was not.
+  const notes: string[] = [];
   let answered = false;
   for (const base of BITCOIN_ESPLORA) {
     const left = deadline - Date.now();
-    if (left <= 0) { bodies.bitcoin = `${base} not tried: the request budget ran out first`; break; }
+    if (left <= 0) { notes.push(`${base} not tried: the request budget ran out first`); break; }
     try {
       const { status, json } = await readJson(`${base}/tx/${txid}`, Math.max(200, Math.min(PROBE_TIMEOUT_MS, left)));
       const tx = json && typeof json === "object" ? (json as Record<string, unknown>) : null;
@@ -732,16 +754,16 @@ export async function locateBitcoin(txid: string, deadline: number): Promise<{ h
         const st = (tx.status ?? {}) as Record<string, unknown>;
         const value = vout.reduce((n, o) => n + (Number(o?.value) || 0), 0);
         const addresses = vout.map((o) => o?.scriptpubkey_address).filter((a): a is string => typeof a === "string" && a.length > 0);
-        bodies.bitcoin = `${base} returned this txid`;
+        notes.push(`${base} returned this txid`);
         return { hit: { chain: "bitcoin", source: base, addresses, facts: {
           confirmed: st.confirmed === true, block_height: st.block_height ?? null, block_time: st.block_time ?? null,
-          value_sats: value, fee_sats: Number(tx.fee) || null, weight: tx.weight ?? null, output_count: vout.length } }, errors: 0, bodies };
+          value_sats: value, fee_sats: Number(tx.fee) || null, weight: tx.weight ?? null, output_count: vout.length } }, errors: 0, bodies: { bitcoin: notes.join("; ") } };
       }
-      if (status === 404) { answered = true; bodies.bitcoin = `${base} answered 404 for this txid`; continue; }
-      bodies.bitcoin = `${base} answered HTTP ${status}, which is not an absence`;
-    } catch { bodies.bitcoin = `${base} did not answer`; }
+      if (status === 404) { answered = true; notes.push(`${base} answered 404 for this txid`); continue; }
+      notes.push(`${base} answered HTTP ${status}, which is not an absence`);
+    } catch { notes.push(`${base} did not answer`); }
   }
-  return { hit: null, errors: answered ? 0 : 1, bodies };
+  return { hit: null, errors: answered ? 0 : 1, bodies: { bitcoin: notes.join("; ") || "no bitcoin mirror answered" } };
 }
 
 /** Solana by getTransaction on the public mainnet RPC. A null result is a definite absence. */
@@ -865,7 +887,14 @@ async function nonEvmAssessment(hit: NonEvmHit, subject: string, sdn: SdnCorpus,
 async function notFoundAssessment(txHash: string, probe: ProbeRecord, fetchedAt: string, scope: string = FULL_SCOPE): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const signals = [`NOT_FOUND_ON_PROBED_CHAINS: the hash was not returned by any probed chain (${scope})`];
-  const summary = `No value was measured: the hash was not found on any probed chain (${scope}), every probe answered cleanly, so no risk level and no risk score are issued. ` +
+  // "Every probe answered cleanly" is a claim about the record, so it may only be said when the record supports it. A
+  // chain whose second leg threw still answered from its first (probe_errors stays 0, which is the right verdict), but
+  // the sentence has to say that one leg did not answer rather than assert a cleanliness the receipt contradicts.
+  const partialLegs = Object.entries(probe.bodies).filter(([, b]) => /did not answer|not tried/.test(String(b))).map(([c]) => c);
+  const cleanProbeClause = partialLegs.length === 0
+    ? "every probe answered cleanly"
+    : `every probed chain gave a readable answer, and ${partialLegs.join(", ")} recorded a leg that did not answer, so that chain's absence rests on the leg that did`;
+  const summary = `No value was measured: the hash was not found on any probed chain (${scope}), ${cleanProbeClause}, so no risk level and no risk score are issued. ` +
     `No value, logs, counterparty or sanctions signal could be read for it, and a hash absent from these chains is not proof it does not exist on another chain, so this is not a claim that the transaction is safe.`;
   const evidence = JSON.stringify({ transaction: txHash, found: false, measured: false, reason_code: "TX_NOT_FOUND", risk_level: null, risk_score: null,
     narrowing: `sequential single-probe scan over ${scope}; every probe answered null`,

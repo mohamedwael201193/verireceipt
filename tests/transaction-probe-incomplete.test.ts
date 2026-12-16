@@ -42,6 +42,10 @@ function stub(plan: Plan) {
   });
 }
 
+// 2026-12-16: PROBE_CHAINS grew from five mainnet chains to seven, adding sepolia and base-sepolia at the END of the
+// order so no mainnet ask pays a new leg. Every count and scope string below moved with it: '1 of 5' is now '1 of 7',
+// the locator stage is '7-chain locator', and the full scope names the two testnets. The old promise - five chains and
+// nothing else - is what these assertions used to hold.
 describe("a chain probe that could not read a chain", () => {
   it("answers 200 with nulls and a named limitation instead of refusing with a 502", async () => {
     stub({ holds: [], errorOn: ["optimism"] });
@@ -56,7 +60,7 @@ describe("a chain probe that could not read a chain", () => {
     expect(out.assessment_mode).toBe("hash_lookup");
     expect(out.signals).toEqual([]);
     const answer = String(out.answer);
-    expect(answer).toContain("did not return a readable answer on 1 of 5 chains (optimism)");
+    expect(answer).toContain("did not return a readable answer on 1 of 7 chains (optimism)");
     expect(answer).toContain("absence from the probed chains is not established");
     expect(answer).toContain("null, not low");
     expect(answer).not.toContain("RPC_QUORUM_UNREACHABLE");
@@ -75,11 +79,11 @@ describe("a chain probe that could not read a chain", () => {
     stub({ holds: [], errorOn: ["optimism", "polygon", "arbitrum"] });
     const three = (await handleTransactionRisk({ transaction: HASH })) as Record<string, any>;
     expect(String(one.answer)).not.toBe(String(three.answer));
-    expect(String(three.answer)).toContain("did not return a readable answer on 3 of 5 chains (arbitrum, optimism, polygon)");
+    expect(String(three.answer)).toContain("did not return a readable answer on 3 of 7 chains (arbitrum, optimism, polygon)");
     expect(String(three.answer)).toContain("ethereum, base");
     expect(three.probe_errors).toBe(3);
     expect(one.probe_chains_failed).toEqual(["optimism"]);
-    expect(String(one.answer)).toContain("1 of 5 chains (optimism)");
+    expect(String(one.answer)).toContain("1 of 7 chains (optimism)");
     expect(String(one.answer)).not.toContain("3 of 5");
   });
 
@@ -136,7 +140,7 @@ describe("a chain probe that could not read a chain", () => {
       expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
       expect(out.probe_chains_failed).toEqual(["base"]);
       // One wording that is true of all three, and a claim about none of them.
-      expect(String(out.answer)).toContain("did not return a readable answer on 1 of 5 chains (base)");
+      expect(String(out.answer)).toContain("did not return a readable answer on 1 of 7 chains (base)");
       expect(String(out.answer)).not.toContain("timeout");
       expect(String(out.answer)).not.toContain("rate limit");
       expect(String(out.answer)).not.toContain("another transaction");
