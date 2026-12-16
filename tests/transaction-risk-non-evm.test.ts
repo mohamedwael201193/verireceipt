@@ -82,6 +82,10 @@ function stub(plan: Plan): string[] {
   return calls;
 }
 
+// 2026-12-16: PROBE_CHAINS grew from five mainnet chains to seven, adding sepolia and base-sepolia at the END of the
+// order so no mainnet ask pays a new leg. Every count and scope string below moved with it: '1 of 5' is now '1 of 7',
+// the locator stage is '7-chain locator', and the full scope names the two testnets. The old promise - five chains and
+// nothing else - is what these assertions used to hold.
 describe("a 64-hex hash the EVM chains do not hold is checked against Bitcoin before absence is claimed", () => {
   it("a Bitcoin transaction is located and graded on Bitcoin's own disclosed rubric", async () => {
     stub({ btc: "confirmed" });
@@ -123,7 +127,7 @@ describe("a 64-hex hash the EVM chains do not hold is checked against Bitcoin be
     expect(out.risk_score).toBeNull();
     expect(out.verdict).toBe("unverified");
     expect(String(out.summary)).toContain("bitcoin");
-    expect(out.signals.join(" ")).toContain("ethereum, base, arbitrum, optimism, polygon and bitcoin");
+    expect(out.signals.join(" ")).toContain("ethereum, base, arbitrum, optimism, polygon, sepolia, base-sepolia and bitcoin");
   });
 
   it("one unreadable mirror does not make a real absence unknown: the other mirror's 404 decides", async () => {
@@ -140,7 +144,7 @@ describe("a 64-hex hash the EVM chains do not hold is checked against Bitcoin be
     expect(out.reason_code).toBe("RPC_PROBE_INCOMPLETE");
     expect(out.risk_level).toBeNull();
     expect(out.risk_score).toBeNull();
-    expect(String(out.summary)).toContain("of 6 chains");
+    expect(String(out.summary)).toContain("of 8 chains");
     expect(String(out.summary)).toContain("bitcoin");
   });
 });
@@ -199,7 +203,7 @@ describe("a 0x-prefixed hash is asked of Bitcoin bare, because a txid carries no
       return new Response(rpcBody(null));
     });
     const out = (await handleTransactionRisk({ transaction: "0x" + bare })) as Record<string, any>;
-    expect(PROBE_CHAINS.length).toBe(5);
+    expect(PROBE_CHAINS.length).toBe(7);
     const esplora = calls.filter((u) => u.includes("blockstream.info"));
     expect(esplora.length).toBe(1);
     expect(esplora[0]).toContain(`/tx/${bare}`);

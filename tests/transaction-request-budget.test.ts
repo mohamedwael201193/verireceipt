@@ -63,6 +63,10 @@ async function run(budgetMs = 20000) {
   return (await p) as Record<string, any>;
 }
 
+// 2026-12-16: PROBE_CHAINS grew from five mainnet chains to seven, adding sepolia and base-sepolia at the END of the
+// order so no mainnet ask pays a new leg. Every count and scope string below moved with it: '1 of 5' is now '1 of 7',
+// the locator stage is '7-chain locator', and the full scope names the two testnets. The old promise - five chains and
+// nothing else - is what these assertions used to hold.
 describe("the transaction-risk request budget", () => {
   it("a locator that cannot finish inside the budget answers the limitation at the budget", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -80,10 +84,10 @@ describe("the transaction-risk request budget", () => {
     expect(a).toContain("null, not low");
     expect(a).toContain("8000 ms request budget");
     // The stage is named, and the log line says the budget cut rather than the RPC failing.
-    expect(a).toContain("five-chain locator");
+    expect(a).toContain("7-chain locator");
     const cut = budgetLines(logs);
     expect(cut).toHaveLength(1);
-    expect(cut[0]).toMatchObject({ budget_ms: 8000, cut: true, stage: "five-chain locator" });
+    expect(cut[0]).toMatchObject({ budget_ms: 8000, cut: true, stage: "7-chain locator" });
     expect(cut[0].elapsed_ms).toBeGreaterThanOrEqual(8000);
   });
 
@@ -177,7 +181,7 @@ describe("the transaction-risk request budget", () => {
     stub({ probeDelay: () => 3900, txDelay: 5, receiptDelay: 5, hitChain: "arbitrum" });
     const out = await run();
     expect(out.reason_code).toBe("REQUEST_BUDGET_EXCEEDED");
-    expect(String(out.answer)).toContain("five-chain locator");
+    expect(String(out.answer)).toContain("7-chain locator");
     expect(budgetLines(logs)[0].elapsed_ms).toBeLessThanOrEqual(8200);
   });
 
