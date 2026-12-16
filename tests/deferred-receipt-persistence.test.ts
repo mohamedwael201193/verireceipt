@@ -191,14 +191,19 @@ for (const item of cases) describe(item.name, () => {
     else { expect(result.error).toMatchObject(expected); expect(result.value).toBeUndefined(); }
   });
 });
-it("persists the publisher's empty Aruba bytes as disclosed no-data, never a numeric answer", async () => {
+it("never turns the publisher's 5xx for a country with no series into a numeric answer", async () => {
+  // The selector-free request is what the handler sends now (see macroEconomic.ts: neither `date`
+  // nor `mrnev` reaches the wire). For a country with no rows for the indicator the publisher
+  // answers 502 with an HTML error page rather than the empty series body the old `mrnev=1` URL
+  // returned, so the capture recorded for this URL is that 502. What must not happen is a number:
+  // the answer stays unmeasured, no receipt is written for it, and a storage fault cannot change it.
   vi.setSystemTime(new Date(fixture.scenarios.macro_latest.clock));
   const id = fixture.provenance.selection.macro_skipped_no_data[0].id;
   const out = await handleMacro({ indicator: "unemployment rate", country: id });
-  expect(out).toMatchObject({ rate_pct: null, verdict: "no_data", confidence: 0 });
-  expect(out.answer).toContain("no data"); expect(saveReceipt).toHaveBeenCalledTimes(1);
-  const [receipt, evidence] = vi.mocked(saveReceipt).mock.calls[0];
-  expect(sha256Hex(evidence!)).toBe(receipt.raw_response_sha256);
+  expect(out).toMatchObject({ rate_pct: null, value: null, verdict: "unverified", status: "unverified", measured: false, confidence: 0 });
+  expect(out.answer).not.toMatch(/\d/); expect(saveReceipt).not.toHaveBeenCalled();
   vi.mocked(saveReceipt).mockRejectedValueOnce(new Error("private-no-data-storage-error"));
-  await expect(handleMacro({ indicator: "unemployment rate", country: id })).rejects.toMatchObject(expected);
+  const again = await handleMacro({ indicator: "unemployment rate", country: id });
+  expect(again).toMatchObject({ rate_pct: null, verdict: "unverified", measured: false });
+  expect(saveReceipt).not.toHaveBeenCalled();
 });
