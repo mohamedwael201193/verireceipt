@@ -12,17 +12,20 @@ import {RECEIPT_EXTRA_POLL_DEADLINE_MS} from '../src/handlers/txLookup';
 // two died at 10.20 s and 10.22 s. The bound must clear the largest HANDLER deadline, not the default budget:
 // only reserveAttestation and transactionRisk consult the budget wrapper, and every other route's only bound is
 // the constant its own handler sets.
+// NOTE ON SHAPE: the assertions run OUTSIDE any try/finally that returns. A `return` inside `finally` discards a
+// pending throw, so a guard written that way cannot fire - proven by mutation on the macro leg test, same pattern.
 it('the socket inactivity bound clears the largest handler deadline, with margin', async () => {
   const app = buildServer();
+  let socketBound = 0;
   try {
-    const socketBound = app.server.timeout; // Fastify connectionTimeout -> Node server.timeout
-    expect(socketBound).toBeGreaterThan(MAX_HANDLER_DEADLINE_MS);
-    // An EQUAL deadline races the destroy, which is the bug this change exists for.
-    expect(socketBound).toBeGreaterThanOrEqual(MAX_HANDLER_DEADLINE_MS + 1000);
-    // The three handlers share the one constant, so a handler cannot quietly set a larger literal of its own.
-    expect(SOURCE_TIMEOUT_MS).toBe(MAX_HANDLER_DEADLINE_MS);
-    expect(RECEIPT_EXTRA_POLL_DEADLINE_MS).toBe(MAX_HANDLER_DEADLINE_MS);
+    socketBound = app.server.timeout; // Fastify connectionTimeout -> Node server.timeout
   } finally {
     await app.close();
   }
+  // An EQUAL deadline races the destroy, which is the bug this change exists for.
+  expect(socketBound).toBeGreaterThan(MAX_HANDLER_DEADLINE_MS);
+  expect(socketBound).toBeGreaterThanOrEqual(MAX_HANDLER_DEADLINE_MS + 1000);
+  // The three handlers share the one constant, so a handler cannot quietly set a larger literal of its own.
+  expect(SOURCE_TIMEOUT_MS).toBe(MAX_HANDLER_DEADLINE_MS);
+  expect(RECEIPT_EXTRA_POLL_DEADLINE_MS).toBe(MAX_HANDLER_DEADLINE_MS);
 });
