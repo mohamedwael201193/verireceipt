@@ -385,17 +385,89 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   const freshClause = approvalClause ? positive.find(x => freshContractRe.test(x)) : undefined;
   const approvalOnFreshContract = freshClause;
   add('APPROVAL_TO_NEW_CONTRACT', .2, approvalOnFreshContract);
+  // ---- NAMED LEVEL SIGNALS (rubric v3). The six signals above stay exactly as they were; these are the
+  // assertions that name a level on their own, because a single one of them is the whole finding.
+  // UNASSESSED DOES NOT EXIST as a level: risk_level is always one of the four declared values, and "nothing
+  // fired" is carried in the prose (and in the basis sentence), never in the level.
+  const pctOfSupply = (seg: string): number | null => {
+    const m = /\b(\d{1,3}(?:\.\d+)?)\s*(?:%|percent\b)[^.;]{0,80}\bsupply\b/i.exec(seg)
+      || /\bsupply\b[^.;]{0,80}\b(\d{1,3}(?:\.\d+)?)\s*(?:%|percent\b)/i.exec(seg);
+    if (!m) return null;
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n > 0 && n <= 100 ? n : null;
+  };
+  const deployerLinked = (seg: string) => /\bdeployer\b|\bcreator\b|\bdev wallets?\b|\bteam wallets?\b|\binsider/i.test(seg);
+  const UNVERIFIED_RE = /\bunverified\b|\bnot verified\b|\bsource (?:code )?(?:is |was )?not (?:verified|published|provided)\b|\bverification (?:is )?(?:pending|unavailable)\b/i;
+  const FEE_HOOK_RE = /\b(?:mutable|external|dynamic|upgradeable|arbitrary)\s+(?:fee\s+)?hook\b|\bfee hook\b[^.;]{0,60}\btransferFrom\b|\btransferFrom\b[^.;]{0,80}\bhook\b/i;
+  const OWNER_MINT_RE = /\bowner[- ]can[- ]mint\b|\bunlimited mint\b|\bmint (?:is |was )?unlimited\b|\bcan mint (?:unlimited|any amount|arbitrary|more)\b|\bunrestricted mint\b/i;
+  const HONEYPOT_RE = /\bhoneypot\b|\bsell(?:ing)? (?:is |was )?(?:blocked|disabled|restricted|not possible)\b|\bcannot sell\b|\bcan'?t sell\b|\btransfers? (?:are |is )?(?:restricted|blocked|disabled)\b/i;
+  const TRADING_OFF_RE = /\btrading (?:is |was )?(?:disabled|paused|halted|not enabled)\b|\bblacklist(?:ed|ing)?\b|\bpaus(?:e|ed|able)\b/i;
+  const freshAsserted = positive.some(x => freshContractRe.test(x)) || /\bnewly deployed\b|\bbrand[- ]new token\b|\bjust launched\b/i.test(description);
+
+  const concentrationSegs = positive.filter(x => pctOfSupply(x) !== null);
+  const concentrationMax = concentrationSegs.reduce((n, x) => Math.max(n, pctOfSupply(x) || 0), 0);
+  const concentrationDeployerLinked = concentrationSegs.some(x => deployerLinked(x));
+  const unverifiedClause = positive.find(x => UNVERIFIED_RE.test(x));
+  const feeHookClause = positive.find(x => FEE_HOOK_RE.test(x));
+  const ownerMintClause = positive.find(x => OWNER_MINT_RE.test(x));
+  const honeypotClause = positive.find(x => HONEYPOT_RE.test(x));
+  const tradingOffClause = freshAsserted ? positive.find(x => TRADING_OFF_RE.test(x)) : undefined;
+
+  // CRITICAL alone.
+  const criticalSignals: string[] = [];
+  if (concentrationMax >= 90) criticalSignals.push('SUPPLY_CONCENTRATION_CRITICAL');
+  if (honeypotClause) criticalSignals.push('HONEYPOT');
+  if (tradingOffClause) criticalSignals.push('TRADING_DISABLED');
+  // HIGH alone.
+  const highSignals: string[] = [];
+  if (concentrationMax >= 50 && concentrationMax < 90) highSignals.push('SUPPLY_CONCENTRATION_HIGH');
+  if (unverifiedClause) highSignals.push('UNVERIFIED_SOURCE');
+  if (feeHookClause) highSignals.push('MUTABLE_FEE_HOOK');
+  if (ownerMintClause) highSignals.push('OWNER_MINT');
+
+  const addLevel = (name: string, evidence: string | undefined) => { if (evidence) signals.push({signal:name, weight:0, evidence:'User-supplied assertion only: ' + evidence}); };
+  addLevel('SUPPLY_CONCENTRATION_CRITICAL', concentrationMax >= 90 ? concentrationSegs.find(x => (pctOfSupply(x) || 0) >= 90) : undefined);
+  addLevel('SUPPLY_CONCENTRATION_HIGH', concentrationMax >= 50 && concentrationMax < 90 ? concentrationSegs.find(x => { const v = pctOfSupply(x) || 0; return v >= 50 && v < 90; }) : undefined);
+  addLevel('UNVERIFIED_SOURCE', unverifiedClause);
+  addLevel('MUTABLE_FEE_HOOK', feeHookClause);
+  addLevel('OWNER_MINT', ownerMintClause);
+  addLevel('HONEYPOT', honeypotClause);
+  addLevel('TRADING_DISABLED', tradingOffClause);
+
+  // HARD GUARD: unverified code plus concentrated supply can never come out LOW, even when neither named
+  // signal fires on its own phrasing. The guard reads a BROADER unverified notion than the HIGH trigger and a
+  // supply concentration stated in words rather than as a percentage, so it catches the shapes the narrow
+  // signals miss ("most of the supply ... no verified source is published"). Asserted means the description
+  // says so; no measured value is required.
+  const UNVERIFIED_BROAD_RE = /unverified|not verified|no verified source|without (?:a )?verified source|source (?:code )?(?:is |was )?(?:unavailable|missing|absent)/i;
+  const broadUnverifiedClause = segments.find(x => UNVERIFIED_BROAD_RE.test(x));
+  const supplyDeployerSeg = segments.find(x => deployerLinked(x) && /\bsupply\b|\btokens?\b|\bfloat\b/i.test(x));
+  const concentratedSupply = concentrationMax >= 50 || !!supplyDeployerSeg;
+  const hardGuard = (!!unverifiedClause || !!broadUnverifiedClause) && concentratedSupply;
+  if (hardGuard && criticalSignals.length === 0 && highSignals.length === 0)
+    signals.push({signal:'UNVERIFIED_AND_CONCENTRATED', weight:0, evidence:'User-supplied assertion only: ' + (unverifiedClause || broadUnverifiedClause)});
+
   const raw = signals.reduce((n,s) => n+s.weight,0);
-  const score = Math.round(Math.min(approvalClause ? .7 : .4, raw) * 1e6) / 1e6;
-  const level = riskLevel(score);
+  const levelFired = criticalSignals.length > 0 || highSignals.length > 0;
+  // The 0.4 heuristic-only cap and the 0.7 approval cap bound the WEIGHTED signals; a named level signal is not a
+  // heuristic combination, so the score is allowed past them and the two fields cannot contradict each other.
+  const capped = Math.round(Math.min(approvalClause ? .7 : .4, raw) * 1e6) / 1e6;
+  let level: string;
+  if (criticalSignals.length > 0) level = 'CRITICAL';
+  else if (highSignals.length >= 2) level = 'CRITICAL';   // two co-occurring HIGHs escalate
+  else if (highSignals.length === 1) level = 'HIGH';
+  else level = riskLevel(capped);
+  if (hardGuard && (level === 'LOW' || level === 'MEDIUM')) level = 'HIGH';
+  const floor = level === 'CRITICAL' ? 0.75 : level === 'HIGH' ? 0.5 : level === 'MEDIUM' ? 0.25 : 0;
+  const score = levelFired || hardGuard ? Math.max(floor, Math.min(1, raw)) : capped;
   const now = new Date().toISOString();
   const notice = 'Scenario rubric only, based on supplied assertions; no RPC lookup, sanctions screening or independent verification. Unsupported details are not assessed. A LOW grade means no published rubric signal was asserted, never that the transaction is safe.';
   // What was read and what it measured, in one sentence, with the verdict and the
   // number in it. A verdict is always stated: LOW is a verdict, not a hedge.
-  const priced = signals.map(s => `${s.signal} +${s.weight.toFixed(2)}`).join(', ');
+  const priced = signals.map(s => s.weight ? `${s.signal} +${s.weight.toFixed(2)}` : s.signal).join(', ');
   const summary = signals.length
     ? `Scenario risk ${level} (rubric score ${score.toFixed(2)}): read the supplied description only and priced ${priced}. ${notice}`
-    : `Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction - so nothing was priced and this is unassessed, not safe. ${notice}`;
+    : `Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction, and none of the named level assertions (supply concentration, unverified source, fee hook, owner mint, honeypot, trading disabled) - so nothing was priced and this is unassessed, not safe. Risk basis: disclosed_rubric with no_signal asserted; the level states that no signal fired, never that the transaction is safe. ${notice}`;
   const evidence = JSON.stringify({mode:'scenario', description, rubric:SCENARIO_RUBRIC, notice, signals, risk_score:score, assessed_at:now});
   const receipt = makeReceipt(INTENT, 'local:transaction-risk-disclosed-rubric', evidence, 'No external source; user-supplied scenario assertions only');
   receipt.fetched_at = now;
