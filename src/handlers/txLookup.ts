@@ -152,10 +152,14 @@ const REPOLL_DELAY_MS = 800;
 /** A transaction seen in a block whose receipt no leg serves yet is usually index lag
  * (inferred from timing, not reproduced): up to this many extra polls, spaced this far
  * apart, and the whole phase ends 25 s after the request started, each call bounded by what is left. */
+import { MAX_HANDLER_DEADLINE_MS } from "../core/requestBudget";
 const RECEIPT_EXTRA_POLLS = 3;
 const RECEIPT_EXTRA_POLL_DELAY_MS = 1500;
-// Below the server requestTimeout (src/server.ts, 25 s): an equal deadline races the socket destroy.
-const RECEIPT_EXTRA_POLL_DEADLINE_MS = 20000;
+// The largest deadline a handler sets for itself, shared with the server's socket inactivity bound, which is
+// derived from this constant plus margin: an EQUAL deadline races the socket destroy, which is what happened
+// while the bound was 10,000 and this was 20,000. NOT "below requestTimeout" - Fastify's requestTimeout bounds
+// RECEIVING the request, not sending the response; the response-side field is handlerTimeout, unset here.
+export const RECEIPT_EXTRA_POLL_DEADLINE_MS = MAX_HANDLER_DEADLINE_MS;
 const INTENT = "ONCHAIN_TX_LOOKUP_GENERAL";
 
 interface RpcTx {

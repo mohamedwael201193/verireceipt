@@ -21,6 +21,7 @@ import {isQuestionText, longestPhraseMatches} from '../core/deriveFromText';
 // substring matching: an unmatched country is 422 COUNTRY_NOT_FOUND.
 import {discoverMacroSeries,macroInputDiagnostic,isMacroRequest,resetMacroDiscoveryForTests} from './macroSeriesDiscovery';
 import {logMacroStage,macroIndicatorFailure,macroFetchClass,logMacroPersistedServe} from '../core/macroStageLog';
+import { MAX_HANDLER_DEADLINE_MS } from '../core/requestBudget';
 import {macroObservation,resetMacroCacheForTests,readMacroText} from './macroSourceCache';
 import {getMacroCache,saveMacroCache} from '../core/storage';
 import {withAnswerClass} from "../core/answerClass";
@@ -656,7 +657,7 @@ async function macroSourceUnavailable(
 export async function handleMacro(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
-  const deadline=Date.now()+20000;
+  const deadline=Date.now()+MAX_HANDLER_DEADLINE_MS;
   const indicatorInput = query.indicator?.trim();
   const indicatorRaw = indicatorInput?.toLowerCase().replace(/\s+/g, " ");
   const countryRaw = query.country?.trim();
