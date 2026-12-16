@@ -201,7 +201,12 @@ it("never turns the publisher's 5xx for a country with no series into a numeric 
   const id = fixture.provenance.selection.macro_skipped_no_data[0].id;
   const out = await handleMacro({ indicator: "unemployment rate", country: id });
   expect(out).toMatchObject({ rate_pct: null, value: null, verdict: "unverified", status: "unverified", measured: false, confidence: 0 });
-  expect(out.answer).not.toMatch(/\d/); expect(saveReceipt).not.toHaveBeenCalled();
+  // The publisher answered, with an error status. The sentence has to say that rather than call a
+  // 502 in 0.14 s "unreachable", and the reason code stays in the node's vocabulary.
+  expect(out.answer).toContain("answered HTTP 502");
+  expect(out.answer).not.toContain("unreachable");
+  expect(out).toMatchObject({ reason_code: "WORLD_BANK_UNAVAILABLE", receipt_stored: false });
+  expect(saveReceipt).not.toHaveBeenCalled();
   vi.mocked(saveReceipt).mockRejectedValueOnce(new Error("private-no-data-storage-error"));
   const again = await handleMacro({ indicator: "unemployment rate", country: id });
   expect(again).toMatchObject({ rate_pct: null, verdict: "unverified", measured: false });

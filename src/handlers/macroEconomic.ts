@@ -781,16 +781,22 @@ export async function handleMacro(
       observation = { fetchedAt: persisted.fetchedAt, stale: true };
       servedPersisted = true;
     } else {
-      // A body the validator could not read is a different fact from a publisher
-      // that did not answer, and the two strings are the only place that error
-      // is minted (observeMacro, above). Naming the wrong one would be the same
-      // kind of small lie the 502 was.
+      // Three different facts end up here and the sentence must name the one that
+      // happened: a publisher that answered with an HTTP error status, a publisher
+      // that answered with a body this intent cannot read, and a publisher that did
+      // not answer at all. Calling a 502 in 0.14 s "unreachable" is the same kind of
+      // small lie the 502 was, so the status wins when there is one. The reason code
+      // stays WORLD_BANK_UNAVAILABLE: the node grades on that vocabulary.
+      const publisherStatus = (fetchError as { status?: unknown } | null)?.status;
       const bodyDefect = fetchError instanceof Error && /^invalid macro (source payload|observation)$/.test(fetchError.message);
+      const cause = typeof publisherStatus === "number"
+        ? `the World Bank indicator API answered HTTP ${publisherStatus} for this series`
+        : bodyDefect
+          ? "the World Bank indicator API returned a body this intent cannot read as a series observation"
+          : "the World Bank indicator API is unreachable";
       return await macroSourceUnavailable(
         "WORLD_BANK_UNAVAILABLE",
-        bodyDefect
-          ? "the World Bank indicator API returned a body this intent cannot read as a series observation, and no stored observation for this series covers the request"
-          : "the World Bank indicator API is unreachable and no stored observation for this series covers the request",
+        `${cause}, and no stored observation for this series covers the request`,
         wbFields, wbClass, wbSubject,
       );
     }
