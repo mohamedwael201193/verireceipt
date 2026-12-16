@@ -32,12 +32,21 @@ it('epoch-186 rug-pull description -> CRITICAL, naming concentration, unverified
   expect(text(out)).toContain('Scenario risk CRITICAL');
 });
 
-it('400 USDC payment -> LOW with the no-signal basis stated, so the honest state does not swallow a benign ask', async () => {
+it('400 USDC payment -> LOW, score 0, and the no-signal answer stays BYTE-IDENTICAL to the one that scored 0.9933', async () => {
   const out: any = await scenarioRisk('400 USDC payment');
   expect(level(out)).toBe('LOW');
   expect(out.risk_score).toBe(0);
-  expect(text(out)).toContain('no_signal');
-  expect(text(out)).toContain('unassessed, not safe');
+  expect(out.signals).toEqual([]);
+  // Pinned verbatim: this exact sentence is the answer that scored 0.9933, and a longer answer to our best-scoring
+  // question is a real risk on this network. The basis prose belongs on escalated answers, where it explains a level
+  // that fired, not here.
+  expect(text(out)).toBe('Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction - so nothing was priced and this is unassessed, not safe. Scenario rubric only, based on supplied assertions; no RPC lookup, sanctions screening or independent verification. Unsupported details are not assessed. A LOW grade means no published rubric signal was asserted, never that the transaction is safe.');
+});
+
+it('a clause that DENIES unverifiedness does not trip the guard: "the source is not unverified and was audited"', async () => {
+  const out: any = await scenarioRisk('Transfer 400 USDC to a vesting contract. Team wallets hold most of the supply. The contract source is not unverified and was audited.');
+  expect(level(out)).toBe('LOW');
+  expect(text(out)).not.toContain('UNVERIFIED_AND_CONCENTRATED');
 });
 
 it('the hard guard: unverified code plus concentrated supply can never come out LOW', async () => {

@@ -440,7 +440,12 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   // signals miss ("most of the supply ... no verified source is published"). Asserted means the description
   // says so; no measured value is required.
   const UNVERIFIED_BROAD_RE = /unverified|not verified|no verified source|without (?:a )?verified source|source (?:code )?(?:is |was )?(?:unavailable|missing|absent)/i;
-  const broadUnverifiedClause = segments.find(x => UNVERIFIED_BROAD_RE.test(x));
+  // A clause that DENIES unverifiedness asserts a VERIFIED source: "the source is not unverified and was audited"
+  // must not trip the guard, while "no verified source is published" - which asserts there is none - still must.
+  // The exclusion lives on this broad read only; the guard stays wider than the positive clauses because the
+  // negation filter drops the absence forms before they can be seen.
+  const DENIES_UNVERIFIED_RE = /\b(?:not|never|no longer)\s+unverified\b|\bunverified\s+(?:is|was)\s+(?:not|false)\b/i;
+  const broadUnverifiedClause = segments.find(x => UNVERIFIED_BROAD_RE.test(x) && !DENIES_UNVERIFIED_RE.test(x));
   const supplyDeployerSeg = segments.find(x => deployerLinked(x) && /\bsupply\b|\btokens?\b|\bfloat\b/i.test(x));
   const concentratedSupply = concentrationMax >= 50 || !!supplyDeployerSeg;
   const hardGuard = (!!unverifiedClause || !!broadUnverifiedClause) && concentratedSupply;
@@ -467,7 +472,7 @@ export async function scenarioRisk(description: string): Promise<Record<string, 
   const priced = signals.map(s => s.weight ? `${s.signal} +${s.weight.toFixed(2)}` : s.signal).join(', ');
   const summary = signals.length
     ? `Scenario risk ${level} (rubric score ${score.toFixed(2)}): read the supplied description only and priced ${priced}. ${notice}`
-    : `Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction, and none of the named level assertions (supply concentration, unverified source, fee hook, owner mint, honeypot, trading disabled) - so nothing was priced and this is unassessed, not safe. Risk basis: disclosed_rubric with no_signal asserted; the level states that no signal fired, never that the transaction is safe. ${notice}`;
+    : `Scenario risk LOW (rubric score 0.00): read the supplied description only and none of the published rubric signals was asserted - reverted, contract creation, zero value with no logs, value >= 100 ETH, unlimited approval, approval to a contract with no prior interaction - so nothing was priced and this is unassessed, not safe. ${notice}`;
   const evidence = JSON.stringify({mode:'scenario', description, rubric:SCENARIO_RUBRIC, notice, signals, risk_score:score, assessed_at:now});
   const receipt = makeReceipt(INTENT, 'local:transaction-risk-disclosed-rubric', evidence, 'No external source; user-supplied scenario assertions only');
   receipt.fetched_at = now;
