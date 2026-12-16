@@ -131,7 +131,14 @@ export const FRED_SERIES: Record<string, { id: string; unit: string; scopeIso3: 
 // the receipt - took about 0.7 s on top, so a timed-out ask landed at ~10.2 s and the client got HTML instead
 // of the JSON answer the handler had already built. Measured 16 Dec 2026 on 4a280d9: Vanuatu answered 200 at
 // 10.06 s, Lesotho died at 10.20 s, Aruba at 10.22 s. 8,500 ms leaves the answer path inside the window.
-const MACRO_LEG_DEADLINE_MS = 8500;
+// THIS NUMBER IS DERIVED FROM THE SOCKET BOUND, NOT TUNED ON ITS OWN: 8,500 is a 10,000 ms socket minus about
+// 1,500 ms for the answer path, and it is expected to change if the socket bound does. The margin is honest but
+// thin - about 800 ms of headroom over a ~700 ms answer path, a little over one answer path - and it is thin by
+// necessity only while the socket bound stays at 10,000. Once the socket bound moves above the largest handler
+// deadline (20,000), this leg is no longer what makes the answer land; it becomes a margin we chose. The test in
+// tests/macro-leg-deadline.test.ts reads the built server's socket bound and asserts this leg plus an answer-path
+// allowance stays under it, so neither constant can be moved alone.
+export const MACRO_LEG_DEADLINE_MS = 8500;
 const CATALOG_TTL_MS = 60 * 60 * 1000;
 /** The catalog body is persisted under its own URL, like an observation; same 24h stale ceiling. */
 const CATALOG_URL = `${WB_BASE}/country?format=json&per_page=400`;
