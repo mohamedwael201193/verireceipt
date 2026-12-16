@@ -17,6 +17,7 @@ import { handleFraudDetection } from './handlers/fraudDetection';
 import {registerBuyer} from './buyer/routes';
 import {registerDemo} from './demo/routes';
 import Fastify, { type FastifyInstance } from "fastify";
+import { MAX_HANDLER_DEADLINE_MS } from "./core/requestBudget";
 import { handleTx } from "./handlers/txLookup";
 import { handleFilings } from "./handlers/filings";
 import { handleTvl, startTvlListsRefreshTimer, stopTvlListsRefreshTimer, tvlDiskListsPresent, warmLists } from "./handlers/tvl";
@@ -210,18 +211,21 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const captureSave = options.captureSave ?? saveAnswerCapture;
   // keepAliveTimeout is left at Fastify's default: setting a server idle below the fronting
   // proxy's idle is how a 502 gets manufactured, and Render's proxy idle is not visible from here.
-  // THE SOCKET INACTIVITY BOUND MUST EXCEED THE LARGEST PER-INTENT BUDGET, AND THIS IS THE RELATIONSHIP:
+  // THE SOCKET INACTIVITY BOUND IS DERIVED FROM THE LARGEST HANDLER DEADLINE, AND THIS IS THE RELATIONSHIP:
   // connectionTimeout maps to Node's server.timeout, the socket INACTIVITY timer (fastify/docs/Reference/
-  // Server.md). When it fires, the socket is destroyed and the fronting proxy answers an HTML 502 - the
-  // handler's JSON never reaches the caller. It was 10,000 ms while DEFAULT_BUDGET_MS is 15,000 ms
-  // (core/requestBudget.ts), and only two intents carry their own budget (TRANSACTION_RISK_GENERAL 8,000,
-  // ASSET_RESERVE_ATTESTATION_GENERAL 9,000), so the other 62 registered routes could be cut off at ten
-  // seconds of silence while their handler was still working. Measured 16 Dec 2026: a macro ask answered
-  // 200 at 10.06 s, and two died at 10.20 s and 10.22 s with a proxy HTML page.
-  // 20,000 is above every per-intent budget (so the budget wrapper always answers first, and a slow handler
-  // cannot hold a socket past its own budget) and below requestTimeout at 25,000, which stays the outer
-  // bound. Do not lower it below the largest budget and do not raise requestTimeout to make room.
-  const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: 20_000 });
+  // Server.md). When it fires the socket is destroyed and the fronting proxy answers an HTML 502 - the
+  // handler's JSON never reaches the caller. It was 10,000 ms while three handlers set a 20,000 ms deadline
+  // of their own (macroEconomic's request deadline, threatIntel's SOURCE_TIMEOUT_MS, txLookup's
+  // RECEIPT_EXTRA_POLL_DEADLINE_MS), so each of those raced the destroy and lost.
+  // The bound must therefore sit ABOVE the largest handler deadline, not above the default budget: only
+  // reserveAttestation and transactionRisk consult the budget wrapper at all, and every other route's only
+  // bound is the constant its own handler sets. MAX_HANDLER_DEADLINE_MS (core/requestBudget.ts) is that
+  // constant, the three handlers import it, and the margin is 2,000 ms for the answer path after a deadline -
+  // measured at about 700 ms on macro's timeout path, so 2,000 is a little under three of those.
+  // requestTimeout at 25,000 is NOT this bound and is not a response bound at all: it limits RECEIVING the
+  // request from the client. The response-side field would be handlerTimeout, which is unset and defaults to
+  // no timeout; if an outer response bound is ever wanted, that is the field, and it is its own decision.
+  const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: MAX_HANDLER_DEADLINE_MS + 2_000 });
   // A query parameter sent twice arrives as an array, and a handler that calls a string method on
   // it then throws a 500 we chose ourselves. Read the first value everywhere, before any handler
   // sees it; the route discloses the names it read once through withQueryNotes.

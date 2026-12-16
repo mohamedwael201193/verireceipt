@@ -18,6 +18,15 @@ export interface RequestBudget {
  * target: an intent that needs to answer faster than this gets its own override below, taken from its own latencies. */
 export const DEFAULT_BUDGET_MS = 15000;
 
+/** THE LARGEST DEADLINE ANY HANDLER SETS FOR ITSELF, and the number the socket bound is derived from.
+ *  Only reserveAttestation and transactionRisk consult the budget wrapper above; every other route's only
+ *  bound is the constant its own handler sets, so the socket inactivity bound has to clear the largest of
+ *  those rather than the default budget. Three handlers set 20,000 today and all three import this value:
+ *  macroEconomic's request deadline, threatIntel's SOURCE_TIMEOUT_MS and txLookup's
+ *  RECEIPT_EXTRA_POLL_DEADLINE_MS. A handler that needs longer must raise this constant, and the guard in
+ *  tests/socket-timeout-budget.test.ts fails if a handler sets a larger literal of its own. */
+export const MAX_HANDLER_DEADLINE_MS = 20000;
+
 /** Per-intent ceilings. Each one is derived from that intent's own measured production latencies, and the comment
  * records which numbers it came from, so the next person can re-derive it instead of trusting it. */
 export const INTENT_BUDGET_MS: Record<string, number> = {

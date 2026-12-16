@@ -42,12 +42,16 @@ import {withAnswerClass} from "../core/answerClass";
 import { isIP } from "node:net";
 import { threatContext } from "./threatContext";
 import { badRequest, upstreamUnavailable } from "../core/errors";
+import { MAX_HANDLER_DEADLINE_MS } from "../core/requestBudget";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { sha256Hex } from "../core/receipt";
 
-// Below the server requestTimeout (src/server.ts, 25 s) so our own bounded answer is sent, not a 502.
-const SOURCE_TIMEOUT_MS = 20000; // HaGeZi TIF is ~40 MB
+// The largest deadline a handler sets for itself, shared with the server's socket inactivity bound so the two
+// cannot drift: the socket bound is derived from this constant plus margin (src/server.ts). NOT "below
+// requestTimeout" - Fastify's requestTimeout bounds RECEIVING the request from the client, not sending the
+// response; the response-side field is handlerTimeout, which is unset here and defaults to no timeout.
+export const SOURCE_TIMEOUT_MS = MAX_HANDLER_DEADLINE_MS; // HaGeZi TIF is ~40 MB
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // lists republish every 8-12h; named in every answer
 const UA = "VeriReceipt/2.0 threat-indicator observer (+https://verireceipt.vercel.app)";
 
