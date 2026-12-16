@@ -12,6 +12,19 @@ function parseSource(raw: string, code: string): any {
 }
 const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\bus\b/g, 'united states').replace(/[^a-z0-9]+/g, ' ').trim();
 /** Only a named event or a who-won question is supported, never an arbitrary proposition. */
+/** A yes/no question about a completed United States presidential election, resolved to the page it
+ *  asks about and the candidate whose victory it asserts. Only this exact shape is supported: the
+ *  question must name one candidate, one year and this one office, so the comparison below is between
+ *  two names and never an inference about what the question meant. Anything else keeps the old
+ *  refusal path, which is what stops an arbitrary proposition from being answered. */
+export function electionQuestion(event: string): { title: string; candidate: string } | null {
+    const text = event.replace(/\bUS\b/gi, 'United States').replace(/\?$/, '').trim();
+    const m = /^(?:did|will)\s+(.{2,60}?)\s+win\s+(?:the\s+)?((?:19|20)\d{2})\s+united states presidential election$/i.exec(text);
+    if (!m) return null;
+    const candidate = m[1].trim();
+    if (!/^[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}$/.test(candidate)) return null;
+    return { title: `${m[2]} United States presidential election`, candidate };
+}
 export function namedEvent(event: string): string {
     const title = event.replace(/\bUS\b/gi, 'United States').replace(/^who won (?:the )?/i, '').replace(/\?$/, '').trim();
     if (/^(?:did|will|has|was|is|would|could|should|does|can)\b/i.test(title) || !/\b(?:19|20)\d{2}\b/.test(title))
@@ -32,7 +45,8 @@ export function electionWinner(summary: any, expectedTitle: string): {winner: st
     return {winner, sentence, sourceUrl};
 }
 export async function wikipediaEventOutcome(event: string, primaryBody: string, primaryUrl: string, deadlineAt=Date.now()+2700): Promise<Record<string, unknown>> {
-    const title = namedEvent(event);
+    const question = electionQuestion(event);
+    const title = question ? question.title : namedEvent(event);
     const searchUrl = 'https://en.wikipedia.org/w/rest.php/v1/search/page?q=' + encodeURIComponent(title) + '&limit=3';
     const search = await eventBody(searchUrl, deadlineAt);
     const pages = parseSource(search.raw, 'WIKIPEDIA_BAD_PAYLOAD').pages;
@@ -52,7 +66,14 @@ export async function wikipediaEventOutcome(event: string, primaryBody: string, 
     receipt.fetched_at = body.fetchedAt;
     try { await saveReceipt(receipt, evidence); }
     catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
-    const answer = `${summary.title}: ${result.winner} won. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`;
-    return withAnswerClass(envelope('EVENT_OUTCOME_RESOLUTION_GENERAL', {event, outcome:'yes', resolved_yes:true, winner:result.winner, resolved_at:null, sources:[result.sourceUrl]}, receipt,
-        {answer, verdict:'verified', confidence:0.75, source:result.sourceUrl + '; single-source Wikipedia; fetched ' + body.fetchedAt}),'EVENT_OUTCOME_RESOLUTION_GENERAL',{outcome:'yes',source:'wikipedia'});
+    // A question that named a candidate is answered by comparing that name with the winner the
+    // summary establishes. Both names come from the same body, so "no" is a fact about the question
+    // rather than a claim about the election.
+    const asked = question ? normalize(result.winner) === normalize(question.candidate) : null;
+    const outcome = asked === false ? 'no' : 'yes';
+    const answer = asked === null
+        ? `${summary.title}: ${result.winner} won. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`
+        : `${summary.title}: Wikipedia names ${result.winner} the winner, so the question "${event}" resolved ${asked ? 'YES' : 'NO'}. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`;
+    return withAnswerClass(envelope('EVENT_OUTCOME_RESOLUTION_GENERAL', {event, outcome, resolved_yes:asked !== false, winner:result.winner, resolved_at:null, sources:[result.sourceUrl]}, receipt,
+        {answer, verdict:'verified', confidence:0.75, source:result.sourceUrl + '; single-source Wikipedia; fetched ' + body.fetchedAt}),'EVENT_OUTCOME_RESOLUTION_GENERAL',{outcome,source:'wikipedia'});
 }

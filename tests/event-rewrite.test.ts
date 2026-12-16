@@ -69,8 +69,12 @@ describe("past-tense to Will rewrite", () => {
   it("a longer market question (extra state) than the input is not accepted (synthetic body)", async () => {
     const synth = willTrump.replace("Will Donald Trump win the 2024 US Presidential Election?", "Will Donald Trump win the 2024 US Presidential Election in Michigan?");
     expect(synth).not.toBe(willTrump);
-    stub({ [DID]: didTrump, [WILL]: synth });
-    const out = await handleEventOutcome({ event: DID }) as any;
+    // Deliberately not the presidential-election wording: that shape now has its own deterministic
+    // route to Wikipedia (see event-wikipedia.test.ts), so the rewrite rejection has to be shown on a
+    // question where the rewrite is the only way the source could answer it.
+    const did = "Did Donald Trump win the 2024 Iowa caucuses?";
+    stub({ [did]: didTrump, [WILL]: synth });
+    const out = await handleEventOutcome({ event: did }) as any;
     expect(out.outcome).toBe("unresolved"); expect(out.resolved_yes).toBe(false);
   });
   it("resolves a Did question through the Will wording, recording both searches", async () => {
