@@ -25,7 +25,8 @@ it.each(series)('real recorded metadata and observation bind %s to %s',async(ind
  expect(out.indicator_id).toBe(id);expect(out.value).toBe(row.value);expect(out.answer).toContain(id);expect(out.year).toBe(2022);
  expect(out.verdict).toBe(row.value===null?'no_data':'verified');
  expect((out.receipt as any).raw_response_sha256).toBe(sha256Hex(raw));expect(vi.mocked(saveReceipt).mock.calls.at(-1)?.[1]).toBe(raw);
- expect(fetcher.mock.calls.some(([u])=>String(u).includes('/indicator/'+id+'?date=2022'))).toBe(true);
+ expect(fetcher.mock.calls.some(([u])=>String(u).includes('/indicator/'+id+'?format=json'))).toBe(true);
+ expect(fetcher.mock.calls.some(([u])=>String(u).includes('date='))).toBe(false);
  if(id==='PA.NUS.FCRF'||row.value===null||row.value>100)expect(out.rate_pct).toBeNull();
  else expect(out.rate_pct).toBe(Math.round(row.value*1e6)/1e6);
 });

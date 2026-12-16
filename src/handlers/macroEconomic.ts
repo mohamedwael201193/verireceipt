@@ -503,7 +503,10 @@ async function warmMacroBoot(): Promise<void> {
       for (const indicator of ['youth unemployment','gdp per capita growth',...Object.keys(SERIES).filter(k=>!['youth unemployment','gdp per capita growth'].includes(k))]) {
         await pause();
         if (bootWarmStopped || Date.now() >= deadline) return;
-        const url = `${WB_BASE}/country/${encodeURIComponent(country.iso2Code || country.id)}/indicator/${SERIES[indicator].id}?mrnev=1&format=json&per_page=100`;
+        // The same URL shape the handler asks for: the observation cache is keyed by URL, so a warm-up
+        // that asked with a selector the handler no longer sends would warm a URL nothing reads - which
+        // is exactly the extra fetch the boot-warm and cold-start tests caught.
+        const url = `${WB_BASE}/country/${encodeURIComponent(country.iso2Code || country.id)}/indicator/${SERIES[indicator].id}?format=json&per_page=100`;
         try { await observeMacro(url,Math.min(deadline,Date.now()+20000),undefined,()=>!bootWarmStopped); }
         catch { /* A failed series never prevents warming another explicit series. */ }
       }
@@ -738,8 +741,21 @@ export async function handleMacro(
   // Official MRNEV selects published, nonempty data. Never guess that
   // the current calendar year already has an annual observation.
   // https://datahelpdesk.worldbank.org/knowledgebase/articles/898581-api-basic-call-structures
-  const selector = requestedYear === undefined ? "mrnev=1" : `date=${requestedYear}`;
-  const url = `${WB_BASE}/country/${encodeURIComponent(iso)}/indicator/${series.id}?${selector}&format=json&per_page=100`;
+  // The publisher hangs on any request that carries a `date` filter. Measured 16 Dec 2026 from two
+  // independent hosts: /country/KEN/indicator/SL.UEM.TOTL.ZS?format=json&date=2019&per_page=100 did not
+  // answer in 18 s, the same URL with date=2019:2019 also did not, and the same URL without a date filter
+  // answered in 0.12 s with all 66 rows. A hung read is a 502 here, and a 502 is a no-answer the node
+  // counts against us - which is why every request that named a year returned 502 after ~10.15 s.
+  // The year is therefore selected from the full series below, by the same code that already selected it,
+  // instead of being asked for in the URL: same rows, same binding checks, no date filter on the wire.
+  // Neither of the publisher's two selector parameters is sent. Measured 16 Dec 2026 from this host and
+  // one other: ?date=2019&format=json&per_page=100 and ?date=2019:2019 did not answer in 18 s, ?mrnev=1
+  // did not answer in 20 s, and the same URL with neither answered in 0.12-0.17 s with all 66 rows.
+  // A hung read is a 502 here, and a 502 is a no-answer the node counts against us - which is why every
+  // request naming a year returned 502 after ~10.15 s and a cold no-year request took 7.9 s. The rows
+  // carry every year, so the year is selected locally by the code below, which already did that: the
+  // latest-non-empty rule for an unqualified ask, and an exact-year match for a named one.
+  const url = `${WB_BASE}/country/${encodeURIComponent(iso)}/indicator/${series.id}?format=json&per_page=100`;
   let rawText: string;
   let observation: { fetchedAt: string; stale?: boolean; cacheAgeSeconds?: number };
   let servedPersisted = false;

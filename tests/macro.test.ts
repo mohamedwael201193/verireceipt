@@ -219,7 +219,7 @@ describe("handleMacro answers (stubbed World Bank)", () => {
     expect(out.year_resolution).toBe("latest_published_nonempty");
     expect(out.answer).toContain("latest published");
     const receipt = out.receipt as { upstream_url: string; receipt_id: string; raw_response_sha256: string };
-    expect(receipt.upstream_url).toContain("mrnev=1");
+    expect(receipt.upstream_url).not.toContain("mrnev=");
     expect(receipt.upstream_url).not.toContain("date=");
     const evidence = await getReceiptEvidence(receipt.receipt_id);
     expect(sha256Hex(evidence.evidence!)).toBe(receipt.raw_response_sha256);
@@ -344,7 +344,7 @@ describe("latest published annual data LIVE", () => {
     expect(out.rate_pct as number).toBeGreaterThanOrEqual(0);
     expect(out.rate_pct as number).toBeLessThanOrEqual(100);
     const receipt = out.receipt as { upstream_url: string; receipt_id: string; raw_response_sha256: string };
-    expect(receipt.upstream_url).toContain("mrnev=1");
+    expect(receipt.upstream_url).not.toContain("mrnev=");
     const evidence = await getReceiptEvidence(receipt.receipt_id);
     expect(sha256Hex(evidence.evidence!)).toBe(receipt.raw_response_sha256);
   }, 60000);
@@ -366,7 +366,7 @@ describe("World Bank endpoint aliases from captured Germany 2022 observations", 
     const requests: string[] = [];
     vi.stubGlobal("fetch", async (url: unknown) => {
       const u = String(url); requests.push(u);
-      if (u.includes("/indicator/")) { expect(u).toContain(`/indicator/${id}?date=2022`); return new Response(raw); }
+      if (u.includes("/indicator/")) { expect(u).toContain(`/indicator/${id}?format=json`); expect(u).not.toContain("date="); return new Response(raw); }
       return new Response(JSON.stringify([{}, [{ id: "DEU", iso2Code: "DE", name: "Germany", region: { value: "Europe" } }]]));
     });
     const out = await handleMacro({ indicator: input, country: "DEU", year: "2022" });
@@ -389,7 +389,7 @@ describe("World Bank endpoint aliases from captured Germany 2022 observations", 
 describe('punctuation and descriptive total-unemployment aliases',()=>{
  it.each(['unemployment_rate','UNEMPLOYMENT-RATE','unemployment.rate','SL_UEM_TOTL_ZS','Unemployment, total (% of total labor force) (modeled ILO estimate)','unemployment total labour force percentage'])('normalizes %s with disclosed series binding and raw source receipt',async(input)=>{
   const unemployment=readFileSync(resolve('tests/fixtures/macro-unemployment-deu-2022.json'),'utf8');
-  vi.stubGlobal('fetch',async(url:unknown)=>{if(String(url).includes('/indicator/')){expect(String(url)).toContain('/SL.UEM.TOTL.ZS?date=2022');return new Response(unemployment);}return new Response(JSON.stringify([{},[{id:'DEU',iso2Code:'DE',name:'Germany',region:{value:'Europe'}}]]));});
+  vi.stubGlobal('fetch',async(url:unknown)=>{if(String(url).includes('/indicator/')){expect(String(url)).toContain('/SL.UEM.TOTL.ZS?format=json');expect(String(url)).not.toContain('date=');return new Response(unemployment);}return new Response(JSON.stringify([{},[{id:'DEU',iso2Code:'DE',name:'Germany',region:{value:'Europe'}}]]));});
   const out=await handleMacro({indicator:input,country:'DEU',year:'2022'});expect(out.indicator).toBe('unemployment rate');expect(out.indicator_id).toBe('SL.UEM.TOTL.ZS');expect(out.answer).toContain('read as "unemployment rate"');expect((out.receipt as any).raw_response_sha256).toBe(sha256Hex(unemployment));expect(out.rate_pct).toBe(Math.round(JSON.parse(unemployment)[1][0].value*1e6)/1e6);
  });
  it.each(['long-term unemployment rate','unemployment benefit spending','employment rate','not unemployment','underemployment rate','GDP per hour','unemployment inflation'])('qualified series %s uses catalog absence, never total unemployment',async(indicator)=>{
