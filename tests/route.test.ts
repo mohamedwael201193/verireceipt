@@ -3107,6 +3107,11 @@ describe("round 7: height anchor + future skew + timestamp-agreeing quote path (
     "ROUND 8 BEHAVIOUR CHANGE (J2 F3, was: served at 1.0): forged-fresh with a SMALL lag (5,000 blocks behind, inside the ±10,000 anchor past side) -> 502 STALE_BLOCK_PIN. The round-7 expectation PINNED a forgery as correct; the round-8 number-vs-timestamp cross-check refuses it — a pin 5,000 blocks behind claims 'now' for a number implying 'now − 60,000 s', a ~60,000 s discrepancy vs a ~924 s tolerance 3 h after the checkpoint (0.03 × 10,800 + 600). NOT a weakening: the old 200 was a 16.7 h-stale 'verified at 1.0' quote, off by several percent of ETH movement; the anchor alone could not see it because the number lies inside its tolerance.",
     { timeout: 15000 },
     async () => {
+      // The inputs stay relative to the REAL clock on purpose. Pinning them to a fixed checkpoint+10,800 s while the
+      // handler still reads the real clock makes the pin ~187,000 blocks behind live, so the HEIGHT ANCHOR refuses it
+      // and the test passes for a reason that has nothing to do with the number-vs-timestamp check - proven by mutation:
+      // with the inputs pinned, removing the consistency cap still leaves this test green. What makes the outcome
+      // time-invariant is the cap on the high side (TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC), not the inputs.
       const block = expectedBlockHeight(nowSec()) - 5_000;
       const mk = () =>
         startStubRpc({

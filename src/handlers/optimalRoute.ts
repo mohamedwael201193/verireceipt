@@ -622,6 +622,14 @@ export const TIMESTAMP_CONSISTENCY_DRIFT_RATE = 0.03;
 export const TIMESTAMP_CONSISTENCY_SLACK_SEC = 600;
 /** Low side of the consistency window (seconds): the claimed timestamp may lag the implied timestamp by at most the age bound — deliberately the age bound itself, so the round-6 age-boundary pin (fresh block, timestamp 1799 s old) keeps passing. */
 export const TIMESTAMP_CONSISTENCY_MAX_LAG_SEC = MAX_BLOCK_AGE_SEC;
+/** High side CAP (seconds): the largest lead the consistency window may ever allow, MAX_BLOCK_AGE_SEC + SLACK = 2,400 s.
+ *  WHY IT EXISTS: the drift tolerance above grows with wall-clock time while the height anchor stays fixed, so the
+ *  high side had a DATED EXPIRY - on 2027-01-05T10:11Z it reaches the full 10,000-block past side and the check then
+ *  refuses no fresh-timestamp forgery at all. Measured 2026-12-16: the same forged-fresh pin 5,000 blocks behind has a
+ *  discrepancy of 60,000 s against a tolerance of 68,221 s and is served at confidence 1.0, where the identical
+ *  forgery at checkpoint + 3 h is refused. The cap is min()ed with the drift tolerance on the high side only; the low
+ *  side stays -TIMESTAMP_CONSISTENCY_MAX_LAG_SEC so the round-6 age-boundary pin keeps passing. */
+export const TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC = MAX_BLOCK_AGE_SEC + TIMESTAMP_CONSISTENCY_SLACK_SEC;
 
 /**
  * High side of the consistency tolerance at `nowSec`: 3% of the seconds
@@ -640,8 +648,9 @@ export function timestampConsistencyToleranceSec(nowSec: number): number {
 /**
  * True when the quorum pin's number and timestamp are mutually
  * consistent: the claimed timestamp lies within
- * [-TIMESTAMP_CONSISTENCY_MAX_LAG_SEC, +timestampConsistencyToleranceSec(nowSec)]
- * of the number-implied timestamp. Boundary-inclusive on both sides.
+ * [-TIMESTAMP_CONSISTENCY_MAX_LAG_SEC, +min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC)]
+ * of the number-implied timestamp. Boundary-inclusive on both sides. The high side is capped so the window cannot grow
+ * past 2,400 s as the checkpoint recedes.
  */
 export function isQuorumBlockTimestampConsistent(
   blockNumber: number,
@@ -651,7 +660,7 @@ export function isQuorumBlockTimestampConsistent(
   const discrepancy = blockTimestampSec - impliedBlockTimestamp(blockNumber);
   return (
     discrepancy >= -TIMESTAMP_CONSISTENCY_MAX_LAG_SEC &&
-    discrepancy <= timestampConsistencyToleranceSec(nowSec)
+    discrepancy <= Math.min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC)
   );
 }
 
