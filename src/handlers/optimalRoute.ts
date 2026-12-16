@@ -651,18 +651,18 @@ export const TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC = TIMESTAMP_CONSISTENCY_MAX_LEAD
  * 3 h after the checkpoint, ~28,179 s (~2,348 blocks) at Dec 1 00:00Z.
  * A forged-fresh pin N blocks behind claims "now" for a number implying
  * "now − 12N s", so the check refuses fresh-timestamp forgeries staler
- * than the tolerance (~15 min today, ~7.8 h at Dec 1).
+ * than the tolerance (~18.9 h today, ~7.8 h at Dec 1).
  */
-/** The allowance the predicate ACTUALLY applies on the high side: the drift tolerance capped. The refusal message
- *  prints this rather than the uncapped tolerance, so a real 502 cannot claim an allowance 28x larger than the one that
- *  fired. */
-export function appliedTimestampConsistencyLeadSec(nowSec: number): number {
-  return Math.min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC);
-}
-
 export function timestampConsistencyToleranceSec(nowSec: number): number {
   const elapsedSec = Math.max(0, nowSec - CHECKPOINT_TIMESTAMP_SEC);
   return Math.floor(TIMESTAMP_CONSISTENCY_DRIFT_RATE * elapsedSec) + TIMESTAMP_CONSISTENCY_SLACK_SEC;
+}
+
+/** The allowance the predicate ACTUALLY applies on the high side: the drift tolerance above, capped at
+ *  TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC (48,000 s = 4,000 blocks). The refusal message prints THIS rather than the
+ *  uncapped tolerance, so a real 502 cannot claim an allowance larger than the one that fired. */
+export function appliedTimestampConsistencyLeadSec(nowSec: number): number {
+  return Math.min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC);
 }
 
 /**
@@ -670,7 +670,7 @@ export function timestampConsistencyToleranceSec(nowSec: number): number {
  * consistent: the claimed timestamp lies within
  * [-TIMESTAMP_CONSISTENCY_MAX_LAG_SEC, +min(timestampConsistencyToleranceSec(nowSec), TIMESTAMP_CONSISTENCY_MAX_LEAD_SEC)]
  * of the number-implied timestamp. Boundary-inclusive on both sides. The high side is capped so the window cannot grow
- * past 2,400 s as the checkpoint recedes.
+ * past 48,000 s (4,000 blocks) as the checkpoint recedes.
  */
 export function isQuorumBlockTimestampConsistent(
   blockNumber: number,
