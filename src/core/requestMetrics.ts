@@ -496,3 +496,23 @@ export function requestMetricsSnapshot(): Record<string, unknown> {
   }]));
 }
 export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); }
+
+/**
+ * CALLER-ABORT ELAPSED TIME (2026-12-17). The only route to a caller's real patience: a request the caller gave up on
+ * never reaches request_complete, so the only trace of it today is an in_flight count that never falls. One record per
+ * aborted request, carrying the route, the elapsed milliseconds at the abort and the phase the server was in.
+ * It can never fire twice for one request, and it never fires for a response we delivered: the caller states delivery
+ * and the phase it saw, and a delivered request is refused here even if a socket close arrives afterwards.
+ */
+const abortsLogged = new WeakSet<object>();
+export function recordCallerAbort(key: object, route: string | undefined, elapsedMs: number, delivered: boolean, headersSent = false): void {
+  try {
+    if (delivered || abortsLogged.has(key)) return;
+    abortsLogged.add(key);
+    const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, Math.round(elapsedMs * 10) / 10) : 0;
+    // Three phases the server can tell apart without a handler's help: nothing matched yet, the handler is running, and
+    // the reply is already on the wire. A handler that knows more has to mark it; guessing here would be a field that lies.
+    const phase = headersSent ? "sending" : route === undefined ? "before_handler" : "in_handler";
+    console.info(JSON.stringify({ event: "caller_abort", intent: intentFor(route), path: route ?? "unmapped", elapsed_ms: elapsed, phase }));
+  } catch { /* observability never changes a response */ }
+}

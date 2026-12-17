@@ -68,7 +68,7 @@ import { handleEventOutcome } from "./handlers/eventOutcome";
 import { handleTravelDisruption } from "./handlers/travelDisruption";
 import { handleEmailSecurity } from "./handlers/emailSecurity";
 import { exactQuery, firstValueQuery, ignoredQueryKeys, repeatedQueryKeys, withIgnoredKeys, withQueryNotes } from "./core/exactQuery";
-import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
+import { intentFor, diagnosticErrorCode, recordRequestArrival, recordCallerAbort, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
 import { handleMacro } from "./handlers/macroEconomic";
 import { handleWashTrading } from "./handlers/washTrading";
 import { handleTokenHolders, holderUpstreamForQuery, startHolderBootWarm, stopHolderBootWarm } from "./handlers/tokenHolders";
@@ -303,11 +303,21 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         setImmediate(() => { void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: captureSave }); });}
       if(payload&&typeof payload==='object'){const d=Object.getOwnPropertyDescriptor(payload,'liquidity_usd');if(d&&'value' in d&&d.value===null){const s=Object.getOwnPropertyDescriptor(payload,'data_status')?.value;requestNullAnswers.set(request,{disclosedNull:true,nullStatus:typeof s==='string'?s:'other'});}}} }catch{}return payload;
   });
-  app.addHook("onRequest", async (request) => {
+  // CALLER-ABORT ELAPSED TIME (2026-12-17): the socket close is the only place a request the caller abandoned is
+  // visible. `delivered` is set by onResponse, which runs before the close on a completed request, so a delivered
+  // response can never be recorded as an abort; recordCallerAbort refuses it a second time and dedupes per request.
+  const deliveredResponses = new WeakSet<object>();
+  app.addHook("onRequest", async (request, reply) => {
     requestStart.set(request, process.hrtime.bigint());
     recordRequestArrival(request.routeOptions.url, request.query, { method: request.method, url: request.url });
+    reply.raw.once("close", () => {
+      const started = requestStart.get(request);
+      const elapsedMs = started === undefined ? 0 : Number(process.hrtime.bigint() - started) / 1e6;
+      recordCallerAbort(request, request.routeOptions.url, elapsedMs, deliveredResponses.has(request) || reply.raw.writableFinished === true, reply.raw.headersSent);
+    });
   });
   app.addHook("onResponse", async (request, reply) => {
+    deliveredResponses.add(request);
     const started = requestStart.get(request);
     const elapsedMs = started === undefined ? 0 : Number(process.hrtime.bigint() - started) / 1e6;
     recordRequestCompletion(request.routeOptions.url, reply.statusCode, elapsedMs, { query: request.query, errorCode: requestErrors.get(request), rawErrorCode: requestRawErrors.get(request), errorLabel: requestErrorLabels.get(request), errorFields: requestErrorFields.get(request), ...requestAnswers.get(request), ...requestNullAnswers.get(request) });
