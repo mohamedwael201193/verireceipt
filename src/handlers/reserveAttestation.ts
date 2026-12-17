@@ -81,16 +81,38 @@ export const POR_FEEDS: Record<string, PorFeed> = {
   TUSD: { asset: "TUSD", proxy: "0xBE456fd14720C3aCCc30A2013Bffd782c9Cb75D5", feedName: "TUSD Reserves" },
 };
 
-// Official issuer contract lists, verified 2026-11-23. These contracts
-// measure Ethereum issuance only, not all native chains backed by the feed.
-const ETHEREUM_TOKENS: Record<string, { address: string; decimals: number }> = {
-  WBTC: { address: "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599", decimals: 8 },
-  CBBTC: { address: "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf", decimals: 8 },
-  TUSD: { address: "0x0000000000085d4780b73119b644ae5ecd22b376", decimals: 18 },
+// Ethereum issuance bindings: a token contract, its pinned decimals, and the list the address came from.
+// These contracts measure Ethereum issuance only, not all native chains backed by the feed.
+//
+// A feed entry is NOT a token binding, and the feed directory does not supply one. Checked live 2026-12-17
+// on all three ethereum legs for all eighteen feeds: the directory's `contractAddress` is the feed's own
+// aggregator in every case. Each of the eighteen answered decimals() and every one reverted totalSupply(),
+// symbol() and name() on at least two legs, while the three token addresses below answered totalSupply() and
+// symbol() on the same legs (WBTC 'Wrapped BTC', cbBTC 'Coinbase Wrapped BTC', TUSD 'TrueUSD'). uniBTC's
+// aggregator 0xbBaf2F253Dec10c17eF9531bc8Cd7A7C708A10Bc is the case that matters: it answers decimals() = 18
+// and reverts totalSupply(), so binding "the address the directory gives us" would have produced a null with a
+// new reason string and moved nothing. An asset is bound here only against a token address that a source names
+// AND a live decimals()/totalSupply() read on a 2-of-N quorum confirms; the other fourteen feeds have no token
+// address on file, and their answers say so as a coverage gap rather than implying a read was attempted.
+const ETHEREUM_TOKENS: Record<string, { address: string; decimals: number; source: string }> = {
+  WBTC: { address: "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599", decimals: 8, source: "issuer contract list, verified 2026-11-23" },
+  CBBTC: { address: "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf", decimals: 8, source: "issuer contract list, verified 2026-11-23" },
+  TUSD: { address: "0x0000000000085d4780b73119b644ae5ecd22b376", decimals: 18, source: "issuer contract list, verified 2026-11-23" },
+  // Added 2026-12-17: the token registry the supply intent already trusts (TOKEN_CONTRACTS.ethereum, itself
+  // verified live 2026-11-23), re-read here on all three legs at 08:32Z: decimals() 18 and totalSupply()
+  // 9645070460634503947792589 agree on 3 of 3 legs.
+  STETH: { address: "0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84", decimals: 18, source: "token registry, verified live 2026-12-17" },
 };
 
 const DECIMALS_SEL = "0x313ce567";
 const LATEST_ROUND_SEL = "0xfeaf968c";
+const SUPPLY_SEL = "0x18160ddd";
+
+/** A JSON-RPC error is a fact about the contract we asked (usually a revert), not a network failure: the two are
+ * classified separately below so a binding whose token reverts is never reported as a quorum we could not reach. */
+class RpcRevert extends Error {
+  constructor(readonly detail: string) { super(detail); this.name = "RpcRevert"; }
+}
 
 // Required feed reads and optional enrichment use separate budgets and ownership pools.
 const activeSupplyReads = new Set<string>();
@@ -124,7 +146,8 @@ async function boundedRpcCall(url: string, data: string, to: string, deadline: n
       }
       const body = Buffer.concat(chunks).toString("utf8");
       const parsed = JSON.parse(body);
-      if (parsed.error || typeof parsed.result !== "string" || !/^0x[0-9a-fA-F]*$/.test(parsed.result)) throw Error("reserve RPC invalid envelope");
+      if (parsed.error) throw new RpcRevert(typeof parsed.error?.message === "string" ? parsed.error.message.slice(0, 120) : "execution reverted");
+      if (typeof parsed.result !== "string" || !/^0x[0-9a-fA-F]*$/.test(parsed.result)) throw Error("reserve RPC invalid envelope");
       return {body, result: parsed.result.toLowerCase()};
     } finally { active.delete(key); }
   })();
@@ -201,6 +224,105 @@ async function finalizedBlockRead(rpcs: string[], deadline: number): Promise<{ n
   if (!best || best[1].n < 2) throw new QuorumShortfall("RPC_QUORUM_DISAGREEMENT", "the ethereum RPC legs disagree on the finalized block number; no supply is served",
     { what: "eth_getBlockByNumber(finalized)", legs_answered: legsAnswered, legs_failed: legsFailed, legs_total: rpcs.length, distinct_results: groups.size });
   return { number: best[0], hex: "0x" + best[0].toString(16), bodies: best[1].bodies };
+}
+
+/** One ethereum leg's answer to one eth_call selector, classified rather than merely succeeded or failed: a revert
+ * is a fact about the contract we asked, and a leg we could not reach is a fact about the network. */
+export type IssuanceLeg = { url: string; kind: "word" | "reverted" | "unreachable"; word?: string; body?: string; detail?: string };
+
+/** Why the Ethereum issuance denominator is what it is. The states are separate because a reader has to be able to
+ * tell a coverage gap (no binding was ever configured) from an attempted read (a binding exists and the contract
+ * reverted) from a read that never reached quorum. One generic reason collapses all of them into "unavailable". */
+export type IssuanceSupply =
+  | { state: "read"; address: string; supply_base_units: bigint; decimals: number; legs_answered: string[]; bodies: Record<string, string> }
+  | { state: "no_binding" }
+  | { state: "read_reverted"; contract: string; selector: string; legs_reverted: number; legs_total: number; detail: string }
+  | { state: "quorum_unmet"; contract: string; selector: string; legs_answered: string[]; legs_failed: string[]; legs_total: number }
+  | { state: "decimals_mismatch"; contract: string; pinned_decimals: number; read_decimals: number }
+  | { state: "read_unusable"; contract: string; detail: string };
+
+/** Pure classification of one selector's per-leg outcomes. Two agreeing 32-byte words are a read; two legs
+ * reverting the same selector are a reverted read; anything else is a quorum that was not met. A single leg is
+ * never enough for either, because one leg cannot tell a wrong address from a wrong node. */
+export function classifyIssuanceLegs(legs: IssuanceLeg[]):
+  | { kind: "word"; word: string; legs: IssuanceLeg[] }
+  | { kind: "reverted"; detail: string; legs: IssuanceLeg[] }
+  | { kind: "unmet"; answered: string[]; failed: string[] } {
+  const words = legs.filter((l) => l.kind === "word");
+  const groups = new Map<string, IssuanceLeg[]>();
+  for (const l of words) { const g = groups.get(l.word!) ?? []; g.push(l); groups.set(l.word!, g); }
+  const best = [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  if (best && best.length >= 2) return { kind: "word", word: best[0].word!, legs: best };
+  const reverts = legs.filter((l) => l.kind === "reverted");
+  if (reverts.length >= 2) return { kind: "reverted", detail: reverts[0].detail ?? "execution reverted", legs: reverts };
+  return { kind: "unmet", answered: words.map((l) => l.url), failed: legs.filter((l) => l.kind !== "word").map((l) => l.url) };
+}
+
+async function issuanceLegs(rpcs: string[], to: string, selector: string, deadline: number): Promise<IssuanceLeg[]> {
+  return Promise.all(rpcs.map(async (url) => {
+    try {
+      const r = await boundedRpcCall(url, selector, to, deadline, false);
+      return /^0x[0-9a-f]{64}$/.test(r.result)
+        ? { url, kind: "word" as const, word: r.result, body: r.body }
+        : { url, kind: "unreachable" as const, detail: "the answer was not a 32-byte word" };
+    } catch (e) {
+      if (e instanceof RpcRevert) return { url, kind: "reverted" as const, detail: e.detail };
+      return { url, kind: "unreachable" as const, detail: e instanceof Error ? e.message : "unreachable" };
+    }
+  }));
+}
+
+/** Read an asset's Ethereum issuance against a binding that was verified before it was written down, and report
+ * which way it failed when it fails. No read is attempted without a binding: an unbound asset is a coverage gap and
+ * must not be dressed up as an attempted measurement. */
+export async function readIssuanceSupply(token: { address: string; decimals: number } | undefined, rpcs: string[], deadline: number): Promise<IssuanceSupply> {
+  if (!token) return { state: "no_binding" };
+  const [supplyLegs, decimalLegs] = await Promise.all([
+    issuanceLegs(rpcs, token.address, SUPPLY_SEL, deadline),
+    issuanceLegs(rpcs, token.address, DECIMALS_SEL, deadline),
+  ]);
+  const supply = classifyIssuanceLegs(supplyLegs);
+  const decimals = classifyIssuanceLegs(decimalLegs);
+  if (supply.kind === "reverted") return { state: "read_reverted", contract: token.address, selector: SUPPLY_SEL, legs_reverted: supply.legs.length, legs_total: supplyLegs.length, detail: supply.detail };
+  if (decimals.kind === "reverted") return { state: "read_reverted", contract: token.address, selector: DECIMALS_SEL, legs_reverted: decimals.legs.length, legs_total: decimalLegs.length, detail: decimals.detail };
+  if (supply.kind !== "word") return { state: "quorum_unmet", contract: token.address, selector: SUPPLY_SEL, legs_answered: supply.answered, legs_failed: supply.failed, legs_total: supplyLegs.length };
+  if (decimals.kind !== "word") return { state: "quorum_unmet", contract: token.address, selector: DECIMALS_SEL, legs_answered: decimals.answered, legs_failed: decimals.failed, legs_total: decimalLegs.length };
+  const readDecimals = Number(BigInt(decimals.word));
+  if (!Number.isInteger(readDecimals) || readDecimals < 0 || readDecimals > 36) return { state: "read_unusable", contract: token.address, detail: `decimals() answered ${decimals.word}, which is not a usable decimal count` };
+  if (readDecimals !== token.decimals) return { state: "decimals_mismatch", contract: token.address, pinned_decimals: token.decimals, read_decimals: readDecimals };
+  const raw = BigInt(supply.word);
+  const whole = Number(raw) / 10 ** readDecimals;
+  if (raw <= 0n || !Number.isFinite(whole)) return { state: "read_unusable", contract: token.address, detail: `totalSupply() answered ${raw.toString()}, which cannot be a supply denominator` };
+  const bodies: Record<string, string> = {};
+  supply.legs.forEach((l) => { bodies[l.url] = l.body ?? ""; });
+  return { state: "read", address: token.address, supply_base_units: raw, decimals: readDecimals, legs_answered: supply.legs.map((l) => l.url), bodies };
+}
+
+/** The sentence that states why the Ethereum supply denominator is missing, in the state's own words. */
+export function issuanceSentence(issuance: IssuanceSupply): string {
+  switch (issuance.state) {
+    case "read": return "";
+    case "no_binding": return "No verified Ethereum issuance token binding is configured for this asset, so the Ethereum supply denominator was never read: that is a gap in coverage, not a reading of zero. ";
+    case "read_reverted": return `Ethereum total supply unavailable: a binding is configured at ${issuance.contract} and the live ${issuance.selector} read reverted on ${issuance.legs_reverted} of ${issuance.legs_total} ethereum RPC legs (${issuance.detail}), so no supply was read and no ratio is asserted. `;
+    case "quorum_unmet": return `Ethereum total supply unavailable: a binding is configured at ${issuance.contract} and the ${issuance.selector} read did not reach a 2-of-N quorum (${issuance.legs_answered.length} of ${issuance.legs_total} legs answered${issuance.legs_answered.length ? `: ${issuance.legs_answered.join(", ")}` : ""}; ${issuance.legs_failed.length} did not${issuance.legs_failed.length ? `: ${issuance.legs_failed.join(", ")}` : ""}), so no supply is asserted. `;
+    case "decimals_mismatch": return `Ethereum total supply unavailable: a binding is configured at ${issuance.contract} but its decimals() read ${issuance.read_decimals} while the binding pins ${issuance.pinned_decimals}, so the binding is refused rather than scaling a false supply. `;
+    case "read_unusable": return `Ethereum total supply unavailable: the read of ${issuance.contract} returned ${issuance.detail}, so no ratio is asserted. `;
+  }
+}
+
+/** The evidence object for the issuance read: the state always, and for a read the address, the decimals actually
+ * read and the raw base-unit figure. */
+export function issuanceEvidence(issuance: IssuanceSupply): Record<string, unknown> {
+  const reason_code = issuance.state === "read" ? "token_supply_read"
+    : issuance.state === "no_binding" ? "no_verified_ethereum_issuance_binding"
+    : issuance.state === "read_reverted" ? "token_binding_read_reverted"
+    : issuance.state === "quorum_unmet" ? "token_supply_quorum_unavailable"
+    : issuance.state === "decimals_mismatch" ? "token_binding_decimals_mismatch"
+    : "token_supply_unusable";
+  const base = { state: issuance.state, reason_code, scope: "Ethereum native ERC20 issuance only; excludes other chains" };
+  if (issuance.state === "read") return { ...base, address: issuance.address, decimals: issuance.decimals, raw_supply: issuance.supply_base_units.toString(), raw_bodies: issuance.bodies, legs_answered: issuance.legs_answered };
+  if (issuance.state === "no_binding") return { ...base, status: "unavailable", reason: "no_verified_ethereum_issuance_binding" };
+  return { ...base, status: "unavailable", ...issuance };
 }
 
 /** Exact decimal text for a base-unit integer: BigInt division and remainder, no float. */
@@ -416,23 +538,10 @@ export async function handleReserveAttestation(query: Record<string, string | un
   const asOf = new Date().toISOString();
   const human = Number(data.answer) / 10 ** decimals;
   let ethereumSupply: number | null = null;
-  let supplyEvidence: unknown = null;
   const token = ETHEREUM_TOKENS[key];
-  try {
-    if (!token) throw new Error("no verified Ethereum issuance binding");
-    const supplyDeadline = Date.now() + 900;
-    const [supply, tokenDec] = await Promise.all([
-      quorumCall(rpcs, "0x18160ddd", token.address, "token totalSupply()", supplyDeadline),
-      quorumCall(rpcs, DECIMALS_SEL, token.address, "token decimals()", supplyDeadline),
-    ]);
-    if (!/^0x[0-9a-f]{64}$/.test(supply.result) || !/^0x[0-9a-f]{64}$/.test(tokenDec.result) || Number(BigInt(tokenDec.result)) !== token.decimals) throw new Error("token read invalid");
-    ethereumSupply = Number(BigInt(supply.result)) / 10 ** token.decimals;
-    if (!Number.isFinite(ethereumSupply) || ethereumSupply <= 0) throw new Error("token supply invalid");
-    supplyEvidence = { address: token.address, decimals: token.decimals, raw_supply: BigInt(supply.result).toString(), raw_bodies: { supply: supply.bodies, decimals: tokenDec.bodies }, scope: "Ethereum native ERC20 issuance only; excludes other chains" };
-  } catch {
-    ethereumSupply = null;
-    supplyEvidence = { status: "unavailable", reason: token ? "token_supply_quorum_unavailable" : "no_verified_ethereum_issuance_binding" };
-  }
+  const issuance = await readIssuanceSupply(token, rpcs, Date.now() + 900);
+  if (issuance.state === "read") ethereumSupply = Number(issuance.supply_base_units) / 10 ** issuance.decimals;
+  const supplyEvidence = issuanceEvidence(issuance);
   const computedRatio = ethereumSupply === null ? null : human / ethereumSupply * 100;
   const ethereumRatio = computedRatio !== null && Number.isFinite(computedRatio) ? computedRatio : null;
   const evidence = JSON.stringify({ asset: feed.asset, feed: feed.feedName, issuer: feed.issuer ?? null, proxy: feed.proxy,
@@ -460,7 +569,7 @@ export async function handleReserveAttestation(query: Record<string, string | un
   }
   const servedReceipt = receiptStatus === "stored" ? receipt : unstoredReceipt(receipt);
   const answer = `${feed.asset} attested reserve: ${exactReserveText(data.answer, decimals)} ${reserveUnit} (${micro.toString()} micro-units) per the Chainlink ${feed.feedName} feed${feed.issuer ? ` (issuer ${feed.issuer})` : ""}, round ${data.roundId}, attested ${updatedIso} (${Math.floor(ageS / 3600)}h ago${stale ? `, OLDER than the ${heartbeat / 3600}h heartbeat` : ""}). ` +
-    `${ethereumSupply === null ? "Ethereum total supply unavailable; no ratio asserted. " : `Ethereum total supply ${ethereumSupply} ${feed.asset}; reserve versus Ethereum-only supply ${ethereumRatio}%. `}This is not a global collateral ratio; collateral_ratio_pct is null. ${token ? "The reserve feed covers wider issuance and other native chains are excluded from the supply denominator. " : "No verified Ethereum issuance token binding is configured for this asset. "} Supply is read at latest while the reserve is the timestamped feed attestation, not a time-matched solvency audit. ` +
+    `${ethereumSupply === null ? issuanceSentence(issuance) : `Ethereum total supply ${ethereumSupply} ${feed.asset}; reserve versus Ethereum-only supply ${ethereumRatio}%. `}This is not a global collateral ratio; collateral_ratio_pct is null. ${ethereumSupply === null ? "" : "The reserve feed covers wider issuance and other native chains are excluded from the supply denominator. "} Supply is read at latest while the reserve is the timestamped feed attestation, not a time-matched solvency audit. ` +
     `Read on ethereum mainnet through the RPC quorum; this is the feed's own attestation, not an independent audit.${remainder ? ` Micro-unit remainder floored: ${remainder}.` : ""}${feed.note ? ` ${feed.note}` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     attested_reserve: Number(micro),
@@ -468,6 +577,8 @@ export async function handleReserveAttestation(query: Record<string, string | un
     reserve_units: human, reserve_unit: reserveUnit, ethereum_total_supply: ethereumSupply,
     reserve_vs_ethereum_supply_pct: ethereumRatio, collateral_ratio_pct: null,
     supply_scope: "Ethereum native ERC20 issuance only, excludes other chains",
+    ethereum_supply_state: issuance.state,
+    ethereum_supply_reason: issuance.state === "read" ? null : issuanceSentence(issuance).trim(),
     round_id: data.roundId.toString(), updated_at: updatedIso, feed_age_seconds: ageS, heartbeat_seconds: heartbeat,
     block: `round ${data.roundId}, attested ${updatedIso}`,
     receipt_status: receiptStatus,
