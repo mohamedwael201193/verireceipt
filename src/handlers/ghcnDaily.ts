@@ -21,6 +21,8 @@ export const STATION_RADIUS_KM = 30;
 export const STATION_LIST_TIMEOUT_MS = 120_000;
 export const STATION_LIST_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
 
+import { resolveArchiveLocation } from './openMeteoArchive';
+
 export interface StationIndex { ids: string[]; lat: Float64Array; lon: Float64Array }
 export interface StationPick { id: string; distanceKm: number; name: string | null; tmax: number | null; tmin: number | null; prcp: number | null; condition: string | null; weatherTypes: string[]; attributes: Record<string, string> }
 
@@ -155,3 +157,43 @@ export function startGhcnStationList(): void {
 
 export function stopGhcnStationList(): void { listStopped = true; }
 export function resetGhcnStationListForTests(): void { index = null; listFetchedAt = null; listStarted = false; listStopped = true; }
+
+/** The station day for a place and date, in the shape the WFV source list validates. Resolution reuses the same
+ *  geocoder path the archive uses, so a place binds identically on both rungs; the station query then costs ONE request
+ *  for every candidate. Returns null when the index is not loaded or no candidate within the radius reported that day,
+ *  which is the caller's signal to fall through to the grid rung with the rung disclosed. */
+export async function readStationDay(
+  q: { location: string; date: string },
+  signal: AbortSignal,
+  options: { attemptMs?: number } = {},
+): Promise<Record<string, unknown> | null> {
+  const ix = index;
+  if (!ix) return null;
+  const place = await resolveArchiveLocation({ location: q.location, date: q.date } as never, signal);
+  const candidates = nearestStations(ix, place.c.latitude, place.c.longitude);
+  if (candidates.length === 0) return null;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), options.attemptMs ?? 3000);
+  timer.unref?.();
+  let raw: string;
+  try {
+    const res = await fetch(stationDayUrl(candidates.map(c => c.id), q.date), { signal: controller.signal });
+    if (!res.ok) throw Object.assign(new Error('station daily HTTP failure'), { status: res.status });
+    raw = await res.text();
+  } finally { clearTimeout(timer); signal.removeEventListener('abort', onAbort); }
+  const pick = pickStationDay(raw, candidates, q.date);
+  if (!pick) return null;
+  return {
+    date: q.date, station: pick.id, name: pick.name ?? pick.id,
+    tempMaxC: pick.tmax, tempMinC: pick.tmin, precipitationMm: pick.prcp ?? 0,
+    latitude: place.c.latitude, longitude: place.c.longitude,
+    tracePrecipitation: false, condition: pick.condition ?? undefined,
+    method: 'ghcn_daily_station',
+    reportingPeriod: 'GHCN-Daily daily summary, the station\'s own reporting day',
+    rawBody: raw, sourceUrl: stationDayUrl(candidates.map(c => c.id), q.date),
+    attributes: { station_distance_km: pick.distanceKm, station_weather_types: pick.weatherTypes.join(','), ...pick.attributes },
+    resolved_place: (place.geo?.pick?.name ? `${place.geo.pick.name}, ${place.geo.pick.country_code}` : undefined),
+  };
+}

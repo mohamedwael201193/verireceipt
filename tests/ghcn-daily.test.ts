@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
-  parseStationList, nearestStations, stationDayUrl, pickStationDay,
+  parseStationList, nearestStations, stationDayUrl, pickStationDay, readStationDay, setGhcnStationListForTests,
   startGhcnStationList, resetGhcnStationListForTests, ghcnStationList, STATION_RADIUS_KM,
 } from '../src/handlers/ghcnDaily';
 
@@ -117,4 +117,43 @@ it('a successful station-list fetch populates the index in memory', async () => 
   const ix = ghcnStationList();
   expect(ix).not.toBeNull();
   expect(ix!.ids.length).toBe(5);
+});
+
+// END TO END, with the geocoder and the station service both stubbed from real bodies: the value this returns is the
+// shape the WFV source list validates, so a wrong field here is a rejected source rather than a wrong answer.
+it('reads the station day for a place and date, and says which station it came from', async () => {
+  setGhcnStationListForTests(parseStationList(stations));
+  const geocode = JSON.stringify({ results: [{ name: 'Berlin', latitude: 52.52437, longitude: 13.41053, country: 'Germany', country_code: 'DE', admin1: 'State of Berlin', population: 3426354, feature_code: 'PPLC' }] });
+  const seen: string[] = [];
+  vi.stubGlobal('fetch', async (u: unknown) => {
+    const url = String(u);
+    seen.push(url);
+    if (url.includes('geocoding-api')) return new Response(geocode, { status: 200 });
+    if (url.includes('ncei.noaa.gov')) return new Response(berlinDay, { status: 200 });
+    throw new Error('unexpected host ' + url);
+  });
+  const v = await readStationDay({ location: 'Berlin', date: '2020-07-28' }, new AbortController().signal);
+  expect(v).not.toBeNull();
+  expect(v!.station).toBe('GME00111445');
+  expect(v!.tempMaxC).toBe(28.2);
+  expect(v!.tempMinC).toBe(17.8);
+  expect(v!.precipitationMm).toBe(0);
+  expect(v!.method).toBe('ghcn_daily_station');
+  expect(String(v!.name)).toContain('BERLIN TEMPELHOF');
+  expect((v!.attributes as Record<string, unknown>).station_distance_km).toBeGreaterThan(6);
+  // One station request for every candidate, never one request per station.
+  expect(seen.filter(u => u.includes('ncei.noaa.gov')).length).toBe(1);
+});
+
+it('no station list, or no station with a row, is a null for the caller to fall back on', async () => {
+  setGhcnStationListForTests(null);
+  expect(await readStationDay({ location: 'Berlin', date: '2020-07-28' }, new AbortController().signal)).toBeNull();
+  setGhcnStationListForTests(parseStationList(stations));
+  const geocode = JSON.stringify({ results: [{ name: 'Berlin', latitude: 52.52437, longitude: 13.41053, country: 'Germany', country_code: 'DE', admin1: 'State of Berlin', population: 3426354, feature_code: 'PPLC' }] });
+  vi.stubGlobal('fetch', async (u: unknown) => {
+    const url = String(u);
+    if (url.includes('geocoding-api')) return new Response(geocode, { status: 200 });
+    return new Response('[]', { status: 200 });
+  });
+  expect(await readStationDay({ location: 'Berlin', date: '2020-07-28' }, new AbortController().signal)).toBeNull();
 });
