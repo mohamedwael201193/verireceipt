@@ -282,7 +282,7 @@ The pieces:
 | `desk/` | The autonomous Desk agent: escrow, policy, verification, ledger |
 | `frontend/` | The Vercel app: landing, dashboard, receipts, benchmarks, status, docs, try, research |
 | `docs/` | Design notes and committed proof bytes, one file per hard decision |
-| `tests/` | the Vitest suite, over 500 files |
+| `tests/` | the Vitest suite, 584 `*.test.ts` files (counted 2026-12-17) |
 
 Deploy: the miner runs on Render from `render.yaml` (build `npm ci && npm run build`,
 start `node dist/server.js`, health check `/health`, 1 GB disk at `/var/data`). The

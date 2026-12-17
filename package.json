@@ -26,7 +26,7 @@
     "build": "tsc -p tsconfig.json && npm ci --prefix desk --omit=dev --ignore-scripts && node scripts/build-visitor.cjs",
     "start": "node dist/server.js",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.check.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:parse": "node scripts/parse-tests.mjs",
     "pretest": "node scripts/parse-tests.mjs",
     "prebuild": "node scripts/check-policy-review.mjs"
