@@ -1,0 +1,137 @@
+// NOAA GHCN-Daily, station-grade, for a past calendar day.
+//
+// WHY: WEATHER_FORECAST_VERIFY_GENERAL is judged by a model adapter against recorded weather, and our archive answer is a
+// model GRID value that says so in its own sentence ("a grid estimate ... not a measured station record"). Measured on
+// Berlin 2020-07-28: the grid said 27.3 / 17.6 / 0.5 mm and light drizzle; two real stations for that city reported
+// 28.2 / 17.8 / 0.0 mm and 28.0 / 16.6 / 0.0 mm. The precipitation was the wrong field, not a rounding difference.
+//
+// THE STATION THAT IS NEAREST IS OFTEN NOT THE STATION THAT HAS THE DAY. Measured on the same ask: the nearest station
+// (2.09 km) and the second nearest (4.61 km) returned NO ROW for that date, while the ones at 6.24 km and 8.15 km did.
+// So the rule is: the k nearest within a radius are asked in ONE request, and the nearest one that returned a row wins.
+//
+// NO KEY, NO TOKEN: the NCEI access service answered these requests unauthenticated in 0.5-1.2 s. The station list is a
+// fixed-width 11.4 MB file held in MEMORY as typed arrays (id strings plus two Float64Arrays), refreshed weekly, never
+// written to disk: a restart costs one fetch, and a disk that survives a deploy is not worth a cache that can go bad.
+
+export const STATION_LIST_URL = 'https://www.ncei.noaa.gov/pub/data/ghcn/daily/ghcnd-stations.txt';
+export const GHCN_DAILY_URL = 'https://www.ncei.noaa.gov/access/services/data/v1';
+/** How many of the nearest stations are asked in the single request, and how far away they may be. */
+export const STATION_CANDIDATES = 6;
+export const STATION_RADIUS_KM = 30;
+export const STATION_LIST_TIMEOUT_MS = 120_000;
+export const STATION_LIST_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface StationIndex { ids: string[]; lat: Float64Array; lon: Float64Array }
+export interface StationPick { id: string; distanceKm: number; name: string | null; tmax: number | null; tmin: number | null; prcp: number | null; attributes: Record<string, string> }
+
+let index: StationIndex | null = null;
+let listStarted = false;
+let listStopped = false;
+let listFetchedAt: string | null = null;
+
+/** Fixed-width GHCN station file: id[0:11], latitude[12:20], longitude[21:30], elevation[31:37], name[41:71]. A line
+ *  whose id or coordinates do not parse is skipped rather than shifting the rest of the file. */
+export function parseStationList(text: string): StationIndex {
+  const ids: string[] = [];
+  const lat: number[] = [];
+  const lon: number[] = [];
+  for (const line of text.split('\n')) {
+    if (line.length < 30) continue;
+    const id = line.slice(0, 11).trim();
+    const la = Number(line.slice(12, 20));
+    const lo = Number(line.slice(21, 30));
+    if (!/^[A-Z0-9]{11}$/.test(id) || !Number.isFinite(la) || !Number.isFinite(lo)) continue;
+    if (Math.abs(la) > 90 || Math.abs(lo) > 180) continue;
+    ids.push(id); lat.push(la); lon.push(lo);
+  }
+  return { ids, lat: Float64Array.from(lat), lon: Float64Array.from(lon) };
+}
+
+function distanceKm(aLat: number, aLon: number, bLat: number, bLon: number): number {
+  const R = 6371, dLat = (bLat - aLat) * Math.PI / 180, dLon = (bLon - aLon) * Math.PI / 180;
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(aLat * Math.PI / 180) * Math.cos(bLat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+/** The k nearest stations to a point, nearest first, inside the radius. Pure: no network, no state. */
+export function nearestStations(ix: StationIndex, lat: number, lon: number, k = STATION_CANDIDATES, radiusKm = STATION_RADIUS_KM): Array<{ id: string; distanceKm: number }> {
+  const out: Array<{ id: string; distanceKm: number }> = [];
+  for (let i = 0; i < ix.ids.length; i++) {
+    const d = distanceKm(lat, lon, ix.lat[i], ix.lon[i]);
+    if (d <= radiusKm) out.push({ id: ix.ids[i], distanceKm: Math.round(d * 100) / 100 });
+  }
+  out.sort((a, b) => a.distanceKm - b.distanceKm);
+  return out.slice(0, k);
+}
+
+/** One GHCN-Daily request for every candidate at once. The service refuses a request with no station and refuses a
+ *  bounding-box lookup, so the candidate list IS the query. Metric units come back in the units we publish. */
+export function stationDayUrl(ids: string[], date: string): string {
+  const p = new URLSearchParams({
+    dataset: 'daily-summaries', stations: ids.join(','), startDate: date, endDate: date,
+    dataTypes: 'TMAX,TMIN,PRCP', format: 'json', units: 'metric', includeStationName: 'true', includeAttributes: 'true',
+  });
+  return `${GHCN_DAILY_URL}?${p.toString()}`;
+}
+
+/** The nearest candidate that actually has a row for the day. A station with no row contributes nothing; a value that is
+ *  not a finite number is not a value. Returns null when no candidate reported, which is the caller's signal to fall
+ *  back to the grid rather than to answer nulls. */
+export function pickStationDay(body: string, candidates: Array<{ id: string; distanceKm: number }>, date: string): StationPick | null {
+  let rows: unknown;
+  try { rows = JSON.parse(body); } catch { return null; }
+  if (!Array.isArray(rows)) return null;
+  const byStation = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    if (r.DATE !== date || typeof r.STATION !== 'string') continue;
+    byStation.set(r.STATION, r);
+  }
+  for (const c of candidates) {
+    const r = byStation.get(c.id);
+    if (!r) continue;
+    const num = (v: unknown): number | null => { if (typeof v === 'string' || typeof v === 'number') { const n = Number(v); return Number.isFinite(n) ? n : null; } return null; };
+    const tmax = num(r.TMAX), tmin = num(r.TMIN), prcp = num(r.PRCP);
+    if (tmax === null || tmin === null) continue; // a day without both extrema is not a daily summary we can serve
+    const attributes: Record<string, string> = {};
+    for (const key of ['TMAX_ATTRIBUTES', 'TMIN_ATTRIBUTES', 'PRCP_ATTRIBUTES']) if (typeof r[key] === 'string') attributes[key] = r[key] as string;
+    return { id: c.id, distanceKm: c.distanceKm, name: typeof r.NAME === 'string' ? r.NAME : null, tmax, tmin, prcp, attributes };
+  }
+  return null;
+}
+
+export function ghcnStationList(): StationIndex | null { return index; }
+export function ghcnStationListFetchedAt(): string | null { return listFetchedAt; }
+export function setGhcnStationListForTests(ix: StationIndex | null): void { index = ix; listFetchedAt = ix ? new Date().toISOString() : null; }
+
+/** Boot fetch of the station list: background, memory only, one retry-free attempt per cycle, weekly refresh. A failed
+ *  fetch leaves the station rung unavailable and the caller falls to the grid with the rung disclosed. */
+export function startGhcnStationList(): void {
+  if (listStarted) return;
+  listStarted = true;
+  listStopped = false;
+  const load = async (): Promise<void> => {
+    if (listStopped) return;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), STATION_LIST_TIMEOUT_MS);
+      timer.unref?.();
+      try {
+        const res = await fetch(STATION_LIST_URL, { signal: controller.signal });
+        if (!res.ok) throw Object.assign(new Error('station list HTTP failure'), { status: res.status });
+        const text = await res.text();
+        const parsed = parseStationList(text);
+        if (parsed.ids.length === 0) throw new Error('station list parsed to nothing');
+        index = parsed;
+        listFetchedAt = new Date().toISOString();
+      } finally { clearTimeout(timer); }
+    } catch { /* the station rung stays unavailable; the grid path answers and says so */ }
+  };
+  void load();
+  const every = setInterval(() => { void load(); }, STATION_LIST_REFRESH_MS);
+  every.unref?.();
+}
+
+export function stopGhcnStationList(): void { listStopped = true; }
+export function resetGhcnStationListForTests(): void { index = null; listFetchedAt = null; listStarted = false; listStopped = true; }

@@ -1,0 +1,5 @@
+GME00111445  52.4683   13.4039   48.0    BERLIN-TEMPELHOF                       10384
+GME00121150  52.5656   13.3106   36.0    BERLIN-TEGEL                           10382
+GME00127850  52.5331   13.3831   35.0    BERLIN-MITTE                                
+GMW00035104  52.4833   13.4000   50.3    TEMPELHOF                                   
+USW00094728  40.7789  -73.9692   42.7 NY NY CITY CNTRL PARK                 HCN 72506
