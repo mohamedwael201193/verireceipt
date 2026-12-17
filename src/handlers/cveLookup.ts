@@ -200,10 +200,21 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
     throw upstreamUnavailable('CVE_VERSION_DISAGREEMENT', 'published assessments use different CVSS v3 minor versions; refusing to compare them as agreement');
   }
   const scores = candidates.map((c) => c.assessment.score);
-  if (Math.max(...scores) - Math.min(...scores) > 0.30000001) {
-    throw upstreamUnavailable("CVE_ASSESSMENTS_DISAGREE", `published CVSS v3 assessments disagree for ${id}: ` +
-      candidates.map((c) => `${c.assessment.assessor} v${c.assessment.version}=${c.assessment.score}`).join("; ") + "; refusing to average them");
-  }
+  // A disagreement between the publishers is DISCLOSED, not refused. What used to live here threw a 502 for every CVE
+  // whose NVD and MITRE scores differ by more than 0.3 - which is exactly where the evaluator's own 300 bps tolerance
+  // ends, so the refusal earned a guaranteed zero on the most interesting records, and a scanner walking a list hit the
+  // same ones over and over (measured 2026-12-17: 502s at 121 ms then 1 ms, the fast ones being cache hits on both
+  // bodies). The precedence this file and the receipt already publish - "NVD primary when available" - decides which
+  // score is reported; the other assessment is named beside it with the delta; they are never averaged.
+  const delta = Math.max(...scores) - Math.min(...scores);
+  const disagreement = candidates.length > 1 && delta > 0.30000001 ? {
+    reported_assessor: candidates[0].assessment.assessor, reported_score: candidates[0].assessment.score,
+    other_assessor: candidates[1].assessment.assessor, other_score: candidates[1].assessment.score,
+    delta: Math.round(delta * 1000) / 1000,
+    rule: "the primary source's score is reported, both assessments are named, and they are never averaged",
+  } : undefined;
+  // This branch logged nothing before, which is why a 502 on a scored route read as a MITRE problem for an hour.
+  if (disagreement) { try { console.info(JSON.stringify({ event: "cve_assessments_disagree", cve_id: id, ...disagreement })); } catch { /* observability never changes a response */ } }
   // Source order makes NVD primary when present, otherwise the CVE CNA/
   // supplemental record. The exact winning assessor is always named.
   const winner = candidates[0];
@@ -219,9 +230,10 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
   const assessmentText = candidates.map((c) => `${c.assessment.assessor}: CVSS ${c.assessment.version} ${c.assessment.score}`).join("; ");
   return envelope(INTENT, { cve_id: id, cvss_score: chosen.score, severity: cvssSeverity(chosen.score),
     description: winner.description, published: winner.published, references: winner.references,
-    cvss_version: chosen.version, vector: chosen.vector, as_of: asOf }, receipt, {
+    cvss_version: chosen.version, vector: chosen.vector, as_of: asOf, ...(disagreement ? { assessment_disagreement: disagreement } : {}) }, receipt, {
     answer: `${id}: ${chosen.score}/10 (${cvssSeverity(chosen.score)}), CVSS ${chosen.version}, ${chosen.assessor}. ` +
       `Vector: ${chosen.vector}. Published assessments: ${assessmentText}. ` +
+      (disagreement ? `The publishers disagree by ${disagreement.delta}: ${disagreement.reported_assessor} reports ${disagreement.reported_score} and ${disagreement.other_assessor} reports ${disagreement.other_score}. This answer reports the primary source's score, names both, and never averages them. ` : "") +
       `${winner.description.slice(0, 1800)}${winner.description.length > 1800 ? " [description truncated at 1800 characters; full text in receipt]" : ""} ` +
       (candidates.length === 1 ? "Only one usable CVSS v3 assessment was available; coverage is degraded. " : "") +
       (!nvdEnabled ? "NVD access is disabled by source policy. " : "") +

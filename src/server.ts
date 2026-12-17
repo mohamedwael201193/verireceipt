@@ -76,6 +76,7 @@ import {handleBuoySensor} from "./handlers/buoyWired";
 import {handleVesselPosition} from "./handlers/vesselWired";
 import { createWiredFinanceHandlers, isBoundYieldQuery } from "./handlers/financeWired";
 import { createWiredWeatherHandlers } from "./handlers/weatherWired";
+import { startGhcnStationList } from "./handlers/ghcnDaily";
 import { ApiError, badRequest, errorBody } from "./core/errors";
 import { getDb } from "./core/db";
 import {
@@ -676,6 +677,12 @@ app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(re
   // observations only, exact reviewed station spellings, no forecast or
   // reanalysis substitution.
   const wiredWeather = createWiredWeatherHandlers();
+  // The station rung's index: one 11.4 MB fetch at boot, memory only, weekly refresh, never on disk. It is background
+  // and fail-open - a failed fetch leaves the rung unavailable and the grid answers with the rung disclosed.
+  // Not started under vitest: a test that builds the server and asserts a request made no network call is asserting
+  // something real, and a background index fetch at boot would make every one of those assertions false. The fetch
+  // itself is covered directly in tests/ghcn-daily.test.ts.
+  if (!process.env.VITEST && process.env.NODE_ENV !== 'test') startGhcnStationList();
   app.get("/v1/weather", async (request) =>
     trackIntent("weather", () => wiredWeather.current(asQuery(request.query))),
   );

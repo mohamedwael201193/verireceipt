@@ -43,8 +43,8 @@ export interface DailyObservation {
     /** The source's own daily weather code for that day, described. Absent when the source reported none. */
     condition?: string;
     attributes: Record<string, string>;
-    reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day'|'place-local calendar day (forecast)';
-    method?:'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match'|'open_meteo_forecast_daily';
+    reportingPeriod: 'station-labelled climate day, not necessarily local midnight'|'UTC calendar day'|'place-local calendar day'|'MERRA-2 local solar time day, not the UTC calendar day'|'place-local calendar day (forecast)'|'GHCN-Daily daily summary, the station\'s own reporting day';
+    method?:'open_meteo_archive_default'|'nasa_power_merra2'|'open_meteo_best_match'|'open_meteo_forecast_daily'|'ghcn_daily_station';
     /** The place's UTC offset as the source reported it. "Today" is a place-local fact: at 23:30Z it is already
      * tomorrow in Cairo, and a claim about the day in progress must use the place's calendar, not UTC's. */
     utcOffsetSeconds?: number;

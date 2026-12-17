@@ -39,7 +39,9 @@ it('an all-null ERA5 day is served from best_match, disclosed as a substitution 
   expect(String(out.source)).toContain('models=best_match');
   expect(calls.some(u=>!u.includes('models=')&&u.includes('archive-api'))).toBe(true);
   expect(calls.some(u=>u.includes('models=best_match'))).toBe(true);
-  expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toEqual({weather_sources_tried:2,weather_gate:'eligible',weather_result:'value'});
+  // Three sources are attempted on this path now: the GHCN station rung, the NOAA archive leg, then the Open-Meteo
+  // archive with its best_match substitution. The count is the attempt count, so it moved from 2 to 3 with the rung.
+  expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toEqual({weather_sources_tried:3,weather_gate:'eligible',weather_result:'value'});
 });
 
 it('an ERA5 day with values never reads best_match',async()=>{
@@ -53,7 +55,11 @@ it('both model sets all-null keeps the honest no-record answer',async()=>{
   setup({era5Body:allNull(),bestMatchBody:allNull()});
   const out=await createWiredWeatherHandlers({boundNoaaFirst:true}).past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
   expect(out).toMatchObject({temp_max_c:null,temp_min_c:null,precipitation_mm:null,data_status:'no_record'});
-  expect(String(out.answer)).toContain('returned no record');
+  // Pin the no-record sentence itself, not a substring that also survives inside the grid clause: this assertion was
+  // green while the sentence it named had changed, which is exactly what the reviewer caught. The station index is not
+  // loaded in this test, so the sentence must say so and must not claim a radius search that never ran.
+  expect(String(out.answer)).toContain('the GHCN station list was unavailable, so no station could be checked');
+  expect(String(out.answer)).not.toContain('within 30 km');
 });
 
 it('a best_match read that cannot be used leaves the ERA5 no-record answer standing, not a failure',async()=>{
