@@ -1813,6 +1813,16 @@ export function __setTvlListsCacheDirForTests(dir: string | null): void {
   testCacheDirOverride = dir;
 }
 
+/** What the served lists cache holds, for the health snapshot: the two sides' entry counts and their real ages from
+ * their own fetchedAt. Null when the cache has not been populated yet, because "0 entries" would be a claim about a
+ * cache that was never filled. */
+export function tvlListsCacheProbe(): { entries: number | null; oldest_age_ms: number | null; newest_age_ms: number | null; note?: string } | null {
+  if (!protocolsCache || !chainsCache) return { entries: null, oldest_age_ms: null, newest_age_ms: null, note: "lists cache not populated in this process" };
+  const now = Date.now();
+  const ages = [now - protocolsCache.fetchedAt, now - chainsCache.fetchedAt].map((a) => Math.max(0, a));
+  return { entries: protocolsCache.data.length + chainsCache.data.length, oldest_age_ms: Math.max(...ages), newest_age_ms: Math.min(...ages) };
+}
+
 function listsCacheDir(): string {
   if (testCacheDirOverride !== null) return testCacheDirOverride;
   const sqlitePath =

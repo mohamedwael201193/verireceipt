@@ -432,6 +432,29 @@ function tvlAsk(
   return out;
 }
 
+/**
+ * SLOW-REQUEST RECORDS (2026-12-17). A named threshold, and a request that crosses it produces exactly ONE structured
+ * record: the route, the wall time, the time in each phase the server itself measures, and which phase dominated.
+ * There is no sampling, so a tail cannot be hidden: if the threshold is crossed, it is recorded.
+ */
+export const SLOW_REQUEST_THRESHOLD_MS = 2000;
+
+export function recordSlowRequest(
+  route: string | undefined,
+  elapsedMs: number,
+  phases: { routing_ms: number; handler_ms: number; serialize_ms: number },
+): void {
+  try {
+    const wall = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+    if (wall < SLOW_REQUEST_THRESHOLD_MS) return;
+    const round = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.round(n * 10) / 10) : 0);
+    const measured = { routing_ms: round(phases.routing_ms), handler_ms: round(phases.handler_ms), serialize_ms: round(phases.serialize_ms) };
+    const dominant_phase = (Object.entries(measured) as [string, number][]).sort((a, b) => b[1] - a[1])[0][0].replace(/_ms$/, "");
+    console.info(JSON.stringify({ event: "slow_request", intent: intentFor(route), path: route ?? "unmapped",
+      elapsed_ms: round(wall), threshold_ms: SLOW_REQUEST_THRESHOLD_MS, phases: measured, dominant_phase }));
+  } catch { /* observability never changes a response */ }
+}
+
 const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
 export function recordRequestArrival(route?: string, query?: unknown, shape?: { method?: unknown; url?: unknown }): void {
   try {
