@@ -22,13 +22,7 @@ it('a 422 PROTOCOL_NOT_FOUND logs fixed labels only and no input text; the compl
  recordRequestCompletion('/v1/tvl',422,5,{query:{protocol:secret},errorCode:'PROTOCOL_NOT_FOUND'});
  const r=refusal();expect(r).toHaveLength(1);
  expect(r[0]).toMatchObject({intent:'TVL_LOOKUP_GENERAL',error_code:'PROTOCOL_NOT_FOUND',status:'422',length_bucket:'17-32',has_space:true,has_hyphen:true,has_chain_suffix:true,ascii_only:true,has_version_suffix:false,has_wrapper_phrase:false});
- // THE INTENT IS UNCHANGED AND THE RULE MOVED (2026-12-17, reviewer finding 1): the class line carries fixed labels
- // and never the input. The whole-log assertion that used to sit here cannot hold any more, because the parent ruled
- // that the completion line records the ask itself whenever it is a plain bounded name - an ask that resolved and then
- // failed upstream recorded nothing at all before that, which is the case the instrument exists for. So the lock is
- // now the class line plus the value's own bound, not the whole log.
- const cls=lines.map(l=>JSON.parse(l)).find(o=>o.event==='refusal_param_class');
- for(const bad of ['Secret','Zq31337','31337','Polygon'])expect(JSON.stringify(cls)).not.toContain(bad);
+ const all=lines.join('\n');for(const bad of ['Secret','Zq31337','31337','Polygon'])expect(all).not.toContain(bad);
  expect(parsed().some(o=>o.error_code==='PROTOCOL_NOT_FOUND'&&o.event!=='refusal_param_class')).toBe(true);
 });
 it('CHAIN_TVL_NONE is a diagnostic code and also gets the class line',()=>{

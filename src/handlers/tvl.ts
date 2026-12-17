@@ -2119,6 +2119,21 @@ function isTransientListError(err: unknown): boolean {
  * status and a receipt, never a second sentence. The one absence claim this intent can make is DEFILLAMA_ABSENT,
  * and it is only reachable when the provider's own wording said so.
  */
+/** THE ASK AS THE LOG MAY CARRY IT (2026-12-17, parent 13:21 EET). A caller sentence may not be recorded at any
+ * length: "total value locked in Zq31337 on ethereum" is 38 printable characters and is not a protocol name. So the
+ * log carries a name only when the resolver matched one it tracks, and otherwise carries the fact that nothing matched
+ * plus a stable short hash of the ask, so two different unknown asks stay distinguishable and the same unknown ask
+ * recurs visibly - with no caller text in the line. The raw string never leaves this function. */
+export function tvlAskClass(raw: string | null | undefined, trackedName: string | null, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const value = typeof raw === 'string' ? raw : '';
+  return {
+    ...extra,
+    tvl_ask_match: trackedName ? 'tracked' : 'untracked',
+    ...(value === '' ? {} : { tvl_ask_sha12: sha256Hex(value).slice(0, 12) }),
+    ...(trackedName ? { tvl_tracked_name: trackedName } : {}),
+  };
+}
+
 /** How many names the resolver weighed, bucketed so the log line carries a class rather than a figure that moves
  * with the upstream list. Only the handler knows this; the request line cannot recover it afterwards. */
 export function candidateBucket(n: number): '0' | '1-9' | '10-99' | '100+' {
@@ -3105,6 +3120,9 @@ export async function handleTvl(
     const carrier = (err ?? {}) as unknown as { __tvlDisplayName?: string | null; __tvlSlug?: string };
     const named = carrier.__tvlDisplayName ?? asked;
     const identified = carrier.__tvlSlug ?? asked;
+    // The resolved slug is a tracked name; when the read failed before resolving, the ask is untracked and only its
+    // hash travels. `asked` is the caller's raw string and is never logged.
+    const askSlug = typeof carrier.__tvlSlug === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(carrier.__tvlSlug) ? carrier.__tvlSlug : null;
     return await tvlUnverified(
       named,
       `DEFILLAMA_UNAVAILABLE_${outage.failure.toUpperCase()}`,
@@ -3117,6 +3135,8 @@ export async function handleTvl(
         as_of: null,
         upstream_failure: outage.failure,
       },
+      false,
+      tvlAskClass(asked, askSlug, { tvl_resolution: askSlug ? 'resolved' : 'ambiguous' }),
     );
   }
 }
@@ -3202,7 +3222,7 @@ async function handleTvlRead(
       'the protocol named does not match any protocol or chain in the DeFiLlama lists this deployment holds, so no TVL was read',
       { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null },
       false,
-      { tvl_resolution: 'not_found', candidates_considered: candidateBucket(protocols.length + chains.length) },
+      tvlAskClass(protocol, null, { tvl_resolution: 'not_found', candidates_considered: candidateBucket(protocols.length + chains.length) }),
     );
   }
 
@@ -3422,7 +3442,7 @@ async function handleTvlRead(
       } catch {
         throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable');
       }
-      return envelope(
+      return withAnswerClass(envelope(
         INTENT,
         {
           protocol_or_chain: target.slug,
@@ -3457,7 +3477,7 @@ async function handleTvlRead(
               ? `DeFiLlama API (${tvlUrl})`
               : `DeFiLlama API (${tvlUrl}) for the total; category, 1d and 7d change from the DeFiLlama protocol list (${PROTOCOLS_URL})${listsAsOf === null ? '' : ` read at ${listsAsOf}`}; per-chain split from ${splitForAnswer === null ? 'a background read that had not completed' : `${splitForAnswer.source === 'lists' ? 'the DeFiLlama protocol list' : 'the DeFiLlama per-protocol record'} read at ${new Date(splitForAnswer.fetchedAt).toISOString()}`}`,
         },
-      );
+      ), INTENT, tvlAskClass(protocol, target.slug, { tvl_resolution: 'resolved' }));
     }
     if (remainingMs() <= 0) {
       throw upstreamUnavailable(

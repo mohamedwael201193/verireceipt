@@ -409,31 +409,24 @@ function tvlAsk(
   query: unknown,
   served: { status?: number; receiptId?: unknown; reasonCode?: unknown } = {},
   answerClass?: unknown,
-  // The arrival line carries the shape only, as every other route does; the COMPLETION line carries the value. That
-  // split is why this is a flag rather than a default: one call site wants the ask, the other deliberately does not.
-  includeAsk = false,
 ): Record<string, string> {
   if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
-  // THE ASK AND WHAT IT RESOLVED TO (2026-12-17). Until today this logged the protocol on SERVED answers only, so the
-  // case it exists for - a protocol nobody has - recorded nothing at all: the epoch-209 ask named "Suilend" and that
-  // was recoverable only from the Render log plus the receipt. A miss now carries the resolution and the number of
-  // candidates weighed, both taken from the answer class the handler computed.
-  // Only the protocol VALUE is read from the request: never the query string, the body or the headers. It is bounded
-  // and printable-only, because a caller can put anything in a query parameter and our logs are not a place for other
-  // people's content; anything else is logged as its shape alone.
-  const raw = ownString(query, "protocol");
-  const protocol = raw !== undefined && /^[A-Za-z0-9 .:_-]{1,64}$/.test(raw) ? raw : undefined;
+  // THE ASK IS A TRACKED NAME OR A HASH, NEVER CALLER TEXT (2026-12-17, parent 13:21 EET). The raw request value is not
+  // read here at all: a printable-ASCII bound was not enough, because "total value locked in Zq31337 on ethereum" is 38
+  // printable characters and is a sentence, not a protocol name. The handler decides what may travel - the name it
+  // actually resolved, or the fact that nothing matched plus a stable short hash so identical asks group together - and
+  // this function only copies those fields. If the handler attached no class, nothing readable is logged.
   const cls = answerClass !== null && typeof answerClass === "object" ? (answerClass as Record<string, unknown>) : undefined;
-  const resolution = typeof cls?.tvl_resolution === "string" ? cls.tvl_resolution : undefined;
-  const candidates = typeof cls?.candidates_considered === "string" ? cls.candidates_considered : undefined;
-  // THE ASK IS LOGGED EVEN WHEN THE READ FAILS (2026-12-17, reviewer finding 1). The served/miss gate below used to
-  // decide whether the ask was worth recording at all, and that left the one case the instrument exists for invisible: an
-  // ask that RESOLVED and then failed upstream (DEFILLAMA_UNAVAILABLE_*) recorded neither the protocol nor a resolution,
-  // so the next TVL failure would read exactly as blank as the last one. The gate now governs only the resolution and the
-  // candidate count, which are claims about what happened; the protocol is the ask and is recorded whenever it is a plain
-  // bounded name, whatever the outcome. Everything else in the request is still never read.
+  const match = cls?.tvl_ask_match === "tracked" || cls?.tvl_ask_match === "untracked" ? String(cls.tvl_ask_match) : undefined;
+  const tracked = typeof cls?.tvl_tracked_name === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(cls.tvl_tracked_name) ? cls.tvl_tracked_name : undefined;
+  const sha12 = typeof cls?.tvl_ask_sha12 === "string" && /^[0-9a-f]{12}$/.test(cls.tvl_ask_sha12) ? cls.tvl_ask_sha12 : undefined;
+  const resolution = cls?.tvl_resolution === "resolved" || cls?.tvl_resolution === "not_found" || cls?.tvl_resolution === "ambiguous" ? String(cls.tvl_resolution) : undefined;
+  const candidates = typeof cls?.candidates_considered === "string" && /^(0|1-9|10-99|100\+)$/.test(cls.candidates_considered) ? cls.candidates_considered : undefined;
   const out: Record<string, string> = {};
-  if (includeAsk && protocol !== undefined) out.protocol = protocol;
+  // The name is recorded only when the resolver matched one it tracks. The query's own text never appears.
+  if (tracked !== undefined && match === "tracked") out.protocol = tracked;
+  if (match !== undefined) out.protocol_match = match;
+  if (sha12 !== undefined) out.ask_sha12 = sha12;
   if (resolution !== undefined) out.tvl_resolution = resolution;
   if (candidates !== undefined) out.candidates_considered = candidates;
   return out;
@@ -523,7 +516,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
-        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }, answerClass, true),
+        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }, answerClass),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }

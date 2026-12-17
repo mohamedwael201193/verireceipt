@@ -15,49 +15,55 @@ function capture(): { lines: Record<string, unknown>[] } {
 }
 const completes = (lines: Record<string, unknown>[]) => lines.filter((l) => l.event === "request_complete");
 
-describe("the TVL request line carries the ask and what it resolved to", () => {
-  it("a miss names the protocol as asked, the resolution and the candidate count", () => {
+describe("the TVL request line carries a tracked name or a hash, never caller text", () => {
+  it("a tracked ask logs the name the resolver matched, not the sentence the caller typed", () => {
     const { lines } = capture();
     recordRequestCompletion("/v1/tvl", 200, 4, {
-      query: { protocol: "Suilend" },
-      reasonCode: "PROTOCOL_NOT_FOUND",
-      answerClass: { tvl_resolution: "not_found", candidates_considered: "100+" },
+      query: { protocol: "total value locked in aave on ethereum" },
+      reasonCode: "DEFILLAMA_UNAVAILABLE_TIMEOUT",
+      answerClass: { tvl_ask_match: "tracked", tvl_tracked_name: "aave-v3", tvl_ask_sha12: "0123456789ab", tvl_resolution: "resolved" },
     });
     const row = completes(lines)[0];
-    expect(row).toMatchObject({ intent: "TVL_LOOKUP_GENERAL", protocol: "Suilend", tvl_resolution: "not_found", candidates_considered: "100+", reason_code: "PROTOCOL_NOT_FOUND" });
+    expect(row).toMatchObject({ intent: "TVL_LOOKUP_GENERAL", protocol: "aave-v3", protocol_match: "tracked", ask_sha12: "0123456789ab", reason_code: "DEFILLAMA_UNAVAILABLE_TIMEOUT", latency_ms: 4 });
+    expect(JSON.stringify(row)).not.toContain("total value locked");
   });
 
-  it("a served answer keeps the shape it had, without inventing a resolution it was not given", () => {
+  it("an untracked ask records that it did not match and a stable hash, and no readable text", () => {
     const { lines } = capture();
-    recordRequestCompletion("/v1/tvl", 200, 4, { query: { protocol: "aave-v3" }, receiptId: "rcpt_BMLRYAJC3CGBZ7QL9N4QHD5348" });
-    const row = completes(lines)[0];
-    expect(row).toMatchObject({ protocol: "aave-v3" });
-    expect(row.tvl_resolution).toBeUndefined();
-  });
-
-
-  it("an ask that resolved and then failed upstream still records the ask and the failure", () => {
-    const { lines } = capture();
-    recordRequestCompletion("/v1/tvl", 200, 4200, { query: { protocol: "suilend" }, reasonCode: "DEFILLAMA_UNAVAILABLE_TIMEOUT" });
-    const row = completes(lines)[0];
-    expect(row).toMatchObject({ intent: "TVL_LOOKUP_GENERAL", protocol: "suilend", reason_code: "DEFILLAMA_UNAVAILABLE_TIMEOUT", latency_ms: 4200 });
-  });
-
-  it("a protocol value that is not a plain name is never logged as text", () => {
-    const { lines } = capture();
-    recordRequestCompletion("/v1/tvl", 200, 4, {
-      query: { protocol: "<script>alert(1)</script>" },
+    recordRequestCompletion("/v1/tvl", 200, 5, {
+      query: { protocol: "total value locked in Zq31337 on ethereum" },
       reasonCode: "PROTOCOL_NOT_FOUND",
-      answerClass: { tvl_resolution: "not_found" },
+      answerClass: { tvl_ask_match: "untracked", tvl_ask_sha12: "abcdef012345", tvl_resolution: "not_found", candidates_considered: "100+" },
     });
     const row = completes(lines)[0];
+    expect(row).toMatchObject({ protocol_match: "untracked", ask_sha12: "abcdef012345", tvl_resolution: "not_found", candidates_considered: "100+" });
     expect(row.protocol).toBeUndefined();
-    expect(row.tvl_resolution).toBe("not_found");
+    const all = JSON.stringify(lines);
+    expect(all).not.toContain("Zq31337");
+    expect(all).not.toContain("total value locked");
   });
 
-  it("the answer class survives sanitising for this intent, and the candidate bucket is a class not a figure", () => {
-    expect(sanitizeAnswerClass("TVL_LOOKUP_GENERAL", { tvl_resolution: "not_found", candidates_considered: "10-99", protocol: "Suilend" }))
-      .toEqual({ tvl_resolution: "not_found", candidates_considered: "10-99" });
+  it("the same unknown ask recurs with the same hash, and a different one does not collide", () => {
+    const { lines } = capture();
+    const cls = (h: string) => ({ tvl_ask_match: "untracked", tvl_ask_sha12: h, tvl_resolution: "not_found" });
+    recordRequestCompletion("/v1/tvl", 200, 5, { query: { protocol: "zzz-one" }, reasonCode: "PROTOCOL_NOT_FOUND", answerClass: cls("111111111111") });
+    recordRequestCompletion("/v1/tvl", 200, 5, { query: { protocol: "zzz-one" }, reasonCode: "PROTOCOL_NOT_FOUND", answerClass: cls("111111111111") });
+    recordRequestCompletion("/v1/tvl", 200, 5, { query: { protocol: "zzz-two" }, reasonCode: "PROTOCOL_NOT_FOUND", answerClass: cls("222222222222") });
+    expect(completes(lines).map((r) => r.ask_sha12)).toEqual(["111111111111", "111111111111", "222222222222"]);
+  });
+
+  it("an ask the handler never classified logs nothing readable, whatever the query holds", () => {
+    const { lines } = capture();
+    recordRequestCompletion("/v1/tvl", 422, 5, { query: { protocol: "Secret-Protocol-Zq31337 Polygon" }, errorCode: "PROTOCOL_NOT_FOUND" });
+    expect(completes(lines)[0].protocol).toBeUndefined();
+    expect(JSON.stringify(lines)).not.toContain("Secret");
+  });
+
+  it("the answer class only lets a bounded tracked name and a hex hash through", () => {
+    expect(sanitizeAnswerClass("TVL_LOOKUP_GENERAL", { tvl_ask_match: "tracked", tvl_tracked_name: "aave-v3", tvl_ask_sha12: "0123456789ab" }))
+      .toEqual({ tvl_ask_match: "tracked", tvl_tracked_name: "aave-v3", tvl_ask_sha12: "0123456789ab" });
+    expect(sanitizeAnswerClass("TVL_LOOKUP_GENERAL", { tvl_tracked_name: "total value locked in Zq31337 on ethereum" })).toBeUndefined();
+    expect(sanitizeAnswerClass("TVL_LOOKUP_GENERAL", { tvl_ask_sha12: "not-a-hash" })).toBeUndefined();
     expect([candidateBucket(0), candidateBucket(1), candidateBucket(9), candidateBucket(10), candidateBucket(9999)]).toEqual(["0", "1-9", "1-9", "10-99", "100+"]);
   });
 });
