@@ -33,7 +33,8 @@ import type { SourceApproval } from '../core/observedSources';
 import { createWeatherObservationHandlers, type WeatherRefusalClass } from './weatherSources';
 import { refusalParamClass } from '../core/refusalClass';
 import { noaaWeatherSources, type WeatherStationBinding } from './noaaWeatherSources';
-import { ghcnStationDay } from './ghcnDaily';
+import { ghcnStationDay, ghcnStationList } from './ghcnDaily';
+import { coordinatePoint } from './openMeteoArchive';
 
 /** Built at call time in this module, so the refusal-class module never has to import this one back. */
 const weatherHistoryClass: WeatherRefusalClass = query => refusalParamClass('/v1/weather-history', 'INVALID_DATE', query) ?? undefined;
@@ -88,10 +89,17 @@ export function createWiredWeatherHandlers(options:{archiveFallback?:boolean,bou
     // The station rung leads both past lists: a measured station record for the day is what the ask is about, and the
     // grid rung follows as the disclosed fallback. stationRung:false is the rollback that restores the grid-only order.
     const station = options.stationRung===false ? [] : [ghcnStationDay];
-    const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[...station,archive.past]:[...station,archive.past,openMeteoArchiveWithFallback], forecastDay: [openMeteoForecastDay], stationRung: station.length>0 }, weatherHistoryClass);
+    // What the answer builder needs to describe the rung honestly: whether the index is loaded (an unloaded index may not
+    // be reported as a radius search that found nothing), and whether this input is a coordinate point (a coordinate ask
+    // is answered by the grid at that point, not by a station some kilometres away).
+    const stationContext = {
+        ...(station.length ? { station: { source: ghcnStationDay, indexLoaded: () => ghcnStationList() !== null } } : {}),
+        isCoordinatePoint: (l: string) => coordinatePoint(l) !== undefined,
+    };
+    const handlers = createWeatherObservationHandlers({ current: [noaa.current], past: options.archiveFallback===false?[...station,archive.past]:[...station,archive.past,openMeteoArchiveWithFallback], forecastDay: [openMeteoForecastDay], ...stationContext }, weatherHistoryClass);
     // Locations without a reviewed NOAA binding: a single source, Open-Meteo archive at a geocoded point, never blended.
     const bound = new Set(PAST_WEATHER_BINDINGS.map(b => b.location.toLowerCase()));
-    const unbound = createWeatherObservationHandlers({ current: [], past: [...station,openMeteoArchiveWithFallback], forecastDay: [openMeteoForecastDay], stationRung: station.length>0 }, weatherHistoryClass);
+    const unbound = createWeatherObservationHandlers({ current: [], past: [...station,openMeteoArchiveWithFallback], forecastDay: [openMeteoForecastDay], ...stationContext }, weatherHistoryClass);
     return {
         current: handlers.current,
         // WEATHER_FORECAST_VERIFY reads the Open-Meteo archive at the geocoded point for every place, including the

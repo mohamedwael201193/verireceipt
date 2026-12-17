@@ -76,3 +76,57 @@ describe('weather station rung: the answer a caller receives', () => {
     expect(createWiredWeatherHandlers({ stationRung: false }).pastSourceNames.some(n => n.includes('GHCN-Daily'))).toBe(false);
   });
 });
+
+describe('the rung must not claim what it did not do', () => {
+  it('says the station list was unavailable, never that no station within 30 km reported', async () => {
+    const station = source('station', NO_RECORD);
+    const grid = source('grid', { noRecord: true, station: 'ARCHIVEDEF0', date: '2020-07-28' });
+    const h = createWeatherObservationHandlers({
+      current: [], past: [station, grid], forecastDay: [],
+      // The boot fetch is fail-open, so the rung is present and its index unloaded at the same time.
+      station: { source: station, indexLoaded: () => false },
+      isCoordinatePoint: () => false,
+    });
+    const out = (await h.past({ location: 'Berlin', date: '2020-07-28' })) as Record<string, unknown>;
+    const answer = String(out.answer);
+    expect(answer).toContain('the GHCN station list was unavailable, so no station could be checked');
+    expect(answer).not.toContain('within 30 km');
+  });
+
+  it('does claim the radius search when the index is loaded and nothing in range reported', async () => {
+    const station = source('station', NO_RECORD);
+    const grid = source('grid', { noRecord: true, station: 'ARCHIVEDEF0', date: '2020-07-28' });
+    const h = createWeatherObservationHandlers({
+      current: [], past: [station, grid], forecastDay: [],
+      station: { source: station, indexLoaded: () => true },
+      isCoordinatePoint: () => false,
+    });
+    const out = (await h.past({ location: 'Berlin', date: '2020-07-28' })) as Record<string, unknown>;
+    expect(String(out.answer)).toContain('no GHCN station within 30 km reported this day');
+  });
+
+  it('does not consult the rung for a coordinate ask: the grid answers at the point', async () => {
+    let stationRead = 0;
+    const station = {
+      name: 'station',
+      approval: { termsUrl: 'https://example.test/terms', checkedAt: '2026-12-17', commercialUse: true, redistribution: true },
+      async read(q: { location: string; date: string }) { stationRead++; return { identity: weatherIdentity(q), sourceUrl: 'https://example.test/s', rawBody: '{}', observedAt: NOW, fetchedAt: NOW, value: STATION_DAY as never }; },
+    };
+    const h = createWeatherObservationHandlers({
+      current: [], past: [station, source('grid', GRID_DAY)], forecastDay: [],
+      station: { source: station, indexLoaded: () => true },
+      isCoordinatePoint: (l: string) => /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(l),
+    });
+    const out = (await h.past({ location: '52.54833,13.407822', date: '2020-07-28' })) as Record<string, unknown>;
+    expect(stationRead).toBe(0);
+    expect(out.weather_rung).toBe('grid_estimate');
+    expect(out.temp_max_c).toBe(27.3);
+  });
+
+  it('keeps a fourth attempted source in the answer class instead of dropping the count', async () => {
+    const { withAnswerClass, answerDiagnostics } = await import('../src/core/answerClass');
+    const payload: Record<string, unknown> = {};
+    withAnswerClass(payload, 'WEATHER_FORECAST_VERIFY_GENERAL', { weather_sources_tried: 4, weather_gate: 'eligible', weather_result: 'value' });
+    expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL', payload).answerClass?.weather_sources_tried).toBe(4);
+  });
+});
