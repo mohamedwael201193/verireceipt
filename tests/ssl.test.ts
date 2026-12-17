@@ -114,7 +114,11 @@ describe("TLS safety and classification", () => {
 });
 
 describe("real live TLS peers, no simulated certificates", () => {
-  for (const [host, expected] of [["google.com", true], ["github.com", true], ["expired.badssl.com", false], ["self-signed.badssl.com", false], ["wrong.host.badssl.com", false]] as const) {
+  // The three negative cases (expired, self-signed, wrong host) moved to tests/ssl-negative-certs.test.ts on 2026-12-17
+  // with fixed certificate bytes, because live badssl.com made this block's red set vary run to run and a varying red
+  // baseline is where a real regression hides. What stays HERE is the part only a live handshake can prove: that a real
+  // peer with a good certificate is verified and its exact DER chain is captured. Hosts chosen for staying up.
+  for (const [host, expected] of [["google.com", true], ["github.com", true]] as const) {
     it(`${host} -> certificate_valid=${expected} with exact DER evidence`, async () => {
       const result = await handleSsl({ host });
       expect(result.certificate_valid).toBe(expected);
