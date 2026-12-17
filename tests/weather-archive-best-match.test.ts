@@ -55,7 +55,11 @@ it('both model sets all-null keeps the honest no-record answer',async()=>{
   setup({era5Body:allNull(),bestMatchBody:allNull()});
   const out=await createWiredWeatherHandlers({boundNoaaFirst:true}).past({location:'Cairo',date:'2026-11-01'}) as Record<string,unknown>;
   expect(out).toMatchObject({temp_max_c:null,temp_min_c:null,precipitation_mm:null,data_status:'no_record'});
-  expect(String(out.answer)).toContain('returned no record');
+  // Pin the no-record sentence itself, not a substring that also survives inside the grid clause: this assertion was
+  // green while the sentence it named had changed, which is exactly what the reviewer caught. The station index is not
+  // loaded in this test, so the sentence must say so and must not claim a radius search that never ran.
+  expect(String(out.answer)).toContain('the GHCN station list was unavailable, so no station could be checked');
+  expect(String(out.answer)).not.toContain('within 30 km');
 });
 
 it('a best_match read that cannot be used leaves the ERA5 no-record answer standing, not a failure',async()=>{

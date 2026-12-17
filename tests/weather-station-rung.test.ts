@@ -1,7 +1,7 @@
 // The station rung on the ANSWER PATH: what a caller receives when a GHCN station reported the day, and what they
 // receive when no station did. Both cases run the real handler through the real validate/fields/answer closures with a
 // stub source, so this pins the shape a caller sees rather than the diff that produced it.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createWeatherObservationHandlers, weatherIdentity } from '../src/handlers/weatherSources';
 
 const NOW = new Date().toISOString();
@@ -78,31 +78,50 @@ describe('weather station rung: the answer a caller receives', () => {
 });
 
 describe('the rung must not claim what it did not do', () => {
+  const STATION_FILE = [
+    'GME00111445  52.4683   13.4039   48.0    BERLIN-TEMPELHOF                       10384',
+    'GME00127850  52.5253   13.4130   38.0    BERLIN-MITTE                           10384',
+    '',
+  ].join('\n');
+  const GEOCODE = JSON.stringify({ results: [{ name: 'Berlin', latitude: 52.52437, longitude: 13.41053, country: 'Germany', country_code: 'DE', admin1: 'State of Berlin', population: 3426354, feature_code: 'PPLC', timezone: 'Europe/Berlin' }] });
+
+  async function withRung(ncei: () => Response, run: (h: ReturnType<typeof createWeatherObservationHandlers>) => Promise<Record<string, unknown>>) {
+    const { parseStationList, setGhcnStationListForTests, resetGhcnStationListForTests, ghcnStationDay } = await import('../src/handlers/ghcnDaily');
+    setGhcnStationListForTests(parseStationList(STATION_FILE));
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', async (u: unknown) => (String(u).includes('geocoding-api') ? new Response(GEOCODE, { status: 200 }) : ncei()));
+    try {
+      const grid = source('grid', { noRecord: true, station: 'ARCHIVEDEF0', date: '2020-07-28' });
+      const h = createWeatherObservationHandlers({ current: [], past: [ghcnStationDay, grid], forecastDay: [], station: { source: ghcnStationDay } });
+      return await run(h);
+    } finally {
+      vi.unstubAllGlobals();
+      globalThis.fetch = originalFetch;
+      resetGhcnStationListForTests();
+    }
+  }
+
+  it('a station service that errors DEFERS, so the grid no-record still answers instead of a 502', async () => {
+    const out = await withRung(() => new Response('upstream is down', { status: 500 }), h => h.past({ location: 'Berlin', date: '2020-07-28' }) as Promise<Record<string, unknown>>);
+    expect(out.data_status).toBe('no_record');
+    expect(out.temp_max_c).toBeNull();
+    expect(String(out.answer)).toContain('the GHCN station service could not be read, so no station could be checked');
+  });
+
   it('says the station list was unavailable, never that no station within 30 km reported', async () => {
-    const station = source('station', NO_RECORD);
+    const { resetGhcnStationListForTests, ghcnStationDay } = await import('../src/handlers/ghcnDaily');
+    resetGhcnStationListForTests();
     const grid = source('grid', { noRecord: true, station: 'ARCHIVEDEF0', date: '2020-07-28' });
-    const h = createWeatherObservationHandlers({
-      current: [], past: [station, grid], forecastDay: [],
-      // The boot fetch is fail-open, so the rung is present and its index unloaded at the same time.
-      station: { source: station, indexLoaded: () => false },
-      isCoordinatePoint: () => false,
-    });
+    const h = createWeatherObservationHandlers({ current: [], past: [ghcnStationDay, grid], forecastDay: [], station: { source: ghcnStationDay } });
     const out = (await h.past({ location: 'Berlin', date: '2020-07-28' })) as Record<string, unknown>;
     const answer = String(out.answer);
     expect(answer).toContain('the GHCN station list was unavailable, so no station could be checked');
     expect(answer).not.toContain('within 30 km');
   });
 
-  it('does claim the radius search when the index is loaded and nothing in range reported', async () => {
-    const station = source('station', NO_RECORD);
-    const grid = source('grid', { noRecord: true, station: 'ARCHIVEDEF0', date: '2020-07-28' });
-    const h = createWeatherObservationHandlers({
-      current: [], past: [station, grid], forecastDay: [],
-      station: { source: station, indexLoaded: () => true },
-      isCoordinatePoint: () => false,
-    });
-    const out = (await h.past({ location: 'Berlin', date: '2020-07-28' })) as Record<string, unknown>;
-    expect(String(out.answer)).toContain('no GHCN station within 30 km reported this day');
+  it('does claim the radius search, in the words of what was measured, when a real search found nothing', async () => {
+    const out = await withRung(() => new Response('[]', { status: 200 }), h => h.past({ location: 'Berlin', date: '2020-07-28' }) as Promise<Record<string, unknown>>);
+    expect(String(out.answer)).toContain('no GHCN station within 30 km reported a complete daily summary for this day');
   });
 
   it('does not consult the rung for a coordinate ask: the grid answers at the point', async () => {
@@ -114,11 +133,12 @@ describe('the rung must not claim what it did not do', () => {
     };
     const h = createWeatherObservationHandlers({
       current: [], past: [station, source('grid', GRID_DAY)], forecastDay: [],
-      station: { source: station, indexLoaded: () => true },
+      station: { source: station },
       isCoordinatePoint: (l: string) => /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(l),
     });
     const out = (await h.past({ location: '52.54833,13.407822', date: '2020-07-28' })) as Record<string, unknown>;
     expect(stationRead).toBe(0);
+    // The coordinate answer is the same measurement it was before the rung existed, but it does now carry the rung field.
     expect(out.weather_rung).toBe('grid_estimate');
     expect(out.temp_max_c).toBe(27.3);
   });

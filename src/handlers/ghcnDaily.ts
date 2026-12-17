@@ -214,19 +214,31 @@ export const ghcnStationDay: ObservationSource<PastWeatherQuery, DailyArchiveRes
   approval: GHCN_STATION_APPROVAL,
   async read(q, signal) {
     const now = new Date().toISOString();
-    const v = await readStationDay({ location: q.location, date: q.date }, signal);
-    if (!v) {
-      // The evidence URL is an https URL of the endpoint this rung owns, because a non-https sourceUrl is rejected by
-      // the source runner before its no-record value can be deferred - which would turn an honest "no station had the
-      // day" into a 502 instead of the grid fallback. The body says exactly which of the two cases this is.
-      const loaded = ghcnStationList() !== null;
-      return { identity: weatherIdentity(q), sourceUrl: loaded ? GHCN_DAILY_URL : STATION_LIST_URL,
-        rawBody: JSON.stringify({ station_index_loaded: loaded, reason: loaded
-          ? 'no GHCN station within 30 km of the resolved point reported a complete daily summary for this date; this source read nothing usable'
-          : 'the GHCN station list is not loaded, so the station rung could not be read at all' }),
-        observedAt: now, fetchedAt: now, value: { noRecord: true, station: 'GHCN0000000', date: q.date } };
+    const noRecord = (outcome: 'no_row' | 'index_unavailable' | 'failed', sourceUrl: string, reason: string) => {
+      q.stationOutcome = outcome;
+      return { identity: weatherIdentity(q), sourceUrl, rawBody: JSON.stringify({ station_outcome: outcome, reason }),
+        observedAt: now, fetchedAt: now, value: { noRecord: true as const, station: 'GHCN0000000', date: q.date } };
+    };
+    try {
+      const v = await readStationDay({ location: q.location, date: q.date }, signal);
+      if (!v) {
+        // The evidence URL is an https URL of the endpoint this rung owns, because a non-https sourceUrl is rejected by
+        // the source runner before its no-record value can be deferred - which would turn an honest "no station had the
+        // day" into a 502 instead of the grid fallback.
+        const loaded = ghcnStationList() !== null;
+        return loaded
+          ? noRecord('no_row', GHCN_DAILY_URL, 'no GHCN station within 30 km of the resolved point reported a complete daily summary for this date; this source read nothing usable')
+          : noRecord('index_unavailable', STATION_LIST_URL, 'the GHCN station list is not loaded, so the station rung could not be read at all');
+      }
+      q.stationOutcome = 'ok';
+      return { identity: weatherIdentity(q), sourceUrl: String(v.sourceUrl), rawBody: String(v.rawBody),
+        observedAt: now, fetchedAt: now, value: v as unknown as DailyArchiveResult };
+    } catch (error) {
+      // A station service that errors is DEFERRED, not thrown. Thrown, the source runner counts it as a failed source
+      // and then refuses to use any deferred no-record - so an NCEI outage plus an all-null grid day became a 502 on a
+      // scored route where the honest answer is the grid's no-record. Deferred, the grid's no-record survives and the
+      // sentence says the station service could not be read.
+      return noRecord('failed', GHCN_DAILY_URL, 'the GHCN station service could not be read: ' + String((error as Error)?.message ?? 'unknown error').slice(0, 200));
     }
-    return { identity: weatherIdentity(q), sourceUrl: String(v.sourceUrl), rawBody: String(v.rawBody),
-      observedAt: now, fetchedAt: now, value: v as unknown as DailyArchiveResult };
   },
 };

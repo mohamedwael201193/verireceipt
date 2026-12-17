@@ -10,6 +10,12 @@ export interface CurrentWeatherQuery {
 export interface PastWeatherQuery {
     location: string;
     date: string;
+    /** What the GHCN station rung did for THIS ask, set by the rung itself. It lives on the query because the query is
+     *  the one object both the sources and the answer closure hold for a single request - so it is per-ask state with no
+     *  module-level mutable state and no cross-request leakage. The no-record sentence reads it so that it can say which
+     *  of the three things happened (nothing in range, list unavailable, service failed) instead of guessing from the
+     *  shape of the source list. */
+    stationOutcome?: 'ok' | 'no_row' | 'index_unavailable' | 'failed';
 }
 export interface WeatherSourceLists {
     current: readonly ObservationSource<CurrentWeatherQuery, StationObservation>[];
@@ -21,10 +27,6 @@ export interface WeatherSourceLists {
      *  so a count would name a source that never ran. */
     station?: {
         source: ObservationSource<PastWeatherQuery, DailyArchiveResult>;
-        /** Whether the station index is loaded. A sentence may only claim a radius search that could actually run: the
-         *  boot fetch is fail-open, so the rung is present and unloaded at the same time, and saying "no station within
-         *  30 km reported this day" then would contradict the rung's own evidence. */
-        indexLoaded: () => boolean;
     };
     /** Recognises a coordinate input. A coordinate ask names a POINT and is answered by the grid at that point, which is
      *  the behaviour that has been measured; a station some kilometres away is a different measurement, so the rung is
@@ -161,15 +163,20 @@ export function normalizeCallerDate(raw: string, now: Date = new Date()): string
 /** The no-record sentence. It states which sources were consulted and what each of them said, and it never claims a
  *  search that could not run: an unloaded station index is said to be unavailable, not to have found nothing within
  *  30 km. `stationInPlay` is false for a coordinate ask, where the rung is deliberately not consulted. */
-function noRecordSentence(query: { location: string; date: string }, v: Record<string, unknown>, lists: WeatherSourceLists, stationInPlay: boolean, consulted: number): string {
+function noRecordSentence(query: PastWeatherQuery, v: Record<string, unknown>, lists: WeatherSourceLists, stationInPlay: boolean, consulted: number): string {
     const grid = v.station === 'ARCHIVEDEF0'
         ? (v.coordinatePoint ? 'the Open-Meteo archive returned no record for the grid point at the coordinates you sent' : 'the Open-Meteo archive returned no record for the geocoded grid point')
         : 'the NOAA archive returned no record for bound station ' + String(v.station);
     if (!stationInPlay) return consulted > 1 ? 'both NOAA station archive and Open-Meteo archive returned no record' : grid;
-    if (lists.station && !lists.station.indexLoaded()) return 'the GHCN station list was unavailable, so no station could be checked, and ' + grid;
+    // Three things the rung can have done without serving a value, and the sentence says which. Only the last one is a
+    // claim about what stations reported; the others say plainly that nothing was checked.
+    const outcome = query.stationOutcome;
+    if (outcome === 'failed') return 'the GHCN station service could not be read, so no station could be checked, and ' + grid;
+    if (outcome === 'index_unavailable') return 'the GHCN station list was unavailable, so no station could be checked, and ' + grid;
+    if (outcome === undefined) return 'the GHCN station rung was not consulted, and ' + grid;
     return consulted > 2
-        ? 'no GHCN station within 30 km reported this day, and neither the NOAA station archive nor the Open-Meteo archive returned a record'
-        : 'no GHCN station within 30 km reported this day, and ' + grid;
+        ? 'no GHCN station within 30 km reported a complete daily summary for this day, and neither the NOAA station archive nor the Open-Meteo archive returned a record'
+        : 'no GHCN station within 30 km reported a complete daily summary for this day, and ' + grid;
 }
 
 export function createWeatherObservationHandlers(lists: WeatherSourceLists, classify?: WeatherRefusalClass) {
