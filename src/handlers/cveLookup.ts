@@ -75,7 +75,27 @@ export function parseMitreCve(id: string, url: string, raw: string): SourceRecor
     published: typeof json.cveMetadata.datePublished === "string" ? json.cveMetadata.datePublished : null,
     references: Array.isArray(cna.references) ? cna.references.map((r: Obj) => r.url).filter((s: unknown) => typeof s === "string") : [] };
 }
-let sourceCache = new PublicBodyCache(128, 60_000);
+// ITEM 1 (2026-12-17): a published CVE record is effectively immutable, so the body cache holds it for hours rather
+// than a minute. At 60 s a burst of asks on the same id re-read every source, and every re-read is another chance to
+// land on the NVD gate or on a slow MITRE read - the cache was feeding the failure it was supposed to absorb. The
+// receipt still says when the record was fetched (record_age_seconds per source), so a cached record is never
+// presented as a fresh read.
+const CVE_CACHE_TTL_MS = 6 * 60 * 60_000;
+const CVE_CACHE_ENTRIES = 128;
+/** The NVD gate closed before any request was made: a fact about our own spacing, not about NVD. Typed so a caller
+ * can tell it apart from a network failure and wait for the slot instead of reporting an outage. */
+/** How old the record we are serving is, in seconds. `fetchedAt` is the transport's own stamp (an ISO string), so it
+ * is parsed rather than assumed to be a number; an unparseable stamp yields null rather than a made-up age. */
+export function recordAgeSeconds(fetchedAt: unknown): number | null {
+  const at = typeof fetchedAt === "number" ? fetchedAt : typeof fetchedAt === "string" ? Date.parse(fetchedAt) : NaN;
+  return Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 1000)) : null;
+}
+
+export class NvdGated extends Error {
+  constructor(readonly waitMs: number) { super('NVD shared process budget unavailable'); this.name = 'NvdGated'; }
+}
+
+let sourceCache = new PublicBodyCache(CVE_CACHE_ENTRIES, CVE_CACHE_TTL_MS);
 let nvdBudget = new StartBudget(5, 30_001);
 let nextNvdStart = 0;
 let nvdStoppedUntil = 0;
@@ -83,7 +103,7 @@ let nvdStoppedUntil = 0;
 const triageCache=new TenMinuteObservation();
 export function resetCveTransportForTests(): void {
   triageCache.clear();
-  sourceCache = new PublicBodyCache(128, 60_000); nvdBudget = new StartBudget(5, 30_001);
+  sourceCache = new PublicBodyCache(CVE_CACHE_ENTRIES, CVE_CACHE_TTL_MS); nvdBudget = new StartBudget(5, 30_001);
   nextNvdStart = 0; nvdStoppedUntil = 0;
 }
 // Logging only: marks (never changes or wraps) an error thrown by a record parser, so the failure line can say "parse".
@@ -119,7 +139,17 @@ async function fetchRecord(url: string, parse: (raw: string) => SourceRecord): P
   const body = await sourceCache.get(url, async () => {
     if (url.startsWith('https://services.nvd.nist.gov/')) {
       const now = Date.now();
-      if (now < nvdStoppedUntil || now < nextNvdStart || !nvdBudget.take()) throw new Error('NVD shared process budget unavailable');
+      // ITEM 4 (2026-12-17): the gate used to throw inside the source read and be swallowed, so a 502 read as a MITRE
+      // problem with no trace of the gate. It now says which gate closed and how long until it opens, labelled and
+      // id-free like every other source line.
+      const stoppedFor = nvdStoppedUntil - now;
+      const spacingFor = nextNvdStart - now;
+      if (stoppedFor > 0 || spacingFor > 0 || !nvdBudget.take()) {
+        const reason = stoppedFor > 0 ? 'stopped' : spacingFor > 0 ? 'spacing' : 'budget';
+        const waitMs = Math.max(0, stoppedFor, spacingFor);
+        console.info(JSON.stringify({ event: 'cve_nvd_gated', reason, wait_bucket: waitMs === 0 ? 'none' : waitMs <= 1000 ? '0-1s' : waitMs <= 6000 ? '1-6s' : 'gt_6s' }));
+        throw new NvdGated(waitMs);
+      }
       nextNvdStart = now + 6001;
     }
     try {
@@ -211,7 +241,10 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
   const asOf = new Date().toISOString();
   const evidence = JSON.stringify({ cve_id: id, as_of: asOf, selected: chosen, nvd_enabled: nvdEnabled,
     source_policy: nvdEnabled ? "NVD explicitly enabled; aggregate egress ownership required" : "NVD disabled; published CVE record only, degraded single-source coverage",
-    sources: records.map((r) => ({ url: r.url, assessment: r.assessment, raw_body: r.raw, fetched_at: r.fetchedAt })),
+    sources: records.map((r) => ({ url: r.url, assessment: r.assessment, raw_body: r.raw, fetched_at: r.fetchedAt,
+      // How old the record we are serving is. With an hours-long cache this is the honest companion to the answer: a
+      // record read five hours ago is still valid and is not presented as a fresh read.
+      record_age_seconds: recordAgeSeconds(r.fetchedAt) })),
     unavailable_sources: outcomes.flatMap((r, i) => r?.status !== "fulfilled" ? [i === 0 ? nvd : mitre] : []) });
   const receipt = makeReceipt(INTENT, winner.url, evidence, `${candidates.length}/2 published CVSS v3 assessments; source agreement, not independent scoring`);
   receipt.fetched_at = winner.fetchedAt ?? asOf;
@@ -321,7 +354,10 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
   const evidence = JSON.stringify({ triage_signals:signals,priority,priority_rule:PRIORITY_RULE,cve_id: id, as_of: asOf, selected: chosen, nvd_enabled: nvdEnabled,
     source_policy: nvdEnabled ? "NVD explicitly enabled; aggregate egress ownership required" : "NVD disabled; published CVE record only, degraded single-source coverage",
     contract_note: `cvss_base_score is the published CVSS v${chosen.version} base score; not an EPSS probability or percentile`,
-    sources: records.map((r) => ({ url: r.url, assessment: r.assessment, raw_body: r.raw, fetched_at: r.fetchedAt })),
+    sources: records.map((r) => ({ url: r.url, assessment: r.assessment, raw_body: r.raw, fetched_at: r.fetchedAt,
+      // How old the record we are serving is. With an hours-long cache this is the honest companion to the answer: a
+      // record read five hours ago is still valid and is not presented as a fresh read.
+      record_age_seconds: recordAgeSeconds(r.fetchedAt) })),
     unavailable_sources: outcomes.flatMap((r, i) => r?.status !== "fulfilled" ? [i === 0 ? nvd : mitre] : []) });
   const receipt = makeReceipt(TRIAGE_INTENT, winner.url, evidence, `${candidates.length}/2 published CVSS v${chosen.version} assessments; source agreement, not independent scoring`);
   receipt.fetched_at = winner.fetchedAt ?? asOf;
