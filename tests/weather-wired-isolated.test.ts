@@ -67,9 +67,14 @@ it('unbound locations fail closed for current and past without touching the netw
     try {
         const h = createWiredWeatherHandlers({archiveFallback:false});
         expect(h.currentSourceNames).toEqual(['NOAA AviationWeather measured METAR']);
-        expect(h.pastSourceNames).toEqual(['NOAA NCEI measured daily station archive']);
+        // The GHCN station rung leads the past list; archiveFallback:false only removes the Open-Meteo grid leg.
+        expect(h.pastSourceNames).toEqual(['NOAA GHCN-Daily station day (nearest reporting station within 30 km)', 'NOAA NCEI measured daily station archive']);
         await expect(h.current({ location: 'Atlantis' })).rejects.toMatchObject({ status: 502, code: 'APPROVED_SOURCES_UNAVAILABLE' });
+        // The current leg never touches the network for an unresolvable place.
+        expect(fetchSpy).not.toHaveBeenCalled();
         await expect(h.past({ location: 'Atlantis', date: '2026-11-20' })).rejects.toMatchObject({ status: 502, code: 'APPROVED_SOURCES_UNAVAILABLE' });
+        // No network at all on the past leg either: the station rung has no index loaded in this test, so it returns before
+        // it geocodes, and the bound-only NOAA leg never reads an unbound place. The answer is still the fail-closed 502.
         expect(fetchSpy).not.toHaveBeenCalled();
         expect(saveReceipt).not.toHaveBeenCalled();
     }
@@ -83,16 +88,21 @@ it('routes /v1/weather and /v1/weather-history are wired: current fails closed, 
     vi.stubGlobal('fetch', fetchSpy);
     const app = buildServer();
     try {
+        const bootCalls = fetchSpy.mock.calls.length;
         const current = await app.inject({ method: 'GET', url: '/v1/weather?location=Atlantis' });
         expect(current.statusCode).toBe(502);
         expect(current.json().code).toBe('APPROVED_SOURCES_UNAVAILABLE');
-        expect(fetchSpy).not.toHaveBeenCalled();
+        // The current leg makes no call of its own; only the boot index fetch has happened so far.
+        expect(fetchSpy.mock.calls.length).toBe(bootCalls);
         const past = await app.inject({ method: 'GET', url: '/v1/weather-history?location=Atlantis&date=2026-11-20' });
         expect(past.statusCode).toBe(200);
         expect(past.json()).toMatchObject({ location: 'Atlantis', data_status: 'location_unresolved', reason_code: 'LOCATION_UNRESOLVED', temp_max_c: null, temp_min_c: null, precipitation_mm: null, measured: false, receipt_stored: false, verdict: 'unverified', confidence: 0 });
         expect(past.json().receipt.audit_url).toBeUndefined();
-        // past history may ask the geocoder only; an unresolvable place never reaches the archive.
-        expect(fetchSpy.mock.calls.map((c) => String(c[0]).split('?')[0])).toEqual(['https://geocoding-api.open-meteo.com/v1/search']);
+        // past history may ask the geocoder only; an unresolvable place never reaches the archive or a station read.
+        // The first call is the station-list index that buildServer() fetches at boot - it is the rung's own index, not
+        // part of this request, and its body here is not a station file so the rung stays unavailable and returns before
+        // it geocodes.
+        expect(fetchSpy.mock.calls.map((c) => String(c[0]).split('?')[0])).toEqual(['https://www.ncei.noaa.gov/pub/data/ghcn/daily/ghcnd-stations.txt', 'https://geocoding-api.open-meteo.com/v1/search']);
     }
     finally {
         await app.close();

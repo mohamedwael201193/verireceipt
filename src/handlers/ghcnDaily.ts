@@ -22,9 +22,12 @@ export const STATION_LIST_TIMEOUT_MS = 120_000;
 export const STATION_LIST_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
 
 import { resolveArchiveLocation } from './openMeteoArchive';
+import { weatherIdentity, type PastWeatherQuery } from './weatherSources';
+import type { ObservationSource, SourceApproval } from '../core/observedSources';
+import type { DailyArchiveResult } from './weatherObservations';
 
 export interface StationIndex { ids: string[]; lat: Float64Array; lon: Float64Array }
-export interface StationPick { id: string; distanceKm: number; name: string | null; tmax: number | null; tmin: number | null; prcp: number | null; condition: string | null; weatherTypes: string[]; attributes: Record<string, string> }
+export interface StationPick { id: string; distanceKm: number; stationLat: number; stationLon: number; name: string | null; tmax: number | null; tmin: number | null; prcp: number | null; condition: string | null; weatherTypes: string[]; attributes: Record<string, string> }
 
 /** GHCN-Daily's own daily weather-type flags (WT01..WT22). The station reports these as present-or-absent for the day;
  *  a word derived from them is the STATION'S record, not an inference from precipitation. Measured 2026-12-17: a US
@@ -69,11 +72,11 @@ function distanceKm(aLat: number, aLon: number, bLat: number, bLon: number): num
 }
 
 /** The k nearest stations to a point, nearest first, inside the radius. Pure: no network, no state. */
-export function nearestStations(ix: StationIndex, lat: number, lon: number, k = STATION_CANDIDATES, radiusKm = STATION_RADIUS_KM): Array<{ id: string; distanceKm: number }> {
-  const out: Array<{ id: string; distanceKm: number }> = [];
+export function nearestStations(ix: StationIndex, lat: number, lon: number, k = STATION_CANDIDATES, radiusKm = STATION_RADIUS_KM): Array<{ id: string; distanceKm: number; lat: number; lon: number }> {
+  const out: Array<{ id: string; distanceKm: number; lat: number; lon: number }> = [];
   for (let i = 0; i < ix.ids.length; i++) {
     const d = distanceKm(lat, lon, ix.lat[i], ix.lon[i]);
-    if (d <= radiusKm) out.push({ id: ix.ids[i], distanceKm: Math.round(d * 100) / 100 });
+    if (d <= radiusKm) out.push({ id: ix.ids[i], distanceKm: Math.round(d * 100) / 100, lat: ix.lat[i], lon: ix.lon[i] });
   }
   out.sort((a, b) => a.distanceKm - b.distanceKm);
   return out.slice(0, k);
@@ -93,7 +96,7 @@ export function stationDayUrl(ids: string[], date: string): string {
 /** The nearest candidate that actually has a row for the day. A station with no row contributes nothing; a value that is
  *  not a finite number is not a value. Returns null when no candidate reported, which is the caller's signal to fall
  *  back to the grid rather than to answer nulls. */
-export function pickStationDay(body: string, candidates: Array<{ id: string; distanceKm: number }>, date: string): StationPick | null {
+export function pickStationDay(body: string, candidates: Array<{ id: string; distanceKm: number; lat?: number; lon?: number }>, date: string): StationPick | null {
   let rows: unknown;
   try { rows = JSON.parse(body); } catch { return null; }
   if (!Array.isArray(rows)) return null;
@@ -116,7 +119,7 @@ export function pickStationDay(body: string, candidates: Array<{ id: string; dis
     const weatherTypes = Object.keys(STATION_WEATHER_TYPES).filter(code => String(r[code] ?? '').trim() === '1');
     const condition = CONDITION_PRECEDENCE.find(code => weatherTypes.includes(code));
     return {
-      id: c.id, distanceKm: c.distanceKm, name: typeof r.NAME === 'string' ? r.NAME : null, tmax, tmin, prcp,
+      id: c.id, distanceKm: c.distanceKm, stationLat: c.lat ?? NaN, stationLon: c.lon ?? NaN, name: typeof r.NAME === 'string' ? r.NAME : null, tmax, tmin, prcp,
       condition: condition ? STATION_WEATHER_TYPES[condition] : null, weatherTypes, attributes,
     };
   }
@@ -188,12 +191,42 @@ export async function readStationDay(
   return {
     date: q.date, station: pick.id, name: pick.name ?? pick.id,
     tempMaxC: pick.tmax, tempMinC: pick.tmin, precipitationMm: pick.prcp ?? 0,
-    latitude: place.c.latitude, longitude: place.c.longitude,
+    latitude: pick.stationLat, longitude: pick.stationLon,
     tracePrecipitation: false, condition: pick.condition ?? undefined,
     method: 'ghcn_daily_station',
     reportingPeriod: 'GHCN-Daily daily summary, the station\'s own reporting day',
     rawBody: raw, sourceUrl: stationDayUrl(candidates.map(c => c.id), q.date),
-    attributes: { station_distance_km: pick.distanceKm, station_weather_types: pick.weatherTypes.join(','), ...pick.attributes },
+    attributes: { station_distance_km: String(pick.distanceKm), station_weather_types: pick.weatherTypes.join(','), place_latitude: String(place.c.latitude), place_longitude: String(place.c.longitude), ...pick.attributes },
     resolved_place: (place.geo?.pick?.name ? `${place.geo.pick.name}, ${place.geo.pick.country_code}` : undefined),
   };
 }
+
+/** Terms for the NCEI access service: US government public domain, same posture as the other NOAA legs. */
+export const GHCN_STATION_APPROVAL: SourceApproval = {
+  termsUrl: 'https://www.noaa.gov/disclaimer', checkedAt: '2026-12-17', commercialUse: true, redistribution: true,
+};
+
+/** The station rung as a WFV source. It sits AHEAD of the archive grid in the source list: a measured station record
+ *  for the day is what the ask is about, and the grid is the fallback that says it is a grid. A day no candidate
+ *  reported returns the no-record shape, which defers to the next source rather than answering nulls. */
+export const ghcnStationDay: ObservationSource<PastWeatherQuery, DailyArchiveResult> = {
+  name: 'NOAA GHCN-Daily station day (nearest reporting station within 30 km)',
+  approval: GHCN_STATION_APPROVAL,
+  async read(q, signal) {
+    const now = new Date().toISOString();
+    const v = await readStationDay({ location: q.location, date: q.date }, signal);
+    if (!v) {
+      // The evidence URL is an https URL of the endpoint this rung owns, because a non-https sourceUrl is rejected by
+      // the source runner before its no-record value can be deferred - which would turn an honest "no station had the
+      // day" into a 502 instead of the grid fallback. The body says exactly which of the two cases this is.
+      const loaded = ghcnStationList() !== null;
+      return { identity: weatherIdentity(q), sourceUrl: loaded ? GHCN_DAILY_URL : STATION_LIST_URL,
+        rawBody: JSON.stringify({ station_index_loaded: loaded, reason: loaded
+          ? 'no GHCN station within 30 km of the resolved point reported a complete daily summary for this date; this source read nothing usable'
+          : 'the GHCN station list is not loaded, so the station rung could not be read at all' }),
+        observedAt: now, fetchedAt: now, value: { noRecord: true, station: 'GHCN0000000', date: q.date } };
+    }
+    return { identity: weatherIdentity(q), sourceUrl: String(v.sourceUrl), rawBody: String(v.rawBody),
+      observedAt: now, fetchedAt: now, value: v as unknown as DailyArchiveResult };
+  },
+};

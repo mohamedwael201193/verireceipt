@@ -140,7 +140,11 @@ it('reads the station day for a place and date, and says which station it came f
   expect(v!.precipitationMm).toBe(0);
   expect(v!.method).toBe('ghcn_daily_station');
   expect(String(v!.name)).toContain('BERLIN TEMPELHOF');
-  expect((v!.attributes as Record<string, unknown>).station_distance_km).toBeGreaterThan(6);
+  // The distance is carried as a string attribute (attributes is Record<string,string>), so the value is parsed here.
+  expect(Number((v!.attributes as Record<string, unknown>).station_distance_km)).toBeGreaterThan(6);
+  // The station's own coordinates, not the requested point: the pick now carries them from the index.
+  expect(Number(v!.latitude)).toBeCloseTo(52.4683, 4);
+  expect(Number(v!.longitude)).toBeCloseTo(13.4039, 4);
   // One station request for every candidate, never one request per station.
   expect(seen.filter(u => u.includes('ncei.noaa.gov')).length).toBe(1);
 });

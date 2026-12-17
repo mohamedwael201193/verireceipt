@@ -39,7 +39,9 @@ it('an all-null ERA5 day is served from best_match, disclosed as a substitution 
   expect(String(out.source)).toContain('models=best_match');
   expect(calls.some(u=>!u.includes('models=')&&u.includes('archive-api'))).toBe(true);
   expect(calls.some(u=>u.includes('models=best_match'))).toBe(true);
-  expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toEqual({weather_sources_tried:2,weather_gate:'eligible',weather_result:'value'});
+  // Three sources are attempted on this path now: the GHCN station rung, the NOAA archive leg, then the Open-Meteo
+  // archive with its best_match substitution. The count is the attempt count, so it moved from 2 to 3 with the rung.
+  expect(answerDiagnostics('WEATHER_FORECAST_VERIFY_GENERAL',out).answerClass).toEqual({weather_sources_tried:3,weather_gate:'eligible',weather_result:'value'});
 });
 
 it('an ERA5 day with values never reads best_match',async()=>{
