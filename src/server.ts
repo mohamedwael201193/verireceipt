@@ -20,7 +20,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { MAX_HANDLER_DEADLINE_MS, SOCKET_HEADROOM_MS } from "./core/requestBudget";
 import { handleTx } from "./handlers/txLookup";
 import { handleFilings } from "./handlers/filings";
-import { handleTvl, startTvlListsRefreshTimer, stopTvlListsRefreshTimer, tvlDiskListsPresent, warmLists } from "./handlers/tvl";
+import { handleTvl, startTvlListsRefreshTimer, stopTvlListsRefreshTimer, tvlDiskListsPresent, tvlListsCacheProbe, warmLists } from "./handlers/tvl";
 import { handleRoute } from "./handlers/optimalRoute";
 import { handleGridPrice, stopGridDemoRefreshes } from "./handlers/gridPrice";
 import { handleValidator } from "./handlers/validator";
@@ -33,7 +33,7 @@ import { handleCrossChainState } from "./handlers/crossChainState";
 import { handleReserveAttestation } from "./handlers/reserveAttestation";
 import { handleThreatIndicator } from "./handlers/threatIntel";
 import { handleUrlScan } from "./handlers/urlScan";
-import { handleWeatherForecast } from "./handlers/weatherForecast";
+import { handleWeatherForecast, reversePlaceCacheProbe } from "./handlers/weatherForecast";
 import { handleVendorVerify } from "./handlers/vendorVerify";
 import { handlePaymentMethod } from "./handlers/paymentMethod";
 import { handleUrlSafe } from "./handlers/urlSafe";
@@ -68,7 +68,7 @@ import { handleEventOutcome } from "./handlers/eventOutcome";
 import { handleTravelDisruption } from "./handlers/travelDisruption";
 import { handleEmailSecurity } from "./handlers/emailSecurity";
 import { exactQuery, firstValueQuery, ignoredQueryKeys, repeatedQueryKeys, withIgnoredKeys, withQueryNotes } from "./core/exactQuery";
-import { intentFor, diagnosticErrorCode, recordRequestArrival, recordRequestCompletion, requestMetricsSnapshot } from "./core/requestMetrics";
+import { intentFor, diagnosticErrorCode, recordRequestArrival, recordCallerAbort, recordRequestCompletion, recordSlowRequest, requestMetricsSnapshot } from "./core/requestMetrics";
 import { handleMacro } from "./handlers/macroEconomic";
 import { handleWashTrading } from "./handlers/washTrading";
 import { handleTokenHolders, holderUpstreamForQuery, startHolderBootWarm, stopHolderBootWarm } from "./handlers/tokenHolders";
@@ -94,6 +94,7 @@ import { saveReceipt, saveAnswerCapture } from "./core/storage";
 import { captureAnswer } from "./core/answerCapture";
 import { registerAccuracyRoute } from "./core/accuracy";
 import { getJobsSnapshot, getLoopLagSnapshot, startLoopLagSampler } from "./core/loopLag";
+import { processStateSnapshot, registerCacheProbe, startProcessStateSampler } from "./core/processState";
 import {
   INTENT_PRIMARY_UPSTREAM,
   getUpstreamsSnapshot,
@@ -286,7 +287,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const requestErrorLabels = new WeakMap<object, string>(); // fixed internal ApiError.logLabel values, for the refusal_param_class log line only
   const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}>();
   const requestNullAnswers = new WeakMap<object, {disclosedNull:true;nullStatus:string}>(); // any 200 payload whose own liquidity_usd is null; only /v1/liquidity consumes it (requestMetrics), fixed labels only
-  app.addHook("preSerialization",async(request,reply,payload)=>{
+  app.addHook("preSerialization",async(request,reply,payload)=>{ const mark = phaseMarks.get(request); if (mark) mark.serializing = process.hrtime.bigint();
     try { if(reply.statusCode===200){const intent=payload && typeof payload==='object' ? Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(payload,'receipt')?.value??{},'intent')?.value : undefined;
       const routeIntent=intentFor(request.routeOptions.url);
       if(typeof intent==='string'||routeIntent!=='other'){const intentName=typeof intent==='string'?intent:routeIntent;const diag=answerDiagnostics(intentName,payload);requestAnswers.set(request,diag);
@@ -303,13 +304,37 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
         setImmediate(() => { void captureAnswer({ intent: intentName, query: request.query, payload, answerClass: diag.answerClass, save: captureSave }); });}
       if(payload&&typeof payload==='object'){const d=Object.getOwnPropertyDescriptor(payload,'liquidity_usd');if(d&&'value' in d&&d.value===null){const s=Object.getOwnPropertyDescriptor(payload,'data_status')?.value;requestNullAnswers.set(request,{disclosedNull:true,nullStatus:typeof s==='string'?s:'other'});}}} }catch{}return payload;
   });
-  app.addHook("onRequest", async (request) => {
+  // CALLER-ABORT ELAPSED TIME (2026-12-17): the socket close is the only place a request the caller abandoned is
+  // visible. `delivered` is set by onResponse, which runs before the close on a completed request, so a delivered
+  // response can never be recorded as an abort; recordCallerAbort refuses it a second time and dedupes per request.
+  const deliveredResponses = new WeakSet<object>();
+  // SLOW-REQUEST PHASES (2026-12-17): three marks the server can take without a handler's help, so the record can say
+  // which phase dominated instead of only that a request was slow. routing = before the handler ran, handler = the
+  // handler itself, serialize = reply built and put on the wire.
+  const phaseMarks = new WeakMap<object, { routed?: bigint; serializing?: bigint }>();
+  app.addHook("onRequest", async (request, reply) => {
+    phaseMarks.set(request, {});
     requestStart.set(request, process.hrtime.bigint());
     recordRequestArrival(request.routeOptions.url, request.query, { method: request.method, url: request.url });
+    reply.raw.once("close", () => {
+      const started = requestStart.get(request);
+      const elapsedMs = started === undefined ? 0 : Number(process.hrtime.bigint() - started) / 1e6;
+      recordCallerAbort(request, request.routeOptions.url, elapsedMs, deliveredResponses.has(request) || reply.raw.writableFinished === true, reply.raw.headersSent);
+    });
   });
+  app.addHook("preHandler", async (request) => { const m = phaseMarks.get(request); if (m) m.routed = process.hrtime.bigint(); });
   app.addHook("onResponse", async (request, reply) => {
+    deliveredResponses.add(request);
     const started = requestStart.get(request);
     const elapsedMs = started === undefined ? 0 : Number(process.hrtime.bigint() - started) / 1e6;
+    const marks = phaseMarks.get(request);
+    const at = (t?: bigint) => (t === undefined || started === undefined ? 0 : Number(t - started) / 1e6);
+    const serializeStart = at(marks?.serializing ?? undefined);
+    recordSlowRequest(request.routeOptions.url, elapsedMs, {
+      routing_ms: at(marks?.routed ?? undefined),
+      handler_ms: Math.max(0, serializeStart - at(marks?.routed ?? undefined)),
+      serialize_ms: Math.max(0, elapsedMs - serializeStart),
+    });
     recordRequestCompletion(request.routeOptions.url, reply.statusCode, elapsedMs, { query: request.query, errorCode: requestErrors.get(request), rawErrorCode: requestRawErrors.get(request), errorLabel: requestErrorLabels.get(request), errorFields: requestErrorFields.get(request), ...requestAnswers.get(request), ...requestNullAnswers.get(request) });
   });
 
@@ -326,6 +351,11 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   // the app itself. Starting it here (not only in main()) keeps the
   // /health fields live for every server built in tests too.
   startLoopLagSampler();
+  // PROCESS STATE (2026-12-17): the caches /health reports, then the sampler that reads them on a timer. Additive only:
+  // no existing /health field changes shape, and nothing here runs on a request path.
+  registerCacheProbe("tvl_lists", tvlListsCacheProbe);
+  registerCacheProbe("weather_reverse_places", reversePlaceCacheProbe);
+  startProcessStateSampler();
 
   app.setErrorHandler((err, request, reply) => {
     if (err instanceof ApiError) {
@@ -393,6 +423,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       // /health never awaits the database.
       storage: getStorageHealth(),
       requests: requestMetricsSnapshot(),
+      process_state: processStateSnapshot(),
     };
   });
 

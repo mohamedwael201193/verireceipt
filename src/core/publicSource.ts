@@ -115,4 +115,13 @@ export class PublicBodyCache {
     }).finally(() => this.pending.delete(key));
     this.pending.set(key, request); return request.then(body => ({ ...body }));
   }
+
+  /** What the cache holds, for the health snapshot. Age is measured from when the body was stored (its expiry minus
+   * the TTL), so it is the real age rather than a zero: a cache that always reports age zero cannot tell a warm server
+   * from one that just re-read everything. */
+  stats(now: number = this.now()): { entries: number; oldest_age_ms: number | null; newest_age_ms: number | null } {
+    if (this.entries.size === 0) return { entries: 0, oldest_age_ms: null, newest_age_ms: null };
+    const ages = [...this.entries.values()].map((e) => Math.max(0, now - (e.expires - this.ttlMs)));
+    return { entries: this.entries.size, oldest_age_ms: Math.max(...ages), newest_age_ms: Math.min(...ages) };
+  }
 }

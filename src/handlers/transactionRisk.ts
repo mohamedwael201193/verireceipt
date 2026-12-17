@@ -192,6 +192,15 @@ export interface SdnCorpus { addresses: string[]; families: string[]; body: stri
  * account, and a legacy Bitcoin address is base58 starting with 1 or 3, so shape alone both invents a family and
  * misses a real match against the address it is looking at.
  */
+/** The family a transaction hash belongs to, from its shape alone: an EVM hash is 0x plus 32 bytes, a Solana
+ * signature is base58 and 64 bytes long. `found_chain: "none"` cannot tell an EVM miss from a Solana one, and those
+ * are different problems: one is a chain we probe and missed, the other is a family we may not probe at all. */
+export function chainFamilyOf(hash: string): "evm" | "solana" | "other" {
+  if (/^0x[0-9a-fA-F]{64}$/.test(hash)) return "evm";
+  if (/^[1-9A-HJ-NP-Za-km-z]{80,96}$/.test(hash)) return "solana";
+  return "other";
+}
+
 export function familyFromTag(tag: string): SdnFamily | null {
   switch (tag.toUpperCase()) {
     case "ETH": return "evm";
@@ -986,6 +995,15 @@ async function probeChains(hash: string, deadline: number): Promise<{ hits: { ch
 
 /** The request ran out of its own budget. Same shape as every other limitation answer, with the stage named, and one
  * structured log line per request so the budget can be judged from data instead of from judgement. */
+/** The answer class for a hash we could not grade. One builder for both limitation paths, so the chain family cannot
+ * go missing from one of them: `found_chain: "none"` alone cannot tell an EVM miss from a Solana one, and those are
+ * different problems - one is a chain we probe and missed, the other may be a family we never probe. */
+export function limitationClass(foundChain: string | null, txHash: string, probe: { errors: number | null } | null): Record<string, unknown> {
+  return { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: foundChain ?? "none", chain_family: chainFamilyOf(txHash),
+    // A stage that never ran has no error count, and "0 errors" is a claim about a measurement that did not happen.
+    ...(probe === null || probe.errors === null ? {} : { probe_errors_bucket: probe.errors > 0 ? "1+" : "0" }) };
+}
+
 async function budgetLimitationAnswer(txHash: string, chain: string | null, stage: string, probe: ProbeRecord, fetchedAt: string, startedAt: number, note = "", quorumRan = false): Promise<Record<string, unknown>> {
   const elapsed = Date.now() - startedAt;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: elapsed, stage, cut: true, chain }));
@@ -1033,9 +1051,7 @@ async function quorumLimitationAnswer(txHash: string, chain: string | null, code
     source: chain
       ? `Located on ${chain}; the 2-of-N quorum did not produce a grade; fetched ${fetchedAt}`
       : `No chain was settled and no quorum produced a grade; fetched ${fetchedAt}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: chain,
-      // A stage that never ran has no error count, and "0 errors" is a claim about a measurement that did not happen.
-      ...(probe.errors === null ? {} : { probe_errors_bucket: probe.errors > 0 ? "1+" : "0" }) });
+    INTENT, limitationClass(chain, txHash, probe));
 }
 
 /** Grade a hash the probe located on exactly one chain: that chain's own 2-of-N quorum, the unchanged rubric. */
@@ -1059,7 +1075,7 @@ async function unscreenedFamilyAnswer(chain: string, txHash: string, sdn: SdnCor
     sanctions_screened: false, sanctions_match: null, sdn_families: sdn.families, receipt_status: receiptStatus,
   }, receipt, { answer, verdict: "unverified", confidence: 0,
     source: `${SDN_URL}; the corpus covers ${families} and cannot screen an EVM address; fetched ${fetchedAt}` }),
-    INTENT, { mode: "hash_lookup", risk_level_out: null, signal_count: signalBucket(0), found_chain: "none" });
+    INTENT, limitationClass("none", txHash, null));
 }
 
 async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, probe: ProbeRecord, fetchedAt: string, deadline: number, startedAt: number): Promise<Record<string, unknown>> {
