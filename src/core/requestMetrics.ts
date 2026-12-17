@@ -409,6 +409,9 @@ function tvlAsk(
   query: unknown,
   served: { status?: number; receiptId?: unknown; reasonCode?: unknown } = {},
   answerClass?: unknown,
+  // The arrival line carries the shape only, as every other route does; the COMPLETION line carries the value. That
+  // split is why this is a flag rather than a default: one call site wants the ask, the other deliberately does not.
+  includeAsk = false,
 ): Record<string, string> {
   if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
   // THE ASK AND WHAT IT RESOLVED TO (2026-12-17). Until today this logged the protocol on SERVED answers only, so the
@@ -423,10 +426,14 @@ function tvlAsk(
   const cls = answerClass !== null && typeof answerClass === "object" ? (answerClass as Record<string, unknown>) : undefined;
   const resolution = typeof cls?.tvl_resolution === "string" ? cls.tvl_resolution : undefined;
   const candidates = typeof cls?.candidates_considered === "string" ? cls.candidates_considered : undefined;
-  const isServed = served.status === 200 && typeof served.receiptId === "string" && served.reasonCode === undefined;
-  if (!isServed && resolution === undefined) return {};
+  // THE ASK IS LOGGED EVEN WHEN THE READ FAILS (2026-12-17, reviewer finding 1). The served/miss gate below used to
+  // decide whether the ask was worth recording at all, and that left the one case the instrument exists for invisible: an
+  // ask that RESOLVED and then failed upstream (DEFILLAMA_UNAVAILABLE_*) recorded neither the protocol nor a resolution,
+  // so the next TVL failure would read exactly as blank as the last one. The gate now governs only the resolution and the
+  // candidate count, which are claims about what happened; the protocol is the ask and is recorded whenever it is a plain
+  // bounded name, whatever the outcome. Everything else in the request is still never read.
   const out: Record<string, string> = {};
-  if (protocol !== undefined) out.protocol = protocol;
+  if (includeAsk && protocol !== undefined) out.protocol = protocol;
   if (resolution !== undefined) out.tvl_resolution = resolution;
   if (candidates !== undefined) out.candidates_considered = candidates;
   return out;
@@ -516,7 +523,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
-        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }, answerClass),
+        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }, answerClass, true),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }

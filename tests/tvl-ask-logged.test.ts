@@ -28,20 +28,27 @@ it('logs the protocol string on the completion line of a SERVED TVL answer', () 
   expect(done.request_shape).toMatchObject({ param_count: 1 });
 });
 
-it('never logs the protocol string on a refusal - including the 200 refusal this service actually serves', () => {
-  // The live shape, taken from the 19:24Z probe of not-a-real-protocol-zzz: HTTP 200, data_status
-  // protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND - and a receipt in the body, which is why the receipt test
-  // alone is not what excludes a refusal. The reason code is the lock that holds; the receipt requirement is the
-  // convenience, and the receipt id does not survive extraction into the log details anyway. This case passes a receipt
-  // id deliberately, so only the reason-code lock can keep the value out.
-  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY', reasonCode: 'PROTOCOL_NOT_FOUND' });
-  // And a refusal that reaches the log with no receipt id at all.
-  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, reasonCode: 'PROTOCOL_NOT_FOUND' });
-  // And the 422 shape the policy test uses.
-  recordRequestCompletion('/v1/tvl', 422, 5, { query: { protocol: 'Secret-Protocol-Zq31337 Polygon' }, errorCode: 'PROTOCOL_NOT_FOUND' });
+it('logs only a plain bounded protocol name on a refusal, and never any other caller text', () => {
+  // THE INTENT IS UNCHANGED AND THE RULE MOVED (2026-12-17, reviewer finding 1 + the parent's ruling): a refusal line
+  // must never become a dumping ground for whatever a caller put in the query. What changed is that a plain protocol
+  // name IS now recorded on a refusal too, because an ask that resolved and then failed upstream recorded nothing at
+  // all, and that is the case this instrument exists for. So the lock is the value's own bound, not the outcome:
+  // printable ASCII, 1 to 64 characters, and nothing else from the request - never the query string, the body or the
+  // headers. These are the live shapes: the 200 refusal with a receipt (19:24Z probe of not-a-real-protocol-zzz), the
+  // same with no receipt, and the 422.
+  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'not-a-real-protocol-zzz' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY', reasonCode: 'PROTOCOL_NOT_FOUND' });
+  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'not-a-real-protocol-zzz' }, reasonCode: 'PROTOCOL_NOT_FOUND' });
+  recordRequestCompletion('/v1/tvl', 422, 5, { query: { protocol: 'not-a-real-protocol-zzz' }, errorCode: 'PROTOCOL_NOT_FOUND' });
+  // A name that is not plain - a script tag, and a value past the bound - is never recorded as text.
+  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: '<script>Secret-Zq31337</script>' }, reasonCode: 'PROTOCOL_NOT_FOUND' });
+  recordRequestCompletion('/v1/tvl', 200, 5, { query: { protocol: 'a'.repeat(65) }, reasonCode: 'PROTOCOL_NOT_FOUND' });
   const all = lines.join('\n');
-  for (const bad of ['Secret', 'Zq31337', 'Polygon']) expect(all).not.toContain(bad);
-  expect(parsed().every((o) => o.protocol === undefined)).toBe(true);
+  expect(all).not.toContain('script');
+  expect(all).not.toContain('Secret');
+  expect(all).not.toContain('a'.repeat(65));
+  // The plain name is recorded, and the rest of the request still is not.
+  expect(parsed().filter((o) => o.event === 'request_complete').map((o) => o.protocol)).toEqual(['not-a-real-protocol-zzz', 'not-a-real-protocol-zzz', 'not-a-real-protocol-zzz', undefined, undefined]);
+  expect(all).not.toContain('rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY');
 });
 
 it('logs it on a 200 that carries a receipt and no reason code, which is what a served answer looks like', () => {

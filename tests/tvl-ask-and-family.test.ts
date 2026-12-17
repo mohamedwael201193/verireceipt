@@ -35,6 +35,14 @@ describe("the TVL request line carries the ask and what it resolved to", () => {
     expect(row.tvl_resolution).toBeUndefined();
   });
 
+
+  it("an ask that resolved and then failed upstream still records the ask and the failure", () => {
+    const { lines } = capture();
+    recordRequestCompletion("/v1/tvl", 200, 4200, { query: { protocol: "suilend" }, reasonCode: "DEFILLAMA_UNAVAILABLE_TIMEOUT" });
+    const row = completes(lines)[0];
+    expect(row).toMatchObject({ intent: "TVL_LOOKUP_GENERAL", protocol: "suilend", reason_code: "DEFILLAMA_UNAVAILABLE_TIMEOUT", latency_ms: 4200 });
+  });
+
   it("a protocol value that is not a plain name is never logged as text", () => {
     const { lines } = capture();
     recordRequestCompletion("/v1/tvl", 200, 4, {
