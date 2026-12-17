@@ -408,17 +408,28 @@ function tvlAsk(
   route: string | undefined,
   query: unknown,
   served: { status?: number; receiptId?: unknown; reasonCode?: unknown } = {},
+  answerClass?: unknown,
 ): Record<string, string> {
   if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
-  // SERVED ANSWERS ONLY (2026-12-15), and SERVED is not the same as HTTP 200 on this service: a refusal is a 200 with
-  // data_status protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND, no receipt, and the caller's untrusted string
-  // still in the query - the live 19:24Z probe of not-a-real-protocol-zzz is exactly that shape. The refusal line stays
-  // shape-only (tests/tvl-refusal-class pins it). The case this field exists for is a value actually served against a
-  // protocol nobody asked about, so the gate is: 200, a stored receipt, and no reason code.
+  // THE ASK AND WHAT IT RESOLVED TO (2026-12-17). Until today this logged the protocol on SERVED answers only, so the
+  // case it exists for - a protocol nobody has - recorded nothing at all: the epoch-209 ask named "Suilend" and that
+  // was recoverable only from the Render log plus the receipt. A miss now carries the resolution and the number of
+  // candidates weighed, both taken from the answer class the handler computed.
+  // Only the protocol VALUE is read from the request: never the query string, the body or the headers. It is bounded
+  // and printable-only, because a caller can put anything in a query parameter and our logs are not a place for other
+  // people's content; anything else is logged as its shape alone.
+  const raw = ownString(query, "protocol");
+  const protocol = raw !== undefined && /^[A-Za-z0-9 .:_-]{1,64}$/.test(raw) ? raw : undefined;
+  const cls = answerClass !== null && typeof answerClass === "object" ? (answerClass as Record<string, unknown>) : undefined;
+  const resolution = typeof cls?.tvl_resolution === "string" ? cls.tvl_resolution : undefined;
+  const candidates = typeof cls?.candidates_considered === "string" ? cls.candidates_considered : undefined;
   const isServed = served.status === 200 && typeof served.receiptId === "string" && served.reasonCode === undefined;
-  if (!isServed) return {};
-  const protocol = ownString(query, "protocol");
-  return protocol === undefined ? {} : { protocol };
+  if (!isServed && resolution === undefined) return {};
+  const out: Record<string, string> = {};
+  if (protocol !== undefined) out.protocol = protocol;
+  if (resolution !== undefined) out.tvl_resolution = resolution;
+  if (candidates !== undefined) out.candidates_considered = candidates;
+  return out;
 }
 
 const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
@@ -482,7 +493,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
-        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }),
+        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }, answerClass),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }

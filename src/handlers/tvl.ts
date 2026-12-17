@@ -50,6 +50,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 import { ApiError, badRequest, upstreamUnavailable } from '../core/errors';
+import { withAnswerClass } from '../core/answerClass';
 import { missingParamAnswer } from '../core/params';
 import { envelope, makeReceipt, sha256Hex, stableStringify } from '../core/receipt';
 import { unmeasuredAnswer } from '../core/params';
@@ -2108,6 +2109,15 @@ function isTransientListError(err: unknown): boolean {
  * status and a receipt, never a second sentence. The one absence claim this intent can make is DEFILLAMA_ABSENT,
  * and it is only reachable when the provider's own wording said so.
  */
+/** How many names the resolver weighed, bucketed so the log line carries a class rather than a figure that moves
+ * with the upstream list. Only the handler knows this; the request line cannot recover it afterwards. */
+export function candidateBucket(n: number): '0' | '1-9' | '10-99' | '100+' {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 10) return '1-9';
+  if (n < 100) return '10-99';
+  return '100+';
+}
+
 async function tvlUnverified(
   displayName: string | null,
   reasonCode: string,
@@ -2115,6 +2125,10 @@ async function tvlUnverified(
   reason: string,
   fields: Record<string, unknown>,
   store = false,
+  // The resolution and how many candidates were weighed, so the request line can say what was asked and what it
+  // resolved to. A miss that logs only that a miss happened cannot be audited afterwards: the ask is the one fact
+  // that makes a wrong resolution visible, and only the handler knows how many names it compared.
+  answerClass?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const answer = `${displayName ? `${displayName}: ` : ''}the total could not be verified for that protocol.`;
   const evidence = JSON.stringify({ reason_code: reasonCode, data_status: dataStatus, reason, checked_at: new Date().toISOString() });
@@ -2131,12 +2145,13 @@ async function tvlUnverified(
       stored = false;
     }
   }
-  return envelope(
+  const body = envelope(
     INTENT,
     { ...fields, measured: false, reason_code: reasonCode, data_status: dataStatus, reason, receipt_stored: stored },
     (stored ? receipt : unstoredReceipt(receipt)) as unknown as typeof receipt,
     { answer, verdict: 'unverified', confidence: 0, source: `no verified value; ${dataStatus} at ${new Date().toISOString()}` },
   );
+  return answerClass ? withAnswerClass(body, INTENT, answerClass) : body;
 }
 
 async function fetchText(
@@ -3176,6 +3191,8 @@ async function handleTvlRead(
       'protocol_not_resolved',
       'the protocol named does not match any protocol or chain in the DeFiLlama lists this deployment holds, so no TVL was read',
       { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null },
+      false,
+      { tvl_resolution: 'not_found', candidates_considered: candidateBucket(protocols.length + chains.length) },
     );
   }
 
