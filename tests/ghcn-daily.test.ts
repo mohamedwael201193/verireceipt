@@ -11,6 +11,8 @@ import {
 // disagree with each other, so "nearest station" and "nearest station with the day" are different answers.
 const stations = readFileSync('tests/fixtures/weather-archive/ghcn/stations-sample.txt', 'utf8');
 const berlinDay = readFileSync('tests/fixtures/weather-archive/ghcn/berlin-2020-07-28.json', 'utf8');
+const berlinWt = readFileSync('tests/fixtures/weather-archive/ghcn/berlin-wt-2020-07-28.json', 'utf8');
+const nycWt = readFileSync('tests/fixtures/weather-archive/ghcn/nyc-2020-07-28-to-08-04.json', 'utf8');
 const BERLIN = { lat: 52.52437, lon: 13.41053 };
 
 afterEach(() => { vi.unstubAllGlobals(); resetGhcnStationListForTests(); });
@@ -66,12 +68,38 @@ it('a day missing one of the two extrema is not served as a daily summary', () =
   expect(pickStationDay(body, [{ id: 'GME00111445', distanceKm: 6.24 }], '2020-07-28')).toBeNull();
 });
 
+
+// CONDITION FROM THE STATION'S OWN WEATHER TYPES, never inferred from precipitation. Measured 2026-12-17: a US station
+// returns WT01 (fog) and WT03 (thunder) on wet days in the same request; the Berlin stations return no WT columns at
+// all for 2020-07-28, so on those the condition is absent and the answer declares it rather than inventing one.
+it('fills condition from the station\'s own reported weather types, most severe first', () => {
+  const pick = pickStationDay(nycWt, [{ id: 'USW00094728', distanceKm: 0.4 }], '2020-07-31');
+  expect(pick).not.toBeNull();
+  expect(pick!.tmax).toBe(27.8);
+  expect(pick!.prcp).toBe(19.8);
+  expect(pick!.weatherTypes.sort()).toEqual(['WT01', 'WT03']);
+  expect(pick!.condition).toBe('thunderstorm'); // WT03 outranks WT01 fog
+  const dry = pickStationDay(nycWt, [{ id: 'USW00094728', distanceKm: 0.4 }], '2020-07-28');
+  expect(dry!.weatherTypes).toEqual([]);
+  expect(dry!.condition).toBeNull();
+});
+
+it('a station that reports no weather types yields no condition rather than a guess', () => {
+  const pick = pickStationDay(berlinWt, [{ id: 'GME00111445', distanceKm: 6.25 }], '2020-07-28');
+  expect(pick).not.toBeNull();
+  expect(pick!.tmax).toBe(28.2);
+  expect(pick!.weatherTypes).toEqual([]);
+  expect(pick!.condition).toBeNull();
+});
+
 it('one request carries every candidate and one single day', () => {
   const url = new URL(stationDayUrl(['GME00127850', 'GME00111445'], '2020-07-28'));
   expect(url.searchParams.get('stations')).toBe('GME00127850,GME00111445');
   expect(url.searchParams.get('startDate')).toBe('2020-07-28');
   expect(url.searchParams.get('endDate')).toBe('2020-07-28');
-  expect(url.searchParams.get('dataTypes')).toBe('TMAX,TMIN,PRCP');
+  const types = url.searchParams.get('dataTypes')!;
+  expect(types.startsWith('TMAX,TMIN,PRCP,')).toBe(true);
+  expect(types.split(',')).toContain('WT01'); // the station's own weather types ride in the same request
   expect(url.searchParams.get('units')).toBe('metric');
 });
 

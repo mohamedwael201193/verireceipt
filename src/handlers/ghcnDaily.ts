@@ -22,7 +22,20 @@ export const STATION_LIST_TIMEOUT_MS = 120_000;
 export const STATION_LIST_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface StationIndex { ids: string[]; lat: Float64Array; lon: Float64Array }
-export interface StationPick { id: string; distanceKm: number; name: string | null; tmax: number | null; tmin: number | null; prcp: number | null; attributes: Record<string, string> }
+export interface StationPick { id: string; distanceKm: number; name: string | null; tmax: number | null; tmin: number | null; prcp: number | null; condition: string | null; weatherTypes: string[]; attributes: Record<string, string> }
+
+/** GHCN-Daily's own daily weather-type flags (WT01..WT22). The station reports these as present-or-absent for the day;
+ *  a word derived from them is the STATION'S record, not an inference from precipitation. Measured 2026-12-17: a US
+ *  station returns WT01 and WT03 on wet days in the same request, while the Berlin stations return no WT columns at all
+ *  for 2020-07-28 - so on a station that does not report them, condition is absent and the answer says so. */
+export const STATION_WEATHER_TYPES: Record<string, string> = {
+  WT22: 'ice fog', WT21: 'ground fog', WT20: 'thunderstorm with rain', WT03: 'thunderstorm', WT10: 'tornado',
+  WT11: 'high wind', WT09: 'blowing snow', WT18: 'snow', WT17: 'freezing rain', WT15: 'freezing drizzle',
+  WT16: 'rain', WT14: 'drizzle', WT13: 'drizzle', WT08: 'smoke or haze', WT07: 'dust', WT05: 'hail',
+  WT04: 'ice pellets', WT06: 'glaze', WT01: 'fog', WT02: 'heavy fog',
+};
+/** Severity order for choosing ONE word when a station reports several types. The first match wins. */
+const CONDITION_PRECEDENCE = ['WT10', 'WT20', 'WT03', 'WT17', 'WT18', 'WT09', 'WT16', 'WT15', 'WT14', 'WT13', 'WT04', 'WT05', 'WT06', 'WT11', 'WT08', 'WT07', 'WT22', 'WT21', 'WT02', 'WT01'];
 
 let index: StationIndex | null = null;
 let listStarted = false;
@@ -69,7 +82,8 @@ export function nearestStations(ix: StationIndex, lat: number, lon: number, k = 
 export function stationDayUrl(ids: string[], date: string): string {
   const p = new URLSearchParams({
     dataset: 'daily-summaries', stations: ids.join(','), startDate: date, endDate: date,
-    dataTypes: 'TMAX,TMIN,PRCP', format: 'json', units: 'metric', includeStationName: 'true', includeAttributes: 'true',
+    dataTypes: ['TMAX', 'TMIN', 'PRCP', ...Object.keys(STATION_WEATHER_TYPES)].join(','),
+    format: 'json', units: 'metric', includeStationName: 'true', includeAttributes: 'true',
   });
   return `${GHCN_DAILY_URL}?${p.toString()}`;
 }
@@ -96,7 +110,13 @@ export function pickStationDay(body: string, candidates: Array<{ id: string; dis
     if (tmax === null || tmin === null) continue; // a day without both extrema is not a daily summary we can serve
     const attributes: Record<string, string> = {};
     for (const key of ['TMAX_ATTRIBUTES', 'TMIN_ATTRIBUTES', 'PRCP_ATTRIBUTES']) if (typeof r[key] === 'string') attributes[key] = r[key] as string;
-    return { id: c.id, distanceKm: c.distanceKm, name: typeof r.NAME === 'string' ? r.NAME : null, tmax, tmin, prcp, attributes };
+    // A weather-type flag is present when the station reported it for the day; the values arrive padded ("    1").
+    const weatherTypes = Object.keys(STATION_WEATHER_TYPES).filter(code => String(r[code] ?? '').trim() === '1');
+    const condition = CONDITION_PRECEDENCE.find(code => weatherTypes.includes(code));
+    return {
+      id: c.id, distanceKm: c.distanceKm, name: typeof r.NAME === 'string' ? r.NAME : null, tmax, tmin, prcp,
+      condition: condition ? STATION_WEATHER_TYPES[condition] : null, weatherTypes, attributes,
+    };
   }
   return null;
 }
