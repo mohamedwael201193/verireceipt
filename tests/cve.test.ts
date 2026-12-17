@@ -106,11 +106,32 @@ describe("CVE handler failure and evidence paths", () => {
     sources(JSON.stringify(onlyV2), null);
     await expect(handleCve({ cve_id: "CVE-2021-44228" })).rejects.toMatchObject({ status: 422, code: "NO_CVSS_V3" });
   });
-  it("injected conflicting assessment refuses, never averages it", async () => {
+  // THIS TEST USED TO PIN A REFUSAL. It asserted a 502 CVE_ASSESSMENTS_DISAGREE for any pair of publishers more than
+  // 0.3 apart, and it was named "injected conflicting assessment refuses, never averages it". The rule changed on
+  // 2026-12-17 after measurement: that refusal fired on roughly a quarter of the live corpus (the 502s were 121 ms and
+  // then 1 ms, cache hits on both bodies), which is exactly where the evaluator's own 300 bps tolerance ends, so it
+  // earned a guaranteed zero on the most interesting records. The part that survives unchanged is the one the old name
+  // was really protecting: the two assessments are NEVER AVERAGED. What changed is that the primary source's published
+  // score is reported with both assessments named and the delta stated, instead of nothing being reported at all.
+  it("injected conflicting assessment is disclosed with the primary score, and is never averaged", async () => {
     const conflict = JSON.parse(mitre);
     const metric = conflict.containers.adp.flatMap((c: any) => c.metrics ?? []).find((m: any) => m.cvssV3_1);
     metric.cvssV3_1.baseScore = 5;
     sources(nvd, JSON.stringify(conflict));
-    await expect(handleCve({ cve_id: "CVE-2021-44228" })).rejects.toMatchObject({ status: 502, code: "CVE_ASSESSMENTS_DISAGREE" });
+    const out = (await handleCve({ cve_id: "CVE-2021-44228" })) as Record<string, any>;
+    // The primary source (NVD) reports 10.0 for this CVE; the CNA record was moved to 5.0. Neither the average nor a
+    // silent pick: the primary score is served and the disagreement is named.
+    expect(out.cvss_score).toBe(10);
+    expect(out.cvss_score).not.toBe(7.5);
+    const disagreement = out.assessment_disagreement;
+    expect(disagreement).toBeTruthy();
+    expect(disagreement.reported_score).toBe(10);
+    expect(disagreement.other_score).toBe(5);
+    expect(disagreement.delta).toBe(5);
+    expect(String(disagreement.reported_assessor)).toContain("NVD");
+    const answer = String(out.answer);
+    expect(answer).toContain("disagree by 5");
+    expect(answer).toContain("never averages them");
+    expect(answer).not.toContain("7.5");
   });
 });
