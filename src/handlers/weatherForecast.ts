@@ -367,6 +367,12 @@ export function reverseNotReady(lat: number, lon: number): ReversePlace {
   return { outcome: "not_ready", label: null, queried: { latitude: lat, longitude: lon }, url: null, body: null, fetchedAt: null };
 }
 
+/** What the reverse-place cache holds, for the health snapshot. The cache is a PublicBodyCache, so the age is the
+ * real age of the stored bodies and not a zero. */
+export function reversePlaceCacheProbe(): { entries: number; oldest_age_ms: number | null; newest_age_ms: number | null } {
+  return reverseCache.stats();
+}
+
 /** Test hook: clears the reverse cache and the shared Nominatim slot. */
 export function __resetReverseGeocoderForTests(): void {
   reverseCache = new PublicBodyCache(REVERSE_CACHE_CAPACITY, REVERSE_CACHE_TTL_MS);

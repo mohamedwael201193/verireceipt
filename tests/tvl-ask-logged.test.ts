@@ -14,7 +14,9 @@ const parsed = () => lines.map((l) => JSON.parse(l));
 
 it('logs the protocol string on the completion line of a SERVED TVL answer', () => {
   recordRequestArrival('/v1/tvl', { protocol: 'pickle-finance' });
-  recordRequestCompletion('/v1/tvl', 200, 12, { query: { protocol: 'pickle-finance' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY' });
+  // 2026-12-17: the value logged is the name the RESOLVER matched, taken from the answer class, never the query text.
+  recordRequestCompletion('/v1/tvl', 200, 12, { query: { protocol: 'pickle-finance' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY',
+    answerClass: { tvl_ask_match: 'tracked', tvl_tracked_name: 'pickle-finance', tvl_ask_sha12: '0123456789ab', tvl_resolution: 'resolved' } });
   const rows = parsed();
   const start = rows.find((o) => o.event === 'request_start');
   const done = rows.find((o) => o.event === 'request_complete');
@@ -45,7 +47,8 @@ it('never logs the protocol string on a refusal - including the 200 refusal this
 });
 
 it('logs it on a 200 that carries a receipt and no reason code, which is what a served answer looks like', () => {
-  recordRequestCompletion('/v1/tvl', 200, 9, { query: { protocol: 'pickle-finance' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY' });
+  recordRequestCompletion('/v1/tvl', 200, 9, { query: { protocol: 'pickle-finance' }, receiptId: 'rcpt_ABCDEFGHIJKLMNOPQRSTUVWXY',
+    answerClass: { tvl_ask_match: 'tracked', tvl_tracked_name: 'pickle-finance', tvl_ask_sha12: '0123456789ab', tvl_resolution: 'resolved' } });
   expect(parsed().find((o) => o.event === 'request_complete').protocol).toBe('pickle-finance');
 });
 

@@ -408,17 +408,51 @@ function tvlAsk(
   route: string | undefined,
   query: unknown,
   served: { status?: number; receiptId?: unknown; reasonCode?: unknown } = {},
+  answerClass?: unknown,
 ): Record<string, string> {
   if (route !== "/v1/tvl" || query === null || typeof query !== "object") return {};
-  // SERVED ANSWERS ONLY (2026-12-15), and SERVED is not the same as HTTP 200 on this service: a refusal is a 200 with
-  // data_status protocol_not_resolved, reason_code PROTOCOL_NOT_FOUND, no receipt, and the caller's untrusted string
-  // still in the query - the live 19:24Z probe of not-a-real-protocol-zzz is exactly that shape. The refusal line stays
-  // shape-only (tests/tvl-refusal-class pins it). The case this field exists for is a value actually served against a
-  // protocol nobody asked about, so the gate is: 200, a stored receipt, and no reason code.
-  const isServed = served.status === 200 && typeof served.receiptId === "string" && served.reasonCode === undefined;
-  if (!isServed) return {};
-  const protocol = ownString(query, "protocol");
-  return protocol === undefined ? {} : { protocol };
+  // THE ASK IS A TRACKED NAME OR A HASH, NEVER CALLER TEXT (2026-12-17, parent 13:21 EET). The raw request value is not
+  // read here at all: a printable-ASCII bound was not enough, because "total value locked in Zq31337 on ethereum" is 38
+  // printable characters and is a sentence, not a protocol name. The handler decides what may travel - the name it
+  // actually resolved, or the fact that nothing matched plus a stable short hash so identical asks group together - and
+  // this function only copies those fields. If the handler attached no class, nothing readable is logged.
+  const cls = answerClass !== null && typeof answerClass === "object" ? (answerClass as Record<string, unknown>) : undefined;
+  const match = cls?.tvl_ask_match === "tracked" || cls?.tvl_ask_match === "untracked" ? String(cls.tvl_ask_match) : undefined;
+  const tracked = typeof cls?.tvl_tracked_name === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(cls.tvl_tracked_name) ? cls.tvl_tracked_name : undefined;
+  const sha12 = typeof cls?.tvl_ask_sha12 === "string" && /^[0-9a-f]{12}$/.test(cls.tvl_ask_sha12) ? cls.tvl_ask_sha12 : undefined;
+  const resolution = cls?.tvl_resolution === "resolved" || cls?.tvl_resolution === "not_found" || cls?.tvl_resolution === "ambiguous" ? String(cls.tvl_resolution) : undefined;
+  const candidates = typeof cls?.candidates_considered === "string" && /^(0|1-9|10-99|100\+)$/.test(cls.candidates_considered) ? cls.candidates_considered : undefined;
+  const out: Record<string, string> = {};
+  // The name is recorded only when the resolver matched one it tracks. The query's own text never appears.
+  if (tracked !== undefined && match === "tracked") out.protocol = tracked;
+  if (match !== undefined) out.protocol_match = match;
+  if (sha12 !== undefined) out.ask_sha12 = sha12;
+  if (resolution !== undefined) out.tvl_resolution = resolution;
+  if (candidates !== undefined) out.candidates_considered = candidates;
+  return out;
+}
+
+/**
+ * SLOW-REQUEST RECORDS (2026-12-17). A named threshold, and a request that crosses it produces exactly ONE structured
+ * record: the route, the wall time, the time in each phase the server itself measures, and which phase dominated.
+ * There is no sampling, so a tail cannot be hidden: if the threshold is crossed, it is recorded.
+ */
+export const SLOW_REQUEST_THRESHOLD_MS = 2000;
+
+export function recordSlowRequest(
+  route: string | undefined,
+  elapsedMs: number,
+  phases: { routing_ms: number; handler_ms: number; serialize_ms: number },
+): void {
+  try {
+    const wall = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+    if (wall < SLOW_REQUEST_THRESHOLD_MS) return;
+    const round = (n: number) => (Number.isFinite(n) ? Math.max(0, Math.round(n * 10) / 10) : 0);
+    const measured = { routing_ms: round(phases.routing_ms), handler_ms: round(phases.handler_ms), serialize_ms: round(phases.serialize_ms) };
+    const dominant_phase = (Object.entries(measured) as [string, number][]).sort((a, b) => b[1] - a[1])[0][0].replace(/_ms$/, "");
+    console.info(JSON.stringify({ event: "slow_request", intent: intentFor(route), path: route ?? "unmapped",
+      elapsed_ms: round(wall), threshold_ms: SLOW_REQUEST_THRESHOLD_MS, phases: measured, dominant_phase }));
+  } catch { /* observability never changes a response */ }
 }
 
 const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
@@ -482,7 +516,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(route === "/v1/security-review" ? { target_shape: targetShapeOf(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/security-review" && status === 400 && details.errorCode === "INVALID_TARGET" && targetShapeOf(ownString(details.query, "target")) === "other" ? { target_other_class: targetOtherClass(ownString(details.query, "target")) } : {}),
         ...(route === "/v1/server-uptime" ? { host_class: hostClassOf(ownString(details.query, "host")) } : {}),
-        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }),
+        ...tvlAsk(route, details.query, { status, receiptId: details.receiptId, reasonCode: details.reasonCode }, answerClass),
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }
@@ -496,3 +530,23 @@ export function requestMetricsSnapshot(): Record<string, unknown> {
   }]));
 }
 export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); }
+
+/**
+ * CALLER-ABORT ELAPSED TIME (2026-12-17). The only route to a caller's real patience: a request the caller gave up on
+ * never reaches request_complete, so the only trace of it today is an in_flight count that never falls. One record per
+ * aborted request, carrying the route, the elapsed milliseconds at the abort and the phase the server was in.
+ * It can never fire twice for one request, and it never fires for a response we delivered: the caller states delivery
+ * and the phase it saw, and a delivered request is refused here even if a socket close arrives afterwards.
+ */
+const abortsLogged = new WeakSet<object>();
+export function recordCallerAbort(key: object, route: string | undefined, elapsedMs: number, delivered: boolean, headersSent = false): void {
+  try {
+    if (delivered || abortsLogged.has(key)) return;
+    abortsLogged.add(key);
+    const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, Math.round(elapsedMs * 10) / 10) : 0;
+    // Three phases the server can tell apart without a handler's help: nothing matched yet, the handler is running, and
+    // the reply is already on the wire. A handler that knows more has to mark it; guessing here would be a field that lies.
+    const phase = headersSent ? "sending" : route === undefined ? "before_handler" : "in_handler";
+    console.info(JSON.stringify({ event: "caller_abort", intent: intentFor(route), path: route ?? "unmapped", elapsed_ms: elapsed, phase }));
+  } catch { /* observability never changes a response */ }
+}
