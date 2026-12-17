@@ -115,6 +115,11 @@ function refreshInBackground(url: string, validate: (body: string) => boolean): 
 export async function macroObservation(
   url: string, deadline: number, validate: (body: string) => boolean,
   canStart: () => boolean = () => true,
+  // THE PER-ATTEMPT CEILING. Two attempts used to each be handed the request deadline, so readMacroText capped each
+  // at ATTEMPT_MS (9,500) and a publisher that never answered cost 9,500 + 200 + 9,500 = 19,200 ms - which is the
+  // 19,210 ms that two live MACRO asks answered at on f1d68fa, to a tenth of a millisecond. The caller now passes its
+  // own leg deadline, so the pair costs two bounded legs and the answer stays inside the handler deadline.
+  attemptMs: number = ATTEMPT_MS,
 ): Promise<Observation> {
   await hydrateFromStore(url, validate);
   const prior = cache.get(url);
@@ -133,7 +138,7 @@ export async function macroObservation(
     if (Date.now() >= deadline || !canStart()) break;
     let body: string;
     try {
-      body = await readMacroText(url, deadline);
+      body = await readMacroText(url, Math.min(deadline, Date.now() + attemptMs));
     } catch (error) {
       failure = error;
       if ((error as { retryable?: boolean })?.retryable === false) break;

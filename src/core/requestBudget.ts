@@ -27,6 +27,16 @@ export const DEFAULT_BUDGET_MS = 15000;
  *  tests/socket-timeout-budget.test.ts fails if a handler sets a larger literal of its own. */
 export const MAX_HANDLER_DEADLINE_MS = 20000;
 
+/** THE MARGIN THE SOCKET BOUND KEEPS ABOVE THE LARGEST HANDLER DEADLINE. It was 2,000 ms, which a single
+ *  event-loop block eats: the loop was blocked 1,092 ms at 05:04:41Z on 2026-12-17, ten times anything else on
+ *  that build, and a block that long during a MACRO answer path put the reply past a 22,000 ms socket bound.
+ *  Past the bound is not a slow answer: the socket is destroyed and the fronting proxy answers an HTML 502,
+ *  which the node counts as no answer at all and a strike toward removing us from the intent. The caller waits
+ *  90 seconds per answer and 3 minutes for epoch scoring, so the margin costs the caller nothing.
+ *  The rule, stated where the number is: answers slower than the socket bound are a 502 and a strike, so the
+ *  bound is set from the caller's patience rather than from our slowest handler. */
+export const SOCKET_HEADROOM_MS = 5000;
+
 /** Per-intent ceilings. Each one is derived from that intent's own measured production latencies, and the comment
  * records which numbers it came from, so the next person can re-derive it instead of trusting it. */
 export const INTENT_BUDGET_MS: Record<string, number> = {

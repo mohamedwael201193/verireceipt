@@ -396,8 +396,16 @@ async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Prom
     raw = await readMacroText(CATALOG_URL,Math.min(deadline,Date.now()+MACRO_LEG_DEADLINE_MS));
   } catch (error) {
     if ((error as {retryable?:boolean})?.retryable === false || Date.now() >= deadline || !canStart()) throw error;
+    // THE RETRY IS A LEG, NOT A SECOND REQUEST, AND THE ARITHMETIC IS MEASURED RATHER THAN ASSUMED. Two MACRO asks on
+    // live f1d68fa each answered at 19,210 ms, agreeing to a tenth of a millisecond. That number decomposes exactly:
+    // the first leg is 8,500 ms (this file's leg deadline), and this retry was handed the request deadline, so
+    // readMacroText capped it at ATTEMPT_MS = 9,500 ms (macroSourceCache.ts) - 8,500 + 9,500 = 18,000, plus a
+    // measured 1,210 ms answer path after both legs failed, is 19,210. The retry was never running to 20,000; it was
+    // running to a SECOND, larger constant, which is why the wait was fixed and why the sentence said 8,500.
+    // Bounded to one leg the worst case is 8,500 + 8,500 + ~1,210 = 18,210 ms, and with the 1,092 ms event-loop block
+    // measured on this build it is 19,302 ms - inside the 20,000 ms handler deadline, so the answer is still ours.
     try {
-      raw = await readMacroText(CATALOG_URL,deadline);
+      raw = await readMacroText(CATALOG_URL,Math.min(deadline,Date.now()+MACRO_LEG_DEADLINE_MS));
     } catch (finalError) {
       const stored = await storedCatalog();
       if (stored) { catalogStale = true; catalogCache = { at: Date.now(), countries: stored }; return stored; }
@@ -442,7 +450,7 @@ function observeMacro(url: string, deadline: number, requestedYear?: number, can
       const selected=requestedYear===undefined?rows.filter(r=>/^\d{4}$/.test(String(r?.date))&&Number(r.date)>=1960&&Number(r.date)<=2100&&r.value!==null&&r.value!==undefined).sort((a,b)=>Number(b.date)-Number(a.date))[0]:rows.find(r=>String(r?.date)===String(requestedYear));
       if(selected?.value!==null&&selected?.value!==undefined&&(typeof selected.value!=='number'||!Number.isFinite(selected.value)))throw Error('invalid macro observation');
       return typeof selected?.value==='number'&&Number.isFinite(selected.value);
-      }, canStart);
+      }, canStart, MACRO_LEG_DEADLINE_MS);
 }
 
 /**

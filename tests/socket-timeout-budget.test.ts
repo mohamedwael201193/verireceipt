@@ -2,7 +2,7 @@ import {expect, it} from 'vitest';
 import {mkdtempSync} from 'node:fs';
 process.env.SQLITE_PATH = mkdtempSync('/tmp/socket-budget-') + '/db';
 import {buildServer} from '../src/server';
-import {MAX_HANDLER_DEADLINE_MS} from '../src/core/requestBudget';
+import {MAX_HANDLER_DEADLINE_MS, SOCKET_HEADROOM_MS} from '../src/core/requestBudget';
 import {SOURCE_TIMEOUT_MS} from '../src/handlers/threatIntel';
 import {RECEIPT_EXTRA_POLL_DEADLINE_MS} from '../src/handlers/txLookup';
 
@@ -25,6 +25,11 @@ it('the socket inactivity bound clears the largest handler deadline, with margin
   // An EQUAL deadline races the destroy, which is the bug this change exists for.
   expect(socketBound).toBeGreaterThan(MAX_HANDLER_DEADLINE_MS);
   expect(socketBound).toBeGreaterThanOrEqual(MAX_HANDLER_DEADLINE_MS + 1000);
+  // THE MARGIN ITSELF, parent ruling 05:07Z 2026-12-17: at least 5,000 ms of headroom over the longest handler
+  // deadline, because a single event-loop block of 1,092 ms was measured on this build and a 2,000 ms margin is
+  // half of one of those. The constant is asserted by name so the margin cannot be quietly tightened again.
+  expect(SOCKET_HEADROOM_MS).toBeGreaterThanOrEqual(5000);
+  expect(socketBound).toBe(MAX_HANDLER_DEADLINE_MS + SOCKET_HEADROOM_MS);
   // The three handlers share the one constant, so a handler cannot quietly set a larger literal of its own.
   expect(SOURCE_TIMEOUT_MS).toBe(MAX_HANDLER_DEADLINE_MS);
   expect(RECEIPT_EXTRA_POLL_DEADLINE_MS).toBe(MAX_HANDLER_DEADLINE_MS);

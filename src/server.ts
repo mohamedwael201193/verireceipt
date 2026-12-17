@@ -17,7 +17,7 @@ import { handleFraudDetection } from './handlers/fraudDetection';
 import {registerBuyer} from './buyer/routes';
 import {registerDemo} from './demo/routes';
 import Fastify, { type FastifyInstance } from "fastify";
-import { MAX_HANDLER_DEADLINE_MS } from "./core/requestBudget";
+import { MAX_HANDLER_DEADLINE_MS, SOCKET_HEADROOM_MS } from "./core/requestBudget";
 import { handleTx } from "./handlers/txLookup";
 import { handleFilings } from "./handlers/filings";
 import { handleTvl, startTvlListsRefreshTimer, stopTvlListsRefreshTimer, tvlDiskListsPresent, warmLists } from "./handlers/tvl";
@@ -220,12 +220,15 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   // The bound must therefore sit ABOVE the largest handler deadline, not above the default budget: only
   // reserveAttestation and transactionRisk consult the budget wrapper at all, and every other route's only
   // bound is the constant its own handler sets. MAX_HANDLER_DEADLINE_MS (core/requestBudget.ts) is that
-  // constant, the three handlers import it, and the margin is 2,000 ms for the answer path after a deadline -
-  // measured at about 700 ms on macro's timeout path, so 2,000 is a little under three of those.
+  // constant, the three handlers import it, and the margin is SOCKET_HEADROOM_MS (5,000 ms) for the answer path
+  // after a deadline. It was 2,000 ms until 2026-12-17, when the event loop was measured blocked for 1,092 ms -
+  // half that margin - on a build where MACRO answers can run to the full 20,000 ms deadline. Answers slower than
+  // the socket bound are a 502 and a strike, so the bound is set from the caller's patience (90 s per answer,
+  // 3 minutes for epoch scoring) rather than from our slowest handler.
   // requestTimeout at 25,000 is NOT this bound and is not a response bound at all: it limits RECEIVING the
   // request from the client. The response-side field would be handlerTimeout, which is unset and defaults to
   // no timeout; if an outer response bound is ever wanted, that is the field, and it is its own decision.
-  const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: MAX_HANDLER_DEADLINE_MS + 2_000 });
+  const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: MAX_HANDLER_DEADLINE_MS + SOCKET_HEADROOM_MS });
   // A query parameter sent twice arrives as an array, and a handler that calls a string method on
   // it then throws a 500 we chose ourselves. Read the first value everywhere, before any handler
   // sees it; the route discloses the names it read once through withQueryNotes.
