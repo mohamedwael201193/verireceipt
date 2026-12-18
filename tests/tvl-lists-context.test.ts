@@ -85,7 +85,7 @@ describe('the answer names the lists category and the 1d/7d change with their sn
     expect(String(out.answer)).toContain(`read at ${new Date(snapshot).toISOString()}`);
     // The register still opens the answer, and the source names both reads.
     expect(String(out.answer)).toMatch(
-      /^Compound Finance has \$984,891,071 USD of total value locked \(TVL\) according to DefiLlama \(slug compound-finance\), read live at /,
+      /^Compound Finance total value locked is 984,891,071\.40 USD, per DefiLlama, read live at /,
     );
     expect(String(out.source)).toContain('for the total; category, 1d and 7d change from the DeFiLlama protocol list');
   });

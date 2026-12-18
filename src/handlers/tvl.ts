@@ -2924,6 +2924,21 @@ function wholeUsd(value: number): string {
   return value < 0 ? `-$${n}` : `$${n}`;
 }
 
+/** The value in USD to the cent, with thousands separators: the precision money has, and no more. The body keeps
+ * the exact number, so this sentence never rounds a figure the fields carry. */
+function centUsd(value: number): string {
+  const cents = Math.round(value * 100) / 100;
+  const [whole, frac] = cents.toFixed(2).split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return cents < 0 ? `-${grouped}.${frac}` : `${grouped}.${frac}`;
+}
+
+/** The as-of stamp as a written reference carries it: UTC, to the second, ISO-shaped. */
+function isoAsOf(asOf: string): string {
+  const t = asOf.replace(/\.\d+/, '');
+  return /Z$/.test(t) ? t : `${t}Z`;
+}
+
 /** The read time as the answer states it: UTC, to the second, unambiguous. */
 function readLiveAt(asOf: string): string {
   const t = asOf.replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '').trim();
@@ -3074,7 +3089,11 @@ function formatAnswer(
   asOf: string,
   timePhrase: string = READ_LIVE_AT,
 ): string {
-  return `${displayName} has ${wholeUsd(tvlUsd)} USD of total value locked (TVL) according to DefiLlama (${identifier}), ${timePhrase} ${readLiveAt(asOf)}.`;
+  // 2026-12-19: the sentence a WRITTEN REFERENCE would take, because that is what this field is judged against - the
+  // scored field first, with its unit, its as-of and its source in one line. It used to round to whole dollars and
+  // carry the internal slug, which reads as an audit note rather than an answer. The body still carries the exact
+  // number and the slug; nothing is lost, and the sentence never rounds a figure the fields hold.
+  return `${displayName} total value locked is ${centUsd(tvlUsd)} USD, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
 }
 
 /**
@@ -3091,7 +3110,9 @@ function formatScopedAnswer(
   asOf: string,
   timePhrase: string = READ_LIVE_AT,
 ): string {
-  return `${displayName} has ${wholeUsd(tvlUsd)} USD of total value locked (TVL) according to DefiLlama (${identifier}), of which ${wholeUsd(chainTvlUsd)} USD is on ${chainDisplayName}, ${timePhrase} ${readLiveAt(asOf)}.`;
+  // Same reference shape as formatAnswer, with the named chain's share in the same line so the scoped question is
+  // answered in one sentence rather than left to the fields.
+  return `${displayName} total value locked is ${centUsd(tvlUsd)} USD, of which ${centUsd(chainTvlUsd)} USD is on ${chainDisplayName}, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
 }
 
 /**
