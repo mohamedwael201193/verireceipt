@@ -30,7 +30,11 @@ describe('the one redirect hop the domain path follows',()=>{
   const urls=stub({[APEX]:{status:301,location:WWW},[WWW]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
   expect(r.answer).toBe('thepihut.com: for a change-of-mind return you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back, at your own expense.');
-  expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);
+  // Before: expected 7 (the inform deadline). After: 28 (the send-back window). The Pi Hut page states
+  // "within 7 working days of receipt" to inform and "28 calendar days" to send back, and the field is the
+  // send-back window: epoch 212 txlens answered 28 on this same ask at 0.8824 rank 1. A redirect does not
+  // change which of the two windows the field carries.
+  expect(r.return_window_days).toBe(28);expect(r.verified).toBe(true);
   expect(r.source_url).toBe(WWW);
   expect(r.requested_url).toBe(APEX);
   expect(r.receipt.upstream_url).toBe(WWW);
@@ -40,7 +44,7 @@ describe('the one redirect hop the domain path follows',()=>{
   const W='https://www.example-shop.com/policies/refund-policy',A='https://example-shop.com/policies/refund-policy';
   const urls=stub({[W]:{status:308,location:A},[A]:{status:200,body:page}});
   const r:any=await handleReturnPolicy({retailer:'www.example-shop.com'});
-  expect(r.return_window_days).toBe(7);expect(r.source_url).toBe(A);expect(urls).toEqual([W,A]);
+  expect(r.return_window_days).toBe(28);expect(r.source_url).toBe(A);expect(urls).toEqual([W,A]);
  });
  it('a redirect to a different registrable domain is not followed, and the answer is the one unverified line',async()=>{
   const EVIL='https://evil.example/policies/refund-policy';
