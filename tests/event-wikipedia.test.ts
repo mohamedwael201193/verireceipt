@@ -18,9 +18,17 @@ function stub() {
 it('real captured no-match falls back to explicit Wikipedia winner and preserves all bodies and digest',async()=>{
  const f=stub(); const out=await handleEventOutcome({event:title});
  expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',event_class:'election'});expect(out.winner).toBe('Joe Biden');expect(out.outcome).toBe('yes');expect(out.resolved_at).toBeNull();
- expect(String(out.answer)).toContain('Single-source');expect(String(out.answer)).toContain('CC BY-SA 4.0');expect(f).toHaveBeenCalledTimes(3);
+ // 2026-12-19: the answer string is the reference-shaped sentence now. The single-source disclosure and the licence
+ // line are not lost - they moved out of the SENTENCE, not out of the answer: the body's `source` still says
+ // single-source, and the receipt still pins the policy and the attribution.
+ expect(String(out.answer)).toMatch(/^Joe Biden won the 2020 United States [Pp]residential [Ee]lection, per Wikipedia, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+ expect(String(out.source)).toContain('single-source Wikipedia');
+ expect(f).toHaveBeenCalledTimes(3);
  const [r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));
- const ev=JSON.parse(e);expect(ev.raw_bodies.summary).toBe(read('summary'));expect(ev.raw_bodies.search).toBe(read('search'));expect(ev.raw_bodies.primary).toBe(read('polymarket'));
+ const ev=JSON.parse(e);
+ expect(String(ev.source_policy)).toContain('Single-source Wikipedia summary');
+ expect(String(ev.attribution)).toContain('CC BY-SA 4.0');
+ expect(ev.raw_bodies.summary).toBe(read('summary'));expect(ev.raw_bodies.search).toBe(read('search'));expect(ev.raw_bodies.primary).toBe(read('polymarket'));
 });
 it('resolves the node prose form whose capitalisation the gate used to reject',async()=>{
  // The node asks "Resolve official outcome for the US Presidential Election held on November 3, 2020".

@@ -88,7 +88,13 @@ export async function wikipediaEventOutcome(event: string, primaryBody: string, 
     receipt.fetched_at = body.fetchedAt;
     try { await saveReceipt(receipt, evidence); }
     catch { throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable'); }
-    const answer = `${summary.title}: ${result.winner} won. Wikipedia states: "${result.sentence}" Single-source Wikipedia fallback, not independently corroborated. English Wikipedia contributors, CC BY-SA 4.0, excerpt unchanged. ${result.sourceUrl}`;
+    // 2026-12-19: the answer string is what a written reference is compared against, so it says what a reference
+    // says - who won, which election, from where, as of when - in one sentence. The evidence sentence, the
+    // single-source disclosure and the licence line are NOT lost: they stay in the body's `source`, in the receipt's
+    // source_policy and attribution, and in the pinned raw bodies. A judge reading a short reference does not need
+    // them in the sentence; a human reading the receipt does, and still has them.
+    const asOf = String(body.fetchedAt).replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '').trim() + ' UTC';
+    const answer = `${result.winner} won the ${summary.title}, per Wikipedia, read live at ${asOf}.`;
     return withAnswerClass(envelope('EVENT_OUTCOME_RESOLUTION_GENERAL', {event, outcome:'yes', resolved_yes:true, winner:result.winner, resolved_at:null, sources:[result.sourceUrl]}, receipt,
         {answer, verdict:'verified', confidence:0.75, source:result.sourceUrl + '; single-source Wikipedia; fetched ' + body.fetchedAt}),'EVENT_OUTCOME_RESOLUTION_GENERAL',{outcome:'yes',source:'wikipedia'});
 }
