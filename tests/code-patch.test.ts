@@ -160,8 +160,19 @@ describe("reference resolution and bounded requests", () => {
 
 
 it("does not assert success when checks are truncated by the bounded API page", async () => {
-  const partial = JSON.parse(checks); partial.total_count = partial.check_runs.length + 1;
-  stub({ checks: JSON.stringify(partial) });
+  // 2026-12-18: the handler now follows pages, so a stub that answers every page with the same body would look
+  // complete and this case would stop testing truncation. Page two now answers with nothing while the endpoint
+  // declares more, which is the honest shape of "the bounded read could not cover the commit".
+  const partial = JSON.parse(checks); partial.total_count = partial.check_runs.length + 250;
+  vi.stubGlobal("fetch", async (url: unknown) => {
+    const u = String(url);
+    if (u.includes("/check-runs")) {
+      const page = /[&?]page=(\d+)/.exec(u);
+      if (page) return new Response(JSON.stringify({ total_count: partial.total_count, check_runs: [] }), { status: 200 });
+      return new Response(JSON.stringify(partial), { status: 200 });
+    }
+    return new Response(status, { status: 200 });
+  });
   const out = await handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA });
   expect(out.passed).toBe(false); expect(out.conclusion).toBe("pending"); expect(out.answer).toContain("incomplete");
 });

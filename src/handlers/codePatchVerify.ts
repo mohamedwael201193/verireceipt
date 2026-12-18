@@ -36,6 +36,9 @@ import { unmeasuredAnswer } from "../core/params";
 import { queryFallback } from "../core/queryFallback";
 
 const SOURCE_TIMEOUT_MS = 5000;
+/** How many check-runs pages one ask may read. GitHub pages at 100, so three pages cover 300 runs; past that the
+ *  coverage term reports the read as incomplete rather than pretending the reduced set is the whole history. */
+const CHECK_RUNS_MAX_PAGES = 3;
 const UA = "verireceipt-code-patch-verify";
 
 const responseCache = new Map<string, { at: number; raw: string }>();
@@ -174,7 +177,7 @@ export function aggregateConclusions(parts: Conclusion[]): Conclusion {
   return "neutral";
 }
 
-export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: { name: string; status: string; conclusion: string | null; url: string | null }[] } {
+export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: { name: string; status: string; conclusion: string | null; url: string | null }[]; rawCount: number; totalCount: number } {
   const parsed = githubJson(raw) as { check_runs?: unknown };
   if (!Array.isArray(parsed.check_runs)) throw upstreamUnavailable("GITHUB_BAD_BODY", "check-runs body has no check_runs array");
   const every = (parsed.check_runs as Record<string, unknown>[]).map((r) => ({
@@ -196,6 +199,14 @@ export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: 
   // Dependabot failures from 2026-07-28..08-10 and 89 successes, the newest of them 2026-12-15. Aggregating
   // every run reported FAILURE for a commit whose checks were all green, which is what GitHub's own checks page
   // shows - the latest run per name. So reduce to the latest run per (name, app) before aggregation.
+  // A QUEUED RUN WINS ON ITS created_at, AND A RUN WITH NO TIMESTAMP AT ALL LOSES ON PURPOSE. The chain is
+  // started_at, else completed_at, else created_at: a run that has not started carries neither of the first two, so
+  // without created_at an old failure would survive the very reduction that exists to remove it and the answer would
+  // say FAILURE where the truth is PENDING. But a run with NO timestamp of any kind is not evidence of anything, and
+  // letting it displace a real reading would hide a failure behind a phantom - so the empty string sorts below every
+  // ISO date and such a run never wins. Both halves are pinned by tests: the created_at case and the no-timestamp
+  // case. Note that the pinned evidence has started_at and completed_at on all 100 runs and no created_at at all,
+  // which is why the queued-run case is a rule test rather than an instance test.
   const latest = new Map<string, (typeof every)[number]>();
   for (const run of every) {
     const key = `${run.name}\u0000${run.app}`;
@@ -212,7 +223,13 @@ export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: 
     if (r.conclusion === "skipped") return "skipped";
     return "neutral";
   });
-  return { conclusions, runs };
+  // rawCount is what this body carried before the reduction; totalCount is what the endpoint says exists. PAGINATION
+  // COVERAGE IS A PROPERTY OF THE RAW PAGE, NEVER OF THE REDUCED SET: comparing total_count against the reduced count
+  // calls every commit with more than one run per name "incomplete" and forces its conclusion to pending, which is
+  // what this branch did before the count was taken from the page.
+  const rawCount = every.length;
+  const declared = Number((parsed as { total_count?: unknown }).total_count ?? rawCount);
+  return { conclusions, runs, rawCount, totalCount: Number.isFinite(declared) ? declared : rawCount };
 }
 
 export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; state: string; contexts: { context: string; state: string }[] } {
@@ -288,18 +305,41 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
   }
   const checksUrl = `${base}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`;
   const statusUrl = `${base}/commits/${encodeURIComponent(sha)}/status`;
-  const [checksRaw, statusRaw] = await Promise.all([
+  const [firstChecksRaw, statusRaw] = await Promise.all([
     fetchText(checksUrl).catch((err: unknown) => githubLookupError(err, "check-runs read")),
     fetchText(statusUrl).catch((err: unknown) => githubLookupError(err, "commit-status read")),
   ]);
+  // PAGINATION (2026-12-18). One page is not the commit's history: the pinned evidence has total_count 105 with 100
+  // runs on page one, so a single-page read is genuinely incomplete for the commit this branch exists to fix - and
+  // forcing pending on that honest incompleteness would answer PENDING on a commit whose checks are all green, which
+  // is no better than the FAILURE it replaces. So follow the pages while the endpoint says more exist, capped at
+  // CHECK_RUNS_MAX_PAGES inside the existing per-fetch timeout, and let the coverage flag fall out of what was
+  // actually read. What is stored as evidence is the concatenation of the pages read, not one page pretending to be
+  // the whole history.
+  const firstParsed = githubJson(firstChecksRaw) as { total_count?: unknown; check_runs?: unknown };
+  const declaredTotal = Number(firstParsed.total_count ?? (Array.isArray(firstParsed.check_runs) ? firstParsed.check_runs.length : 0));
+  let collected: unknown[] = Array.isArray(firstParsed.check_runs) ? firstParsed.check_runs : [];
+  const pagesRead = [checksUrl];
+  let checksRaw = firstChecksRaw;
+  while (Number.isFinite(declaredTotal) && collected.length < declaredTotal && pagesRead.length < CHECK_RUNS_MAX_PAGES) {
+    const pageUrl = `${checksUrl}&page=${pagesRead.length + 1}`;
+    const moreRaw = await fetchText(pageUrl).catch((err: unknown) => githubLookupError(err, "check-runs read"));
+    pagesRead.push(pageUrl);
+    const more = githubJson(moreRaw) as { check_runs?: unknown };
+    const batch = Array.isArray(more.check_runs) ? more.check_runs : [];
+    if (batch.length === 0) break;
+    collected = [...collected, ...batch];
+    checksRaw = JSON.stringify({ total_count: declaredTotal, check_runs: collected });
+  }
   const statusSha = githubJson(statusRaw)?.sha;
   if (typeof statusSha === "string" && statusSha.toLowerCase() !== sha.toLowerCase()) throw upstreamUnavailable("GITHUB_BAD_BODY", "commit status SHA does not match resolved commit");
   const checks = parseCheckRuns(checksRaw);
   const status = parseCommitStatus(statusRaw);
-  const incomplete = Number(githubJson(checksRaw)?.total_count ?? checks.runs.length) > checks.runs.length || Number(githubJson(statusRaw)?.total_count ?? status.contexts.length) > status.contexts.length;
+  // Coverage is fetched-versus-declared on the RAW page, never declared-versus-reduced: the reduced set is the answer, not the evidence of what was read.
+  const incomplete = checks.totalCount > checks.rawCount || Number(githubJson(statusRaw)?.total_count ?? status.contexts.length) > status.contexts.length;
   const conclusion = aggregateConclusions([...checks.conclusions, ...status.conclusions, ...(incomplete ? ["pending" as Conclusion] : [])]);
   const passed = conclusion === "success";
-  const fetchedAt = new Date(Math.min(...[checksUrl, statusUrl].map(u => responseCache.get(u)?.at ?? Date.now()))).toISOString();
+  const fetchedAt = new Date(Math.min(...[...pagesRead, statusUrl].map(u => responseCache.get(u)?.at ?? Date.now()))).toISOString();
   const pipeline = checks.runs.find((r) => r.url)?.url
     ?? prUrl
     ?? `https://github.com/${ref.owner}/${ref.repo}/commit/${sha}/checks`;

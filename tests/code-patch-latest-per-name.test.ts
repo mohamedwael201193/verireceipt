@@ -1,11 +1,14 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 const scratch = mkdtempSync("/tmp/code-patch-latest-tests-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
-import { aggregateConclusions, parseCheckRuns, parseCommitStatus } from "../src/handlers/codePatchVerify";
+// The handler caches a response for 60 s by URL, so without this the handler-driven cases read each other's bodies
+// and a case can pass on the previous case's answer.
+afterEach(() => { vi.unstubAllGlobals(); resetCodePatchCacheForTests(); });
+import { aggregateConclusions, handleCodePatchVerify, parseCheckRuns, parseCommitStatus, resetCodePatchCacheForTests } from "../src/handlers/codePatchVerify";
 
 // The case that produced the wrong answer, as the case that proves the fix.
 //
@@ -62,9 +65,57 @@ describe("the latest run per check name decides the conclusion", () => {
     expect(conclusions).toEqual(["pending"]);
     expect(aggregateConclusions(conclusions)).toBe("pending");
   });
-  it("the aggregate for this commit is success, which is what the ask asked", () => {
-    const checks = parseCheckRuns(doc.raw_bodies.check_runs);
-    const status = parseCommitStatus(doc.raw_bodies.commit_status);
-    expect(aggregateConclusions([...checks.conclusions, ...status.conclusions])).toBe("success");
+  // THIS TEST USED TO REBUILD THE PIPELINE WITHOUT THE COVERAGE TERM AND ASSERT "success", which the handler never
+  // returned for this commit - the handler added "pending" because one page cannot hold 105 runs. A test that
+  // recomputes the answer minus one term is how that got through, so these drive the HANDLER and assert what it
+  // actually returns.
+  const PATCH = "actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a";
+  function stubPaged(pages: Record<number, string>) {
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("/check-runs")) {
+        const m = /[&?]page=(\d+)/.exec(u);
+        const n = m ? Number(m[1]) : 1;
+        const body = pages[n];
+        if (body === undefined) return new Response("not found", { status: 404 });
+        return new Response(body, { status: 200 });
+      }
+      if (u.includes("/status")) return new Response(doc.raw_bodies.commit_status, { status: 200 });
+      return new Response("not found", { status: 404 });
+    });
+  }
+  it("the handler answers SUCCESS for this commit once page two is read", async () => {
+    // Page one is the evidence exactly as GitHub served it: total_count 105, 100 runs, 8 names. Page two carries
+    // the remaining five, all older runs of names page one already has, so the reduction still sees 8 current checks.
+    const page1 = JSON.parse(doc.raw_bodies.check_runs) as { check_runs: { name: string; started_at?: string }[] };
+    const older = page1.check_runs.slice(0, 5).map((r) => ({ ...r, started_at: "2026-07-01T00:00:00Z", completed_at: "2026-07-01T00:05:00Z", conclusion: "failure" }));
+    stubPaged({ 1: doc.raw_bodies.check_runs, 2: JSON.stringify({ total_count: 105, check_runs: older }) });
+    const out = (await handleCodePatchVerify({ patch: PATCH })) as Record<string, unknown>;
+    expect(out.conclusion).toBe("success");
+    expect(out.passed).toBe(true);
+    expect(String(out.answer)).not.toContain("incomplete within the three-call budget");
+  });
+  it("a commit with more runs than three pages hold is PENDING and says so", async () => {
+    // The honest fallback, pinned rather than assumed: when the endpoint declares more runs than the cap can read,
+    // the coverage term forces pending and the answer states the limitation.
+    const page1 = JSON.parse(doc.raw_bodies.check_runs) as { check_runs: unknown[] };
+    stubPaged({ 1: JSON.stringify({ total_count: 1000, check_runs: page1.check_runs }), 2: JSON.stringify({ total_count: 1000, check_runs: page1.check_runs }), 3: JSON.stringify({ total_count: 1000, check_runs: page1.check_runs }) });
+    const out = (await handleCodePatchVerify({ patch: PATCH })) as Record<string, unknown>;
+    expect(out.conclusion).toBe("pending");
+    expect(out.passed).toBe(false);
+    expect(String(out.answer)).toContain("incomplete within the three-call budget");
+  });
+  it("a run with NO timestamp at all never displaces a timestamped run", () => {
+    // Both halves of the ordering rule, pinned. A queued run wins on its created_at (the test below this one); a run
+    // carrying no timestamp of any kind is not evidence of anything and must not hide a real failure behind a
+    // phantom pending.
+    const body = JSON.stringify({ check_runs: [
+      { name: "build", status: "completed", conclusion: "failure", started_at: "2026-08-10T00:00:00Z", completed_at: "2026-08-10T00:05:00Z", app: { slug: "github-actions" } },
+      { name: "build", status: "queued", conclusion: null, app: { slug: "github-actions" } },
+    ] });
+    const { conclusions, runs } = parseCheckRuns(body);
+    expect(runs.length).toBe(1);
+    expect(runs[0].status).toBe("completed");
+    expect(conclusions).toEqual(["failure"]);
   });
 });
