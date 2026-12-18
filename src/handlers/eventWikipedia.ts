@@ -13,7 +13,18 @@ function parseSource(raw: string, code: string): any {
 const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\bus\b/g, 'united states').replace(/[^a-z0-9]+/g, ' ').trim();
 /** Only a named event or a who-won question is supported, never an arbitrary proposition. */
 export function namedEvent(event: string): string {
-    const title = event.replace(/\bUS\b/gi, 'United States').replace(/^who won (?:the )?/i, '').replace(/\?$/, '').trim();
+    // The node's questions arrive as prose ("Resolve official outcome for the US Presidential Election
+    // held on November 5, 2024"), so the wrapper is stripped and a year carried only by the date clause
+    // is moved to the front, where it names the article ("2024 United States presidential election").
+    let title = event.trim()
+        .replace(/^resolve\s+(?:the\s+)?official\s+outcome\s+(?:of|for)\s+/i, '')
+        .replace(/^the\s+/i, '')
+        .replace(/\bUS\b/gi, 'United States')
+        .replace(/^who won (?:the )?/i, '')
+        .replace(/\s*[?.]+\s*$/, '')
+        .trim();
+    const dated = /^(.*?)\s+(?:held|scheduled|taking place)\s+on\s+.*?\b((?:19|20)\d{2})\b\.?$/i.exec(title);
+    if (dated && !/\b(?:19|20)\d{2}\b/.test(dated[1])) title = `${dated[2]} ${dated[1]}`.trim();
     if (/^(?:did|will|has|was|is|would|could|should|does|can)\b/i.test(title) || !/\b(?:19|20)\d{2}\b/.test(title))
         throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia fallback requires an exact dated event title or who-won question; unsupported conditions are refused');
     return title;

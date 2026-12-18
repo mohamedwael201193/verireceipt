@@ -15,3 +15,7 @@
 tests/fixtures/threat-context/feodo.txt -text
 
 tests/fixtures/fraud/sdn.csv -text
+
+# Evidence files under docs/proofs are stored byte-for-byte: their published
+# sha256 must equal the bytes a run produced, so no line-ending normalisation.
+docs/proofs/** -text

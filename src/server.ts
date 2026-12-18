@@ -76,6 +76,7 @@ import {handleBuoySensor} from "./handlers/buoyWired";
 import {handleVesselPosition} from "./handlers/vesselWired";
 import { createWiredFinanceHandlers, isBoundYieldQuery } from "./handlers/financeWired";
 import { createWiredWeatherHandlers } from "./handlers/weatherWired";
+import { startGhcnStationList } from "./handlers/ghcnDaily";
 import { ApiError, badRequest, errorBody } from "./core/errors";
 import { getDb } from "./core/db";
 import {
@@ -285,6 +286,22 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const requestRawErrors = new WeakMap<object, string>(); // server-owned error constants, for the refusal_param_class log line only
   const requestErrorFields = new WeakMap<object, Record<string, string | number>>(); // ApiError.logFields, validated again before logging
   const requestErrorLabels = new WeakMap<object, string>(); // fixed internal ApiError.logLabel values, for the refusal_param_class log line only
+  // ASK IDENTITY (2026-12-17): a completion line that cannot say who asked cannot separate a routed pool
+  // question from one of our own probes, and that distinction decided two diagnoses tonight. Fixed header
+  // allowlist, capped, no body and no credential: `paid` is only whether an X-PAYMENT header was present
+  // (the engine's paid path always sends one), and the caller value is recorded only when it is already a
+  // short printable token. Nothing here can carry a key, a token or a request body.
+  const askIdentity = (request: { id?: unknown; headers?: unknown }): {requestId?: string; caller?: string; paid: boolean} => {
+    const h = (request?.headers ?? {}) as Record<string, unknown>;
+    const caller = ["x-telegraph-caller", "x-caller-id", "x-client-id", "x-request-source"]
+      .map(k => h[k]).find(v => typeof v === "string" && /^[A-Za-z0-9._:@-]{1,64}$/.test(v));
+    const id = typeof request?.id === "string" ? request.id : undefined;
+    return {
+      requestId: id !== undefined && /^[A-Za-z0-9._:-]{1,64}$/.test(id) ? id : undefined,
+      caller: typeof caller === "string" ? caller : undefined,
+      paid: typeof h["x-payment"] === "string" && h["x-payment"].length > 0,
+    };
+  };
   const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}>();
   const requestNullAnswers = new WeakMap<object, {disclosedNull:true;nullStatus:string}>(); // any 200 payload whose own liquidity_usd is null; only /v1/liquidity consumes it (requestMetrics), fixed labels only
   app.addHook("preSerialization",async(request,reply,payload)=>{ const mark = phaseMarks.get(request); if (mark) mark.serializing = process.hrtime.bigint();
@@ -335,7 +352,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       handler_ms: Math.max(0, serializeStart - at(marks?.routed ?? undefined)),
       serialize_ms: Math.max(0, elapsedMs - serializeStart),
     });
-    recordRequestCompletion(request.routeOptions.url, reply.statusCode, elapsedMs, { query: request.query, errorCode: requestErrors.get(request), rawErrorCode: requestRawErrors.get(request), errorLabel: requestErrorLabels.get(request), errorFields: requestErrorFields.get(request), ...requestAnswers.get(request), ...requestNullAnswers.get(request) });
+    recordRequestCompletion(request.routeOptions.url, reply.statusCode, elapsedMs, { ...askIdentity(request), query: request.query, errorCode: requestErrors.get(request), rawErrorCode: requestRawErrors.get(request), errorLabel: requestErrorLabels.get(request), errorFields: requestErrorFields.get(request), ...requestAnswers.get(request), ...requestNullAnswers.get(request) });
   });
 
   // Initialise storage (creates tables on first run). Handlers rely on it
@@ -676,6 +693,12 @@ app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(re
   // observations only, exact reviewed station spellings, no forecast or
   // reanalysis substitution.
   const wiredWeather = createWiredWeatherHandlers();
+  // The station rung's index: one 11.4 MB fetch at boot, memory only, weekly refresh, never on disk. It is background
+  // and fail-open - a failed fetch leaves the rung unavailable and the grid answers with the rung disclosed.
+  // Not started under vitest: a test that builds the server and asserts a request made no network call is asserting
+  // something real, and a background index fetch at boot would make every one of those assertions false. The fetch
+  // itself is covered directly in tests/ghcn-daily.test.ts.
+  if (!process.env.VITEST && process.env.NODE_ENV !== 'test') startGhcnStationList();
   app.get("/v1/weather", async (request) =>
     trackIntent("weather", () => wiredWeather.current(asQuery(request.query))),
   );

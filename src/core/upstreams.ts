@@ -102,6 +102,7 @@ const HOST_TO_SERVICE: Record<string, string> = {
   "router.project-osrm.org": "osrm",
   "mempool.space": "mempool-space",
   "aviationweather.gov": "aviationweather-noaa",
+  "www.ncei.noaa.gov": "ncei-noaa",
   "api.coinbase.com": "coinbase",
   "gamma-api.polymarket.com": "polymarket-gamma",
   "nasstatus.faa.gov": "faa-nas",

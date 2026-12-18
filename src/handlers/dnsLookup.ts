@@ -346,9 +346,13 @@ export async function handleDns(
     resolver: v.resolver, status: v.status, has_record: v.hasRecord,
     records: v.records, ttl: v.ttl, dnssec_validated: v.dnssecValidated, cname_chain: v.cnameChain,
   }));
+  // A null MX ("0 .") is a record that says the domain accepts no mail. Rendered as the literal
+  // "0 ." it reads as a mail record in the same sentence that says so, which is the opposite of
+  // what RFC 7505 means, so the value is named rather than echoed.
+  const nullMx = typeRaw === "MX" && serving.records.includes("0 .");
   const recordsText =
     hasRecord && serving.records.length > 0
-      ? `: ${serving.records.slice(0, 10).join(", ")}` +
+      ? `: ${(nullMx ? ["null MX (RFC 7505: this domain accepts no email)"] : serving.records.slice(0, 10)).join(", ")}` +
         (serving.records.length > 10 ? ` (10 of ${serving.records.length} shown)` : "")
       : nxdomain
         ? " (NXDOMAIN — the name itself does not exist)"

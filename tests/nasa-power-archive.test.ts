@@ -119,9 +119,13 @@ describe('24 h cache of successful archive results',()=>{
 });
 
 describe('wiring',()=>{
- it('the past source names and list length are unchanged',()=>{
+ it('the past source names lead with the station rung, then the NOAA archive, then the Open-Meteo grid',()=>{
   const h=createWiredWeatherHandlers();
-  expect(h.pastSourceNames).toHaveLength(2);expect(h.pastSourceNames[1]).toBe('Open-Meteo archive daily best-match series');
-  expect(createWiredWeatherHandlers({archiveFallback:false}).pastSourceNames).toHaveLength(1);
+  expect(h.pastSourceNames).toHaveLength(3);expect(h.pastSourceNames[2]).toBe('Open-Meteo archive daily best-match series');
+  expect(h.pastSourceNames[0]).toContain('GHCN-Daily');
+  expect(createWiredWeatherHandlers({archiveFallback:false}).pastSourceNames).toHaveLength(2);
+  // the rollback switch removes the station rung and restores the grid-only order
+  expect(createWiredWeatherHandlers({stationRung:false}).pastSourceNames).toHaveLength(2);
+  expect(createWiredWeatherHandlers({archiveFallback:false,stationRung:false}).pastSourceNames).toHaveLength(1);
  });
 });

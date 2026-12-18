@@ -138,6 +138,13 @@ curl "$BASE/v1/tvl?protocol=aave-v3"
 # Block-pinned quote: sell exactly 1 ETH for USDC on Ethereum mainnet
 curl "$BASE/v1/route?pair=ETH%2FUSDC"
 
+# USD to one currency right now. currency is required, and the only values served are
+# EUR, CAD and SEK (case-insensitive), the three FX_NOW_* contracts in the catalogue.
+# No currency: 400 MISSING_PARAM. A well-formed code outside those three, such as XYZ:
+# 422 NO_DATA. Anything that is not a 3-letter ISO-4217 code, such as EURO: 400
+# INVALID_CURRENCY. Extra parameters are ignored, so currency=eur&extra=1 answers 200.
+curl "$BASE/v1/fx-now?currency=EUR"
+
 # Wholesale grid price for one node and interval
 curl "$BASE/v1/grid-price?node_or_zone=TH_NP15_GEN-APND&interval_start=2026-11-19T00%3A00%3A00Z"
 
@@ -222,7 +229,8 @@ All seven recoverable sets were re-hashed against that manifest on 2026-12-06 an
 ## The 59 intents
 
 Registered set, grouped by what the data is. Every intent maps to exactly one
-endpoint except the three FX pairs, which share `/v1/fx-now`. All 59 are registered and
+endpoint except the three FX pairs, which share `/v1/fx-now` and are selected by
+`currency=EUR`, `currency=CAD` or `currency=SEK`. All 59 are registered and
 routable; the registration-probe split is explained above.
 
 | Domain | Intents | Endpoints |

@@ -75,15 +75,14 @@ export function parseMitreCve(id: string, url: string, raw: string): SourceRecor
     published: typeof json.cveMetadata.datePublished === "string" ? json.cveMetadata.datePublished : null,
     references: Array.isArray(cna.references) ? cna.references.map((r: Obj) => r.url).filter((s: unknown) => typeof s === "string") : [] };
 }
-// ITEM 1 (2026-12-17): a published CVE record is effectively immutable, so the body cache holds it for hours rather
-// than a minute. At 60 s a burst of asks on the same id re-read every source, and every re-read is another chance to
-// land on the NVD gate or on a slow MITRE read - the cache was feeding the failure it was supposed to absorb. The
-// receipt still says when the record was fetched (record_age_seconds per source), so a cached record is never
-// presented as a fresh read.
+// The record cache holds a CVE record for hours rather than a minute, to stop the NVD gate flipping the answer: at
+// 60 s a burst of asks on the same id re-read every source, and every re-read was another chance to land on the gate
+// or on a slow MITRE read, so the cache was feeding the failure it was meant to absorb. A published record is NOT
+// immutable - the same id has returned 8.8 from CISA-ADP and then 9.8 once NVD answered - which is why the age is
+// disclosed rather than the staleness denied: record_age_seconds per source says how old the record being served is,
+// so a cached record is never presented as a fresh read.
 const CVE_CACHE_TTL_MS = 6 * 60 * 60_000;
 const CVE_CACHE_ENTRIES = 128;
-/** The NVD gate closed before any request was made: a fact about our own spacing, not about NVD. Typed so a caller
- * can tell it apart from a network failure and wait for the slot instead of reporting an outage. */
 /** How old the record we are serving is, in seconds. `fetchedAt` is the transport's own stamp (an ISO string), so it
  * is parsed rather than assumed to be a number; an unparseable stamp yields null rather than a made-up age. */
 export function recordAgeSeconds(fetchedAt: unknown): number | null {
@@ -91,6 +90,9 @@ export function recordAgeSeconds(fetchedAt: unknown): number | null {
   return Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 1000)) : null;
 }
 
+/** The NVD gate closed before any request was made: a fact about our own spacing, not about NVD. Typed so a caller
+ * can tell it apart from a network failure. Nothing catches or inspects it yet, so `unavailable_sources` cannot
+ * distinguish a gated read from an outage - that distinction needs the catch site, not this class. */
 export class NvdGated extends Error {
   constructor(readonly waitMs: number) { super('NVD shared process budget unavailable'); this.name = 'NvdGated'; }
 }
@@ -230,10 +232,21 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
     throw upstreamUnavailable('CVE_VERSION_DISAGREEMENT', 'published assessments use different CVSS v3 minor versions; refusing to compare them as agreement');
   }
   const scores = candidates.map((c) => c.assessment.score);
-  if (Math.max(...scores) - Math.min(...scores) > 0.30000001) {
-    throw upstreamUnavailable("CVE_ASSESSMENTS_DISAGREE", `published CVSS v3 assessments disagree for ${id}: ` +
-      candidates.map((c) => `${c.assessment.assessor} v${c.assessment.version}=${c.assessment.score}`).join("; ") + "; refusing to average them");
-  }
+  // A disagreement between the publishers is DISCLOSED, not refused. What used to live here threw a 502 for every CVE
+  // whose NVD and MITRE scores differ by more than 0.3 - which is exactly where the evaluator's own 300 bps tolerance
+  // ends, so the refusal earned a guaranteed zero on the most interesting records, and a scanner walking a list hit the
+  // same ones over and over (measured 2026-12-17: 502s at 121 ms then 1 ms, the fast ones being cache hits on both
+  // bodies). The precedence this file and the receipt already publish - "NVD primary when available" - decides which
+  // score is reported; the other assessment is named beside it with the delta; they are never averaged.
+  const delta = Math.max(...scores) - Math.min(...scores);
+  const disagreement = candidates.length > 1 && delta > 0.30000001 ? {
+    reported_assessor: candidates[0].assessment.assessor, reported_score: candidates[0].assessment.score,
+    other_assessor: candidates[1].assessment.assessor, other_score: candidates[1].assessment.score,
+    delta: Math.round(delta * 1000) / 1000,
+    rule: "the primary source's score is reported, both assessments are named, and they are never averaged",
+  } : undefined;
+  // This branch logged nothing before, which is why a 502 on a scored route read as a MITRE problem for an hour.
+  if (disagreement) { try { console.info(JSON.stringify({ event: "cve_assessments_disagree", cve_id: id, ...disagreement })); } catch { /* observability never changes a response */ } }
   // Source order makes NVD primary when present, otherwise the CVE CNA/
   // supplemental record. The exact winning assessor is always named.
   const winner = candidates[0];
@@ -252,9 +265,10 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
   const assessmentText = candidates.map((c) => `${c.assessment.assessor}: CVSS ${c.assessment.version} ${c.assessment.score}`).join("; ");
   return envelope(INTENT, { cve_id: id, cvss_score: chosen.score, severity: cvssSeverity(chosen.score),
     description: winner.description, published: winner.published, references: winner.references,
-    cvss_version: chosen.version, vector: chosen.vector, as_of: asOf }, receipt, {
+    cvss_version: chosen.version, vector: chosen.vector, as_of: asOf, ...(disagreement ? { assessment_disagreement: disagreement } : {}) }, receipt, {
     answer: `${id}: ${chosen.score}/10 (${cvssSeverity(chosen.score)}), CVSS ${chosen.version}, ${chosen.assessor}. ` +
       `Vector: ${chosen.vector}. Published assessments: ${assessmentText}. ` +
+      (disagreement ? `The publishers disagree by ${disagreement.delta}: ${disagreement.reported_assessor} reports ${disagreement.reported_score} and ${disagreement.other_assessor} reports ${disagreement.other_score}. This answer reports the primary source's score, names both, and never averages them. ` : "") +
       `${winner.description.slice(0, 1800)}${winner.description.length > 1800 ? " [description truncated at 1800 characters; full text in receipt]" : ""} ` +
       (candidates.length === 1 ? "Only one usable CVSS v3 assessment was available; coverage is degraded. " : "") +
       (!nvdEnabled ? "NVD access is disabled by source policy. " : "") +

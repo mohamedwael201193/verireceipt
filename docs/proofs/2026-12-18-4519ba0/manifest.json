@@ -1,0 +1,46 @@
+{
+ "run": "registration 6220, post-deploy Miner-Intent pair re-test",
+ "window_utc": {
+  "start": "2026-12-18T01:30:29Z",
+  "end": "2026-12-18T01:31:06Z"
+ },
+ "build_sha": "4519ba0f75e52128295e27103c64faf2be34e162",
+ "pairs": {
+  "total": 59,
+  "approved": 32,
+  "rejected": 13,
+  "inconclusive": 14
+ },
+ "counts": {
+  "approved": {
+   "total": 32,
+   "PASS": 32,
+   "FAIL": 0,
+   "CHECK": 0
+  },
+  "rejected": {
+   "total": 13,
+   "PASS": 12,
+   "FAIL": 1,
+   "CHECK": 0
+  },
+  "inconclusive": {
+   "total": 14,
+   "PASS": 12,
+   "FAIL": 2,
+   "CHECK": 0
+  }
+ },
+ "files": {
+  "verdicts.csv": {
+   "bytes": 28426,
+   "sha256": "b20860f7301675aee96dae9fd1176d14b6894255520f21ff92075f7d2b2dc897"
+  },
+  "verdicts.md": {
+   "bytes": 17720,
+   "sha256": "36138565a08436be70bbf11c4b1289c44f9e0235a5f403b879e78e02c90aba5f"
+  }
+ },
+ "how_to_read": "verdicts.csv carries build_sha, window_start_utc and window_end_utc on every row; verdicts.md opens with the same build and window. Each row names the Intent, the node's own state for it, our verdict, the served status field, the receipt id, the exact request URL and the evidence behind the verdict.",
+ "what_this_is_not": "Not a node validation. The node's states are as read at the run's start. Shape and receipt were re-confirmed on this build for every row; the verdict is graded only where a reference was read inside the window, and each row says which it is."
+}
