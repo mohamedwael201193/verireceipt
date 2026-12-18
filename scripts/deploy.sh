@@ -42,12 +42,24 @@ printf '%s' "$EPOCH_JSON" | head -c 200; echo
 # Deploy inside the last quarter hour before a boundary. ALLOW_OUTSIDE_WINDOW=1 is the only override, and it says
 # so in the output so the record shows the deploy was untimed or out of window on purpose.
 LEFT=$(printf '%s' "$EPOCH_JSON" | jq -r '.time_until_next_epoch_seconds // empty' 2>/dev/null)
+# Fail CLOSED on an unreadable clock and on a malformed one (reviewer 08:47Z): LEFT=abc used to skip the -gt test with
+# a shell error and fall through to "window ok", which is a guard that fails open - the same class of defect as the
+# rollback arm that could never pass.
 if [ -z "$LEFT" ]; then
-  if [ "${ALLOW_OUTSIDE_WINDOW:-0}" = "1" ]; then echo "== WARNING: epoch clock unreadable and ALLOW_OUTSIDE_WINDOW=1; deploying untimed"
-  else echo "REFUSING: the epoch clock could not be read, so the window cannot be timed. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1; fi
+  case "${ALLOW_OUTSIDE_WINDOW:-0}" in
+    1) echo "== WARNING: epoch clock unreadable and ALLOW_OUTSIDE_WINDOW=1; deploying untimed" ;;
+    *) echo "REFUSING: the epoch clock could not be read, so the window cannot be timed. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1 ;;
+  esac
+elif ! printf '%s' "$LEFT" | grep -qE '^[0-9]+$'; then
+  case "${ALLOW_OUTSIDE_WINDOW:-0}" in
+    1) echo "== WARNING: non-numeric epoch clock ('$LEFT') and ALLOW_OUTSIDE_WINDOW=1" ;;
+    *) echo "REFUSING: the epoch clock returned a non-numeric time_until_next_epoch_seconds ('$LEFT'). A guard that fails open on a malformed read is not a guard. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1 ;;
+  esac
 elif [ "$LEFT" -gt 900 ]; then
-  if [ "${ALLOW_OUTSIDE_WINDOW:-0}" = "1" ]; then echo "== WARNING: ${LEFT}s to the boundary, outside the last quarter hour, and ALLOW_OUTSIDE_WINDOW=1"
-  else echo "REFUSING: ${LEFT}s to the next boundary. A window is the last quarter hour before it (<=900 s)."; exit 1; fi
+  case "${ALLOW_OUTSIDE_WINDOW:-0}" in
+    1) echo "== WARNING: ${LEFT}s to the boundary, outside the last quarter hour, and ALLOW_OUTSIDE_WINDOW=1" ;;
+    *) echo "REFUSING: ${LEFT}s to the next boundary. A window is the last quarter hour before it (<=900 s)."; exit 1 ;;
+  esac
 else
   echo "== window ok: ${LEFT}s to the boundary"
 fi
