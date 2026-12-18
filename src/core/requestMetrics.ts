@@ -2,6 +2,7 @@ import { targetShapeOf, targetOtherClass } from '../handlers/packageSecurity';
 import {sanitizeAnswerClass} from "./answerClass";
 import {refusalParamClass,requestShape,REFUSAL_INTENTS} from "./refusalClass";
 import { hostClassOf } from "./hostClass";
+import { WDI_IDS } from "../data/wdiCatalog";
 // Fixed-label observability. Only route-owned closed enums may expose canonical values.
 // Never retain free text, URL/query strings, bodies, headers, IPs or user ids.
 import { EDGAR_FORM_TYPES } from "../handlers/edgarFormTypes";
@@ -364,8 +365,15 @@ function macroAsk(query: unknown): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   const country = ownString(query, "country");
   if (country !== undefined && /^[A-Za-z]{2,3}$/.test(country)) out.macro_country = country.toUpperCase();
+  // The series id is checked against the CATALOG, not just against a shape (2026-12-18, reviewer): a shape test
+  // accepted "john.smith.is.here", which is the caller's own words reaching the log. Only an id the catalog carries is
+  // logged, in the catalog's canonical upper case, so what the line says is a series id and not a string that looks
+  // like one. A lower-case ask is resolved to its canonical form rather than dropped; anything else is dropped.
   const indicator = ownString(query, "indicator");
-  if (indicator !== undefined && /^[A-Za-z]{2,8}(?:\.[A-Za-z0-9]{1,8}){1,4}$/.test(indicator)) out.macro_indicator = indicator;
+  if (indicator !== undefined && /^[A-Za-z]{2,8}(?:\.[A-Za-z0-9]{1,8}){1,4}$/.test(indicator)) {
+    const canonical = WDI_IDS.has(indicator) ? indicator : WDI_IDS.has(indicator.toUpperCase()) ? indicator.toUpperCase() : undefined;
+    if (canonical !== undefined) out.macro_indicator = canonical;
+  }
   const year = ownString(query, "year");
   if (year !== undefined && /^(?:19|20)\d{2}$/.test(year)) out.macro_year = Number(year);
   return out;

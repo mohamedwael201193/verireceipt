@@ -37,4 +37,18 @@ describe("MACRO ask identity on the completion line", () => {
     expect(line).not.toHaveProperty("macro_indicator");
     expect(line).not.toHaveProperty("macro_year");
   });
+
+  /** The hole the reviewer found: the shape test alone accepted a dot-separated string that is not a series id, so
+   *  "john.smith.is.here" reached the log. The existing case above used a value with spaces, which is why it stayed
+   *  green over the hole. This is the value that would have caught it. */
+  it("drops a dot-separated indicator that is not in the World Bank catalog", () => {
+    const line = capture("/v1/macro", { country: "CI", indicator: "john.smith.is.here", year: "2024" });
+    expect(line).not.toHaveProperty("macro_indicator");
+    expect(JSON.stringify(line)).not.toContain("john");
+  });
+
+  it("logs a catalog series id in the catalog's canonical upper case when the ask is lower case", () => {
+    const line = capture("/v1/macro", { country: "CI", indicator: "sl.uem.totl.zs", year: "2024" });
+    expect(line.macro_indicator).toBe("SL.UEM.TOTL.ZS");
+  });
 });
