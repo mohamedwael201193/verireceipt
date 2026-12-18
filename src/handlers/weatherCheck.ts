@@ -321,8 +321,18 @@ async function weatherCheck(query: Record<string, string | undefined>, ctx: Reco
   // parse may be the moment; a 429 or a 403 is a refusal that a second immediate call makes worse, a spent budget
   // cannot be spent again, and our own per-origin concurrency cap frees too slowly for an in-request retry. An
   // unverified answer scores nothing, so a retry costs a few hundred milliseconds and can only help.
-  const RETRYABLE: WeatherFetchClass[] = ['network_error','http_5xx','http_other','parse'];
+  // 'parse' is NOT in this list, and that is deliberate: every body parse happens in the CALLER, outside the
+  // try/catch that decides a retry, so a parse class could never fire here and listing it would be fiction. A body
+  // that will not parse is instead NAMED at its parse site below (weather_failure 'parse' with its source), which is
+  // the part of that failure an operator can act on.
+  const RETRYABLE: WeatherFetchClass[] = ['network_error','http_5xx','http_other'];
   const RETRY_FLOOR_MS = 900;
+  // Distinct sources this request read, not reads: one geocoder read twice is one source tried.
+  const sourcesTried = new Set<string>();
+  // A body that answered and could not be parsed is a failure the operator can act on, and it names its source.
+  const noteParse = (source: string): void => {
+    if (ctx.weather_source === undefined) { ctx.weather_source = source; ctx.weather_failure = 'parse'; }
+  };
   const recordFail = (source:string,c:WeatherFetchClass):void => {
     lastFetchClass=c;
     failClassCounts[c]=(failClassCounts[c]??0)+1;
@@ -336,7 +346,7 @@ async function weatherCheck(query: Record<string, string | undefined>, ctx: Reco
   };
   const fetchText = async (url:string): Promise<string> => {
     const source = sourceOf(url);
-    const attempt = () => readWeatherText(url,sourceDeadline,(c)=>{recordFail(source,c);},()=>{attemptsStarted+=1;ctx.weather_sources_tried=Math.min(9,attemptsStarted);});
+    const attempt = () => readWeatherText(url,sourceDeadline,(c)=>{recordFail(source,c);},()=>{attemptsStarted+=1;sourcesTried.add(source);ctx.weather_sources_tried=Math.min(9,sourcesTried.size);});
     try { return await attempt(); }
     catch (err) {
       const cls = lastFetchClass;
@@ -390,7 +400,9 @@ async function weatherCheck(query: Record<string, string | undefined>, ctx: Reco
     } else {
       const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(locationText)}&count=10&language=en&format=json`;
       const geoBody = await fetchText(geoUrl);
-      const hit = resolveGeocode(geoBody, locationText);
+      let hit: ReturnType<typeof resolveGeocode>;
+      try { hit = resolveGeocode(geoBody, locationText); }
+      catch (e) { noteParse('geocoder'); throw e; }
       lat = hit.latitude; lon = hit.longitude;
       place = `${hit.name}${hit.admin1 ? `, ${hit.admin1}` : ""}${hit.country ? `, ${hit.country}` : ""} (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
       geocoder = { url: geoUrl, bodySha256: sha256Hex(Buffer.from(geoBody, "utf8")) };
@@ -407,6 +419,7 @@ async function weatherCheck(query: Record<string, string | undefined>, ctx: Reco
         break;
       } catch (e) {
         if (e instanceof Error && "code" in e && (e as { code?: string }).code === "STATION_NOT_FOUND") continue;
+        noteParse('stationinfo');
         throw e;
       }
     }
@@ -460,6 +473,7 @@ async function weatherCheck(query: Record<string, string | undefined>, ctx: Reco
         lastError = null;
         break;
       } catch (e) {
+        noteParse('metar');
         lastError = { code: "NO_USABLE_OBSERVATION", reason: e instanceof Error ? e.message : String(e) };
         continue;
       }

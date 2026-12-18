@@ -86,3 +86,29 @@ describe('the unmeasured answer names the source that failed', () => {
     expect(out).not.toHaveProperty('weather_failure');
   });
 });
+
+describe('a body that answered and would not parse still names its source', () => {
+  it('a truncated geocoder body is named as a geocoder parse failure, and is not retried', async () => {
+    // A 200 whose body is not JSON: the fetch succeeded, the parse did not. 'parse' is deliberately NOT in the retry
+    // list (the parse happens in the caller, outside the retry decision), so the read happens once and the class
+    // carries the source that answered unusably.
+    const fetchImpl = vi.fn(async () => new Response('{"results": [', { status: 200 }));
+    vi.stubGlobal('fetch', fetchImpl);
+    const out = await call('Longreach, Queensland, Australia');
+    expect(out.reason_code).toBe('WEATHER_SOURCES_UNAVAILABLE');
+    const diag = answerDiagnostics(INTENT, out);
+    expect(diag.answerClass?.weather_source).toBe('geocoder');
+    expect(diag.answerClass?.weather_failure).toBe('parse');
+    expect(fetchImpl.mock.calls.length).toBe(1);
+  });
+});
+
+describe('weather_sources_tried counts sources, not reads', () => {
+  it('one source read twice reports one source tried', async () => {
+    statusStub([503, 429]);
+    const out = await call('Longreach, Queensland, Australia');
+    const diag = answerDiagnostics(INTENT, out);
+    expect(diag.answerClass?.weather_retry_used).toBe(true);
+    expect(diag.answerClass?.weather_sources_tried).toBe(1);
+  });
+});
