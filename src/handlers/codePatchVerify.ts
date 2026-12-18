@@ -177,12 +177,28 @@ export function aggregateConclusions(parts: Conclusion[]): Conclusion {
 export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: { name: string; status: string; conclusion: string | null; url: string | null }[] } {
   const parsed = githubJson(raw) as { check_runs?: unknown };
   if (!Array.isArray(parsed.check_runs)) throw upstreamUnavailable("GITHUB_BAD_BODY", "check-runs body has no check_runs array");
-  const runs = (parsed.check_runs as Record<string, unknown>[]).map((r) => ({
+  const every = (parsed.check_runs as Record<string, unknown>[]).map((r) => ({
     name: typeof r.name === "string" ? r.name : "(unnamed check)",
     status: typeof r.status === "string" ? r.status : "unknown",
     conclusion: typeof r.conclusion === "string" ? r.conclusion : null,
     url: typeof r.html_url === "string" ? r.html_url : null,
+    app: typeof (r.app as { slug?: unknown } | undefined)?.slug === "string" ? String((r.app as { slug?: unknown }).slug) : "",
+    startedAt: typeof r.started_at === "string" ? r.started_at : typeof r.completed_at === "string" ? r.completed_at : "",
   }));
+  // LATEST RUN PER CHECK NAME (2026-12-18). A commit SHA accumulates check-runs for months: the check-runs
+  // endpoint returns every run ever attached to it, not the state of its checks. Receipt
+  // rcpt_PSWT0I0WK3CGBM37WOBNUZFS02 (actions/checkout@f548e57e, fetched 2026-12-18T14:08:49.836Z, raw sha256
+  // a9b17a77fb68fc4a944e6afbf279197c35acb17e498d482b785f27e21f144c4f) carried 100 runs under 8 names: 11
+  // Dependabot failures from 2026-07-28..08-10 and 89 successes, the newest of them 2026-12-15. Aggregating
+  // every run reported FAILURE for a commit whose checks were all green, which is what GitHub's own checks page
+  // shows - the latest run per name. So reduce to the latest run per (name, app) before aggregation.
+  const latest = new Map<string, (typeof every)[number]>();
+  for (const run of every) {
+    const key = `${run.name}\u0000${run.app}`;
+    const seen = latest.get(key);
+    if (seen === undefined || run.startedAt > seen.startedAt) latest.set(key, run);
+  }
+  const runs = [...latest.values()];
   const conclusions: Conclusion[] = runs.map((r) => {
     if (r.status !== "completed") return "pending";
     if (r.conclusion === "success") return "success";
@@ -195,7 +211,7 @@ export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: 
   return { conclusions, runs };
 }
 
-export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; state: string; contexts: { context: string; state: string }[] } {
+export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; state: string; noStatuses: boolean; contexts: { context: string; state: string }[] } {
   const parsed = githubJson(raw) as { state?: unknown; statuses?: unknown };
   const statuses = Array.isArray(parsed.statuses) ? parsed.statuses as Record<string, unknown>[] : [];
   const conclusions: Conclusion[] = statuses.map((s) => {
@@ -204,7 +220,9 @@ export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; sta
     if (st === "failure" || st === "error") return "failure";
     return "pending";
   });
-  return { conclusions, state: typeof parsed.state === "string" ? parsed.state : "", contexts: statuses.map((s) => ({ context: typeof s.context === "string" ? s.context : "(unnamed status)", state: typeof s.state === "string" ? s.state : "unknown" })) };
+  // An empty status list is no statuses, not a pending one: GitHub answers state "pending" for a commit with
+  // no statuses at all, and reading that as "still running" would hold a settled commit open forever.
+  return { conclusions, state: statuses.length === 0 ? "none" : typeof parsed.state === "string" ? parsed.state : "", noStatuses: statuses.length === 0, contexts: statuses.map((s) => ({ context: typeof s.context === "string" ? s.context : "(unnamed status)", state: typeof s.state === "string" ? s.state : "unknown" })) };
 }
 
 export const INTENT = "CODE_PATCH_VERIFY_GENERAL";
