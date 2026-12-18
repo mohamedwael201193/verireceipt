@@ -2919,24 +2919,15 @@ function formatUsd(value: number): string {
  * same breath, and the time it was read. No float, no caveat, no process. Whatever the read could not establish is
  * published as a status and in the receipt, never as a second sentence in the answer.
  */
-function wholeUsd(value: number): string {
-  const n = Math.round(Math.abs(value)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return value < 0 ? `-$${n}` : `$${n}`;
-}
-
-/** The value in USD to the cent, with thousands separators: the precision money has, and no more. The body keeps
- * the exact number, so this sentence never rounds a figure the fields carry. */
-function centUsd(value: number): string {
-  const cents = Math.round(value * 100) / 100;
+/** The value in USD to the cent, with thousands separators: the precision money has, and no more. It rounds to the
+ * CENT, not to the dollar - a field holding 984891071.4012 prints 984,891,071.40, and the body still carries the
+ * exact number. The sign is taken from Math.abs and prepended once: toFixed already signs the whole part, so a
+ * second sign branch would print --1,234,567.89. */
+export function centUsd(value: number): string {
+  const cents = Math.round(Math.abs(value) * 100) / 100;
   const [whole, frac] = cents.toFixed(2).split('.');
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return cents < 0 ? `-${grouped}.${frac}` : `${grouped}.${frac}`;
-}
-
-/** The as-of stamp as a written reference carries it: UTC, to the second, ISO-shaped. */
-function isoAsOf(asOf: string): string {
-  const t = asOf.replace(/\.\d+/, '');
-  return /Z$/.test(t) ? t : `${t}Z`;
+  return value < 0 ? `-${grouped}.${frac}` : `${grouped}.${frac}`;
 }
 
 /** The read time as the answer states it: UTC, to the second, unambiguous. */
@@ -3045,7 +3036,9 @@ function splitClause(split: {
   const ranked = Object.entries(split.byChain).sort((a, b) => b[1] - a[1]);
   const top = ranked.slice(0, 3);
   const rest = ranked.length - top.length;
-  const parts = top.map(([chain, value]) => `${wholeUsd(value)} USD on ${chain}`);
+  // Same shape as the opening sentence: the figure to the cent, then its unit. One answer must not state the same
+  // kind of fact two ways.
+  const parts = top.map(([chain, value]) => `${centUsd(value)} USD on ${chain}`);
   const listed = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   const others = rest > 0 ? `, with ${rest} other ${rest === 1 ? 'chain' : 'chains'}` : '';
   // A derived parent split must not be attributed to the list as if the list carried it: the list carries the

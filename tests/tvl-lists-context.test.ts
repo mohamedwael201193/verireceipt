@@ -116,7 +116,7 @@ describe('the answer names the per-chain split without ever reading /protocol on
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) });
 
     expect(String(out.answer)).toContain(
-      'Of that, $900,000,000 USD on Ethereum, $50,000,000 USD on Arbitrum and $30,000,000 USD on Base, with 1 other chain, from the DeFiLlama protocol list read at ',
+      'Of that, 900,000,000.00 USD on Ethereum, 50,000,000.00 USD on Arbitrum and 30,000,000.00 USD on Base, with 1 other chain, from the DeFiLlama protocol list read at ',
     );
     // The split names the snapshot it came from, so the number is traceable to a time.
     expect(out.chain_tvl_usd).toBe(900000000);

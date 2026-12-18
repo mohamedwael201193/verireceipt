@@ -935,7 +935,7 @@ describe('handleTvl with fixture transport', () => {
     // The seeded fixture entry carries chainTvls but no category or change fields, so this ask gains the
     // split clause and no lists clause: the category and 1d/7d assertions live in tvl-lists-context.test.ts,
     // where the entry carries them. A clause is only ever served when its source has the number.
-    expect(String(out.answer)).toMatch(/ Of that, \$[\d,]+ USD on /);
+    expect(String(out.answer)).toMatch(/ Of that, [\d,]+\.\d{2} USD on /);
     expect(String(out.answer)).toContain('from the DeFiLlama protocol list read at ');
     expect(String(out.answer)).not.toContain('classifies it as');
     expect(String(out.answer)).toContain(`read live at ${today}`);
