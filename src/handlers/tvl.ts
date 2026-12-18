@@ -2124,6 +2124,17 @@ function isTransientListError(err: unknown): boolean {
  * log carries a name only when the resolver matched one it tracks, and otherwise carries the fact that nothing matched
  * plus a stable short hash of the ask, so two different unknown asks stay distinguishable and the same unknown ask
  * recurs visibly - with no caller text in the line. The raw string never leaves this function. */
+/** A CHAIN ask's identity, for the completion line (2026-12-18). The chain path emitted no answer_class at all, so a
+ *  chain ask left no trace of what was asked: the completion line carried a receipt id and nothing else, and the chain
+ *  name lived only inside the receipt's evidence. The chain here is the name the provider's own /v2/chains list
+ *  returned for the ask, never the caller's text; the caller's ask travels as the same stable short hash a protocol
+ *  ask uses, so identical asks group together without the log holding the raw string. */
+export function chainAskClass(raw: string | null | undefined, chain: string | null): Record<string, unknown> {
+  return tvlAskClass(raw, chain, {
+    tvl_resolution: 'resolved',
+    ...(typeof chain === 'string' && chain !== '' ? { tvl_chain: chain } : {}),
+  });
+}
 export function tvlAskClass(raw: string | null | undefined, trackedName: string | null, extra: Record<string, unknown> = {}): Record<string, unknown> {
   const value = typeof raw === 'string' ? raw : '';
   return {
@@ -3667,7 +3678,7 @@ async function handleTvlRead(
     } catch {
       throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable');
     }
-    return envelope(
+    return withAnswerClass(envelope(
       INTENT,
       {
         protocol_or_chain: target.chain,
@@ -3682,7 +3693,7 @@ async function handleTvlRead(
         confidence: target.confidence,
         source: `DeFiLlama API (${CHAINS_URL})`,
       },
-    );
+    ), INTENT, chainAskClass(protocol, target.chain));
   }
   const upstreamUrl = HISTORICAL_CHAIN_TVL_URL(target.chain);
   const rawBody = await fetchText(upstreamUrl, fetchImpl, timeoutMs).catch((err) => {
@@ -3719,7 +3730,7 @@ async function handleTvlRead(
   } catch {
     throw upstreamUnavailable('RECEIPT_PERSIST_FAILED', 'receipt evidence could not be stored; answer unavailable');
   }
-  return envelope(
+  return withAnswerClass(envelope(
     INTENT,
     {
       protocol_or_chain: target.chain,
@@ -3737,7 +3748,7 @@ async function handleTvlRead(
       confidence: target.confidence,
       source: `DeFiLlama API (${upstreamUrl}), latest history point (degraded: no usable live chains value)`,
     },
-  );
+  ), INTENT, chainAskClass(protocol, target.chain));
 }
 
 // Test-only transport seam, never mounted as a route.

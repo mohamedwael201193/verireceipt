@@ -355,6 +355,21 @@ function ownString(query: unknown, key: string): string | undefined {
   const descriptor = Object.getOwnPropertyDescriptor(query, key);
   return descriptor && "value" in descriptor && typeof descriptor.value === "string" ? descriptor.value : undefined;
 }
+/** MACRO asks only: the three parameters that decide the answer, logged as values because each is bounded and none is
+ *  free text. country is a two- or three-letter ISO code, indicator is a World Bank series id (dot-separated), year is
+ *  four digits. Anything that does not already match is DROPPED rather than truncated or sanitised into something
+ *  misleading: a country NAME is free text, so a routed ask that names its country logs no country at all, and that
+ *  absence is itself the diagnostic. No body, no other query value, no credential can reach this line. */
+function macroAsk(query: unknown): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  const country = ownString(query, "country");
+  if (country !== undefined && /^[A-Za-z]{2,3}$/.test(country)) out.macro_country = country.toUpperCase();
+  const indicator = ownString(query, "indicator");
+  if (indicator !== undefined && /^[A-Za-z]{2,8}(?:\.[A-Za-z0-9]{1,8}){1,4}$/.test(indicator)) out.macro_indicator = indicator;
+  const year = ownString(query, "year");
+  if (year !== undefined && /^(?:19|20)\d{2}$/.test(year)) out.macro_year = Number(year);
+  return out;
+}
 export function safeRequestEnums(route: string, query: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   const pick = (key: string, allowed: Set<string>, upper = false) => {
@@ -427,6 +442,11 @@ function tvlAsk(
   if (tracked !== undefined && match === "tracked") out.protocol = tracked;
   if (match !== undefined) out.protocol_match = match;
   if (sha12 !== undefined) out.ask_sha12 = sha12;
+  // A chain ask names a chain, not a protocol (2026-12-18). The value is the name the provider's own /v2/chains list
+  // returned, so it is a closed public vocabulary rather than caller text; the bound still applies, and a name outside
+  // it is dropped rather than truncated. Without this a chain ask logged a receipt id and nothing else.
+  const chain = typeof cls?.tvl_chain === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(cls.tvl_chain) ? cls.tvl_chain : undefined;
+  if (chain !== undefined) out.chain = chain;
   if (resolution !== undefined) out.tvl_resolution = resolution;
   if (candidates !== undefined) out.candidates_considered = candidates;
   return out;
@@ -520,6 +540,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(input_shape ? { input_shape } : {}), ...(receiptId?{receipt_id:receiptId}:{}), ...(typeof details.reasonCode==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(details.reasonCode)?{reason_code:details.reasonCode}:{}), ...(answerClass?{answer_class:answerClass}:{}),
         ...(typeof details.requestId==='string'&&/^[A-Za-z0-9._:-]{1,64}$/.test(details.requestId)?{request_id:details.requestId}:{}),
         ...(typeof details.caller==='string'&&/^[A-Za-z0-9._:@-]{1,64}$/.test(details.caller)?{caller:details.caller}:{}),
+        ...(route === "/v1/macro" ? macroAsk(query) : {}),
         paid: details.paid===true,
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }
