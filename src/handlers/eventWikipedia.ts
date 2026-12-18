@@ -10,7 +10,16 @@ function parseSource(raw: string, code: string): any {
     try { return JSON.parse(raw); }
     catch { throw upstreamUnavailable(code, 'source body is not JSON'); }
 }
-const normalize = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\bus\b/g, 'united states').replace(/[^a-z0-9]+/g, ' ').trim();
+// THE COUNTRY SPELLINGS ARE THE SAME TOKEN. "US" was mapped to "united states" but "U.S." lowercased to
+// "u.s." and the \bus\b rule could not fire across the dots, so it collapsed to "u s"; "USA" stayed "usa". Both
+// then failed the election gate for a spelling the article title never uses, which costs exactly what the capital
+// P cost. The three spellings are reduced before punctuation is stripped, and each is bounded so a name that
+// merely contains those letters ("Russia", "USAF") is untouched.
+const normalize = (s: string) => s.normalize('NFKC').toLowerCase()
+  .replace(/\bu\.s\.a?\.?(?=\s|$)/g, 'united states')
+  .replace(/\busa\b/g, 'united states')
+  .replace(/\bus\b/g, 'united states')
+  .replace(/[^a-z0-9]+/g, ' ').trim();
 /** Only a named event or a who-won question is supported, never an arbitrary proposition. */
 export function namedEvent(event: string): string {
     // The node's questions arrive as prose ("Resolve official outcome for the US Presidential Election
@@ -37,6 +46,14 @@ export function electionWinner(summary: any, expectedTitle: string): {winner: st
     // elections were unsupported. A guard that refuses a supported question is the same defect as one that
     // cannot fire. normalize() lowercases, maps US to United States and collapses punctuation, so every
     // capitalisation of the same title now reaches the same decision.
+    // THE GATE ADMITS THE SHAPE; THE IDENTITY CHECK REJECTS THE WRONG ELECTION. This regex deliberately accepts any
+    // past-year national presidential election, including a year that is not the one asked about - "2016 United
+    // States presidential election" passes here and is refused one line below, because summary.title must equal the
+    // expected title. That split is the point: the gate's job is to refuse the wrong KIND of question (a Senate
+    // race, a state race, a prospective year), and the identity line's job is to refuse a different election of the
+    // right kind. A reader who looks only at this gate would think 2016 was supported; it is not, and tightening
+    // this regex to the asked-about year would move the identity refusal up into a place that cannot see the
+    // article and would leave the identity check untested.
     const normalisedTitle = normalize(expectedTitle);
     if (!/^(?:19|20)\d{2} united states presidential election$/.test(normalisedTitle) || Number(normalisedTitle.slice(0, 4)) >= new Date().getUTCFullYear())
         throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia fallback currently supports completed past-year United States presidential elections only');

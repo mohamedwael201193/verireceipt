@@ -31,7 +31,23 @@ it('resolves the node prose form whose capitalisation the gate used to reject',a
  const out=await handleEventOutcome({event:'Resolve official outcome for the US Presidential Election held on November 3, 2020'});
  expect(out.winner).toBe('Joe Biden');
  expect(out.outcome).toBe('yes');
+ // The same question with the dotted spelling the node also sends.
+ const dotted=await handleEventOutcome({event:'Resolve official outcome for the U.S. Presidential Election held on November 3, 2020'});
+ expect(dotted.winner).toBe('Joe Biden');
+ expect(dotted.outcome).toBe('yes');
  expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',event_class:'election'});
+});
+it('accepts every spelling of the country token, and refuses the questions that must stay refused',()=>{
+ // "U.S." lowercased to "u.s." and \bus\b could not fire across the dots, so it collapsed to "u s" and was refused;
+ // "USA" stayed "usa" and was refused. Both are the same election as "US", and a refusal on a legitimate spelling
+ // costs what the capital P cost.
+ for(const t of ['2020 U.S. presidential election','2020 U.S.A. presidential election','2020 USA presidential election','2020 US presidential election'])
+  expect(electionWinner(summary,t).winner).toBe('Joe Biden');
+ // The refusals that must survive the wider token: a different office, a plural, and a different year.
+ for(const t of ['2020 United States Senate election','2020 United States presidential elections','2016 United States presidential election'])
+  expect(()=>electionWinner(summary,t)).toThrow();
+ // A name that merely contains those letters is not the country token.
+ expect(()=>electionWinner(summary,'2020 Russia presidential election')).toThrow();
 });
 it('the gate accepts every capitalisation of a supported title and still refuses a future year',()=>{
  for(const t of ['2020 United States presidential election','2020 United States Presidential Election','2020 united states presidential election','2020 US presidential election'])
