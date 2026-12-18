@@ -129,6 +129,9 @@ const REQUEST_UPSTREAM_MAX_MS = FETCH_TIMEOUT_MS;
  * ~4.5 s. This is the HONEST worst case: ~9 s, not ~5 s.
  */
 const REQUEST_WALL_BUDGET_MS = 2 * FETCH_TIMEOUT_MS;
+// The exact-name probe is a single small /tvl read (a bare number, ~18 B). It gets its own cap so a slow source
+// cannot eat the whole wall budget before the protocol path has fetched anything.
+const EXACT_NAME_PROBE_MS = 4000;
 /**
  * Background / warm-up lists-fetch timeout (60s, round 4 / M1). The
  * /protocols list is ~9.6 MB and its sandbox download time varies wildly
@@ -467,6 +470,41 @@ export function canonicalKey(value: string): string {
     .toLowerCase()
     .replace(/[\s\-_]+/g, '')
     .replace(/v(\d+)$/, '$1');
+}
+
+/** The source's own slug shape for a bare name: lowercase, spaces to hyphens. Null when the input is not a bare
+ * name - a chain-scoped phrase ("aave v3 on ethereum"), coordinates, or an address are not names DeFiLlama
+ * resolves, and the exact-name read below must not invent a slug for them. Exported for tests. */
+export function sourceSlugForExactName(input: string): string | null {
+  // A bare name, exactly as typed: ASCII letters, digits, single spaces, hyphens and dots, starting with a letter.
+  // Anything else is not a name this read may normalise. Whitespace at either end is a refusal, not something to
+  // trim - the resolver refuses those inputs on purpose and this read must not become a way around that. Quotes,
+  // slashes, colons, braces, angle brackets, null bytes, non-ASCII and addresses all fail this test, so an
+  // adversarial input reaches the resolver exactly as it did before: no fetch, the same 422.
+  if (!/^[A-Za-z][A-Za-z0-9 .-]{2,63}$/.test(input)) return null;
+  if (/\son\s/i.test(input)) return null;
+  const slug = input.toLowerCase().replace(/\s+/g, '-');
+  // "aave -v3" would become "aave--v3": a slug the source does not carry, so there is nothing to ask about.
+  if (slug.includes('--')) return null;
+  return slug.length >= 3 ? slug : null;
+}
+
+/** Read DeFiLlama's own /tvl/<name> for the caller's exact name. Returns the raw body when the source answers
+ * with a usable number, and null for every other outcome - a 404 the provider words as "not found", an empty
+ * body, a non-numeric body, a transport error, a timeout. A null is the signal that the name is not one the
+ * source resolves, so the resolver's own fallback may stand. */
+async function probeExactNameTvl(
+  slug: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<{ raw: string } | null> {
+  try {
+    const raw = await fetchText(TVL_URL(slug), fetchImpl, timeoutMs);
+    const value = Number(raw.trim());
+    return Number.isFinite(value) && value > 0 ? { raw } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function resolveTvlTarget(
@@ -3215,7 +3253,7 @@ async function handleTvlRead(
   // when all three resolvers above returned null, so every existing
   // resolution keeps winning and every honest 422 stays a 422. The
   // remainder it returns goes through the same three resolvers.
-  const target =
+  let target =
     resolveTvlTarget(protocol, protocols, chains) ??
     resolveProtocolOnChain(protocol, protocols, chains) ??
     resolveChainSuffixRetry(protocol, protocols, chains) ??
@@ -3240,6 +3278,39 @@ async function handleTvlRead(
       }
       return null;
     })();
+  // EXACT NAME FIRST (2026-12-19). DeFiLlama resolves a bare protocol name itself: GET /tvl/<name> answers for
+  // names the catalog does not hold as a slug. The resolver cannot, so its prefix fallback answers a COMPONENT's
+  // TVL as if it were the protocol's - live on 2026-12-18, "Aster" resolved to aster-usdf at $122,062,827 while
+  // /tvl/aster, the protocol's own endpoint, returned $585,565,967. The number looked plausible, the receipt was
+  // complete, and nothing said a substitution had happened.
+  // So: when the resolution is absent or lands on a slug that is not the caller's own name, ask the source for the
+  // caller's name FIRST and keep its reading. Only when that answers nothing does the resolution stand, and then
+  // the answer discloses the slug it substituted (data_status below), because silence is what made it wrong.
+  // Skipped when the resolution already carries the caller's own name: there the protocol path's own /tvl read is
+  // the same call, and probing first would double the upstream fetch on every well-behaved ask.
+  const exactNameSlug = sourceSlugForExactName(protocol);
+  let exactNameDataStatus: string | null = null;
+  let exactNameProbe: { slug: string; raw: string } | null = null;
+  if (
+    exactNameSlug !== null &&
+    (target === null || (target.kind === 'protocol' && target.slug.toLowerCase() !== exactNameSlug))
+  ) {
+    const probe = await probeExactNameTvl(exactNameSlug, fetchImpl, Math.min(timeoutMs, EXACT_NAME_PROBE_MS));
+    if (probe !== null) {
+      target = {
+        kind: 'protocol',
+        slug: exactNameSlug,
+        displayName: protocol.slice(0, 64),
+        confidence: 1.0,
+      };
+      exactNameProbe = { slug: exactNameSlug, raw: probe.raw };
+      exactNameDataStatus = `exact_name_slug:${exactNameSlug}`;
+    } else if (target !== null && target.kind === 'protocol') {
+      // The source does not carry the caller's own name, so the value below is the MATCHED entry's TVL, not the
+      // protocol's. The status names the slug that answered; the sentence stays the entry's own.
+      exactNameDataStatus = `substituted_slug:${target.slug}`;
+    }
+  }
   if (target === null) {
     // A protocol we cannot resolve is answered, not refused: no TVL is claimed, the fields stay null, and the
     // sentence says the name matched nothing in the lists this deployment holds. The caller's text is not echoed.
@@ -3315,6 +3386,9 @@ async function handleTvlRead(
     // is spent and a 31 MB fetch cannot fit it). Any other failure
     // throws the original error for the caller to fall back on.
     const fetchTvlWithRetry = async (): Promise<string> => {
+      // The exact-name probe already read these bytes when the caller's own name answered. Reuse them rather than
+      // fetch the same URL twice in one request: one upstream read, and the receipt pins the bytes that were served.
+      if (exactNameProbe !== null && exactNameProbe.slug === target.slug) return exactNameProbe.raw;
       try {
         return await fetchText(tvlUrl, fetchImpl, fetchBudgetMs());
       } catch (err) {
@@ -3485,7 +3559,11 @@ async function handleTvlRead(
           as_of: asOf,
           // A parent-protocol aggregate is its own endpoint's number, not a child total: a fact about the read, so it
           // is published as a status rather than appended to the sentence.
-          ...(target.parentId ? { data_status: 'parent_aggregate_from_own_endpoint' } : {}),
+          ...(target.parentId
+            ? { data_status: 'parent_aggregate_from_own_endpoint' }
+            : exactNameDataStatus === null
+              ? {}
+              : { data_status: exactNameDataStatus }),
         },
         receipt,
         {

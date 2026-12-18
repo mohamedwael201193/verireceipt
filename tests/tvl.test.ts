@@ -5232,14 +5232,22 @@ describe('catalog parent protocol resolution (epoch-35 Curve Finance regression)
       await __awaitTvlProtocolFillForTests();
     });
   }
-  it('does not revive expired parent metadata from a bundled seed', async () => {
+  // 2026-12-19: this row used to expect PROTOCOL_NOT_FOUND. The guarantee it was written for - an expired bundled
+  // seed must not revive a parent mapping - still holds and is asserted below, but the name no longer has to end in
+  // a refusal: when the catalog cannot resolve it, the handler now asks DeFiLlama for the caller's own name
+  // (/tvl/curve-finance) and answers with that reading, disclosed as exact_name_slug. The seed contributes nothing
+  // to that answer, and no parent aggregate is claimed from it.
+  it('does not revive expired parent metadata from a bundled seed: the name is read from the source instead', async () => {
     __seedTvlCachesForTests(parents.map(({ parentProtocol: _, ...p }: { parentProtocol: string }) => p), CHAINS_FIXTURE);
     const path = join(prevTvlTestDir as string, 'old-parent-seed.json');
     writeFileSync(path, JSON.stringify({ fetched_at: Date.now() - 25*3600_000, protocols: parents, chains: CHAINS_FIXTURE }));
     __setTvlSeedPathForTests(path); __setTvlSeedEnabledForTests(true);
     const out = await handleTvl({ protocol: 'Curve Finance' }, { fetchImpl: transport([]) });
-    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
-    expect(out.tvl_usd).toBeNull();
+    // The expired seed revives nothing: the answer is the source's reading of the name, not a parent aggregate.
+    expect(out.data_status).toBe('exact_name_slug:curve-finance');
+    expect(out.data_status).not.toBe('parent_aggregate_from_own_endpoint');
+    expect(out.protocol_or_chain).toBe('curve-finance');
+    expect(typeof out.tvl_usd).toBe('number');
   });
 });
 
