@@ -166,6 +166,11 @@ for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as co
       .filter(([name]) => !/staking|borrowed|pool2/i.test(name))
       .map(([, value]) => value));
     expect(payloadSide).not.toBeNull();
+    // THE TOLERANCE IS FITTED TO THIS CAPTURE, NOT DERIVED. The real gap here is 1.78119843974, so 2 passes with
+    // 0.22 to spare. That is deterministic while the fixture is frozen - which is why it is safe to assert - but it
+    // means this line is the FIRST thing to fail if the fixture is ever re-captured against live sources: the two
+    // readings move independently and a fresh capture can easily differ by more than 2. If it fails after a
+    // re-capture, re-derive the band from the new pair; do not treat it as a regression in the handler.
     expect(Math.abs((context as number) - (payloadSide as number))).toBeLessThan(2);
   }
   const principal = record.expected_principal;
