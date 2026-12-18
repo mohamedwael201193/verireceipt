@@ -29,12 +29,37 @@ REPO=${REPO:-/tmp/vr/repo}
 SVC=srv-dbvu6tqjnfac738f20k0
 CURLRC=/tmp/.curlrc
 VERIFY=${3:-/tmp/vr/verify.sh}
-ROLLBACK_SHA=7addd4b
+# ROLLBACK_SHA is read from the serving build at run time (parent 07:48Z 18 DEC); never a literal.
+ROLLBACK_SHA=""
 
 cd "$REPO" || exit 1
 echo "== now $(date -u +%H:%M:%SZ)"
 echo "== epoch clock"
-curl -s -m 20 https://devnode.telegraphprotocol.com/api/epoch | head -c 200; echo
+EPOCH_JSON=$(curl -s -m 20 https://devnode.telegraphprotocol.com/api/epoch)
+printf '%s' "$EPOCH_JSON" | head -c 200; echo
+# EPOCH WINDOW (parent 07:48Z 18 DEC). A window timed against the wrong boundary is the one error that cannot be
+# undone, so this refuses rather than trusting arithmetic - mine and the parent's have both been wrong tonight.
+# Deploy inside the last quarter hour before a boundary. ALLOW_OUTSIDE_WINDOW=1 is the only override, and it says
+# so in the output so the record shows the deploy was untimed or out of window on purpose.
+LEFT=$(printf '%s' "$EPOCH_JSON" | jq -r '.time_until_next_epoch_seconds // empty' 2>/dev/null)
+if [ -z "$LEFT" ]; then
+  if [ "${ALLOW_OUTSIDE_WINDOW:-0}" = "1" ]; then echo "== WARNING: epoch clock unreadable and ALLOW_OUTSIDE_WINDOW=1; deploying untimed"
+  else echo "REFUSING: the epoch clock could not be read, so the window cannot be timed. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1; fi
+elif [ "$LEFT" -gt 900 ]; then
+  if [ "${ALLOW_OUTSIDE_WINDOW:-0}" = "1" ]; then echo "== WARNING: ${LEFT}s to the boundary, outside the last quarter hour, and ALLOW_OUTSIDE_WINDOW=1"
+  else echo "REFUSING: ${LEFT}s to the next boundary. A window is the last quarter hour before it (<=900 s)."; exit 1; fi
+else
+  echo "== window ok: ${LEFT}s to the boundary"
+fi
+# ROLLBACK TARGET (parent 07:48Z 18 DEC): the sha that is actually serving, read from a cache-busted /health, never a
+# literal. A stale constant rolls a bad deploy back to a build two changes old, which is worse than the failure it
+# exists to prevent.
+LIVE_SHA=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // empty' 2>/dev/null)
+if [ -z "$LIVE_SHA" ]; then echo "REFUSING: /health did not name the serving sha, so there is no known rollback target."; exit 1; fi
+ROLLBACK_SHA=$LIVE_SHA
+echo "== serving sha (rollback target): $ROLLBACK_SHA"
+# A verifier that cannot run is not a verifier that passed (parent 07:48Z 18 DEC).
+if [ ! -f "$VERIFY" ]; then echo "REFUSING: the verify table $VERIFY is missing; a verifier that cannot run is not a verifier that passed."; exit 1; fi
 
 git fetch -q origin || exit 1
 git checkout -q "$BRANCH" || exit 1
@@ -69,7 +94,7 @@ if [ "$S" != "live" ]; then HARD="the deploy did not reach live (status $S)"; fi
 if [ -z "$HARD" ]; then
   ok=0
   for i in $(seq 1 12); do
-    H=$(curl -s -m 15 "https://verireceipt.onrender.com/health")
+    H=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)")
     SHA_NOW=$(printf '%s' "$H" | jq -r '.git_sha // empty' 2>/dev/null)
     if [ "$SHA_NOW" = "$FULL" ]; then ok=1; break; fi
     sleep 5
@@ -113,10 +138,13 @@ if [ -n "$HARD" ]; then
   curl -sK "$CURLRC" -X POST "https://api.render.com/v1/services/$SVC/deploys" \
     -H 'Content-Type: application/json' -d "{\"commitId\":\"$ROLLBACK_SHA\",\"clearCache\":\"do_not_clear\"}" | jq -r '.id // "no rollback id"'
   sleep 20
-  RS=$(curl -s -m 15 "https://verireceipt.onrender.com/health" | jq -r '.git_sha // empty' 2>/dev/null)
+  # The old arm tested against a hardcoded f1d68fa, so every successful rollback was reported as a failure and the
+  # message invited a human to take the second action the script exists to prevent (reviewer, 07:48Z 18 DEC). The
+  # read is cache-busted for the same reason the gate's is: a cached body has already fooled two of us tonight.
+  RS=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // empty' 2>/dev/null)
   case "$RS" in
-    f1d68fa*) echo "== ROLLED BACK to $ROLLBACK_SHA and serving it. MAIN WAS NOT MOVED. STOP AND REPORT." ;;
-    *) echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}'). STOPPING: no second automatic action. REPORT IMMEDIATELY." ;;
+    "$ROLLBACK_SHA"*) echo "== ROLLED BACK to $ROLLBACK_SHA and serving it (health reads ${RS}). MAIN WAS NOT MOVED. STOP AND REPORT." ;;
+    *) echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}', target was $ROLLBACK_SHA). STOPPING: no second automatic action. REPORT IMMEDIATELY." ;;
   esac
   exit 1
 fi
