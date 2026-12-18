@@ -5435,6 +5435,10 @@ describe('family resolution: a bare family name resolves to the protocol total t
     expect(out.answer).toMatch(/^Aave has \$13,308,111,182 USD of total value locked \(TVL\) according to DefiLlama \(slug aave\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
     expect(calls).toContain('https://api.llama.fi/tvl/aave');
     expect(calls).not.toContain('https://api.llama.fi/tvl/aave-v3');
+    // This assertion used to read .not.toBe('parent_aggregate_from_own_endpoint') while the answer was a child read.
+    // The handler now sets that status on this path (tvl.ts:3477), so the honest rewrite is the positive form: the
+    // end-to-end test for this ask should say how its own answer is labelled, not leave the label unchecked.
+    expect(out.data_status).toBe('parent_aggregate_from_own_endpoint');
     await __awaitTvlProtocolFillForTests();
   });
 });

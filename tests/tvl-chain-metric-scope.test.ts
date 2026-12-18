@@ -135,11 +135,14 @@ for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as co
   const out = await handleTvl(record.query, { fetchImpl });
   const resolvedSlug = record.target.slug;
   const version = family.find(p => p.slug === resolvedSlug);
-  // THE PARENT SPLIT IS A SUM OF THE CHILDREN, PER CHAIN, and that is the number the handler derives. The captured
-  // parent payload's own currentChainTvls map says Arbitrum 64,775 - an integer - while the children's Arbitrum
-  // values are 29,819.53093953328 + 1,660.4526352652965 + 33,296.79762364047 = 64,776.78119843974. So the three
-  // numbers that looked close and unequal are a ROUNDED aggregate map against an exact sum: the handler is right,
-  // the fixture's aggregate map is rounded, and the principal (65,166.51) is the same sum over the totals.
+  // THE PARENT SPLIT IS A SUM OF THE CHILDREN, PER CHAIN, because that is what the handler computes. The captured
+  // parent payload's own currentChainTvls map is a SEPARATE reading of the same live number and is not the same
+  // figure: its Arbitrum is 64,775 against the children's 29,819.53093953328 + 1,660.453628090678 +
+  // 33,296.796630815785 = 64,776.78119843974, a difference of 1.78119843974, and its own last totalLiquidityUSD is
+  // 65,165 against the children's 65,166.51068901557. So this is not rounding - rounding 64,776.78 gives 64,777,
+  // not 64,775 - it is two readings taken a moment apart. The expectation below is derived from the children because
+  // the handler sums the children, and the tolerance check further down pins that derivation against the payload's
+  // independent map so this half of the test is not the handler checked against itself.
   const familyChainSplit = (() => {
     const acc: Record<string, number> = {};
     for (const child of family)
@@ -151,6 +154,20 @@ for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as co
   const context = chain ? record.expected_principal
     : kind === 'parent-aggregate' ? expectedNamed(familyChainSplit, familyChains)
     : version ? expectedNamed(version.chainTvls, version.chains) : null;
+  // INDEPENDENT SIDE: the parent payload's own map is a second reading of the same live number. It agrees with the
+  // children's sum to within 2 USD on 64,776, so a split that drifted away from it - a dropped chain, a doubled
+  // child, a unit change - fails here even though the exact-value assertion above is derived the same way the
+  // handler derives it.
+  if (kind === 'parent-aggregate') {
+    // The payload's own `chains` array is empty in this capture, so the named-chain filter cannot be used on it;
+    // take the largest entry that is not a staking or borrowed pseudo-metric, which is what the handler does with
+    // the map it reads.
+    const payloadSide = Math.max(...Object.entries(source.parent_payload.currentChainTvls as Record<string, number>)
+      .filter(([name]) => !/staking|borrowed|pool2/i.test(name))
+      .map(([, value]) => value));
+    expect(payloadSide).not.toBeNull();
+    expect(Math.abs((context as number) - (payloadSide as number))).toBeLessThan(2);
+  }
   const principal = record.expected_principal;
   const pinned = await verifyStored(out, principal, context);
   expect(out.protocol_or_chain).toBe(record.target.slug ?? record.target.chain);
