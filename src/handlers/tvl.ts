@@ -481,11 +481,16 @@ export function sourceSlugForExactName(input: string): string | null {
   // trim - the resolver refuses those inputs on purpose and this read must not become a way around that. Quotes,
   // slashes, colons, braces, angle brackets, null bytes, non-ASCII and addresses all fail this test, so an
   // adversarial input reaches the resolver exactly as it did before: no fetch, the same 422.
+  // The trim test is its own line because the character class below ALLOWS a space, so "aave " would otherwise
+  // pass and become "aave-" - a guard whose comment refuses edge whitespace while its code accepts it is not a
+  // guard. Same for a leading or trailing dot and for "..".
+  if (input !== input.trim()) return null;
   if (!/^[A-Za-z][A-Za-z0-9 .-]{2,63}$/.test(input)) return null;
   if (/\son\s/i.test(input)) return null;
   const slug = input.toLowerCase().replace(/\s+/g, '-');
   // "aave -v3" would become "aave--v3": a slug the source does not carry, so there is nothing to ask about.
   if (slug.includes('--')) return null;
+  if (slug.includes('..') || slug.startsWith('.') || slug.endsWith('.')) return null;
   return slug.length >= 3 ? slug : null;
 }
 
