@@ -189,10 +189,14 @@ describe("weather_check_failed", () => {
     const err = await callWeather("HECA");
     expect(err).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only("weather_check_failed");
+    // 2026-12-19: a 5xx and an odd status are retried ONCE inside the budget (an unverified answer scores nothing,
+    // so a retry costs a few hundred milliseconds and can only help). The line counts what actually happened, so a
+    // retried class shows two reads and a doubled count; 429 and 403 are refusals and are still not retried.
+    const retried = cls === "http_5xx" || cls === "http_other";
     expect(l).toEqual({ event: "weather_check_failed", reason: "metar_unreachable", fetch_class: cls, tried_count: "1", candidates_bucket: "0",
       used_icao_fallthrough: false, elapsed_ms_bucket: "le_1000",
       // Brief 11 added these closed fields to the same line.
-      first_fail_class: cls, fail_class_counts: { [cls as string]: 1 }, attempts_started_bucket: "1",
+      first_fail_class: cls, fail_class_counts: { [cls as string]: retried ? 2 : 1 }, attempts_started_bucket: retried ? "2-3" : "1",
       budget_left_at_first_fail_bucket: "le_9000", station_rank_of_first_fail_bucket: "1" });
     expectClosed(l, ["HECA"]);
   });

@@ -41,6 +41,7 @@ import { unmeasuredAnswer } from "../core/params";
 import { readPublicBody } from '../core/publicSource';
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
+import { withAnswerClass } from "../core/answerClass";
 import { saveReceipt } from "../core/storage";
 import { parseMetar } from "./weatherObservations";
 import { haversineKm, resolveGeocode } from "./weatherForecast";
@@ -181,11 +182,19 @@ function weatherReason(code: string, message: string): [string, string] {
   }
 }
 export async function handleWeatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
-  try { return await weatherCheck(query ?? {}); }
+  // One reason_code stood for four causes, so an unverified answer could not say WHICH source failed or how - the
+  // 22:42:58Z zero on 2026-12-18 took a log dig to attribute and still could not be pinned to a source. The class is
+  // collected on the way and attached to the unmeasured answer, so the completion line names it.
+  const ctx: Record<string, unknown> = {};
+  try { return await weatherCheck(query ?? {}, ctx); }
   catch (error) {
     if (!(error instanceof ApiError)) { try { console.warn(JSON.stringify({ event: "weather_check_internal_fault", code: "unexpected" })); } catch { /* observability never changes a response */ } }
     const [code, reason] = weatherReason(error instanceof ApiError ? error.code : "", error instanceof ApiError ? error.message : "");
-    return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
+    // unmeasuredAnswer is async, so it must be awaited BEFORE the class is attached: wrapping the promise would put
+    // the class on an object the caller never sees, and the completion line would stay silent while the code looked
+    // like it named the source.
+    const body = await unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
+    return withAnswerClass(body, INTENT, ctx);
   }
 }
 const MODEL_TIMEOUT_MS = 6000;
@@ -291,7 +300,7 @@ async function modelAnswer(model: ModelTemperature, point: { lat: number; lon: n
     source: `${url}; Open-Meteo model analysis; fetched ${fetchedAt}` });
 }
 
-async function weatherCheck(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
+async function weatherCheck(query: Record<string, string | undefined>, ctx: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   const rawLocation = query.location?.trim();
   if (!rawLocation) throw badRequest("MISSING_PARAM", "location is required: an ICAO station code, \"lat,lon\", or a place name");
   const sourceDeadline=Date.now()+9000;
@@ -303,11 +312,40 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   let stationRankOfFirstFail: number | null = null;
   let attemptsStarted = 0;
   let stationAttempts = 0;
-  const fetchText=(url:string)=>readWeatherText(url,sourceDeadline,(c)=>{
+  // Which source a URL belongs to, so a failure names one of four things rather than "the weather sources".
+  const sourceOf = (url:string):string => url.includes('/stationinfo') ? 'stationinfo'
+    : /aviationweather/i.test(url) ? 'metar'
+    : /geocoding/i.test(url) ? 'geocoder'
+    : 'upstream';
+  // ONE RETRY, and only where a retry can help. A transport error, a 5xx, an odd status or a body that would not
+  // parse may be the moment; a 429 or a 403 is a refusal that a second immediate call makes worse, a spent budget
+  // cannot be spent again, and our own per-origin concurrency cap frees too slowly for an in-request retry. An
+  // unverified answer scores nothing, so a retry costs a few hundred milliseconds and can only help.
+  const RETRYABLE: WeatherFetchClass[] = ['network_error','http_5xx','http_other','parse'];
+  const RETRY_FLOOR_MS = 900;
+  const recordFail = (source:string,c:WeatherFetchClass):void => {
     lastFetchClass=c;
     failClassCounts[c]=(failClassCounts[c]??0)+1;
-    if(firstFailClass===null){firstFailClass=c;budgetLeftAtFirstFailMs=Math.max(0,sourceDeadline-Date.now());stationRankOfFirstFail=stationAttempts;}
-  },()=>{attemptsStarted+=1;});
+    if(firstFailClass===null){
+      firstFailClass=c;
+      budgetLeftAtFirstFailMs=Math.max(0,sourceDeadline-Date.now());
+      stationRankOfFirstFail=stationAttempts;
+      ctx.weather_source=source;
+      ctx.weather_failure=c;
+    }
+  };
+  const fetchText = async (url:string): Promise<string> => {
+    const source = sourceOf(url);
+    const attempt = () => readWeatherText(url,sourceDeadline,(c)=>{recordFail(source,c);},()=>{attemptsStarted+=1;ctx.weather_sources_tried=Math.min(9,attemptsStarted);});
+    try { return await attempt(); }
+    catch (err) {
+      const cls = lastFetchClass;
+      if (cls === null || !RETRYABLE.includes(cls)) throw err;
+      if (sourceDeadline - Date.now() < RETRY_FLOOR_MS) throw err;
+      ctx.weather_retry_used = true;
+      return await attempt();
+    }
+  };
   const locationText: string = rawLocation;
   let station = "";
   let candidates: { icaoId: string; distanceKm: number }[] = [];

@@ -67,9 +67,11 @@ describe("weather_check_failed first-cause fields", () => {
     stub("throw");
     expect(await call("HECA")).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only();
-    expect(l).toMatchObject({ fetch_class: "network_error", first_fail_class: "network_error", attempts_started_bucket: "1",
+    // 2026-12-19: a transport error is retried once inside the budget, so the line counts two reads. The FIRST
+    // failure still names the class and the budget left at that moment.
+    expect(l).toMatchObject({ fetch_class: "network_error", first_fail_class: "network_error", attempts_started_bucket: "2-3",
       station_rank_of_first_fail_bucket: "1", budget_left_at_first_fail_bucket: "le_9000" });
-    expect(l.fail_class_counts).toEqual({ network_error: 1 });
+    expect(l.fail_class_counts).toEqual({ network_error: 2 });
     expectClosed(l);
   });
   it("our own abort stays timeout, not network_error (injected fetch that rejects on abort)", async () => {
@@ -99,8 +101,9 @@ describe("weather_check_failed first-cause fields", () => {
     stub("503", 2);
     expect(await call("Cairo")).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, verdict: "unverified", confidence: 0, temperature_c: null });
     const l = only();
+    // 2026-12-19: two stations, each read once and retried once after its 5xx, so four reads on the line.
     expect(l).toMatchObject({ fetch_class: "http_5xx", first_fail_class: "http_5xx", tried_count: "2-3" });
-    expect(l.fail_class_counts).toEqual({ http_5xx: 2 });
+    expect(l.fail_class_counts).toEqual({ http_5xx: 4 });
   });
   it.each([[0, "le_9000"], [6000, "le_4000"], [8500, "le_1000"]])("budget left at first failure after a %s ms refusal is %s (injected slow 503)", async (delay, bucket) => {
     vi.useFakeTimers();
