@@ -30,7 +30,15 @@ export function namedEvent(event: string): string {
     return title;
 }
 export function electionWinner(summary: any, expectedTitle: string): {winner: string; sentence: string; sourceUrl: string} {
-    if (!/^(?:19|20)\d{2} United States presidential election$/.test(expectedTitle) || Number(expectedTitle.slice(0, 4)) >= new Date().getUTCFullYear())
+    // THE GATE READS THE SAME NORMALISED FORM THE ARTICLE LOOKUP DOES. namedEvent builds the title from the
+    // node's prose ("...for the US Presidential Election held on November 3, 2020") by moving the year to the
+    // front, and it keeps the asker's capitalisation: the result is "2020 United States Presidential Election",
+    // which this gate rejected on the capital P alone while the sentence below it claimed only past-year
+    // elections were unsupported. A guard that refuses a supported question is the same defect as one that
+    // cannot fire. normalize() lowercases, maps US to United States and collapses punctuation, so every
+    // capitalisation of the same title now reaches the same decision.
+    const normalisedTitle = normalize(expectedTitle);
+    if (!/^(?:19|20)\d{2} united states presidential election$/.test(normalisedTitle) || Number(normalisedTitle.slice(0, 4)) >= new Date().getUTCFullYear())
         throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia fallback currently supports completed past-year United States presidential elections only');
     if (summary.type !== 'standard' || normalize(summary.title ?? '') !== normalize(expectedTitle))
         throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia event identity is not exact');

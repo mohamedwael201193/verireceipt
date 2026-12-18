@@ -22,6 +22,23 @@ it('real captured no-match falls back to explicit Wikipedia winner and preserves
  const [r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));
  const ev=JSON.parse(e);expect(ev.raw_bodies.summary).toBe(read('summary'));expect(ev.raw_bodies.search).toBe(read('search'));expect(ev.raw_bodies.primary).toBe(read('polymarket'));
 });
+it('resolves the node prose form whose capitalisation the gate used to reject',async()=>{
+ // The node asks "Resolve official outcome for the US Presidential Election held on November 3, 2020".
+ // namedEvent moves the year to the front and keeps the asker's capitalisation, so the expected title is
+ // "2020 United States Presidential Election" - which the old case-sensitive gate refused as unsupported
+ // even though the sentence it threw claimed only past-year elections were out of scope.
+ stub();
+ const out=await handleEventOutcome({event:'Resolve official outcome for the US Presidential Election held on November 3, 2020'});
+ expect(out.winner).toBe('Joe Biden');
+ expect(out.outcome).toBe('yes');
+ expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',event_class:'election'});
+});
+it('the gate accepts every capitalisation of a supported title and still refuses a future year',()=>{
+ for(const t of ['2020 United States presidential election','2020 United States Presidential Election','2020 united states presidential election','2020 US presidential election'])
+  expect(electionWinner(summary,t).winner).toBe('Joe Biden');
+ for(const t of ['2028 United States presidential election','2028 United States Presidential Election'])
+  expect(()=>electionWinner(summary,t)).toThrow();
+});
 it('supports who-won phrasing without changing named-event meaning',async()=>{
  stub();expect((await handleEventOutcome({event:'Who won the '+title+'?'})).winner).toBe('Joe Biden');
 });
