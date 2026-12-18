@@ -231,6 +231,14 @@ export async function handleCodePatchVerify(query: Record<string, string | undef
     return patchUnmeasured(code, FAILURE_REASONS[code]);
   }
 }
+/** A GitHub read that failed. A 404 means the reference does not exist, which is a fact about the
+ *  request; saying "GitHub could not be reached" about it was a wrong statement in the answer. */
+function githubLookupError(err: unknown, what: string): never {
+  const status = err && typeof err === "object" && "status" in err ? (err as { status?: unknown }).status : undefined;
+  if (status === 404) throw upstreamUnavailable("PATCH_NOT_FOUND", `GitHub has no ${what} matching that reference`);
+  if (err instanceof ApiError) throw err;
+  throw upstreamUnavailable("GITHUB_UNREACHABLE", `GitHub ${what} lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
+}
 async function verifyCodePatch(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   query = queryFallback(query, "patch", (text) => text);
   const raw = typeof query.patch === "string" ? query.patch : undefined;
@@ -244,10 +252,7 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
   let prUrl: string | null = null;
   if (ref.kind !== "commit" || !/^[0-9a-f]{40}$/i.test(ref.ref)) {
     const prApi = ref.kind === "pr" ? `${base}/pulls/${ref.ref}` : ref.kind === "run" ? `${base}/actions/runs/${ref.ref}` : `${base}/commits/${encodeURIComponent(ref.kind === "head" ? "HEAD" : ref.ref)}`;
-    prRaw = await fetchText(prApi).catch((err: unknown) => {
-      if (err instanceof Error && "status" in err) throw err;
-      throw upstreamUnavailable("GITHUB_UNREACHABLE", `GitHub pull lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
-    });
+    prRaw = await fetchText(prApi).catch((err: unknown) => githubLookupError(err, "repository, commit, pull request or run"));
     const pr = githubJson(prRaw) as { head?: { sha?: unknown }; head_sha?: unknown; sha?: unknown; html_url?: unknown };
     const resolvedSha = ref.kind === "pr" ? pr.head?.sha : ref.kind === "run" ? pr.head_sha : pr.sha;
     if (typeof resolvedSha !== "string" || !/^[0-9a-f]{40}$/i.test(resolvedSha)) {
@@ -259,14 +264,8 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
   const checksUrl = `${base}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`;
   const statusUrl = `${base}/commits/${encodeURIComponent(sha)}/status`;
   const [checksRaw, statusRaw] = await Promise.all([
-    fetchText(checksUrl).catch((err: unknown) => {
-      if (err instanceof Error && "status" in err) throw err;
-      throw upstreamUnavailable("GITHUB_UNREACHABLE", `GitHub check-runs lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
-    }),
-    fetchText(statusUrl).catch((err: unknown) => {
-      if (err instanceof Error && "status" in err) throw err;
-      throw upstreamUnavailable("GITHUB_UNREACHABLE", `GitHub commit-status lookup failed: ${err instanceof Error ? err.message : "unknown error"}`);
-    }),
+    fetchText(checksUrl).catch((err: unknown) => githubLookupError(err, "check-runs read")),
+    fetchText(statusUrl).catch((err: unknown) => githubLookupError(err, "commit-status read")),
   ]);
   const statusSha = githubJson(statusRaw)?.sha;
   if (typeof statusSha === "string" && statusSha.toLowerCase() !== sha.toLowerCase()) throw upstreamUnavailable("GITHUB_BAD_BODY", "commit status SHA does not match resolved commit");

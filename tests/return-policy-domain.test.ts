@@ -32,13 +32,13 @@ describe('section extraction on the real page',()=>{
   });
 });
 describe('handleReturnPolicy with a bare domain',()=>{
-  it('real page: two windows by role give the inform window (7 working days), the send-back window in conditions, verbatim quote, verified true',async()=>{
+  it('real page: two windows by role give the send-back window (28 calendar days) as return_window_days, the notification deadline in the sentence, verbatim quote, verified true',async()=>{
     const urls=stub({[REFUND]:new Response(page)});
     const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
     expect(urls).toEqual([REFUND]);
-    expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);expect(r.verdict).toBe('verified');expect(r.confidence).toBe(0.8);expect(r.window_values_in_section).toEqual([7,28]);
+    expect(r.return_window_days).toBe(28);expect(r.window_basis).toContain('send-back window');expect(r.verified).toBe(true);expect(r.verdict).toBe('verified');expect(r.confidence).toBe(0.8);expect(r.window_values_in_section).toEqual([7,28]);
     expect(r.policy_quotes).toHaveLength(1);expect(r.policy_quotes[0]).toContain('within 7 working days of receipt');expect(r.policy_quotes[0]).toContain('you have 28 calendar days to do so');
-    expect(r.conditions).toHaveLength(1);expect(r.conditions[0]).toContain('28 calendar days');expect(r.conditions[0]).toContain('after informing');
+    expect(r.conditions).toHaveLength(1);expect(r.conditions[0]).toContain('7 working days');expect(r.conditions[0]).toContain('Notification deadline');
     // Answer register: the window and its condition in one line, no raw URL (the URL stays in sources).
     expect(r.answer).toBe('thepihut.com: for a change-of-mind return you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back, at your own expense.');
     expect(r.answer).not.toContain('http');
@@ -46,10 +46,10 @@ describe('handleReturnPolicy with a bare domain',()=>{
     expect(r.receipt.raw_response_sha256).toBe(sha(page));
     const ev=await getReceiptEvidence(r.receipt.receipt_id);expect(sha(ev.evidence!.toString())).toBe(sha(page));
   });
-  it('role is never decided by size: SYNTHETIC EDIT swapping the numbers keeps the inform window (28), not the smaller one',async()=>{
+  it('role is never decided by size: SYNTHETIC EDIT swapping the numbers gives the send-back window (7), not the inform one (28)',async()=>{
     const swapped=page.replace('within 7 working days of receipt','within 28 working days of receipt').replace('you have 28 calendar days to do so','you have 7 calendar days to do so');expect(swapped).not.toBe(page);
     stub({[REFUND]:new Response(swapped)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-    expect(r.return_window_days).toBe(28);expect(r.verified).toBe(true);expect(r.conditions[0]).toContain('7 calendar days');
+    expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);expect(r.conditions[0]).toContain('Notification deadline');expect(r.conditions[0]).toContain('28 working days');
   });
   it('SYNTHETIC EDIT: both sentences inform-role stays null, verified false, original several-windows answer',async()=>{
     const both=page.replace('you have 28 calendar days to do so','you must tell us your decision and return within 28 calendar days');expect(both).not.toBe(page);
@@ -83,6 +83,15 @@ describe('handleReturnPolicy with a bare domain',()=>{
     const one=edited2.replace('within the stated period of receipt','within 14 days of receipt');
     stub({[REFUND]:new Response(one)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
     expect(r.return_window_days).toBe(14);expect(r.verified).toBe(true);expect(r.answer).toBe('thepihut.com: the change-of-mind return window is 14 days.');
+  });
+  // The regression a blanket swap would fail. Drop the send-back sentence so the change-of-mind section
+  // states only "within 7 working days of receipt": one window, so the role rule (which needs two) never
+  // fires and the number is the notification deadline itself, returned as it always was.
+  it('a working-day inform window with no send-back clause returns that number: one window never reaches the role rule',async()=>{
+    const only=page.replace(" Once you've informed us that you wish to return goods under the DSR, you have 28 calendar days to do so, at your own expense.","");expect(only).not.toBe(page);
+    stub({[REFUND]:new Response(only)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
+    expect(r.return_window_days).toBe(7);expect(r.verified).toBe(true);expect(r.window_values_in_section).toEqual([7]);
+    expect(r.answer).toBe('thepihut.com: the change-of-mind return window is 7 days.');
   });
   it('falls through to the return-policy page when the refund page has no usable section',async()=>{
     const urls=stub({[REFUND]:new Response('not found',{status:404}),[RETURN]:new Response(page)});
@@ -129,7 +138,7 @@ describe('handleReturnPolicy with a bare domain',()=>{
   it('SYNTHETIC EDIT: a qualified expense clause is dropped, never published unqualified',async()=>{
     const qual=page.replace('you have 28 calendar days to do so, at your own expense.','you have 28 calendar days to do so, at your own expense unless the item is faulty.');expect(qual).not.toBe(page);
     stub({[REFUND]:new Response(qual)});const r:any=await handleReturnPolicy({retailer:'thepihut.com'});
-    expect(r.return_window_days).toBe(7);
+    expect(r.return_window_days).toBe(28);
     expect(r.answer).not.toContain('at your own expense');
     expect(r.answer).toBe('thepihut.com: for a change-of-mind return you must tell them within 7 working days of receipt, and you then have 28 calendar days to send it back.');
   });
