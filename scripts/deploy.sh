@@ -147,11 +147,25 @@ scored_smoke() { # scored_smoke <probe-suffix> -> sets SMOKE_CODE, SMOKE_RATE, S
   body=$(printf '%s' "$resp" | sed 's/ HTTP=[0-9]*$//')
   SMOKE_RATE=$(printf '%s' "$body" | jq -r '.rate_pct // empty' 2>/dev/null)
   SMOKE_REASON=$(printf '%s' "$body" | jq -r '.reason_code // .data_status // empty' 2>/dev/null)
+  # WHICH KIND OF FAILURE (parent 10:36Z 18 DEC, record only - it changes no decision). Our own 5xx is JSON with a
+  # machine code from errorBody(); Render's proxy 5xx during warm-up is an HTML page. Tonight nobody could tell which
+  # one killed a window, and that ambiguity is what turns one failure into a habit of guessing.
+  local first
+  first=$(printf '%s' "$body" | tr -d '[:space:]' | cut -c1)
+  if [ "$first" = "<" ]; then
+    SMOKE_BODY_KIND="html"
+  elif printf '%s' "$body" | jq -e . >/dev/null 2>&1; then
+    local bcode
+    bcode=$(printf '%s' "$body" | jq -r '.code // empty' 2>/dev/null)
+    SMOKE_BODY_KIND="json${bcode:+ code=$bcode}"
+  else
+    SMOKE_BODY_KIND="other"
+  fi
 }
 if [ -z "$HARD" ]; then
   scored_smoke deploygate
-  A1_CODE=${SMOKE_CODE:-none}; A1_RATE=${SMOKE_RATE:-null}; A1_REASON=${SMOKE_REASON:-none}
-  echo "== scored smoke attempt 1: http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON"
+  A1_CODE=${SMOKE_CODE:-none}; A1_RATE=${SMOKE_RATE:-null}; A1_REASON=${SMOKE_REASON:-none}; A1_BODY=${SMOKE_BODY_KIND:-unknown}
+  echo "== scored smoke attempt 1: http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON body=$A1_BODY"
   # A failed ask is a 5xx OR no scored value (parent 10:32Z: the retry covers both, two consecutive failures of either
   # kind is HARD, and every attempt carries its own status and reason_code).
   A1_FAILED=0
@@ -163,15 +177,15 @@ if [ -z "$HARD" ]; then
     echo "== scored smoke failed on the first ask; one bounded retry in 10 s (scored field only, nothing else is retried)"
     sleep 10
     scored_smoke deploygate2
-    A2_CODE=${SMOKE_CODE:-none}; A2_RATE=${SMOKE_RATE:-null}; A2_REASON=${SMOKE_REASON:-none}
-    echo "== scored smoke attempt 2: http=$A2_CODE rate_pct=$A2_RATE reason=$A2_REASON"
+    A2_CODE=${SMOKE_CODE:-none}; A2_RATE=${SMOKE_RATE:-null}; A2_REASON=${SMOKE_REASON:-none}; A2_BODY=${SMOKE_BODY_KIND:-unknown}
+    echo "== scored smoke attempt 2: http=$A2_CODE rate_pct=$A2_RATE reason=$A2_REASON body=$A2_BODY"
     A2_FAILED=0
     case "$A2_CODE" in 5*) A2_FAILED=1;; esac
     [ "$A2_RATE" = "null" ] && A2_FAILED=1
     if [ "$A2_FAILED" = "1" ]; then
-      HARD="the scored smoke failed twice: attempt 1 http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON, attempt 2 http=$A2_CODE rate_pct=$A2_RATE reason=$A2_REASON"
+      HARD="the scored smoke failed twice: attempt 1 http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON body=$A1_BODY, attempt 2 http=$A2_CODE rate_pct=$A2_RATE reason=$A2_REASON body=$A2_BODY"
     else
-      echo "== SOFT: attempt 1 failed (http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON) and attempt 2 answered. Reporting, not rolling back."
+      echo "== SOFT: attempt 1 failed (http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON body=$A1_BODY) and attempt 2 answered. Reporting, not rolling back."
     fi
   fi
 fi
