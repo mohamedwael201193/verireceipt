@@ -505,6 +505,61 @@ export function resolveTvlTarget(
       return { kind: 'protocol', slug: p.slug, displayName: p.name, confidence: 1.0 };
     }
   }
+  // (1b) CATALOG PARENT IDENTITY, ahead of the chain branches (2026-12-18). The scored field on this intent is the
+  // protocol total, and /tvl/{parent} serves exactly that (verified live 2026-12-18: aave 13,308,111,182;
+  // uniswap 2,508,276,130; layerzero 6,896,037,945; compound-finance 979,886,642; lido and morpho already agreed).
+  // The parent branch used to sit AFTER the chain branches, so a name that is both a chain and a protocol parent
+  // never reached it: "hyperliquid" resolved to the chain "Hyperliquid L1" at $2.2B against the protocol's $7.0B.
+  // Order of execution is not a reason to answer the wrong entity. A chain-only name has no parent id and still
+  // takes the chain path below, so chain asks keep working.
+  //
+  // WHAT REPLACED THE DOMINANT-CHILD RULE: a bare versioned family name ("aave", "uniswap") used to resolve to the
+  // largest child, on the argument that the aggregate answers a different question than a reader means - Aave V4
+  // exists at $0.92B against V3's $12.37B, so answering the newest would understate it. That argument is about
+  // register, and it loses to the contract: TVL_LOOKUP_GENERAL's scored field is "Total value locked in US dollars"
+  // for the protocol named, so the aggregate is the answer the field scores, and the child was 9.3% low on aave,
+  // 5.8% on compound and 58% on uniswap. An ask that names a version ("aave-v3") still resolves to that version at
+  // step (1), which runs before this. The dominant child survives only where the parent endpoint is absent, which
+  // is a fetch-time fallback rather than a resolution rule.
+  const canonicalInput = canonicalKey(normalized);
+  const parentIds = [...new Set(protocols.map((p) => validParentId(p.parentProtocol)))];
+  const parentMatches = parentIds.filter((id): id is string =>
+    id !== null && canonicalKey(id.slice('parent#'.length)) === canonicalInput);
+  if (parentMatches.length > 1) return null; // ambiguous source IDs, never list-order selection
+  // KNOWN-GAP TABLE for the parents whose slug is not the name a caller types. EVIDENCE-GROWN: an entry belongs here
+  // only when a real ask has missed because of it, never because a slug shape looked similar. "compound" is the ask
+  // that missed in epoch 218 (it fell through to compound-v3, 5.8% below the protocol total); robinhood-markets and
+  // ether-fi are here because their slugs carry a disambiguating suffix no caller would type. This is a table rather
+  // than a rule on purpose: the parent's own display name is "Compound Finance", not "Compound", and the dominant
+  // child's name is a product name for 601 of the 804 parents ("Lido Liquid Staking", "Morpho Blue"), so no
+  // derivation from the catalog reaches these honestly. A prefix or suffix rule would silently widen what every bare
+  // name can mean on a scored field, which is the one thing the symbol and prefix steps already sit late to avoid.
+  const PARENT_NAME_ALIASES: Record<string, string> = {
+    compound: 'compound-finance',
+    robinhood: 'robinhood-markets',
+    etherfi: 'ether-fi',
+  };
+  const aliasedParent = PARENT_NAME_ALIASES[canonicalInput];
+  if (parentMatches.length === 0 && aliasedParent !== undefined) {
+    const id = `parent#${aliasedParent}`;
+    if (parentIds.includes(id)) {
+      return {
+        kind: 'protocol', slug: aliasedParent,
+        displayName: aliasedParent.replace(/-/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase()),
+        confidence: 0.95, parentId: id,
+      };
+    }
+  }
+  if (parentMatches.length === 1) {
+    const id = parentMatches[0];
+    const slug = id.slice('parent#'.length);
+    return {
+      // The answer names the protocol, so a name derived from the slug is title-cased: "aave" reads as a slug in a
+      // sentence, and the register states a name.
+      kind: 'protocol', slug, displayName: slug.replace(/-/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase()),
+      confidence: 0.95, parentId: id,
+    };
+  }
   // (2) Exact chain name / gecko_id — ahead of protocol name/symbol (B2).
   if (chainExact !== null) {
     return {
@@ -574,44 +629,6 @@ export function resolveTvlTarget(
       slug: canonicalMatch.slug,
       displayName: canonicalMatch.name,
       confidence: 0.9,
-    };
-  }
-  // Exact catalog parent identity, before symbol/prefix approximations.
-  // /protocols lists children, not their aggregate rows. Never substitute
-  // the largest child for a parent or derive a sum: read the parent endpoint.
-  const parentIds = [...new Set(protocols.map((p) => validParentId(p.parentProtocol)))];
-  const parentMatches = parentIds.filter((id): id is string =>
-    id !== null && canonicalKey(id.slice('parent#'.length)) === canonical);
-  if (parentMatches.length > 1) return null; // ambiguous source IDs, never list-order selection
-  if (parentMatches.length === 1) {
-    const id = parentMatches[0];
-    const slug = id.slice('parent#'.length);
-    // A bare name that names a VERSIONED family ("aave" -> Aave V3) means the version that carries the family's TVL,
-    // not the sum of every version ever shipped: the aggregate answers a different question. When the dominant child
-    // is the parent's own name plus a version marker, resolve to it, and the answer states the slug it measured so the
-    // choice is never silent.
-    //
-    // It is the LARGEST version, not the highest version number, and that is deliberate. Newest is not what a reader
-    // means by the bare name: Aave V4 exists in the catalog and holds $0.92B against V3's $12.37B, so answering the
-    // newest would understate Aave by 92% and turn a $12.4B answer into a $0.9B one. The dominant deployment is the
-    // protocol as it is actually used. A family whose dominant child is a differently-named product ("Curve Finance"
-    // -> Curve DEX) keeps the parent, which is the documented resolution for that case, and so does a tie for the top.
-    const children = protocols.filter(
-      (p) => p.parentProtocol === id && !isTvlLessPlaceholder(p) && typeof p.tvl === 'number' && p.tvl > 0,
-    );
-    const ranked = [...children].sort((a, b) => (b.tvl as number) - (a.tvl as number));
-    const familyName = slug.replace(/-/g, '[\\s-]');
-    const versioned = ranked.length > 0 && new RegExp(`^${familyName}\\s+v\\d+$`, 'i').test(ranked[0].name);
-    // No parentId on the child: the number comes from the child's own endpoint, so nothing downstream may label the
-    // answer a parent aggregate. Only the aggregate branch carries that status.
-    if (versioned && (ranked.length === 1 || (ranked[0].tvl as number) > (ranked[1].tvl as number))) {
-      return { kind: 'protocol', slug: ranked[0].slug, displayName: ranked[0].name, confidence: 0.9 };
-    }
-    return {
-      // The answer names the protocol, so a name derived from the slug is title-cased: "aave" reads as a slug in a
-      // sentence, and the register states a name.
-      kind: 'protocol', slug, displayName: slug.replace(/-/g, ' ').replace(/\b[a-z]/g, (c) => c.toUpperCase()),
-      confidence: 0.95, parentId: id,
     };
   }
   // Exact historical name verified in the live catalog on 2026-11-22:

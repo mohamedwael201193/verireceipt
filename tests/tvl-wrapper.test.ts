@@ -53,15 +53,17 @@ const PROTOCOLS_WITH_SPLIT = PROTOCOLS.map((p) =>
 // The five graded sentence strings and the target each must reach.
 const GRADED: [string, { slug: string; chain?: string }][] = [
   ['Total value locked in Aave V3 on Ethereum', { slug: 'aave-v3', chain: 'Ethereum' }],
-  // Deliberate change with the resolution rule: a bare name of a versioned family resolves to the version that
-  // carries the family's TVL, so "Uniswap on Ethereum" is uniswap-v3 (the largest Uniswap version in the catalog,
-  // $1.22B against uniswap-v4's $1.00B) rather than the parent aggregate. The rule takes the largest version, not the
-  // highest version number: newest is not what a reader means by the bare name, and answering the newest would
-  // understate Aave by 92% (V4 $0.92B against V3 $12.37B).
-  ['What is the total value locked in Uniswap on Ethereum', { slug: 'uniswap-v3', chain: 'Ethereum' }],
+  // 2026-12-18: a bare name of a versioned family now resolves to the PARENT protocol, because the scored field is
+  // the protocol total and /tvl/{parent} serves it. This row asserted uniswap-v3 until the rule changed; the child
+  // was 58% low on uniswap ($1.07B against $2.51B). A versioned ask still resolves to its version - see the row
+  // above, and the exact-slug step that runs before any of this.
+  ['What is the total value locked in Uniswap on Ethereum', { slug: 'uniswap', chain: 'Ethereum' }],
   ['Uniswap V3 total value locked on Arbitrum', { slug: 'uniswap-v3', chain: 'Arbitrum' }],
   ['total value locked in the lido protocol on ethereum chain', { slug: 'lido', chain: 'Ethereum' }],
-  ['current TVL of Compound on Ethereum', { slug: 'compound-v3', chain: 'Ethereum' }],
+  // The bare word "compound" cannot reach parent#compound-finance by slug ("compoundfinance") or by display name
+  // ("Compound Finance"), so the evidence-grown table in resolveTvlTarget carries it. It resolved to compound-v3
+  // until that entry existed; the child was 5.8% below the protocol total.
+  ['current TVL of Compound on Ethereum', { slug: 'compound-finance', chain: 'Ethereum' }],
 ];
 
 // Accepted inputs that resolve TODAY through the three existing links. Each

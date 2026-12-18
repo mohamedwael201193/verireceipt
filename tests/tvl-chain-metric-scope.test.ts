@@ -116,11 +116,11 @@ for (const mode of ['primary', 'fallback', 'fallback-then-primary'] as const) it
 });
 for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as const) it(`${kind}: keeps the captured principal identity, amount and receipt intact`, async () => {
   seed(); const chain = kind === 'named-chain', record = chain ? source.chain_record : source.primary_records[kind];
-  // Deliberate change with the resolution rule: "zyberswap" is a bare name of a versioned family, so it resolves to
-  // the version that carries the family's TVL (zyberswap-v3, 33,686.53 of the family's 65,166.51) rather than the
-  // parent aggregate. This case pinned the aggregate until that rule landed; it now pins the resolution, and the
-  // captured parent payload stays in the fixture as the record of the old contract. The principal asserted is the
-  // captured child value, not a recomputed one.
+  // 2026-12-18: "zyberswap" is a bare name of a versioned family and now resolves to the PARENT aggregate again,
+  // because TVL_LOOKUP_GENERAL scores the protocol total and /tvl/{parent} serves it. Between 2026-12-14 and today
+  // this case pinned the child (zyberswap-v3, 33,686.53 of the family's 65,166.51) under the dominant-version rule.
+  // The principal asserted is the captured aggregate, not a recomputed one, and the child record stays in the
+  // fixture as the record of that rule.
   const versionRecord = source.primary_records['version-specific'];
   const fetchImpl: typeof fetch = async input => {
     const url = String(input);
@@ -133,12 +133,27 @@ for (const kind of ['parent-aggregate', 'version-specific', 'named-chain'] as co
     throw new Error('Unexpected source in healthy captured-scope control');
   };
   const out = await handleTvl(record.query, { fetchImpl });
-  const resolvedSlug = kind === 'parent-aggregate' ? versionRecord.target.slug : record.target.slug;
+  const resolvedSlug = record.target.slug;
   const version = family.find(p => p.slug === resolvedSlug);
-  const context = chain ? record.expected_principal : version ? expectedNamed(version.chainTvls, version.chains) : null;
-  const principal = kind === 'parent-aggregate' ? versionRecord.expected_principal : record.expected_principal;
+  // THE PARENT SPLIT IS A SUM OF THE CHILDREN, PER CHAIN, and that is the number the handler derives. The captured
+  // parent payload's own currentChainTvls map says Arbitrum 64,775 - an integer - while the children's Arbitrum
+  // values are 29,819.53093953328 + 1,660.4526352652965 + 33,296.79762364047 = 64,776.78119843974. So the three
+  // numbers that looked close and unequal are a ROUNDED aggregate map against an exact sum: the handler is right,
+  // the fixture's aggregate map is rounded, and the principal (65,166.51) is the same sum over the totals.
+  const familyChainSplit = (() => {
+    const acc: Record<string, number> = {};
+    for (const child of family)
+      for (const [name, value] of Object.entries(child.chainTvls))
+        if (child.chains.includes(name)) acc[name] = (acc[name] ?? 0) + value;
+    return acc;
+  })();
+  const familyChains = [...new Set(family.flatMap(child => child.chains))];
+  const context = chain ? record.expected_principal
+    : kind === 'parent-aggregate' ? expectedNamed(familyChainSplit, familyChains)
+    : version ? expectedNamed(version.chainTvls, version.chains) : null;
+  const principal = record.expected_principal;
   const pinned = await verifyStored(out, principal, context);
-  expect(out.protocol_or_chain).toBe(kind === 'parent-aggregate' ? versionRecord.target.slug : record.target.slug ?? record.target.chain);
-  // No aggregate is measured on that path any more, so no parent id may be claimed for it.
-  if (kind === 'parent-aggregate') expect(pinned.resolution?.parent_id).toBeUndefined();
+  expect(out.protocol_or_chain).toBe(record.target.slug ?? record.target.chain);
+  // The aggregate IS measured on that path now, so the answer must carry the parent id it read.
+  if (kind === 'parent-aggregate') expect(pinned.resolution?.parent_id).toBe(source.parent_family.parent_id);
 });

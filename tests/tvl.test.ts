@@ -619,6 +619,77 @@ describe('handleTvl validation', () => {
   });
 });
 
+describe('catalog parent resolution (2026-12-18)', () => {
+  // Mirrors the live /protocols shape: the list carries CHILDREN, each naming its parent. The parent rows are not in
+  // the list, so "aave" can only reach parent#aave through a child's parentProtocol.
+  const PARENT_PROTOCOLS = [
+    { slug: 'aave-v3', name: 'Aave V3', symbol: 'AAVE', tvl: 12067013025, parentProtocol: 'parent#aave' },
+    { slug: 'aave-v4', name: 'Aave V4', symbol: 'AAVE', tvl: 920000000, parentProtocol: 'parent#aave' },
+    { slug: 'uniswap-v3', name: 'Uniswap V3', symbol: 'UNI', tvl: 1065187494, parentProtocol: 'parent#uniswap' },
+    { slug: 'hyperliquid-bridge', name: 'Hyperliquid Bridge', tvl: 500000000, parentProtocol: 'parent#hyperliquid' },
+    { slug: 'lido', name: 'Lido', symbol: 'LDO', tvl: 13946059951 },
+  ];
+  const PARENT_CHAINS = [
+    { name: 'Hyperliquid L1', gecko_id: 'hyperliquid', tvl: 7026080187 },
+    { name: 'Ethereum', gecko_id: 'ethereum', tokenSymbol: 'ETH', tvl: 35974180659 },
+  ];
+
+  it('"aave" resolves to the PARENT protocol, not to the largest child', () => {
+    // The scored field is the protocol total; /tvl/aave serves 13,308,111,182 live against aave-v3's 12,067,013,025.
+    expect(resolveTvlTarget('aave', PARENT_PROTOCOLS as never, PARENT_CHAINS as never)).toEqual({
+      kind: 'protocol',
+      slug: 'aave',
+      displayName: 'Aave',
+      confidence: 0.95,
+      parentId: 'parent#aave',
+    });
+  });
+
+  it('"aave-v3" still resolves to the CHILD: the exact-slug step runs first', () => {
+    expect(resolveTvlTarget('aave-v3', PARENT_PROTOCOLS as never, PARENT_CHAINS as never)).toEqual({
+      kind: 'protocol',
+      slug: 'aave-v3',
+      displayName: 'Aave V3',
+      confidence: 1.0,
+    });
+  });
+
+  it('"hyperliquid" resolves to the PROTOCOL parent, though a chain of that name exists', () => {
+    // Live: the chain branch won at $2,220,119,948 ("Hyperliquid L1") against the protocol's $7,026,080,187.
+    const target = resolveTvlTarget('hyperliquid', PARENT_PROTOCOLS as never, PARENT_CHAINS as never);
+    expect(target?.kind).toBe('protocol');
+    if (target?.kind === 'protocol') {
+      expect(target.slug).toBe('hyperliquid');
+      expect(target.parentId).toBe('parent#hyperliquid');
+    }
+  });
+
+  it('"compound" reaches parent#compound-finance through the evidence-grown table', () => {
+    // The parent's slug is compound-finance and its display name is "Compound Finance", so neither a slug match nor a
+    // name match reaches it; the table is what makes the bare word a caller types resolve. Without the entry this ask
+    // falls through to compound-v3, which was 5.8% below the protocol total.
+    const FAMILY = [
+      { slug: 'compound-v3', name: 'Compound V3', symbol: 'COMP', tvl: 921761517, parentProtocol: 'parent#compound-finance' },
+      { slug: 'compound-v2', name: 'Compound V2', symbol: 'COMP', tvl: 56239134, parentProtocol: 'parent#compound-finance' },
+    ] as never[];
+    expect(resolveTvlTarget('compound', FAMILY, [])).toEqual({
+      kind: 'protocol', slug: 'compound-finance', displayName: 'Compound Finance',
+      confidence: 0.95, parentId: 'parent#compound-finance',
+    });
+    // The child's own name still resolves to the child, and a name that is in no table keeps its old path.
+    expect(resolveTvlTarget('compound-v3', FAMILY, [])).toMatchObject({ slug: 'compound-v3', confidence: 1.0 });
+  });
+
+  it('a chain-only name still takes the chain path', () => {
+    expect(resolveTvlTarget('ethereum', PARENT_PROTOCOLS as never, PARENT_CHAINS as never)).toEqual({
+      kind: 'chain',
+      chain: 'Ethereum',
+      displayName: 'Ethereum',
+      confidence: 1.0,
+    });
+  });
+});
+
 describe('resolveTvlTarget (slug normalization, fixtures)', () => {
   it('"aave-v3" resolves to slug aave-v3 with confidence 1.0', () => {
     expect(resolveTvlTarget('aave-v3', PROTOCOLS_FIXTURE, CHAINS_FIXTURE)).toEqual({
@@ -5315,7 +5386,7 @@ describe('verified MakerDAO legacy identity', () => {
   });
 });
 
-describe('family resolution: a bare name of a versioned family means the current version', () => {
+describe('family resolution: a bare family name resolves to the protocol total the field scores', () => {
   // Live catalog rows for parent#aave and parent#lido, fetched 2026-12-14 19:47Z. No invented values.
   const FAMILY = [
     { slug: 'aave-v3', name: 'Aave V3', symbol: 'AAVE', tvl: 12372911059.260744, category: 'Lending', parentProtocol: 'parent#aave' },
@@ -5328,14 +5399,18 @@ describe('family resolution: a bare name of a versioned family means the current
     { slug: 'tie-a-v2', name: 'Tie A V2', symbol: 'TIE', tvl: 500, category: 'Lending', parentProtocol: 'parent#tie-a' },
   ] as never[];
 
+  // 2026-12-18: this block used to assert the opposite - that a bare versioned family name resolves to the
+  // largest child. The scored field is the protocol total and /tvl/{parent} serves it (aave 13,308,111,182 live),
+  // so the parent wins and the child was 9.3% low on aave and 58% on uniswap. A versioned ask still resolves to
+  // its version at the exact-slug step, which runs first.
   for (const input of ['Aave', 'aave', '  AAVE  ']) {
-    it(`resolves ${JSON.stringify(input)} to the dominant version, Aave V3`, () => {
-      expect(resolveTvlTarget(input, FAMILY, [])).toMatchObject({ kind: 'protocol', slug: 'aave-v3' });
+    it(`resolves ${JSON.stringify(input)} to the parent protocol, not to the largest version`, () => {
+      expect(resolveTvlTarget(input, FAMILY, [])).toMatchObject({ kind: 'protocol', slug: 'aave', parentId: 'parent#aave' });
     });
   }
-  it('does not label a version read as a parent aggregate', () => {
+  it('labels the aggregate as the parent it read', () => {
     const target = resolveTvlTarget('Aave', FAMILY, []);
-    expect(target).not.toHaveProperty('parentId');
+    expect(target).toHaveProperty('parentId', 'parent#aave');
   });
   it('keeps the aggregate when the family has no version-named dominant child', () => {
     // Lido's dominant child is a product name, not a version, so the bare name stays the family total.
@@ -5344,23 +5419,22 @@ describe('family resolution: a bare name of a versioned family means the current
   it('keeps the aggregate when two versions tie for the top', () => {
     expect(resolveTvlTarget('Tie A', FAMILY, [])).toMatchObject({ slug: 'tie-a', parentId: 'parent#tie-a' });
   });
-  it('answers a bare family name with the version slug it measured', async () => {
+  it('answers a bare family name with the parent slug it measured', async () => {
     __seedTvlCachesForTests(FAMILY, CHAINS_FIXTURE);
     const calls: string[] = [];
     const fetchImpl = (async (url: string | URL | Request) => {
       const u = String(url); calls.push(u);
-      return u === 'https://api.llama.fi/tvl/aave-v3'
-        ? new Response('12372911059.260744') : new Response('unavailable in recorded transport', { status: 503 });
+      return u === 'https://api.llama.fi/tvl/aave'
+        ? new Response('13308111181.752598') : new Response('unavailable in recorded transport', { status: 503 });
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'Aave' }, { fetchImpl });
-    expect(out.protocol_or_chain).toBe('aave-v3');
-    expect(out.tvl_usd).toBe(12372911059.260744);
-    expect(out.data_status).not.toBe('parent_aggregate_from_own_endpoint');
+    expect(out.protocol_or_chain).toBe('aave');
+    expect(out.tvl_usd).toBe(13308111181.752598);
     // Anchored at the start: the register is the first sentence, and the lists and split clauses follow it
     // when the seeded entry carries them.
-    expect(out.answer).toMatch(/^Aave V3 has \$12,372,911,059 USD of total value locked \(TVL\) according to DefiLlama \(slug aave-v3\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
-    expect(calls).toContain('https://api.llama.fi/tvl/aave-v3');
-    expect(calls).not.toContain('https://api.llama.fi/tvl/aave');
+    expect(out.answer).toMatch(/^Aave has \$13,308,111,182 USD of total value locked \(TVL\) according to DefiLlama \(slug aave\), read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
+    expect(calls).toContain('https://api.llama.fi/tvl/aave');
+    expect(calls).not.toContain('https://api.llama.fi/tvl/aave-v3');
     await __awaitTvlProtocolFillForTests();
   });
 });
