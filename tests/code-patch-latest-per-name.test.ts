@@ -9,6 +9,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 // and a case can pass on the previous case's answer.
 afterEach(() => { vi.unstubAllGlobals(); resetCodePatchCacheForTests(); });
 import { aggregateConclusions, handleCodePatchVerify, parseCheckRuns, parseCommitStatus, resetCodePatchCacheForTests } from "../src/handlers/codePatchVerify";
+import { getReceiptEvidence } from "../src/core/storage";
 
 // The case that produced the wrong answer, as the case that proves the fix.
 //
@@ -69,6 +70,17 @@ describe("the latest run per check name decides the conclusion", () => {
   // returned for this commit - the handler added "pending" because one page cannot hold 105 runs. A test that
   // recomputes the answer minus one term is how that got through, so these drive the HANDLER and assert what it
   // actually returns.
+  const PAGE_TWO_RAW = readFileSync(join(__dirname, "fixtures/code-patch", "check-runs-page2-f548e57e.json"));
+  const PAGE_TWO = PAGE_TWO_RAW.toString("utf8");
+  it("page two is the bytes GitHub served, not a reconstruction", () => {
+    expect(createHash("sha256").update(PAGE_TWO_RAW).digest("hex"))
+      .toBe("fd8e8a9fec586ab39264f686c9dfe4b4011a11ffa0422d353d4a6f27538ae8cc");
+    const page2 = JSON.parse(PAGE_TWO) as { total_count: number; check_runs: { name: string; conclusion: string; started_at: string }[] };
+    expect(page2.total_count).toBe(105);
+    expect(page2.check_runs.length).toBe(5);
+    expect(page2.check_runs.every((r) => r.conclusion === "success")).toBe(true);
+    expect(page2.check_runs.every((r) => r.started_at.startsWith("2026-07-20"))).toBe(true);
+  });
   const PATCH = "actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a";
   function stubPaged(pages: Record<number, string>) {
     vi.stubGlobal("fetch", async (url: unknown) => {
@@ -87,13 +99,25 @@ describe("the latest run per check name decides the conclusion", () => {
   it("the handler answers SUCCESS for this commit once page two is read", async () => {
     // Page one is the evidence exactly as GitHub served it: total_count 105, 100 runs, 8 names. Page two carries
     // the remaining five, all older runs of names page one already has, so the reduction still sees 8 current checks.
-    const page1 = JSON.parse(doc.raw_bodies.check_runs) as { check_runs: { name: string; started_at?: string }[] };
-    const older = page1.check_runs.slice(0, 5).map((r) => ({ ...r, started_at: "2026-07-01T00:00:00Z", completed_at: "2026-07-01T00:05:00Z", conclusion: "failure" }));
-    stubPaged({ 1: doc.raw_bodies.check_runs, 2: JSON.stringify({ total_count: 105, check_runs: older }) });
+    // PAGE TWO IS THE REAL PAGE TWO, not an invented one: five successes dated 2026-07-20, each an older run of a name
+    // page one already carries. Fetched from the same URL the handler reads, stored beside the receipt, and asserted
+    // byte-identical below, so this is an instance test in both directions rather than a rule test wearing its clothes.
+    stubPaged({ 1: doc.raw_bodies.check_runs, 2: PAGE_TWO });
     const out = (await handleCodePatchVerify({ patch: PATCH })) as Record<string, unknown>;
     expect(out.conclusion).toBe("success");
     expect(out.passed).toBe(true);
     expect(String(out.answer)).not.toContain("incomplete within the three-call budget");
+    // THE RECEIPT STILL CARRIES THE BYTES GITHUB SERVED. raw_bodies.check_runs must be page one exactly as returned -
+    // a verifier has to be able to re-fetch that URL and hash the same bytes - and page two is recorded beside it with
+    // the URL it came from. A merged synthetic body under a field named "raw" would be a body nobody can check.
+    const receipt = out.receipt as { receipt_id: string };
+    const stored = await getReceiptEvidence(receipt.receipt_id);
+    expect(stored.found).toBe(true);
+    const pinned = JSON.parse(stored.evidence!.toString("utf8")) as { raw_bodies: { check_runs: string; check_runs_additional_pages?: { url: string; body: string }[] } };
+    expect(pinned.raw_bodies.check_runs).toBe(doc.raw_bodies.check_runs);
+    expect(pinned.raw_bodies.check_runs_additional_pages?.length).toBe(1);
+    expect(pinned.raw_bodies.check_runs_additional_pages![0].url).toContain("page=2");
+    expect(pinned.raw_bodies.check_runs_additional_pages![0].body).toBe(PAGE_TWO);
   });
   it("a commit with more runs than three pages hold is PENDING and says so", async () => {
     // The honest fallback, pinned rather than assumed: when the endpoint declares more runs than the cap can read,

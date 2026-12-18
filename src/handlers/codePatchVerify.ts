@@ -241,11 +241,11 @@ export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; sta
     if (st === "failure" || st === "error") return "failure";
     return "pending";
   });
-  // An empty status list is no statuses, not a pending one: GitHub answers state "pending" for a commit with
-  // no statuses at all, and reading that as "still running" would hold a settled commit open forever.
-  // AN EMPTY STATUS LIST READS AS "none", NOT GITHUB'S "pending". GitHub answers state=pending for a commit that
-  // has no statuses at all, and reading that as still-running holds a settled commit open forever. "none" is the
-  // honest value and it is the one a future consumer would branch on, so there is no parallel boolean for it.
+  // AN EMPTY STATUS LIST READS AS "none" RATHER THAN GITHUB'S "pending", and this is PROPHYLACTIC: the only caller
+  // reads conclusions, contexts and contexts.length, never state, so it changes no answer today. What it changes is
+  // the parsed value itself - GitHub answers state=pending for a commit with no statuses at all, which is a lie
+  // about a settled commit, and a future consumer that did branch on state would inherit it. No parallel boolean
+  // for it: state is the field such a consumer would read, and a flag nothing reads is a trap.
   return { conclusions, state: statuses.length === 0 ? "none" : typeof parsed.state === "string" ? parsed.state : "", contexts: statuses.map((s) => ({ context: typeof s.context === "string" ? s.context : "(unnamed status)", state: typeof s.state === "string" ? s.state : "unknown" })) };
 }
 
@@ -320,6 +320,11 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
   const declaredTotal = Number(firstParsed.total_count ?? (Array.isArray(firstParsed.check_runs) ? firstParsed.check_runs.length : 0));
   let collected: unknown[] = Array.isArray(firstParsed.check_runs) ? firstParsed.check_runs : [];
   const pagesRead = [checksUrl];
+  // THE ADDITIONAL PAGES ARE KEPT AS SERVED, SEPARATELY. The receipt's raw_bodies.check_runs must stay the body GitHub
+  // returned for page one, byte for byte, or the field named "raw" stops meaning what every receipt claim rests on: a
+  // verifier has to be able to re-fetch that URL and hash the same bytes. The merged view below is for PARSING only;
+  // what is stored is the pages themselves, each labelled with the URL it came from.
+  const additionalPages: { url: string; body: string }[] = [];
   let checksRaw = firstChecksRaw;
   while (Number.isFinite(declaredTotal) && collected.length < declaredTotal && pagesRead.length < CHECK_RUNS_MAX_PAGES) {
     const pageUrl = `${checksUrl}&page=${pagesRead.length + 1}`;
@@ -329,6 +334,7 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
     const batch = Array.isArray(more.check_runs) ? more.check_runs : [];
     if (batch.length === 0) break;
     collected = [...collected, ...batch];
+    additionalPages.push({ url: pageUrl, body: moreRaw });
     checksRaw = JSON.stringify({ total_count: declaredTotal, check_runs: collected });
   }
   const statusSha = githubJson(statusRaw)?.sha;
@@ -347,7 +353,7 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
   const evidence = JSON.stringify({ patch: raw.trim(), resolved: { owner: ref.owner, repo: ref.repo, kind: ref.kind, commit: sha },
     as_of: fetchedAt, conclusion, checks_found: checksFound,
     source_policy: "GitHub REST API, unauthenticated keyless (60 requests/hour per caller IP); check runs plus combined commit status, blocking-first aggregation; success plus skipped/neutral passes only with at least one success and no failure, timeout, pending or cancelled result; branch protection rules not inspected",
-    raw_bodies: { pull: prRaw, check_runs: checksRaw, commit_status: statusRaw }, fetched_at: fetchedAt });
+    raw_bodies: { pull: prRaw, check_runs: firstChecksRaw, ...(additionalPages.length ? { check_runs_additional_pages: additionalPages } : {}), commit_status: statusRaw }, fetched_at: fetchedAt });
   const receipt = makeReceipt(INTENT, checksUrl, evidence, "GitHub check runs + combined commit status, blocking-first conclusion; skipped/neutral non-blocking only alongside success; never averaged");
   receipt.fetched_at = fetchedAt;
   try {
