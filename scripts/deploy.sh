@@ -113,6 +113,28 @@ if [ -z "$HARD" ]; then
   done
   [ "$ok" = "1" ] || HARD="/health did not serve the deployed sha within 60 s (saw '${SHA_NOW:-no body}')"
 fi
+# WARM-UP (parent 10:32Z 18 DEC). A sha appearing in /health does not mean the instance can serve a scored ask: two
+# windows in a row asked a cold process and got a null and then a 502, and both builds were fine. Wait until /health
+# has answered 200 twice with an uptime that does not go backwards, AND at least ten seconds have passed, whichever
+# is longer, before asking for a scored value. Bounded at 45 s so a sick service cannot hang the window.
+if [ -z "$HARD" ]; then
+  warm_start=$(date +%s); ok200=0; prev_up=""
+  while :; do
+    WH=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)")
+    WST=$(printf '%s' "$WH" | jq -r '.status // empty' 2>/dev/null)
+    WUP=$(printf '%s' "$WH" | jq -r '.uptime_s // empty' 2>/dev/null)
+    if [ "$WST" = "ok" ] && printf '%s' "$WUP" | grep -qE '^[0-9]+$' && { [ -z "$prev_up" ] || [ "$WUP" -ge "$prev_up" ]; }; then
+      ok200=$((ok200+1)); prev_up=$WUP
+    else
+      ok200=0
+    fi
+    warm_elapsed=$(( $(date +%s) - warm_start ))
+    if [ "$ok200" -ge 2 ] && [ "$warm_elapsed" -ge 10 ]; then break; fi
+    if [ "$warm_elapsed" -ge 45 ]; then echo "== WARNING: warm-up gave up after ${warm_elapsed}s (consecutive 200s=$ok200); smoking anyway"; break; fi
+    sleep 2
+  done
+  echo "== warm-up done: ${ok200} consecutive 200s, ${warm_elapsed}s elapsed, uptime_s=${prev_up:-unknown}"
+fi
 # SCORED SMOKE (parent 07:33Z 18 DEC): a null scored field on a cold process is usually the upstream, not the build.
 # One bounded second ask, ten seconds later, ONLY for the scored field - the health read and the receipt check are
 # never retried. Both attempts are logged with their own reason_code so a soft signal is visible in the record
@@ -128,18 +150,28 @@ scored_smoke() { # scored_smoke <probe-suffix> -> sets SMOKE_CODE, SMOKE_RATE, S
 }
 if [ -z "$HARD" ]; then
   scored_smoke deploygate
-  echo "== scored smoke attempt 1: http=${SMOKE_CODE:-none} rate_pct=${SMOKE_RATE:-null} reason=${SMOKE_REASON:-none}"
-  case "$SMOKE_CODE" in 5*) HARD="a scored route answered HTTP $SMOKE_CODE";; esac
-  if [ -z "$HARD" ] && [ -z "$SMOKE_RATE" ]; then
-    echo "== scored field null on the first ask; one bounded retry in 10 s (scored field only, nothing else is retried)"
+  A1_CODE=${SMOKE_CODE:-none}; A1_RATE=${SMOKE_RATE:-null}; A1_REASON=${SMOKE_REASON:-none}
+  echo "== scored smoke attempt 1: http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON"
+  # A failed ask is a 5xx OR no scored value (parent 10:32Z: the retry covers both, two consecutive failures of either
+  # kind is HARD, and every attempt carries its own status and reason_code).
+  A1_FAILED=0
+  case "$A1_CODE" in 5*) A1_FAILED=1;; esac
+  [ "$A1_RATE" = "null" ] && A1_FAILED=1
+  if [ "$A1_FAILED" = "0" ]; then
+    echo "== scored smoke clean on the first ask; no retry"
+  else
+    echo "== scored smoke failed on the first ask; one bounded retry in 10 s (scored field only, nothing else is retried)"
     sleep 10
     scored_smoke deploygate2
-    echo "== scored smoke attempt 2: http=${SMOKE_CODE:-none} rate_pct=${SMOKE_RATE:-null} reason=${SMOKE_REASON:-none}"
-    case "$SMOKE_CODE" in 5*) HARD="a scored route answered HTTP $SMOKE_CODE on the retry";; esac
-    if [ -z "$HARD" ] && [ -z "$SMOKE_RATE" ]; then
-      HARD="a scored field (macro rate_pct) came back null on two asks ten seconds apart (reason=${SMOKE_REASON:-none})"
-    elif [ -z "$HARD" ]; then
-      echo "== SOFT: the first ask returned no scored value, the retry did. Reporting, not rolling back."
+    A2_CODE=${SMOKE_CODE:-none}; A2_RATE=${SMOKE_RATE:-null}; A2_REASON=${SMOKE_REASON:-none}
+    echo "== scored smoke attempt 2: http=$A2_CODE rate_pct=$A2_RATE reason=$A2_REASON"
+    A2_FAILED=0
+    case "$A2_CODE" in 5*) A2_FAILED=1;; esac
+    [ "$A2_RATE" = "null" ] && A2_FAILED=1
+    if [ "$A2_FAILED" = "1" ]; then
+      HARD="the scored smoke failed twice: attempt 1 http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON, attempt 2 http=$A2_CODE rate_pct=$A2_RATE reason=$A2_REASON"
+    else
+      echo "== SOFT: attempt 1 failed (http=$A1_CODE rate_pct=$A1_RATE reason=$A1_REASON) and attempt 2 answered. Reporting, not rolling back."
     fi
   fi
 fi
