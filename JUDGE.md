@@ -172,7 +172,22 @@ Notes:
 - For the `/v1/tx` quorum, the stored bytes are the quorum's aggregated raw
   response; the same procedure applies.
 
-## 5. What is NOT claimed
+## 5. Past-day weather: the station rung is chosen per place
+
+`/v1/weather-history` answers a past calendar day. Where a GHCN-Daily station reports that day near the place you named, the answer comes from the station. Where none does, it falls back to the Open-Meteo archive grid estimate and says that instead. Same date, two places:
+
+```
+curl -s "https://verireceipt.onrender.com/v1/weather-history?location=Berlin&date=2020-07-28"
+curl -s "https://verireceipt.onrender.com/v1/weather-history?location=London&date=2020-07-28"
+```
+
+Berlin returns "recorded high 28.2 C, recorded low 17.8 C, 0 mm precipitation" from NOAA GHCN-Daily station GME00111445 (BERLIN TEMPELHOF), 6.25 km from the place named, with source_method "ghcn_daily_station", weather_rung "station_record", station_distance_km "6.25" and confidence 0.95.
+
+London on the same date returns "high 19.7 C, low 11.3 C, 0.1 mm precipitation" from the Open-Meteo archive best-match series, with source_method "open_meteo_archive_default", weather_rung "grid_estimate", station null and confidence 0.85, and its answer says it is a grid estimate rather than a measured station record.
+
+The rung is chosen per place, and every answer states which one it used in source_method and weather_rung. A grid estimate is labelled as a grid estimate; it is never presented as a station reading.
+
+## 6. What is NOT claimed
 
 - No language model is used anywhere in the answer path. The service is
   deterministic: the same upstream state yields the same answer.
