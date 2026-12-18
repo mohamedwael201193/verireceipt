@@ -45,8 +45,22 @@ describe("the latest run per check name decides the conclusion", () => {
   it("a commit with no commit statuses reads as no statuses, not pending", () => {
     const status = parseCommitStatus(doc.raw_bodies.commit_status);
     expect(status.conclusions).toEqual([]);
-    expect(status.noStatuses).toBe(true);
+    // The state is the field a consumer branches on; there is deliberately no parallel boolean.
     expect(status.state).toBe("none");
+  });
+  it("a queued run with no started_at or completed_at still displaces an older failure", () => {
+    // The residual the reviewer named: a run with no started_at and no completed_at used to get an empty timestamp,
+    // and an empty string can never be greater than a real one, so an OLD failure survived a NEWER queued run and
+    // the answer said FAILURE where the truth was PENDING. created_at is the fallback that closes it.
+    const body = JSON.stringify({ check_runs: [
+      { name: "build", status: "completed", conclusion: "failure", started_at: "2026-08-10T00:00:00Z", completed_at: "2026-08-10T00:05:00Z", created_at: "2026-08-10T00:00:00Z", app: { slug: "github-actions" } },
+      { name: "build", status: "queued", conclusion: null, created_at: "2026-12-15T00:00:00Z", app: { slug: "github-actions" } },
+    ] });
+    const { conclusions, runs } = parseCheckRuns(body);
+    expect(runs.length).toBe(1);
+    expect(runs[0].status).toBe("queued");
+    expect(conclusions).toEqual(["pending"]);
+    expect(aggregateConclusions(conclusions)).toBe("pending");
   });
   it("the aggregate for this commit is success, which is what the ask asked", () => {
     const checks = parseCheckRuns(doc.raw_bodies.check_runs);

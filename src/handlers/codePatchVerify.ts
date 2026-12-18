@@ -183,7 +183,11 @@ export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: 
     conclusion: typeof r.conclusion === "string" ? r.conclusion : null,
     url: typeof r.html_url === "string" ? r.html_url : null,
     app: typeof (r.app as { slug?: unknown } | undefined)?.slug === "string" ? String((r.app as { slug?: unknown }).slug) : "",
-    startedAt: typeof r.started_at === "string" ? r.started_at : typeof r.completed_at === "string" ? r.completed_at : "",
+    // created_at is the last fallback, and it is load-bearing rather than tidy: a queued run has neither
+    // started_at nor completed_at, and an empty timestamp can never displace a real one, so without this an old
+    // failure would win over a newer queued run and the answer would say FAILURE where the truth is PENDING -
+    // the same class of defect as aggregating every run. GitHub sets created_at on every check run.
+    startedAt: typeof r.started_at === "string" ? r.started_at : typeof r.completed_at === "string" ? r.completed_at : typeof r.created_at === "string" ? r.created_at : "",
   }));
   // LATEST RUN PER CHECK NAME (2026-12-18). A commit SHA accumulates check-runs for months: the check-runs
   // endpoint returns every run ever attached to it, not the state of its checks. Receipt
@@ -211,7 +215,7 @@ export function parseCheckRuns(raw: string): { conclusions: Conclusion[]; runs: 
   return { conclusions, runs };
 }
 
-export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; state: string; noStatuses: boolean; contexts: { context: string; state: string }[] } {
+export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; state: string; contexts: { context: string; state: string }[] } {
   const parsed = githubJson(raw) as { state?: unknown; statuses?: unknown };
   const statuses = Array.isArray(parsed.statuses) ? parsed.statuses as Record<string, unknown>[] : [];
   const conclusions: Conclusion[] = statuses.map((s) => {
@@ -222,7 +226,10 @@ export function parseCommitStatus(raw: string): { conclusions: Conclusion[]; sta
   });
   // An empty status list is no statuses, not a pending one: GitHub answers state "pending" for a commit with
   // no statuses at all, and reading that as "still running" would hold a settled commit open forever.
-  return { conclusions, state: statuses.length === 0 ? "none" : typeof parsed.state === "string" ? parsed.state : "", noStatuses: statuses.length === 0, contexts: statuses.map((s) => ({ context: typeof s.context === "string" ? s.context : "(unnamed status)", state: typeof s.state === "string" ? s.state : "unknown" })) };
+  // AN EMPTY STATUS LIST READS AS "none", NOT GITHUB'S "pending". GitHub answers state=pending for a commit that
+  // has no statuses at all, and reading that as still-running holds a settled commit open forever. "none" is the
+  // honest value and it is the one a future consumer would branch on, so there is no parallel boolean for it.
+  return { conclusions, state: statuses.length === 0 ? "none" : typeof parsed.state === "string" ? parsed.state : "", contexts: statuses.map((s) => ({ context: typeof s.context === "string" ? s.context : "(unnamed status)", state: typeof s.state === "string" ? s.state : "unknown" })) };
 }
 
 export const INTENT = "CODE_PATCH_VERIFY_GENERAL";
