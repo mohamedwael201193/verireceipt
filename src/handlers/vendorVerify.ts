@@ -332,6 +332,13 @@ interface ViesLookup {
 }
 
 /** Bounded VIES GET with the receipt-bound attempt bodies. */
+/** Every throw out of the lookup carries the attempts it made, so any sentence built from it states a number it read
+ *  rather than a number written into prose. */
+function withAttempts<T extends Error>(err: T, attempts: unknown[]): T {
+  (err as { attempts?: unknown[] }).attempts = attempts;
+  return err;
+}
+
 async function viesLookup(cc: string, num: string, external?: AbortSignal): Promise<ViesLookup> {
   const url = `https://ec.europa.eu/taxation_customs/vies/rest-api/ms/${cc}/vat/${encodeURIComponent(num)}`;
   const fetchedAt = new Date().toISOString();
@@ -376,13 +383,18 @@ async function viesLookup(cc: string, num: string, external?: AbortSignal): Prom
       }
       retry = true;
     } else if (status === 429 || (status !== undefined && status >= 500)) {
-      if (attempt === 2) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES HTTP service failure after three bounded attempts");
+      if (attempt === 2) {
+        const err = upstreamUnavailable("VIES_UNREACHABLE", "VIES HTTP service failure after three bounded attempts");
+        (err as { attempts?: unknown[] }).attempts = attempts;
+        throw err;
+      }
       retry = true;
     } else if (status === undefined || status < 200 || status >= 300) {
       // A non-retryable HTTP status is the registry ANSWERING about the number (a malformed number gets a 400), not the
       // registry being down. It keeps its refusal: the degraded answer is for outages, never for a registry verdict.
       const err = upstreamUnavailable("VIES_UNREACHABLE", `VIES returned non-retryable HTTP ${status ?? "unknown"}`);
-      (err as { nonRetryableHttp?: number | undefined }).nonRetryableHttp = status;
+      (err as { nonRetryableHttp?: number | undefined; attempts?: unknown[] }).nonRetryableHttp = status;
+      (err as { attempts?: unknown[] }).attempts = attempts;
       throw err;
     } else {
       try { retry = RETRY_ERRORS.has((JSON.parse(body) as ViesReply).userError ?? "") && attempt < 2; }
@@ -395,13 +407,13 @@ async function viesLookup(cc: string, num: string, external?: AbortSignal): Prom
   try {
     vies = JSON.parse(body);
   } catch {
-    throw upstreamUnavailable("VIES_MALFORMED", "VIES returned a body that is not JSON; refusing to answer");
+    throw withAttempts(upstreamUnavailable("VIES_MALFORMED", "VIES returned a body that is not JSON; refusing to answer"), attempts);
   }
   if (typeof vies.isValid !== "boolean") {
-    throw upstreamUnavailable("VIES_ERROR", `VIES did not return a validity verdict (userError ${vies.userError ?? "unknown"}); refusing to answer from a partial response`);
+    throw withAttempts(upstreamUnavailable("VIES_ERROR", `VIES did not return a validity verdict (userError ${vies.userError ?? "unknown"}); refusing to answer from a partial response`), attempts);
   }
   if (vies.userError && !["VALID", "INVALID"].includes(vies.userError)) {
-    throw upstreamUnavailable("VIES_ERROR", `VIES reported ${vies.userError} (a service-side limitation, not a verdict on the number); refusing to answer`);
+    throw withAttempts(upstreamUnavailable("VIES_ERROR", `VIES reported ${vies.userError} (a service-side limitation, not a verdict on the number); refusing to answer`), attempts);
   }
   return { url, body, attempts, vies, fetchedAt };
 }
@@ -572,14 +584,16 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     // THE ATTEMPT COUNT COMES FROM THE CODE, NEVER FROM PROSE (2026-12-19). The note used to say "three bounded
     // attempts" on every path, which was false the moment an abort started spending one. A number in an answer is a
     // claim, so it is read off the attempts the lookup actually made.
-    const attemptsMade = (e as { attempts?: unknown[] }).attempts?.length ?? 1;
+    const attemptsMade = (e as { attempts?: unknown[] }).attempts?.length;
     // Outages only: a non-retryable HTTP status is the registry answering, and it keeps its refusal.
     const outage = (e as { nonRetryableHttp?: number | undefined }).nonRetryableHttp === undefined;
-    const attemptPhrase = `after ${attemptsMade} ${attemptsMade === 1 ? "attempt" : "attempts"}`;
+    // The count is READ. If a throw site ever fails to carry it, the phrase drops the number instead of printing a
+    // guess: an answer never states a number it did not read.
+    const attemptPhrase = attemptsMade === undefined ? "" : ` after ${attemptsMade} ${attemptsMade === 1 ? "attempt" : "attempts"}`;
     if (outage && vendor && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) {
       const named = await vendorNameChecks(vendor, undefined, {
         vatNumber: vatRaw,
-        probeNote: `the VIES lookup for ${parsed.cc}${parsed.num} did not answer ${attemptPhrase}, so the VAT number was not checked and no validity verdict is given`,
+        probeNote: `the VIES lookup for ${parsed.cc}${parsed.num} did not answer${attemptPhrase}, so the VAT number was not checked and no validity verdict is given`,
       });
       const head = `VAT number ${parsed.cc}${parsed.num} could not be read - the EU VIES service did not answer - so this answer is name-only and claims nothing about the number: it is neither confirmed nor denied as registered. `;
       return withAnswerClass({ ...named, answer: head + String(named.answer ?? "") }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
@@ -589,9 +603,9 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     if (outage && !vendor && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) {
       return withAnswerClass({
         intent: INTENT, vendor: null, vat_number: `${parsed.cc}${parsed.num}`, valid: null, receipt: null,
-        answer: `VAT number ${parsed.cc}${parsed.num} could not be read - the EU VIES service did not answer ${attemptPhrase} - so no validity verdict is given: the number is neither confirmed nor denied as registered. No vendor name was supplied, so no name research was attempted.`,
+        answer: `VAT number ${parsed.cc}${parsed.num} could not be read - the EU VIES service did not answer${attemptPhrase} - so no validity verdict is given: the number is neither confirmed nor denied as registered. No vendor name was supplied, so no name research was attempted.`,
         verdict: "unverified", confidence: 0,
-        source: `no registry answer for ${parsed.cc}${parsed.num}; VIES did not answer ${attemptPhrase}; nothing inferred`,
+        source: `no registry answer for ${parsed.cc}${parsed.num}; VIES did not answer${attemptPhrase}; nothing inferred`,
       }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
     }
     if (e !== null && typeof e === "object" && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) withAnswerClass(e, INTENT, { ...inputClass, vies_outcome: "unavailable" });

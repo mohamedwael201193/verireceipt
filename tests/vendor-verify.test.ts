@@ -80,6 +80,9 @@ describe("VENDOR_VERIFY_GENERAL", () => {
     // The number is echoed and nothing is claimed about it: no implied validity in either direction.
     expect(String(out.answer)).not.toContain("is valid");
     expect(String(out.answer)).not.toContain("is NOT currently valid");
+    // The count is read off the attempts the lookup made, on every one of these paths: a transport failure, a 500 and a
+    // service-limitation userError each spend the full three. The reviewer's 500 probe is the case this guards.
+    expect(String(out.answer)).toContain("did not answer after 3 attempts");
   });
 
   it("a connect that hangs spends ONE attempt, not three, before the disclosed non-answer", async () => {
