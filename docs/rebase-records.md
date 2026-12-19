@@ -72,3 +72,20 @@ misread hash is worse than no hash, because it looks like a failed check.
   fallback.
 - Stat against live: 4 files, +96 -21.
 - Status: awaiting the reviewer's rebase-only pass for the 19:30Z window.
+
+## 2026-12-19 tests-sla-network-guard, second rebase (onto the event fallback)
+
+- Pre-rebase tip `b137d809fd6ed15306dad6ec6728d08e3d464e89`, base `a7a2c1a347461f88c683b2e89fe02bb872d2221c`.
+- Path set `tests/`.
+- BEFORE `f69c23de3d947147755f3ff017711214bde9c06c456f1ac7fe4d0c8fda6ad798`, from
+  `git diff a7a2c1a b137d80 -- tests/ | sha256sum`.
+- AFTER `f69c23de3d947147755f3ff017711214bde9c06c456f1ac7fe4d0c8fda6ad798`, from
+  `git diff 95d3d08 dd4cde6 -- tests/ | sha256sum`. Identical: the two docs files sit outside the
+  `tests/` path set, so only the whole-diff number could have moved, and it did not either
+  (`9b297fee4b07146d851073a5b217d76812bb7832cade6e3266e5cbb4f280f477` on both sides).
+- After tip `dd4cde611173c589ad36b6e7c5e185c4a84ac129`, rebased onto
+  `95d3d08f703e5b36f2f2a35e234c73239222be06`.
+- `git merge-base --is-ancestor 95d3d08 b137d80` exited 1 before the rebase: shipped as it stood this
+  branch would have reverted the event fallback and put the event answers back to 422 and
+  AMBIGUOUS_EVENT.
+- Status: awaiting review for the 19:30Z window on 20 December.
