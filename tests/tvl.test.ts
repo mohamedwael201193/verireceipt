@@ -5240,7 +5240,9 @@ describe('catalog parent protocol resolution (epoch-35 Curve Finance regression)
   it('does not revive expired parent metadata from a bundled seed: the name is read from the source instead', async () => {
     __seedTvlCachesForTests(parents.map(({ parentProtocol: _, ...p }: { parentProtocol: string }) => p), CHAINS_FIXTURE);
     const path = join(prevTvlTestDir as string, 'old-parent-seed.json');
-    writeFileSync(path, JSON.stringify({ fetched_at: Date.now() - 25*3600_000, protocols: parents, chains: CHAINS_FIXTURE }));
+    // The seed's own bound moved with the snapshot cap on 2026-12-19: it is 26 h, not the 24 h cache TTL, so an
+    // expired seed is now one dated past twenty-six hours. At twenty-five hours the seed is still inside the cap.
+    writeFileSync(path, JSON.stringify({ fetched_at: Date.now() - 27*3600_000, protocols: parents, chains: CHAINS_FIXTURE }));
     __setTvlSeedPathForTests(path); __setTvlSeedEnabledForTests(true);
     const out = await handleTvl({ protocol: 'Curve Finance' }, { fetchImpl: transport([]) });
     // The expired seed revives nothing: the answer is the source's reading of the name, not a parent aggregate.
