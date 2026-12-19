@@ -300,7 +300,10 @@ export function parseFormType(raw: unknown, field = 'form_type'): FormSpec {
   }
   if (/[,;|&+]|\bAND\b|\bOR\b/i.test(folded)) {
     const parts = folded.split(/[,;|&+]|\bAND\b|\bOR\b/i).map(p => p.trim());
-    if (parts.length < 2 || parts.length > 10 || parts.some(p => !p)) throw unprocessable('MULTIPLE_FORM_TYPES', 'form list must contain2..10 nonempty exact EDGAR forms');
+    // 2026-12-19: this is a different rule from the one in mergeFormSpecs and it now says so. A list of the wrong
+    // LENGTH or with an empty part is a malformed list; a list arriving in the wrong FIELD is a shape refusal. One
+    // code for both left a caller unable to tell which rule they broke.
+    if (parts.length < 2 || parts.length > 10 || parts.some(p => !p)) throw unprocessable('FORM_LIST_SHAPE', 'form list must contain 2..10 nonempty exact EDGAR forms');
     const forms = [...new Set(parts.map(canonicalFormOrThrow))];
     return forms.length === 1 ? { kind: 'form', form: forms[0] } : { kind: 'forms', forms };
   }
@@ -525,7 +528,12 @@ export function mergeFormSpecs(sources: Array<{ field: string; forms: string[] }
   if (nonempty.some(s => JSON.stringify(families(s.forms)) !== JSON.stringify(first))) {
     throw unprocessable('CONFLICTING_FORM_TYPE', 'Form filters in separate fields name different form sets; use the same explicit set');
   }
-  if (nonempty.some(s => !['form_type', 'form'].includes(s.field) && families(s.forms).length > 1)) {
+  // 2026-12-19: THE ENTITY MAY NAME MORE THAN ONE FORM. "Apple 10-K and 10-Q" is a well-formed ask we can answer -
+  // the forms are parsed out of the entity phrase by the same reader that parses form_type, and the identical set in
+  // form_type already answers. Refusing it cost a scored row for a shape we could serve, so the entity is exempt from
+  // this refusal; every other field still has to name one form, because a multi-form list in a period or a stray
+  // field is a shape we do not read and must not silently widen.
+  if (nonempty.some(s => !['form_type', 'form', 'entity'].includes(s.field) && families(s.forms).length > 1)) {
     throw unprocessable('MULTIPLE_FORM_TYPES', 'Pass multiple forms as an explicit form_type list');
   }
   const forms = [...new Set(nonempty[0].forms)];
