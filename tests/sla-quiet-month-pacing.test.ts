@@ -13,8 +13,11 @@ vi.mock('../src/handlers/slaSourceCache',()=>({resetSlaSourceCacheForTests:()=>{
 import {handleSlaCompliance} from '../src/handlers/slaCompliance';
 import {resetSlaSourceCacheForTests} from '../src/handlers/slaSourceCache';
 afterAll(()=>rmSync(dir,{recursive:true,force:true}));
-beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-11-26T12:00:00Z'));});
-afterEach(()=>{resetSlaSourceCacheForTests();vi.useRealTimers();});
+// THE NETWORK GUARD (2026-12-19): this file mocks the source cache but stubbed nothing else, so any path that reached
+// fetch directly would have gone to the internet from a unit test. The stub throws, so a regression fails here loudly
+// instead of depending on githubstatus.com being up.
+beforeEach(()=>{vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2026-11-26T12:00:00Z'));vi.stubGlobal('fetch',()=>{throw new Error('a test in this file reached the network');});});
+afterEach(()=>{resetSlaSourceCacheForTests();vi.unstubAllGlobals();vi.useRealTimers();});
 it('a quiet month is 100% and no longer depends on the incidents feed, so our pacing queue cannot null it',async()=>{
  const r:any=await handleSlaCompliance({service:'github',period:'August 2023'});
  expect(r.uptime_pct).not.toBeNull();

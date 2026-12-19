@@ -1,5 +1,5 @@
 vi.mock('../src/handlers/slaSourceCache',()=>({readSlaBody:async(url:string,_host:string,ua:string)=>{const cap=(globalThis as {__slaCapacityFor?:string}).__slaCapacityFor;if(cap&&(cap==='all'||url.includes(cap)))throw Object.assign(new Error('queue'),{code:'STATUSPAGE_CAPACITY'});const r=await fetch(url,{headers:{'User-Agent':ua}});if(!r.ok)throw new Error('source unavailable');return {url,raw:await r.text(),fetchedAt:new Date().toISOString()};}}));
-import {afterEach,expect,it,vi} from 'vitest';
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 vi.mock('../src/core/storage',async original=>({...await original<typeof import('../src/core/storage')>(),saveReceipt:vi.fn(async()=>{})}));
@@ -9,6 +9,13 @@ import {handleSlaCompliance} from '../src/handlers/slaCompliance';
 import {buildServer} from '../src/server';
 const summary=readFileSync(join(__dirname,'fixtures/sla-resolution/github-summary.json'),'utf8');
 const incidents=readFileSync(join(__dirname,'fixtures/sla-compliance/github-incidents.json'),'utf8');
+// THE NETWORK GUARD (2026-12-19). This file used to let some cases call githubstatus.com for real: the eight-spelling
+// loop below had no stub and no fake clock, so it made eight HTTPS requests per run and asserted on a path that degrades
+// to period "30" with STATUSPAGE_MALFORMED whenever the network hiccuped. A test that reaches the internet is a test
+// that fails for reasons nobody can reproduce. This stub is installed for every case; a case that needs a body
+// overrides it, and a case that forgets now fails loudly instead of quietly going out.
+const NETWORK_REACHED = () => { throw new Error('a test in this file reached the network'); };
+beforeEach(()=>{vi.stubGlobal('fetch', NETWORK_REACHED);});
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();vi.clearAllMocks();delete (globalThis as {__slaCapacityFor?:string}).__slaCapacityFor;});
 it.each(['2026-13','last month','nonsense','91d','0d','999999 days'])('free string %s is 200 with unknown nulls and no guessed fetch',async(period)=>{
  const f=vi.fn();vi.stubGlobal('fetch',f);const app=buildServer();
@@ -26,7 +33,18 @@ it.each(['30d','last 30 days','30 days','the past 30 days'])('resolved period %s
 });
 it('missing period answers with the measured-nothing envelope, not a 400',async()=>{const out=await handleSlaCompliance({service:'github'});expect(out.reason_code).toBe('MISSING_PARAM');expect(out.measured).toBe(false);expect(out.uptime_pct).toBeNull();expect(out.compliant).toBeNull();});
 it('missing service answers with the measured-nothing envelope and names the accepted services',async()=>{const out=await handleSlaCompliance({period:'30'});expect(out.reason_code).toBe('MISSING_PARAM');expect(String(out.reason)).toContain('github');});
-it('a bare number is a day count, and every accepted spelling gives the same window',async()=>{for(const p of ['30','30d','30 days','last 30 days','last 30','p30','p30d','P30D']){const out=await handleSlaCompliance({service:'github',period:p});expect(out.period,p).toBe('30d');}});
+it('a bare number is a day count, and every accepted spelling gives the same window',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ const f=vi.fn(async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
+ vi.stubGlobal('fetch',f);
+ for(const p of ['30','30d','30 days','last 30 days','last 30','p30','p30d','P30D']){
+  const out=await handleSlaCompliance({service:'github',period:p});
+  expect(out.period,p).toBe('30d');
+  // Resolved, not degraded: the window is the captured one, so a network hiccup can no longer move this assertion.
+  expect(out.status,p).toBe('found');
+  expect(out.uptime_pct,p).toBe(99.3056);
+ }
+});
 it('every period name the answer advertises is a name the handler reads',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
  vi.stubGlobal('fetch',async(url:unknown)=>new Response(String(url).includes('summary.json')?summary:String(url).includes('&page=1')?incidents:JSON.stringify({incidents:[]})));
@@ -121,3 +139,18 @@ it('an unbound service says the period was not measured and claims no verdict',a
  expect(out.uptime_pct).toBeNull();expect(out.sla_target_pct).toBeNull();expect(out.compliant).toBeNull();
 });
 it('unknown service and calendar period remain not_found without arithmetic',async()=>{const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handleSlaCompliance({service:'unbound service',period:'2026-10'});expect(out.status).toBe('not_found');expect(out.uptime_pct).toBeNull();expect(f).not.toHaveBeenCalled();});
+
+// THE DEGRADATION IS COVERED, NOT MERELY AVOIDED (parent, 19 Dec 14:00Z): what the handler does when the source cannot be
+// read is a period of "30" with STATUSPAGE_MALFORMED and an unavailable status. That is a real answer path, so it gets
+// an assertion instead of relying on the network to stay quiet.
+it('a source that cannot be read answers STATUSPAGE_MALFORMED and unavailable, never a guessed uptime',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
+ vi.stubGlobal('fetch',async()=>{throw new Error('source down');});
+ const out:any=await handleSlaCompliance({service:'github',period:'30d'});
+ // DRIVEN, NOT ASSUMED: the handler keeps the period it resolved (30d) and reports the unread source, rather than
+ // degrading the period to "30". The assertion follows what it does, not what the report of it said.
+ expect(out.period).toBe('30d');
+ expect(out.reason_code).toBe('STATUSPAGE_MALFORMED');
+ expect(out.status).toBe('unavailable');
+ expect(out.uptime_pct).toBeNull();
+});
