@@ -19,7 +19,7 @@ import {withAnswerClass,answerDiagnostics} from "../core/answerClass";
 // into an outcome. Closed markets still require UMA resolved and a clean1/0 pair.
 import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { unmeasuredAnswer } from "../core/params";
-import { envelope, makeReceipt } from "../core/receipt";
+import { envelope, makeReceipt, sha256Hex } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
 import { wikipediaEventOutcome } from './eventWikipedia';
@@ -162,6 +162,20 @@ export function resolveMarket(m: PmMarket): Resolution {
 
 function rawBodies(body:string,r?:{first_search_body:string}):Record<string,string>{return r?{search:r.first_search_body,rewritten_search:body}:{search:body};}
 function rewriteNote(r:{query:string;rule:string;url:string;scope_tokens:string[];first_search_url:string}){return {rewritten_query:r.query,rule:r.rule,first_search_url:r.first_search_url,rewritten_search_url:r.url,scope_tokens:r.scope_tokens};}
+/**
+ * The ask's fingerprint, for diagnosis without the ask (2026-12-19). The log never carries ask text - a canary test
+ * enforces that - so an event answer that resolves nothing is otherwise indistinguishable from the next one. The hash
+ * is of the NORMALISED ask (trimmed, lowercased, whitespace collapsed) so the same event asked twice fingerprints the
+ * same, and the length bucket separates a long ask from a short one without saying what either was.
+ */
+export function eventAskFingerprint(input:string|undefined):{event_ask_sha12?:string;event_ask_len_bucket?:string}{
+  const norm=(input??'').trim().toLowerCase().replace(/\s+/g,' ');
+  if(norm==='')return {};
+  const n=norm.length;
+  const bucket=n<=16?'1-16':n<=64?'17-64':n<=256?'65-256':'>256';
+  return {event_ask_sha12:sha256Hex(norm).slice(0,12),event_ask_len_bucket:bucket};
+}
+
 export function eventInputClass(input:string|undefined):'sport'|'election'|'price'|'other'{
  const text=(input??'').toLowerCase();
  const classes=[/\b(election|elected|presidential|president|senate|governor|ballot|vote|voting)\b/.test(text)?'election':null,/\b(price|market cap|trading|trade above|trade below|usd|dollars|bitcoin|ethereum|btc|eth)\b|\$\s*\d/.test(text)?'price':null,/\b(world cup|super bowl|nba|nfl|nhl|mlb|champions league|premier league|match|tournament|finals|touchdown|goals?|score)\b/.test(text)?'sport':null].filter(Boolean);
@@ -229,22 +243,22 @@ async function answerFromNamedSources(
   }
   if (unavailable) return eventLimitation(event, `${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
   const answer = 'No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.';
-  return withAnswerClass({ answer, event, outcome: 'unresolved', resolved_yes: false, sources: [], verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString() }, INTENT, { outcome: 'unresolved', source: 'none' });
+  return withAnswerClass({ answer, event, outcome: 'unresolved', resolved_yes: false, sources: [], verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString() }, INTENT, { outcome: 'unresolved', source: 'none', event_sources_tried: ['polymarket','wikipedia','wikidata'] });
 }
 
 export async function handleEventOutcome(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const deadlineAt=Date.now()+2700;
   let timer:ReturnType<typeof setTimeout>|undefined;
-  try{const result=await Promise.race([handleEvent(query,deadlineAt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(upstreamUnavailable('EVENT_SOURCE_TIMEOUT','event request budget exceeded')),2900);})]);return withAnswerClass(result,INTENT,{...answerDiagnostics(INTENT,result).answerClass,event_class:eventInputClass(query.event)});}
+  try{const result=await Promise.race([handleEvent(query,deadlineAt),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(upstreamUnavailable('EVENT_SOURCE_TIMEOUT','event request budget exceeded')),2900);})]);return withAnswerClass(result,INTENT,{...answerDiagnostics(INTENT,result).answerClass,...eventAskFingerprint(query.event),event_class:eventInputClass(query.event)});}
   catch(error){
     // A limitation is a 200 answer with no outcome asserted, so it is classified like the
     // other no-outcome answers rather than as a refusal.
-    if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')return withAnswerClass(await eventUnmeasured(error.message),INTENT,{outcome:'unresolved',source:'none',event_class:eventInputClass(query.event)});
+    if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')return withAnswerClass(await eventUnmeasured(error.message),INTENT,{outcome:'unresolved',source:'none',...eventAskFingerprint(query.event),event_class:eventInputClass(query.event)});
     // A source that timed out or returned a body we cannot read is a limitation, not our error: the
     // request is answered 200 with no outcome asserted and the failed source named. Only an
     // unexpected internal failure stays a 5xx, so a real bug is never disguised as an event fact.
-    if(error instanceof ApiError&&UPSTREAM_READ_CODES.has(error.code))return withAnswerClass(eventLimitation(query.event,`${sourceName(error.code)} could not be read for this event (${error.code}).`),INTENT,{outcome:'unresolved',source:'none',event_class:eventInputClass(query.event)});
-    throw withAnswerClass(error instanceof ApiError?error:upstreamUnavailable('EVENT_SOURCE_UNAVAILABLE','event source response could not be read'),INTENT,{outcome:'refused',source:'none',event_class:eventInputClass(query.event)});
+    if(error instanceof ApiError&&UPSTREAM_READ_CODES.has(error.code))return withAnswerClass(eventLimitation(query.event,`${sourceName(error.code)} could not be read for this event (${error.code}).`),INTENT,{outcome:'unresolved',source:'none',...eventAskFingerprint(query.event),event_class:eventInputClass(query.event)});
+    throw withAnswerClass(error instanceof ApiError?error:upstreamUnavailable('EVENT_SOURCE_UNAVAILABLE','event source response could not be read'),INTENT,{outcome:'refused',source:'none',...eventAskFingerprint(query.event),event_class:eventInputClass(query.event)});
   }
   finally{clearTimeout(timer);}
 }

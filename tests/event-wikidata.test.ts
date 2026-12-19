@@ -1,6 +1,6 @@
 import {afterEach,expect,it,vi} from 'vitest';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{})}));
-import {handleEventOutcome} from '../src/handlers/eventOutcome';
+import {handleEventOutcome,eventAskFingerprint} from '../src/handlers/eventOutcome';
 import {eventBody} from '../src/handlers/eventSource';
 import {wikidataTitle} from '../src/handlers/eventWikidata';
 import {answerDiagnostics,sanitizeAnswerClass} from '../src/core/answerClass';
@@ -19,7 +19,7 @@ function setup(opts:{entity?:any;hits?:any[];summary?:string;statusAt?:string;ma
 afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks();vi.useRealTimers();});
 it('one exact completed item yields named winner and reference links, evidence and allowed metadata',async()=>{
  setup();const out=await handleEventOutcome({event});expect(out).toMatchObject({outcome:'yes',resolved_yes:true,winner:'Example Winner',resolved_at:'2020-01-01T00:00:00Z',sources:['https://www.wikidata.org/wiki/Q123','https://en.wikipedia.org/wiki/Example_Championship_2020']});
- expect(out.answer).toContain('single structured-data source (Wikidata), not independently corroborated');expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikidata',event_class:'other'});
+ expect(out.answer).toContain('single structured-data source (Wikidata), not independently corroborated');expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikidata',...eventAskFingerprint(event),event_class:'other'});
  const evidence=JSON.parse(vi.mocked(saveReceipt).mock.calls[0][1]);expect(evidence.raw_bodies.entity).toContain('P1346');
  expect(sanitizeAnswerClass('EVENT_OUTCOME_RESOLUTION_GENERAL',{source:'untrusted',outcome:title})).toBeUndefined();
 });
@@ -28,7 +28,7 @@ it('two exact events with potentially different winners are never selected',asyn
 it('no P1346 or multiple distinct winners cannot assert outcome',async()=>{for(const winners of [[],[claim({id:'Q456'}),claim({id:'Q789'})]]){const e=entity();e.claims.P1346=winners;setup({entity:e});await expect(handleEventOutcome({event})).rejects.toMatchObject({code:winners.length?'MULTIPLE_EVENT_WINNERS':'EVENT_RECORD_INCOMPLETE'});}});
 it('winner absent from summary has single-source disclosure, not agreement',async()=>{setup({summary:'The event took place.'});const out=await handleEventOutcome({event});expect(out.answer).toContain('single structured-data source (Wikidata), not independently corroborated');});
 it.each(['polymarket','/search/page','wbsearchentities','Q123.json','Q456.json','/summary/'])('5xx from %s cannot become unresolved success',async(statusAt)=>{setup({statusAt});if(statusAt==='polymarket'||statusAt==='/search/page'){const out=await handleEventOutcome({event});expect(out.winner).toBe('Example Winner');expect(out.answer).toContain('unavailable');}else await expect(handleEventOutcome({event})).rejects.toMatchObject({status:502});});
-it('all-source misses return truthful unresolved body and allowlisted none metadata',async()=>{setup({hits:[]});const out=await handleEventOutcome({event});expect(out).toMatchObject({outcome:'unresolved',resolved_yes:false,sources:[]});expect(out).not.toHaveProperty('winner');expect(out).not.toHaveProperty('receipt');expect(out.answer).toBe('No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.');expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'unresolved',source:'none',event_class:'other'});});
+it('all-source misses return truthful unresolved body and allowlisted none metadata',async()=>{setup({hits:[]});const out=await handleEventOutcome({event});expect(out).toMatchObject({outcome:'unresolved',resolved_yes:false,sources:[]});expect(out).not.toHaveProperty('winner');expect(out).not.toHaveProperty('receipt');expect(out.answer).toBe('No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.');expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'unresolved',source:'none',...eventAskFingerprint(event),event_class:'other',event_sources_tried:['polymarket','wikipedia','wikidata']});});
 function refusalMarket(code:string){const m:any={question:event,closed:true,umaResolutionStatus:'resolved',outcomes:['Yes','No'],outcomePrices:['1','0'],slug:'example'};if(code==='NON_BINARY_MARKET')m.outcomes=['A','B'];if(code==='UNCLEAN_RESOLUTION')m.outcomePrices=['0.5','0.5'];if(code==='EVENT_NOT_RESOLVED')m.umaResolutionStatus='proposed';return m;}
 it.each(['NON_BINARY_MARKET','UNCLEAN_RESOLUTION'])('matched market %s never becomes no-match unresolved',async(code)=>{const f=setup({market:[refusalMarket(code)]});await expect(handleEventOutcome({event})).rejects.toMatchObject({code});expect(f).toHaveBeenCalledTimes(1);});
 // 2026-12-19: a refusal ON THE MARKET PATH is not a refusal of the question. The venue saying "not resolved" or
