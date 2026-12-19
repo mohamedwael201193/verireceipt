@@ -210,16 +210,36 @@ export interface BuildServerOptions {
   captureSave?: (row: import("./core/answerCapture").AnswerCaptureRow) => Promise<void>;
 }
 
-/** A parameter whose name looks like a credential is masked before the row leaves the process. The marker is visible on
- *  purpose: an empty value and a redacted value are different facts about the ask. */
+/** A parameter whose name looks like a credential is masked before the row leaves the process.
+ *
+ *  TWO RULES THAT LOOK LIKE DETAILS AND ARE NOT:
+ *  - THE MARKER IS VISIBLE, AND ONLY FOR A PRESENT VALUE. Masking by name regardless of value made an empty api_key and
+ *    a supplied one both read "<redacted>", which is worse than saying nothing because it looks informative. An empty
+ *    parameter stays empty; a supplied one reads "<redacted>".
+ *  - `token` IS A TOKEN CONTRACT ADDRESS IN THIS API, NOT A CREDENTIAL (/v1/token-holders?token=0x...), and
+ *    `validator_pubkey` is the same class of name. Masking them would destroy the identifier the capture is about, so
+ *    they are exempt BY NAME, in a list, rather than by narrowing the pattern - a narrower pattern would let a future
+ *    caller's `token` carrying a real credential sail through, and the allowlist fails closed on names nobody has
+ *    thought about yet. Of the 59 KNOWN_QUERY_KEYS only `token` matches the pattern; the exemption is enumerable. */
 const REDACTED = "<redacted>";
 const SECRET_KEY = /key|token|secret|password|auth|sig|credential/i;
+const DOMAIN_IDENTIFIER_KEYS = new Set(["token", "validator_pubkey"]);
 function redactParams(raw: string): string {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return raw; }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+  const source = parsed as Record<string, unknown>;
+  // A TRUNCATED CAPTURE IS A RAW PREFIX (2026-12-19): over the 4 KB cap the writer stores
+  // {truncated:true,prefix:"<raw JSON text>"}, and that prefix cannot be selectively redacted, so it is masked
+  // wholesale. A truncated capture that cannot be read in detail is an acceptable cost; a credential inside it is not.
+  if (source.truncated === true && typeof source.prefix === "string") {
+    return JSON.stringify({ truncated: true, prefix: `<redacted: ${source.prefix.length} chars of raw parameters>` });
+  }
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) out[k] = SECRET_KEY.test(k) ? REDACTED : v;
+  for (const [k, v] of Object.entries(source)) {
+    const present = v !== null && v !== undefined && v !== "";
+    out[k] = SECRET_KEY.test(k) && !DOMAIN_IDENTIFIER_KEYS.has(k) && present ? REDACTED : v;
+  }
   return JSON.stringify(out);
 }
 

@@ -171,9 +171,53 @@ describe('a credential-shaped parameter is redacted on read, visibly', () => {
     expect(params.api_key).toBe('<redacted>');
     expect(params.authorization).toBe('<redacted>');
     expect(params.signature).toBe('<redacted>');
-    // A redacted empty value is a MARKER, not an empty string: the two are different facts about the ask.
-    expect(params.empty_secret).toBe('<redacted>');
+    // AN EMPTY PARAMETER STAYS EMPTY (parent, 19 Dec 11:47Z): masking by name regardless of value made "not supplied" and
+    // "supplied and hidden" identical, which is worse than saying nothing because it looks informative.
+    expect(params.empty_secret).toBe('');
     expect(res.body).not.toContain('sk-live-should-never-appear');
     await app.close();
+  });
+});
+
+// THE TWO SHAPES THE PATTERN GETS WRONG IN OPPOSITE DIRECTIONS (reviewer, 19 Dec 11:47Z).
+describe('the pattern is exempt where a name is an identifier, and the truncated prefix is never served', () => {
+  it('leaves a token contract address and a validator pubkey intact, because they identify the ask', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    await saveAnswerCapture({
+      ...row('TOKEN_HOLDER_COUNT_GENERAL', '2026-12-19T12:30:00.000Z', 'answer'),
+      params_json: JSON.stringify({ token: '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', validator_pubkey: '0x8f0d1a2b3c4d5e6f', api_token: 'secret-value' }),
+    });
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TOKEN_HOLDER_COUNT_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    const params = JSON.parse((res.json() as any).rows[0].params_json);
+    expect(params.token).toBe('0x2260fac5e5542a773aa44fbcfedf7c193bc2c599');
+    expect(params.validator_pubkey).toBe('0x8f0d1a2b3c4d5e6f');
+    // A name that is NOT on the allowlist and looks like a credential is still masked.
+    expect(params.api_token).toBe('<redacted>');
+    await app.close();
+  });
+
+  it('masks the whole truncated prefix, because a raw prefix cannot be selectively redacted', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const secret = 'sk-live-inside-a-truncated-prefix';
+    await saveAnswerCapture({
+      ...row('TVL_LOOKUP_GENERAL', '2026-12-19T12:45:00.000Z', 'answer'),
+      params_json: JSON.stringify({ truncated: true, prefix: `{"protocol":"aave-v3","api_key":"${secret}"` }),
+      params_truncated: 1,
+    });
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    const params = JSON.parse((res.json() as any).rows[0].params_json);
+    expect(params.truncated).toBe(true);
+    expect(String(params.prefix)).toContain('redacted');
+    expect(res.body).not.toContain(secret);
+    await app.close();
+  });
+
+  it('is covered by the admission cap like every other route that serves bulk text', async () => {
+    const { isCappedRoute, uncappedRegisteredRoutes } = await import('../src/core/admission');
+    expect(isCappedRoute('/diagnostics/answers')).toBe(true);
+    // The coverage invariant the admission test asserts: nothing registered escapes the cap.
+    expect(uncappedRegisteredRoutes()).toEqual([]);
   });
 });
