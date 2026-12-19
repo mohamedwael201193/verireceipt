@@ -37,6 +37,18 @@ Note the path set for that check is the branch's own files, not a directory: a r
 onto a new base, and the new base may have added files under the same directory, which would show up in
 a directory-wide diff without anything having changed.
 
+## A whole-diff number belongs to one tip
+
+Every whole-diff number here names the tip it was computed at, and it is valid only at that tip.
+Appending an entry to this file changes the whole diff of every later tip, because this file is inside
+it: a reader who recomputes at the current tip will get a different number and must not read that as a
+failed check. The path-filtered number is the invariant, and it is the one that must not move.
+
+Concretely, for `tests-sla-network-guard` against `95d3d08`, the whole diff is
+`653aae64...` at `dd4cde6`, `34682b36...` at `90806ba` (this entry added) and `9be9a745...` at
+`0bafaac` (the reproducibility rewrite below added), while the `tests/` number is `c2cfb808...` at all
+three. Same branch, same tests, three whole-diff numbers, one path-filtered number.
+
 ## Read this before comparing any two hashes
 
 There are two different hashes and they answer two different questions.
@@ -123,11 +135,14 @@ different question.
   `git diff --full-index a7a2c1a b137d80 -- tests/ | sha256sum`.
 - AFTER `c2cfb808d86b5a94ba02f1f45ca6bfc5a10d7cbb65b4b1ac602cfacf10da2190`, from
   `git diff --full-index 95d3d08 dd4cde6 -- tests/ | sha256sum`. Identical.
-- Whole-diff `653aae6434d6a438be85305aa6a681dd54a6e561ae631eb968151afa98f758cd` on both sides: it did
-  not move either, because the docs files are identical on both sides of the rebase.
+- Whole-diff `653aae6434d6a438be85305aa6a681dd54a6e561ae631eb968151afa98f758cd` at `dd4cde6` on both
+  sides of the rebase: it did not move either, because the docs files were identical on both sides.
 - After tip `dd4cde611173c589ad36b6e7c5e185c4a84ac129`, rebased onto
-  `95d3d08f703e5b36f2f2a35e234c73239222be06`; this entry then added on top, tip
-  `90806baef538a8b3e1687b5ad7c44ad7bdd57909`.
+  `95d3d08f703e5b36f2f2a35e234c73239222be06`. Two docs-only commits were added on top afterwards:
+  `90806baef538a8b3e1687b5ad7c44ad7bdd57909` (this entry) and
+  `0bafaac7e1563b858ee0c604c3cf967b076ae69d` (the reproducibility rewrite). At those tips the whole
+  diff is `34682b36...` and `9be9a745...` respectively, which is the whole diff moving because this
+  file is inside it, not a change to the branch. The `tests/` number is `c2cfb808...` at all three.
 - Earlier abbreviated value: `f69c23de...`.
 - Blob proof: `git diff b137d80 dd4cde6 -- tests/sla-period.test.ts tests/sla-quiet-month-pacing.test.ts`
   is empty and the ids match on both tips (`f7b633df`, `8362eb1a`).
