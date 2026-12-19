@@ -170,3 +170,28 @@ different question.
   before the rebase.
 - Stat against live: 4 files, +145 -10.
 - Status: awaiting review for the 07:30Z window on 20 December.
+
+## 2026-12-19 tvl-lists-age-aware-veto, second rebase (onto the TVL answer sentence)
+
+- Pre-rebase tip `1bd4ce6b41b932fe1dc1a3cfc7a8f552e12ea25b`, base `95d3d08f703e5b36f2f2a35e234c73239222be06`.
+- Path set `src/handlers/tvl.ts`, `tests/tvl-compact-split-original.test.ts`,
+  `tests/tvl-lists-age-aware.test.ts`, `tests/tvl.test.ts`.
+- BEFORE `4f439b361a2d66d62c94c82bdc435461af3e832200c8f57860d965f8b751af8c`, from
+  `git diff --full-index 95d3d08 1bd4ce6 | sha256sum`.
+- AFTER `0fc908be74150c95dec29858f875a996f71cd708c4d909413a7d88961511d851` at
+  `bc02efd423d9a73a6840ea918687955d6d9d9b26`, from `git diff --full-index 557b414 bc02efd | sha256sum`.
+  **This number is different from BEFORE on purpose**: the new base (557b414) rewrote the TVL answer
+  sentence in the same file and the same test set, so the merged result is not the old patch moved. The
+  blob-identity rule does not apply to a rebase onto a base that touched the same files; what replaces
+  it is the mutation set below, re-run on the rebased tree.
+- Two files are NOT blob-identical to the pre-rebase tip, and that is the base, not a lost site:
+  `src/handlers/tvl.ts` (e7747fd7 -> ed7b55dd) and `tests/tvl.test.ts` (2ee99b3d -> 4c91cd5b) both carry
+  the new sentence. The other two are identical.
+- ALL FIVE SITES RE-PROVEN on the rebased tree, each mutation reverting only its own line to the 24 h
+  cache TTL: S1 chainTvlUsdFor 2 tests fail, S2 chainTvlOnChainFor 1, S3 chainSplitForAnswer 1,
+  S4 restoreListsChainSplit 1, S5 withParentMetadata 1. No site was dropped by the rebase.
+- One test assertion moved with the base's sentence: the printed split now renders "$4,255.51 on
+  Avalanche" instead of "$4,256 USD on Avalanche". Same subject, new spelling.
+- Stat against live: 4 files, +162 -10. Green on the rebased tree: 54 tests across the three TVL files
+  plus the seed test in tvl.test.ts; tsc 0.
+- Status: awaiting review for the 07:30Z window on 20 December.
