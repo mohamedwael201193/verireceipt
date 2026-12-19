@@ -522,7 +522,7 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
     const rawLimit = Number(query.limit ?? 50);
     const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
     const since = typeof query.since === "string" && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?$/.test(query.since) ? query.since : null;
-    const { rows, total, oldest } = await readAnswerCapturesForDiagnostics(intent, since, limit);
+    const { rows, total, oldest, table_missing } = await readAnswerCapturesForDiagnostics(intent, since, limit);
     // served_by is READ OUT of the capture's own answer_class, never added to the write path.
     return {
       intent,
@@ -531,6 +531,8 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
       count: rows.length,
       total_rows: total,
       oldest_served_at: oldest,
+      // A missing table is reported, never thrown: "never created" and "empty" are different findings.
+      table_missing,
       rows: rows.map((row) => {
         let servedBy: string | null = null;
         try { servedBy = row.answer_class_json === null ? null : (JSON.parse(row.answer_class_json)?.source ?? null); } catch { servedBy = null; }

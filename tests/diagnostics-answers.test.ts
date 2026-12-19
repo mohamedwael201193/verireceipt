@@ -95,3 +95,37 @@ describe('with the key, it returns one intent’s captures and the table facts b
     await app.close();
   });
 });
+
+// THE STATE I EXPECT TO FIND (parent, 19 Dec 11:32Z). pgStore.ts comments that answer_captures "has never been
+// deployed"; if that is true the captures have been failing silently since 15 Dec, because the writer swallows its own
+// failures by design. "The table is empty" and "the table was never created" are different findings, so the route
+// reports the second as a state - 200 with table_missing true - rather than collapsing both into a 500.
+describe('a missing table is a reported state, not an error', () => {
+  it('answers 200 with table_missing true and total_rows 0 when the table was never created', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const { getDb } = await import('../src/core/db');
+    getDb().exec('DROP TABLE IF EXISTS answer_captures');
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as any;
+    expect(body.table_missing).toBe(true);
+    expect(body.total_rows).toBe(0);
+    expect(body.rows).toEqual([]);
+    await app.close();
+  });
+
+  it('reports table_missing false once the table exists, even when it is empty', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    // A fresh connection re-runs the schema, which is how a real boot recovers from the state the previous test created.
+    await closeStorage();
+    await initStorage();
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    const body = res.json() as any;
+    expect(res.statusCode).toBe(200);
+    expect(body.table_missing).toBe(false);
+    expect(body.total_rows).toBe(0);
+    await app.close();
+  });
+});

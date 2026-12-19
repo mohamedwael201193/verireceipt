@@ -821,7 +821,13 @@ export async function readAnswerCapturesForDiagnosticsPg(intent: string, since: 
   rows: import("./answerCapture").AnswerCaptureRow[];
   total: number;
   oldest: string | null;
+  table_missing: boolean;
 }> {
+  // The same distinction on postgres: to_regclass is null when the table was never created, and that is reported as a
+  // state rather than thrown. pgStore's own comment says this table "has never been deployed", so this is the state the
+  // route is most likely to meet in production.
+  const exists = await q<{ present: string | null }>(`SELECT to_regclass('public.answer_captures')::text AS present`);
+  if ((exists[0]?.present ?? null) === null) return { rows: [], total: 0, oldest: null, table_missing: true };
   const rows = await q<import("./answerCapture").AnswerCaptureRow>(
     `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
      FROM answer_captures WHERE intent = $1 AND ($2::text IS NULL OR served_at >= $2::text)
@@ -831,7 +837,7 @@ export async function readAnswerCapturesForDiagnosticsPg(intent: string, since: 
   const totals = await q<{ total: string; oldest: string | null }>(
     `SELECT COUNT(*)::text AS total, MIN(served_at) AS oldest FROM answer_captures`,
   );
-  return { rows, total: Number(totals[0]?.total ?? 0), oldest: totals[0]?.oldest ?? null };
+  return { rows, total: Number(totals[0]?.total ?? 0), oldest: totals[0]?.oldest ?? null, table_missing: false };
 }
 
 export async function readAnswerCapturesPg(limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> {

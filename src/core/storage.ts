@@ -125,7 +125,7 @@ export const readAnswerCapturesForDiagnostics = async (
   intent: string,
   since: string | null,
   limit: number,
-): Promise<{ rows: import("./answerCapture").AnswerCaptureRow[]; total: number; oldest: string | null }> => {
+): Promise<{ rows: import("./answerCapture").AnswerCaptureRow[]; total: number; oldest: string | null; table_missing: boolean }> => {
   if (!isPg()) return sqlite.readAnswerCapturesForDiagnostics(intent, since, limit);
   return pg.readAnswerCapturesForDiagnosticsPg(intent, since, limit);
 };
