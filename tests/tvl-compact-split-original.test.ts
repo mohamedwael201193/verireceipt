@@ -108,11 +108,15 @@ describe('ordinary-source compact split persistence', () => {
     expect(Buffer.byteLength(JSON.stringify(saved)) - Buffer.byteLength(JSON.stringify(saved.data))).toBeLessThan(1024);
     expect(readdirSync(cacheDir).filter(name => name.includes('.tmp-'))).toEqual([]);
   });
-  it('retains the original eight-hour-old source timestamp after warm restoration', async () => {
-    await capture(NOW - 8 * HOUR); __clearTvlCachesForTests();
+  // The point of this test is that a restore KEEPS the source's own clock instead of renewing it, so the snapshot's age
+  // stays honest. The age it uses moved from eight hours to two on 2026-12-19, when a snapshot older than four hours
+  // stopped being restored at all: an eight-hour file is now correctly refused, which is a different behaviour and is
+  // pinned in tests/tvl-lists-age-aware.test.ts. Two hours is inside the cap and still long enough to be a restore.
+  it('retains the original two-hour-old source timestamp after warm restoration', async () => {
+    await capture(NOW - 2 * HOUR); __clearTvlCachesForTests();
     await warmLists({ fetchImpl: transport(false).fetchImpl });
-    expect(disk().fetched_at).toBe(NOW - 8 * HOUR);
-    expect(disk().chain_splits?.fetched_at).toBe(NOW - 8 * HOUR);
+    expect(disk().fetched_at).toBe(NOW - 2 * HOUR);
+    expect(disk().chain_splits?.fetched_at).toBe(NOW - 2 * HOUR);
     expect(__getTvlChainSplitForTests(entries[0].slug)).toBe(subjects[0].expected_chain_tvl_usd);
   });
   for (const subject of subjects) for (const mode of ['startup-warm', 'direct-disk-request'] as const) {
