@@ -108,16 +108,55 @@ describe('ordinary-source compact split persistence', () => {
     expect(Buffer.byteLength(JSON.stringify(saved)) - Buffer.byteLength(JSON.stringify(saved.data))).toBeLessThan(1024);
     expect(readdirSync(cacheDir).filter(name => name.includes('.tmp-'))).toEqual([]);
   });
-  // The point of this test is that a restore KEEPS the source's own clock instead of renewing it, so the snapshot's age
-  // stays honest. The age it uses moved from eight hours to two on 2026-12-19, when a snapshot older than four hours
-  // stopped being restored at all: an eight-hour file is now correctly refused, which is a different behaviour and is
-  // pinned in tests/tvl-lists-age-aware.test.ts. Two hours is inside the cap and still long enough to be a restore.
-  it('retains the original two-hour-old source timestamp after warm restoration', async () => {
-    await capture(NOW - 2 * HOUR); __clearTvlCachesForTests();
+  it('retains the original eight-hour-old source timestamp after warm restoration', async () => {
+    await capture(NOW - 8 * HOUR); __clearTvlCachesForTests();
     await warmLists({ fetchImpl: transport(false).fetchImpl });
-    expect(disk().fetched_at).toBe(NOW - 2 * HOUR);
-    expect(disk().chain_splits?.fetched_at).toBe(NOW - 2 * HOUR);
+    expect(disk().fetched_at).toBe(NOW - 8 * HOUR);
+    expect(disk().chain_splits?.fetched_at).toBe(NOW - 8 * HOUR);
     expect(__getTvlChainSplitForTests(entries[0].slug)).toBe(subjects[0].expected_chain_tvl_usd);
+  });
+  // THE RESTORE GATE WEIGHS THE SNAPSHOT'S OWN CAP (2026-12-19). The disk file is only restored while it is younger
+  // than the cap, so a snapshot the cache would still serve must keep its split. These two ages sit either side of
+  // 26 h, and the 25 h case is the one that fails if the gate is put back on the 24 h cache TTL.
+  it('restores the chain split from a twenty-five-hour-old disk snapshot, inside the cap', async () => {
+    await capture(NOW - 25 * HOUR); __clearTvlCachesForTests();
+    await warmLists({ fetchImpl: transport(false).fetchImpl });
+    expect(__getTvlChainSplitForTests(entries[0].slug)).toBe(subjects[0].expected_chain_tvl_usd);
+  });
+  it('does not restore the chain split from a twenty-seven-hour-old disk snapshot, past the cap', async () => {
+    await capture(NOW - 27 * HOUR); __clearTvlCachesForTests();
+    await warmLists({ fetchImpl: transport(false).fetchImpl });
+    expect(__getTvlChainSplitForTests(entries[0].slug)).toBeUndefined();
+  });
+  // THE THREE VETO SITES, EACH PROVEN AT THE SAME AGE (2026-12-19). A split can outlive the lists fetch that carried
+  // it: the catalog is refreshed by a newer legacy list while the split keeps its own clock. At twenty-five hours the
+  // split is inside the 26 h cap and must speak at every site; put any site back on the 24 h cache TTL and that site
+  // goes quiet here. The 25 h setup is the only shape that reaches these sites, because the lists cache itself fails
+  // closed at 24 h.
+  async function laggingSplitAt25h() {
+    await capture(); __clearTvlCachesForTests();
+    await warmLists({ fetchImpl: transport(false).fetchImpl });
+    vi.setSystemTime(NOW + 25 * HOUR);
+    const saved = disk(); saved.fetched_at = NOW + 25 * HOUR; delete saved.chain_splits; persist(saved);
+    const chainPath = join(cacheDir, 'tvl-chains.json');
+    const chainDisk = JSON.parse(readFileSync(chainPath, 'utf8'));
+    chainDisk.fetched_at = NOW + 25 * HOUR; writeFileSync(chainPath, JSON.stringify(chainDisk));
+  }
+  it('site 1: the dominant chain is served from a twenty-five-hour-old split', async () => {
+    await laggingSplitAt25h();
+    const out = await handleTvl({ protocol: entries[0].slug }, { fetchImpl: transport(false).fetchImpl });
+    expect(out.chain_tvl_usd).toBe(subjects[0].expected_chain_tvl_usd);
+  });
+  it('site 2: the asked chain is served from a twenty-five-hour-old split', async () => {
+    await laggingSplitAt25h();
+    const out = await handleTvl({ protocol: `${entries[0].slug} on ethereum` }, { fetchImpl: transport(false).fetchImpl });
+    expect(out.chain_tvl_usd).toBe(entries[0].chainTvls.Ethereum);
+  });
+  it('site 3: the printed split names the chains from a twenty-five-hour-old split', async () => {
+    await laggingSplitAt25h();
+    const out = await handleTvl({ protocol: entries[0].slug }, { fetchImpl: transport(false).fetchImpl });
+    expect(String(out.answer)).toContain('$4,256 USD on Avalanche');
+    expect(String(out.answer)).toContain('read at 2026-11-22T13:10:00.000Z');
   });
   for (const subject of subjects) for (const mode of ['startup-warm', 'direct-disk-request'] as const) {
     it(`${subject.entry.slug}: ${mode} restores context without catalog/fill fetches and receipts it`, async () => {
@@ -149,7 +188,9 @@ describe('ordinary-source compact split persistence', () => {
     await warmLists({ fetchImpl: transport(false).fetchImpl });
     expect(__getTvlChainSplitForTests(entries[0].slug)).toBe(entries[0].chainTvls.Ethereum);
   });
-  it('does not serve aged restored context when a newer legacy list becomes usable', async () => {
+  // The veto weighs the snapshot against the 26 h cap, not the 24 h cache TTL (2026-12-19). At twenty-five hours the
+  // split is still evidence and still speaks; the old bound on the TTL would have dropped it here.
+  it('serves restored context at twenty-five hours, inside the cap, when a newer legacy list becomes usable', async () => {
     await capture(); __clearTvlCachesForTests();
     await warmLists({ fetchImpl: transport(false).fetchImpl });
     vi.setSystemTime(NOW + 25 * HOUR);
@@ -158,7 +199,7 @@ describe('ordinary-source compact split persistence', () => {
     const chainDisk = JSON.parse(readFileSync(chainPath, 'utf8'));
     chainDisk.fetched_at = NOW + 25 * HOUR; writeFileSync(chainPath, JSON.stringify(chainDisk));
     const out = await handleTvl({ protocol: entries[0].slug }, { fetchImpl: transport(false).fetchImpl });
-    await assertReceipt(out, subjects[0], null);
+    await assertReceipt(out, subjects[0], subjects[0].expected_chain_tvl_usd);
   });
   it('a newer empty snapshot clears older context instead of retaining a missing value', async () => {
     await capture(); const saved = disk(); saved.chain_splits = { ...metadata(), values: [] }; persist(saved);
@@ -201,7 +242,7 @@ for (const [name, corrupt] of invalidMetadata) it(`ignores optional metadata wit
   const listFetches = local.calls.filter((url) => url === PROTOCOLS || url === CHAINS);
   expect(listFetches).toHaveLength(name === 'unknown version' ? 2 : 0);
 });
-for (const [name, age] of [['exactly 24h old', 24 * HOUR], ['seven days old', 7 * 24 * HOUR], ['future dated', -1000]] as const) {
+for (const [name, age] of [['twenty-seven hours old', 27 * HOUR], ['seven days old', 7 * 24 * HOUR], ['future dated', -1000]] as const) {
   it(`does not restore context from a ${name} source snapshot`, async () => {
     await capture(); const saved = disk(); saved.fetched_at = NOW - age;
     saved.chain_splits = metadata(saved.fetched_at); persist(saved);
