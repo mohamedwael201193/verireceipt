@@ -52,23 +52,23 @@ describe('the answer discloses the snapshot age beside the snapshot time', () =>
   });
 });
 
-describe('the veto weighs the snapshot age, not the cache expiry', () => {
+describe('the veto weighs the snapshot age against its own cap, not the cache expiry', () => {
   it('serves a split from a young snapshot', async () => {
     __seedTvlCachesForTests([entry()], CHAINS, Date.now() - HOUR);
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport([]) });
     expect(out.chain_tvl_usd).toBe(900000000);
   });
 
-  it('does NOT serve a split from a twenty-hour-old snapshot, even though the cache has not expired', async () => {
-    // 20 h is inside the 24 h cache TTL - the exact window where the old bound treated the list as authority.
+  it('serves a split from a twenty-hour-old snapshot, which the withdrawn four-hour bound refused', async () => {
+    // 20 h is inside the 24 h cache TTL, so the cache still serves; the split speaks because the cap is 26 h. The
+    // four-hour bound this branch first carried would have dropped the split here for nineteen hours of every day.
     __seedTvlCachesForTests([entry()], CHAINS, Date.now() - 20 * HOUR);
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport([]) });
-    expect(out.chain_tvl_usd).toBeNull();
-    // The total still answers: the veto suppresses the split, never the TVL.
+    expect(out.chain_tvl_usd).toBe(900000000);
     expect(out.tvl_usd).toBe(984891071.4035865);
   });
 
-  it('serves a split from a snapshot just inside the four-hour bound', async () => {
+  it('serves a split from a snapshot just inside four hours', async () => {
     __seedTvlCachesForTests([entry()], CHAINS, Date.now() - 3.9 * HOUR);
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport([]) });
     expect(out.chain_tvl_usd).toBe(900000000);
