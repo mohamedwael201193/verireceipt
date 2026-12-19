@@ -184,9 +184,11 @@ different question.
   sentence in the same file and the same test set, so the merged result is not the old patch moved. The
   blob-identity rule does not apply to a rebase onto a base that touched the same files; what replaces
   it is the mutation set below, re-run on the rebased tree.
-- Two files are NOT blob-identical to the pre-rebase tip, and that is the base, not a lost site:
-  `src/handlers/tvl.ts` (e7747fd7 -> ed7b55dd) and `tests/tvl.test.ts` (2ee99b3d -> 4c91cd5b) both carry
-  the new sentence. The other two are identical.
+- THREE files are NOT blob-identical to the pre-rebase tip, and that is the base, not a lost site:
+  `src/handlers/tvl.ts` (e7747fd7 -> ed7b55dd) and `tests/tvl.test.ts` (2ee99b3d -> 4c91cd5b) carry the
+  new sentence, and `tests/tvl-compact-split-original.test.ts` (9ef09314 -> 45ca0c4e) carries the one
+  assertion that moved with it. Only `tests/tvl-lists-age-aware.test.ts` is identical. An earlier
+  version of this entry said two; the tree says three, and the reviewer caught the difference.
 - ALL FIVE SITES RE-PROVEN on the rebased tree, each mutation reverting only its own line to the 24 h
   cache TTL: S1 chainTvlUsdFor 2 tests fail, S2 chainTvlOnChainFor 1, S3 chainSplitForAnswer 1,
   S4 restoreListsChainSplit 1, S5 withParentMetadata 1. No site was dropped by the rebase.
