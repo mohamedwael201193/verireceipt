@@ -5237,6 +5237,20 @@ describe('catalog parent protocol resolution (epoch-35 Curve Finance regression)
   // a refusal: when the catalog cannot resolve it, the handler now asks DeFiLlama for the caller's own name
   // (/tvl/curve-finance) and answers with that reading, disclosed as exact_name_slug. The seed contributes nothing
   // to that answer, and no parent aggregate is claimed from it.
+  // THE SEED'S BOUND, PROVEN IN BOTH DIRECTIONS (2026-12-19). The test below dates a seed past the cap and proves it
+  // revives nothing; this one dates a seed INSIDE the cap and proves it is used. Without both, moving the bound moves
+  // no test, which is exactly what happened when the seed's date was moved from twenty-five to twenty-seven hours: the
+  // single test that had proved this site stopped discriminating. Twenty-five hours sits inside the 26 h cap and
+  // outside the 24 h cache TTL, so this fails if the seed check goes back to the TTL.
+  it('revives parent metadata from a bundled seed at twenty-five hours, inside the cap', async () => {
+    __seedTvlCachesForTests(parents.map(({ parentProtocol: _, ...p }: { parentProtocol: string }) => p), CHAINS_FIXTURE);
+    const path = join(prevTvlTestDir as string, 'recent-parent-seed.json');
+    writeFileSync(path, JSON.stringify({ fetched_at: Date.now() - 25*3600_000, protocols: parents, chains: CHAINS_FIXTURE }));
+    __setTvlSeedPathForTests(path); __setTvlSeedEnabledForTests(true);
+    const out = await handleTvl({ protocol: 'Curve Finance' }, { fetchImpl: transport([]) });
+    expect(out.data_status).toBe('parent_aggregate_from_own_endpoint');
+    expect(out.protocol_or_chain).toBe('curve-finance');
+  });
   it('does not revive expired parent metadata from a bundled seed: the name is read from the source instead', async () => {
     __seedTvlCachesForTests(parents.map(({ parentProtocol: _, ...p }: { parentProtocol: string }) => p), CHAINS_FIXTURE);
     const path = join(prevTvlTestDir as string, 'old-parent-seed.json');
