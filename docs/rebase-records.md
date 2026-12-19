@@ -195,3 +195,32 @@ different question.
 - Stat against live: 4 files, +162 -10. Green on the rebased tree: 54 tests across the three TVL files
   plus the seed test in tvl.test.ts; tsc 0.
 - Status: awaiting review for the 07:30Z window on 20 December.
+
+## 2026-12-19 vendor-vies-degraded (new branch, rebased before its first push)
+
+- Pre-rebase tip `531df1cf023f2e92fb9b614a32e477b1620a9db0`, base `95d3d08f703e5b36f2f2a35e234c73239222be06`.
+- Path set `src/handlers/vendorVerify.ts`, `tests/vendor-verify.test.ts`.
+- BEFORE `c99a345aba66958ae871b9e7b62aa063941b0225b1e23abd472316bdaf30ceb4`, from
+  `git diff --full-index 95d3d08 531df1c | sha256sum`.
+- AFTER `c99a345aba66958ae871b9e7b62aa063941b0225b1e23abd472316bdaf30ceb4`, from
+  `git diff --full-index 557b414 4b6b7af | sha256sum`. Identical: the base change did not touch this
+  branch's files.
+- After tip `4b6b7af29067ec88550487d5ea7b71dbfedf1bdd`, rebased onto
+  `557b4146f3a277707b76dfbcf2bc0865d75b0dc7`.
+- This entry was first written with a placeholder in the BEFORE line. That is the one thing this file
+  exists to prevent, and it is corrected here rather than deleted: a record that admits a gap is worth
+  more than one that hides it, and the number above was computed from the two trees, not remembered.
+- Status: awaiting review.
+
+## 2026-12-19 cve-record-not-found-gate (rebased for the 22:30Z window)
+
+- Pre-rebase tip `593c80e894dd8f32e8e84148e21944caf86385a5`, base `df51a8a303a1efe2e587f332c32600b2ecb7c703`.
+- Path set `src/handlers/cveLookup.ts`, `tests/cve-record-not-found.test.ts`.
+- BEFORE `f5129e01de3f771378798d6c7f2e48cc8dcd77e1a840d25595ab9701f1e9d581`, from
+  `git diff --full-index df51a8a 593c80e | sha256sum`.
+- AFTER `f5129e01de3f771378798d6c7f2e48cc8dcd77e1a840d25595ab9701f1e9d581`, from
+  `git diff --full-index 557b414 294ae46 | sha256sum`. Identical.
+- After tip `294ae460565c3dbf078a666561cedc63aed12b69`, rebased onto
+  `557b4146f3a277707b76dfbcf2bc0865d75b0dc7`. Ancestry vs the old live (`df51a8a`) had exited 1.
+- Stat against live: 2 files, +44 -2. tsc 0, 10 tests in cve-record-not-found.test.ts.
+- Status: awaiting the rebase-only pass for the 22:30Z window.
