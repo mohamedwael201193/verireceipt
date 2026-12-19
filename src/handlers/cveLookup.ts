@@ -145,8 +145,8 @@ function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> 
  *  A source that never made a request (NVD disabled by policy) or that failed some other way (timeout, 5xx, 429) is
  *  not a 404, so one of those still keeps the request an upstream failure. */
 function everySourceSaidNotFound(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>): boolean {
-  const answered = (outcomes ?? []).filter((r) => r?.status === 'rejected');
-  return answered.length > 0 && answered.every((r) => publicSourceStatus((r as PromiseRejectedResult).reason) === 404);
+  const asked = outcomes ?? [];
+  return asked.length > 0 && asked.every((r) => r?.status === 'rejected' && publicSourceStatus((r as PromiseRejectedResult).reason) === 404);
 }
 /** The slots that actually made a request. A source disabled by policy is a rejected slot that never asked, and it must
  *  not be read as "did not say 404" - that would restore the 502 for every nonexistent id whenever NVD is off. */
