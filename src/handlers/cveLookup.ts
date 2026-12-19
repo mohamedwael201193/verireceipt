@@ -137,6 +137,22 @@ function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> 
     console.info(JSON.stringify({ event: "cve_source_failure", source: "mitre", failure, retry_after_bucket: retry, nvd: nvdEnabled ? "enabled" : "disabled", http_status_class: statusClass, cve_id_shape: shaped ? "well_formed" : "malformed", cve_year_bucket: yearBucket }));
   } catch { /* observability never changes a response */ }
 }
+/** EVERY SOURCE THAT ANSWERED SAID 404 (2026-12-19). A 404 from the CVE record source is an ANSWER: it holds no record
+ *  for that id. It is not an outage, and it does not become one because another source is enabled. This predicate is
+ *  what the "no record exists" answer must be gated on; the old gate was `!nvdEnabled`, which made the answer
+ *  unreachable in production (NVD is enabled there) and turned a nonexistent id into a 502 - measured 19 Dec: nine of
+ *  the fifteen CVE 502s in 24 h were MITRE 404s on well-formed ids in a future year bucket.
+ *  A source that never made a request (NVD disabled by policy) or that failed some other way (timeout, 5xx, 429) is
+ *  not a 404, so one of those still keeps the request an upstream failure. */
+function everySourceSaidNotFound(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>): boolean {
+  const answered = (outcomes ?? []).filter((r) => r?.status === 'rejected');
+  return answered.length > 0 && answered.every((r) => publicSourceStatus((r as PromiseRejectedResult).reason) === 404);
+}
+/** The slots that actually made a request. A source disabled by policy is a rejected slot that never asked, and it must
+ *  not be read as "did not say 404" - that would restore the 502 for every nonexistent id whenever NVD is off. */
+function askedSources(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>, nvdEnabled: boolean) {
+  return nvdEnabled ? outcomes : outcomes.slice(1);
+}
 async function fetchRecord(url: string, parse: (raw: string) => SourceRecord): Promise<SourceRecord> {
   const body = await sourceCache.get(url, async () => {
     if (url.startsWith('https://services.nvd.nist.gov/')) {
@@ -218,8 +234,7 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
     // Severity is left out: NONE is a score of 0.0, which would claim the vulnerability exists with zero severity.
     // outcomes is [NVD, MITRE] in the order passed to collectRecords above, so index 1 is the CVE record source (MITRE).
     // With NVD disabled index 0 is a policy rejection that never made a request, so only index 1 can carry a 404.
-    const record = outcomes[1];
-    if (!nvdEnabled && record?.status === "rejected" && publicSourceStatus(record.reason) === 404) {
+    if (everySourceSaidNotFound(askedSources(outcomes, nvdEnabled))) {
       return unmeasuredAnswer(INTENT, "CVE_RECORD_NOT_FOUND",
         `the CVE record source holds no record for ${id}, so no score was claimed; this says nothing about whether the vulnerability exists`,
         { cve_id: id, cvss_score: null });
