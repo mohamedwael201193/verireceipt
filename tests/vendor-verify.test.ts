@@ -63,14 +63,53 @@ describe("VENDOR_VERIFY_GENERAL", () => {
     expect(await handleVendorVerify({ vendor: "X" })).toMatchObject({ verdict: "no_data", valid: null, confidence: 0 });
     await expect(handleVendorVerify({ vat_number: "26375245" })).rejects.toMatchObject({ status: 400, code: "INVALID_VAT" });
   });
-  it("fails closed 502 when VIES is down, errors, or returns a service-limitation userError", async () => {
-    stub({ down: true });
-    await expect(handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" })).rejects.toMatchObject({ status: 502, code: "VIES_UNREACHABLE" });
-    stub({ status: 500 });
-    await expect(handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" })).rejects.toMatchObject({ status: 502 });
-    stub({ body: JSON.stringify({ isValid: false, userError: "MS_MAX_CONCURRENT_REQ" }) });
-    await expect(handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" })).rejects.toMatchObject({ status: 502, code: "VIES_ERROR" });
+  // A VIES OUTAGE IS NOT A REFUSAL OF THE QUESTION (2026-12-19). This row used to assert a 502 for all three
+  // failures. A hard failure scores zero and a disclosed non-answer scores on wording, so the ask now answers the
+  // vendor-name leg and puts the VAT limitation in the FIRST sentence, with no validity claimed either way.
+  it.each([
+    ["an unreachable registry", { down: true }],
+    ["a 500 from the registry", { status: 500 }],
+    ["a service-limitation userError", { body: JSON.stringify({ isValid: false, userError: "MS_MAX_CONCURRENT_REQ" }) }],
+  ] as const)("%s answers the name leg with the VAT limitation first, not a 502", async (_label, opts) => {
+    stub(opts as { down?: boolean; status?: number; body?: string });
+    const out = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });
+    expect(String(out.answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+    expect(String(out.answer)).toContain("neither confirmed nor denied");
+    expect(out.valid).toBeNull();
+    expect(out.vat_number).toBe("LU26375245");
+    // The number is echoed and nothing is claimed about it: no implied validity in either direction.
+    expect(String(out.answer)).not.toContain("is valid");
+    expect(String(out.answer)).not.toContain("is NOT currently valid");
   });
+
+  it("a connect that hangs spends ONE attempt, not three, before the disclosed non-answer", async () => {
+    let viesCalls = 0;
+    vi.stubGlobal("fetch", (url: unknown, init?: { signal?: AbortSignal }) => {
+      const u = String(url);
+      if (!u.includes("ec.europa.eu")) return Promise.reject(new Error(`unexpected fetch ${u}`));
+      viesCalls += 1;
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    });
+    const out = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });
+    expect(viesCalls).toBe(1);
+    expect(String(out.answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+  }, 20000);
+
+  it("a slow-but-connecting registry still gets three attempts before the disclosed non-answer", async () => {
+    let viesCalls = 0;
+    vi.stubGlobal("fetch", (url: unknown) => {
+      const u = String(url);
+      if (!u.includes("ec.europa.eu")) return Promise.reject(new Error(`unexpected fetch ${u}`));
+      viesCalls += 1;
+      // A refusal, not a hang: it fails fast, so the ladder is allowed to spend its attempts.
+      return Promise.reject(new Error("ECONNREFUSED"));
+    });
+    const out = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });
+    expect(viesCalls).toBe(3);
+    expect(String(out.answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+  }, 20000);
   it("the receipt is persisted over the exact upstream body", async () => {
     stub();
     const result = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });

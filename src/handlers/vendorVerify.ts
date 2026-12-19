@@ -356,6 +356,12 @@ async function viesLookup(cc: string, num: string, external?: AbortSignal): Prom
     } finally { clearTimeout(timer); external?.removeEventListener("abort", relay); }
     attempts.push({ status, body, ...(transportError ? { error: transportError } : {}) });
     if (transportError) {
+      // A CONNECT THAT NEVER ARRIVES GETS ONE ATTEMPT, NOT THREE (2026-12-19). An unreachable route - a host that
+      // resolves to an address family the container cannot reach is the live example - fails identically every time,
+      // so retrying it buys nothing and spends the caller's whole budget: three aborts at 4 s plus backoff is the
+      // 12,750 ms three asks spent tonight. A slow-but-connecting upstream still gets its three attempts.
+      const aborted = controller.signal.aborted;
+      if (aborted) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES did not connect within one bounded attempt; an unreachable route is not retried");
       if (attempt === 2) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES unavailable after three bounded attempts");
       retry = true;
     } else if (status === 429 || (status !== undefined && status >= 500)) {
@@ -543,6 +549,18 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     // input that used to be answerable.
     if (derivation && vendor && e instanceof ApiError && e.code.startsWith("VIES_")) {
       return withAnswerClass(await vendorNameChecks(vendor, legalFormDerivation ? "derived_unavailable" : "derived_by_format_unavailable", {vatNumber:vatRaw}), INTENT, {...inputClass, vat_derivation: derivationLabel ?? "derived", vies_outcome: "unavailable"});
+    }
+    // A VIES outage is not a refusal of the question (2026-12-19). A country-prefixed number whose registry cannot be
+    // read used to end the whole ask with a 502, which is a guaranteed zero on a field where a disclosed non-answer
+    // still scores. The vendor-name leg is answered instead, the VAT limitation is the FIRST sentence rather than a
+    // later paragraph, and the number is neither confirmed nor denied: valid stays null and no validity is implied.
+    if (vendor && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) {
+      const named = await vendorNameChecks(vendor, undefined, {
+        vatNumber: vatRaw,
+        probeNote: `the VIES lookup for ${parsed.cc}${parsed.num} did not answer after three bounded attempts, so the VAT number was not checked and no validity verdict is given`,
+      });
+      const head = `VAT number ${parsed.cc}${parsed.num} could not be read - the EU VIES service did not answer - so this answer is name-only and claims nothing about the number: it is neither confirmed nor denied as registered. `;
+      return withAnswerClass({ ...named, answer: head + String(named.answer ?? "") }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
     }
     if (e !== null && typeof e === "object" && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) withAnswerClass(e, INTENT, { ...inputClass, vies_outcome: "unavailable" });
     throw e;
