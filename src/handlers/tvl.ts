@@ -3083,6 +3083,9 @@ function listsClause(
   return ` ${head}records ${moves.join(' and ')}.`;
 }
 
+/** EXPORTED FOR THE TEST ONLY (2026-12-19): the currency-marker cases assert the RENDERED sentence rather than the private
+ *  usdLabel helper, because the sentence is the behaviour that matters. This is not a public surface and no handler calls
+ *  it from outside this module; if that changes, the export was the wrong seam and the test should drive handleTvl. */
 export function formatAnswer(
   displayName: string,
   tvlUsd: number,
