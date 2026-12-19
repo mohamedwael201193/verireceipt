@@ -1,5 +1,6 @@
 import {norm} from './eventOutcome';
 import {eventBody} from './eventSource';
+import {noteIssued,noteRefused,type EventSourceLog} from './eventSourceLog';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {unprocessable,upstreamUnavailable} from '../core/errors';
@@ -30,9 +31,11 @@ function completedAt(entity:any):string|null{
  if(!completion.length||[...completion,...end,...start].some(s=>Date.parse(s)>=Date.now()))return null;
  return completion.slice().sort().at(-1)!;
 }
-export async function wikidataEventOutcome(event:string,primaryBody:string,primaryUrl:string,deadlineAt:number):Promise<Record<string,unknown>|null>{
- const title=wikidataTitle(event);if(!title)return null;
+export async function wikidataEventOutcome(event:string,primaryBody:string,primaryUrl:string,deadlineAt:number,log?:EventSourceLog):Promise<Record<string,unknown>|null>{
+ // No exact entity name is a SHAPE refusal: Wikidata was never asked, and the caller must not report it as searched.
+ const title=wikidataTitle(event);if(!title){noteRefused(log,'wikidata');return null;}
  const searchUrl='https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&language=en&type=item&limit=5&search='+encodeURIComponent(title);
+ noteIssued(log,'wikidata');
  const search=await eventBody(searchUrl,deadlineAt),found=parseSource(search.raw);
  if(!Array.isArray(found.search))throw upstreamUnavailable('WIKIDATA_BAD_PAYLOAD','structured search response is invalid');
  const hits=found.search.filter((h:any)=>typeof h.label==='string'&&norm(h.label)===norm(title));

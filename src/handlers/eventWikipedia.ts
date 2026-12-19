@@ -1,6 +1,7 @@
 import {withAnswerClass} from "../core/answerClass";
-import {unprocessable, upstreamUnavailable} from '../core/errors';
+import {ApiError, unprocessable, upstreamUnavailable} from '../core/errors';
 import {eventBody} from './eventSource';
+import {noteIssued,noteRefused,type EventSourceLog} from './eventSourceLog';
 import {envelope, makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 
@@ -35,7 +36,8 @@ export function namedEvent(event: string): string {
     const dated = /^(.*?)\s+(?:held|scheduled|taking place)\s+on\s+.*?\b((?:19|20)\d{2})\b\.?$/i.exec(title);
     if (dated && !/\b(?:19|20)\d{2}\b/.test(dated[1])) title = `${dated[2]} ${dated[1]}`.trim();
     if (/^(?:did|will|has|was|is|would|could|should|does|can)\b/i.test(title) || !/\b(?:19|20)\d{2}\b/.test(title))
-        throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia fallback requires an exact dated event title or who-won question; unsupported conditions are refused');
+        // A SHAPE refusal, not a miss: nothing was read, so the caller must not report Wikipedia as searched.
+        throw unprocessable('EVENT_SHAPE_REFUSED', 'Wikipedia fallback requires an exact dated event title or who-won question; unsupported conditions are refused');
     return title;
 }
 export function electionWinner(summary: any, expectedTitle: string): {winner: string; sentence: string; sourceUrl: string} {
@@ -67,9 +69,13 @@ export function electionWinner(summary: any, expectedTitle: string): {winner: st
         throw unprocessable('EVENT_NOT_FOUND', 'Wikipedia summary does not explicitly establish a supported winner; no outcome is guessed');
     return {winner, sentence, sourceUrl};
 }
-export async function wikipediaEventOutcome(event: string, primaryBody: string, primaryUrl: string, deadlineAt=Date.now()+2700): Promise<Record<string, unknown>> {
-    const title = namedEvent(event);
+export async function wikipediaEventOutcome(event: string, primaryBody: string, primaryUrl: string, deadlineAt=Date.now()+2700, log?:EventSourceLog): Promise<Record<string, unknown>> {
+    // A shape refusal is recorded where it happens: namedEvent refuses before any read, so this source was never asked.
+    let title: string;
+    try { title = namedEvent(event); }
+    catch (error) { if (error instanceof ApiError && error.code === 'EVENT_SHAPE_REFUSED') noteRefused(log, 'wikipedia'); throw error; }
     const searchUrl = 'https://en.wikipedia.org/w/rest.php/v1/search/page?q=' + encodeURIComponent(title) + '&limit=3';
+    noteIssued(log,'wikipedia');
     const search = await eventBody(searchUrl, deadlineAt);
     const pages = parseSource(search.raw, 'WIKIPEDIA_BAD_PAYLOAD').pages;
     if(!Array.isArray(pages))throw upstreamUnavailable('WIKIPEDIA_BAD_PAYLOAD','encyclopedia search response is invalid');
