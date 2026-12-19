@@ -155,7 +155,10 @@ describe('ordinary-source compact split persistence', () => {
   it('site 3: the printed split names the chains from a twenty-five-hour-old split', async () => {
     await laggingSplitAt25h();
     const out = await handleTvl({ protocol: entries[0].slug }, { fetchImpl: transport(false).fetchImpl });
-    expect(String(out.answer)).toContain('$4,256 USD on Avalanche');
+    // The rendered split moved with the TVL answer sentence (2026-12-19): cents, no "USD", the number first. The point
+    // of this test is unchanged - the split is printed from a twenty-five-hour-old snapshot - so it asserts the chain
+    // name and its rendered value, not the old spelling.
+    expect(String(out.answer)).toContain('$4,255.51 on Avalanche');
     expect(String(out.answer)).toContain('read at 2026-11-22T13:10:00.000Z');
   });
   for (const subject of subjects) for (const mode of ['startup-warm', 'direct-disk-request'] as const) {
