@@ -71,6 +71,17 @@ const HISTORICAL_CHAIN_TVL_URL = (chain: string): string =>
   `https://api.llama.fi/v2/historicalChainTvl/${encodeURIComponent(chain)}`;
 
 const LISTS_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * THE VETO'S OWN BOUND (2026-12-19). A 24 h TTL is a statement about when the cache expires; it is not a statement
+ * that a day-old list is evidence about today. The lists-derived per-chain split may only OVERRIDE a fresher
+ * authoritative read while the snapshot is young enough for the two to describe the same market: 4 h. Beyond that
+ * the fresh per-protocol read wins, because a stale list is exactly the thing that used to veto it.
+ */
+const LISTS_VETO_MAX_AGE_MS = 4 * 60 * 60 * 1000;
+/** The snapshot is refreshed at 3 h on the existing tick, so the 4 h cap is only reached when the tick has stalled
+ * (the process slept, the source was down). The cap then refuses the snapshot rather than serving it as authority. */
+const LISTS_SNAPSHOT_CAP_MS = 4 * 60 * 60 * 1000;
+const LISTS_REFRESH_AT_MS = 3 * 60 * 60 * 1000;
 /** Maximum age at which a stale lists cache may still be reused (7 days). */
 const MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 /**
@@ -1606,7 +1617,8 @@ function chainTvlUsdFor(
   // Context keeps its source age even if a later legacy catalog supplies
   // fresh identities without a split. A restart never renews this clock.
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
-  const fromLists = listsAge >= 0 && listsAge < LISTS_TTL_MS ? listsChainSplit.get(slug) : undefined;
+  // The veto weighs AGE, not the cache's expiry (2026-12-19): a 4 h-old split may still speak; a 20 h-old one may not.
+  const fromLists = listsAge >= 0 && listsAge < LISTS_VETO_MAX_AGE_MS ? listsChainSplit.get(slug) : undefined;
   let chosen: number | null = null;
   if (fill !== undefined && fromLists !== undefined) {
     // Both known: the fresher wins; ties go to the fill (/protocol is
@@ -1654,7 +1666,7 @@ function chainTvlOnChainFor(
   const fill = protocolChainSplitCache.get(slug);
   const fillSplit = fill?.byChain ?? undefined;
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
-  const fromLists = listsAge >= 0 && listsAge < LISTS_TTL_MS ? listsChainSplitFull.get(slug) : undefined;
+  const fromLists = listsAge >= 0 && listsAge < LISTS_VETO_MAX_AGE_MS ? listsChainSplitFull.get(slug) : undefined;
   let byChain: Record<string, number> | undefined;
   if (fillSplit !== undefined && fromLists !== undefined) {
     byChain =
@@ -1816,7 +1828,7 @@ function restoreListsChainSplit(entry: DiskListsEntry<ProtocolEntry>): void {
   if (
     snapshot.version !== 2 || snapshot.source !== PROTOCOLS_URL ||
     !Number.isSafeInteger(entry.fetchedAt) || snapshot.fetched_at !== entry.fetchedAt ||
-    age < 0 || age >= LISTS_TTL_MS || !Array.isArray(snapshot.values) ||
+    age < 0 || age >= LISTS_SNAPSHOT_CAP_MS || !Array.isArray(snapshot.values) ||
     snapshot.values.length > entry.data.length
   ) return;
   const slugs = new Set(entry.data.map(p => p.slug));
@@ -2116,7 +2128,7 @@ async function withParentMetadata(protocols: ProtocolEntry[]): Promise<ProtocolE
   if (protocols.some((p) => validParentId(p.parentProtocol) !== null)) return protocols;
   const seed = await readSeedLists();
   if (!seed || Date.now() - seed.protocols.fetchedAt < 0 ||
-      Date.now() - seed.protocols.fetchedAt >= LISTS_TTL_MS) return protocols;
+      Date.now() - seed.protocols.fetchedAt >= LISTS_SNAPSHOT_CAP_MS) return protocols;
   const parents = new Map(seed.protocols.data.flatMap((p) => {
     const id = validParentId(p.parentProtocol);
     return id === null ? [] : [[p.slug, id] as const];
@@ -2367,7 +2379,8 @@ async function loadOneList<T>(
   onRaw?: (data: T[], fetchedAt: number) => void,
 ): Promise<T[]> {
   const now = Date.now();
-  if (!forceRefresh && cached && now - cached.fetchedAt < LISTS_TTL_MS) {
+  // Refresh at 3 h, not at the 24 h expiry (2026-12-19): the snapshot must never age into the cap while the tick runs.
+  if (!forceRefresh && cached && now - cached.fetchedAt < LISTS_REFRESH_AT_MS) {
     return cached.data;
   }
   try {
@@ -2980,7 +2993,7 @@ function chainSplitForAnswer(
   const fill = protocolChainSplitCache.get(slug);
   const fillSplit = fill?.byChain ?? undefined;
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
-  const fromLists = listsAge >= 0 && listsAge < LISTS_TTL_MS ? listsChainSplitFull.get(slug) : undefined;
+  const fromLists = listsAge >= 0 && listsAge < LISTS_VETO_MAX_AGE_MS ? listsChainSplitFull.get(slug) : undefined;
   let byChain: Record<string, number> | undefined;
   let source: 'protocol_fill' | 'lists' | 'lists_children' = 'lists';
   let fetchedAt = 0;
@@ -3585,7 +3598,7 @@ async function handleTvlRead(
           chain_tvl_usd: chainTvlUsdOut,
           ...(listsEntry === undefined
             ? {}
-            : { category: listsCategory, tvl_change_1d_pct: listsChange1d, tvl_change_7d_pct: listsChange7d, lists_as_of: listsAsOf }),
+            : { category: listsCategory, tvl_change_1d_pct: listsChange1d, tvl_change_7d_pct: listsChange7d, lists_as_of: listsAsOf, lists_age_seconds: listsSnapshotMs === null ? null : Math.max(0, Math.round((Date.now() - listsSnapshotMs) / 1000)) }),
           ...(target.kind === 'protocol_on_chain'
             ? { scoped_chain: target.chainDisplayName }
             : {}),
