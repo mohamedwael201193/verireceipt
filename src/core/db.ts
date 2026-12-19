@@ -1948,8 +1948,15 @@ export function readAnswerCapturesForDiagnostics(intent: string, since: string |
   rows: import("./answerCapture").AnswerCaptureRow[];
   total: number;
   oldest: string | null;
+  table_missing: boolean;
 } {
   const database = getDb();
+  // A MISSING TABLE IS A FINDING, NOT AN ERROR (parent, 19 Dec 11:32Z): "the table is empty" and "the table was never
+  // created" are different facts about four days of capture, and a 500 collapses them into one. The reader says which.
+  const present = database
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'answer_captures'`)
+    .get() as { name?: string } | undefined;
+  if (present?.name === undefined) return { rows: [], total: 0, oldest: null, table_missing: true };
   const rows = database
     .prepare(
       `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
@@ -1960,7 +1967,7 @@ export function readAnswerCapturesForDiagnostics(intent: string, since: string |
   const totals = database
     .prepare(`SELECT COUNT(*) AS total, MIN(served_at) AS oldest FROM answer_captures`)
     .get() as { total: number; oldest: string | null };
-  return { rows, total: Number(totals?.total ?? 0), oldest: totals?.oldest ?? null };
+  return { rows, total: Number(totals?.total ?? 0), oldest: totals?.oldest ?? null, table_missing: false };
 }
 
 export function readAnswerCaptures(limit = 100): import("./answerCapture").AnswerCaptureRow[] {
