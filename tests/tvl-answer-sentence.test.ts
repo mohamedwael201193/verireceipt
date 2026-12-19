@@ -2,7 +2,7 @@
 // sign. A suite that never tried a negative number is how "--1,234,567.89" got through the first version of this,
 // so the negative cases are the point of this file, not an afterthought.
 import { describe, expect, it } from 'vitest';
-import { centUsd } from '../src/handlers/tvl';
+import { centUsd, formatAnswer } from '../src/handlers/tvl';
 
 describe('centUsd', () => {
   it.each([
@@ -23,5 +23,25 @@ describe('centUsd', () => {
     const out = centUsd(value);
     expect(out).toBe(expected);
     expect(out.startsWith('--')).toBe(false);
+  });
+});
+
+// THE CURRENCY MARKER ON A RENDERED SENTENCE (parent, 19 Dec 11:32Z). centUsd is asserted above; usdLabel is the only
+// branch of the delta nothing would catch if it broke, so it is asserted through the sentence it produces rather than
+// in isolation. The sign sits OUTSIDE the marker: a negative reads -$1,234.56, never $-1,234.56.
+describe('the rendered sentence carries one currency marker, signed outside it', () => {
+  const sentence = (value: number) => formatAnswer('Example', value, 'example-slug', '2026-12-19T11:00:00.000Z');
+  it.each([
+    [1234.56, '$1,234.56'],
+    [-1234.56, '-$1,234.56'],
+    [-0.5, '-$0.50'],
+    [-0, '$0.00'],
+    [0, '$0.00'],
+  ])('renders %s as %s', (value, expected) => {
+    const text = sentence(value);
+    expect(text).toContain(`total value locked (TVL) is ${expected},`);
+    // Never two markers, and never a marker inside the sign.
+    expect(text).not.toContain('USD');
+    expect(text).not.toContain('$-');
   });
 });

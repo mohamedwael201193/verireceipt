@@ -3083,7 +3083,7 @@ function listsClause(
   return ` ${head}records ${moves.join(' and ')}.`;
 }
 
-function formatAnswer(
+export function formatAnswer(
   displayName: string,
   tvlUsd: number,
   identifier: string,
