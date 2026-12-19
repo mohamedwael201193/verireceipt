@@ -143,9 +143,14 @@ export function noteRegisteredRoute(url: string): void { registered.add(url); }
 export function registeredRoutes(): string[] { return [...registered].sort(); }
 /** Every intent route is capped. The rule is the path, not a hand map, because a hand map is how
  *  seven intent routes ended up uncapped while the burst was on. */
+/** Diagnostics routes are NOT intent routes, and they are still capped (2026-12-19): a route that returns bulk answer
+ *  text must wait on the same admission cap as an intent route. The rule stays a path rule - one extra prefix, named
+ *  here - rather than a hand map of routes, which is how seven intent routes once ended up uncapped while a burst ran. */
+const CAPPED_EXTRA_PREFIXES = ['/diagnostics/'];
 export function isCappedRoute(url: string | undefined): boolean {
     if (!url) return false;
-    return !isLocalRoute(url) && url.startsWith('/v1/');
+    if (isLocalRoute(url)) return false;
+    return url.startsWith('/v1/') || CAPPED_EXTRA_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 /** Registered, not declared local, and not covered by the cap: a route that would silently escape
  *  it. The coverage test asserts this is empty, so a new route has to be classified. */
