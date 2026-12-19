@@ -7,12 +7,19 @@ const deps={fetchImpl:async()=>new Response(raw),saveReceiptImpl:async()=>{}};
 // 2026-12-19: the organic 422 at 01:53:11Z was entity="Apple 10-K and 10-Q" - the forms were read correctly out of
 // the entity phrase and then refused by mergeFormSpecs because they arrived in a field other than form_type. The
 // entity is a place we parse forms from, so an ask that names them there is answered, not refused.
-it('answers a multi-form list named in the ENTITY, with the same rows the form_type list returns',async()=>{
-  const viaEntity=await handleFilings({entity:'Apple 10-K and 10-Q',period:'2026'},deps);
-  const viaFormType=await handleFilings({entity:'Apple',period:'2026',form_type:'10-K,10-Q'},deps);
+// 2026-12-19 (review): counts and form sets are not enough. Two asks can agree on "4 rows, 10-K:1 10-Q:3" while
+// returning different filings, so every period is compared ROW FOR ROW by accession, the identifier the receipt and
+// the SEC both key on. A wrong row would pass a count assertion; it cannot pass this one.
+it.each(['2026','2023','2022'])('answers a multi-form list named in the ENTITY, with the same rows the form_type list returns (%s)',async period=>{
+  const viaEntity=await handleFilings({entity:'Apple 10-K and 10-Q',period},deps);
+  const viaFormType=await handleFilings({entity:'Apple',period,form_type:'10-K,10-Q'},deps);
   expect(viaEntity.filing_count).toBe(viaFormType.filing_count);
   expect(viaEntity.form_counts).toEqual(viaFormType.form_counts);
   expect(viaEntity.requested_forms).toEqual(['10-K','10-Q']);
+  const rows=(r:any)=>r.filings_detail.map((f:any)=>f.accession).sort();
+  expect(rows(viaEntity).length).toBe(viaEntity.filing_count);
+  expect(rows(viaEntity).length).toBeGreaterThan(0);
+  expect(rows(viaEntity)).toEqual(rows(viaFormType));
   expect((viaEntity.filings_detail as any[]).every(f=>['10-K','10-Q'].includes(f.form))).toBe(true);
 });
 
