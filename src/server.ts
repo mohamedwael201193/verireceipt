@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { admissionFromEnv, admissionLimitation, AdmissionRefused, isCappedRoute, noteRegisteredRoute } from "./core/admission";
 import { restoreLedgerEvidence } from "./core/evidenceRestore";
 import {startMacroBootWarm,stopMacroBootWarm} from './handlers/macroEconomic';
@@ -91,7 +92,7 @@ import { installGracefulShutdown } from "./core/shutdown";
 import { maybeMigrateOnBoot } from "./tools/bootMigrate";
 import { registerReceiptRoutes } from "./core/receiptRoutes";
 import { envelope, makeReceipt, sha256Hex } from "./core/receipt";
-import { saveReceipt, saveAnswerCapture } from "./core/storage";
+import { saveReceipt, saveAnswerCapture, readAnswerCapturesForDiagnostics } from "./core/storage";
 import { captureAnswer } from "./core/answerCapture";
 import { registerAccuracyRoute } from "./core/accuracy";
 import { getJobsSnapshot, getLoopLagSnapshot, startLoopLagSampler } from "./core/loopLag";
@@ -207,6 +208,13 @@ export interface BuildServerOptions {
   /** Test seam only. The capture writer is fire-and-forget and must never delay a reply; a writer that takes real time is
    *  the only way to prove that, so it can be replaced here and nowhere else. Defaults to the storage writer. */
   captureSave?: (row: import("./core/answerCapture").AnswerCaptureRow) => Promise<void>;
+}
+
+/** The diagnostics key, read ONCE at module load. Null when unset - and then the route answers 404, never 401. The
+ *  value is never logged, echoed, written to a fixture or put in an error message. */
+function diagnosticsKey(): string | null {
+  const raw = (process.env.VERIRECEIPT_DIAGNOSTICS_KEY ?? "").trim();
+  return raw === "" ? null : raw;
 }
 
 export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
@@ -491,6 +499,45 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
   return envelope(intent, { intent, ...nulls, measured: false, http_attempted: false }, receipt,
     { answer: `${NOT_MEASURED_ANSWERS[intent]} ${sentence}`, verdict: "unverified", confidence: 0, source: "no source was queried; nothing was measured" });
 }
+/**
+ * THE ANSWER-BODY READ (2026-12-19). The capture writer has recorded what we said since 15 Dec, and nothing could read
+ * it, so when a score moved we could not say what we had answered. This route returns one intent's captures.
+ *
+ * IT FAILS CLOSED. The key is read once at boot; when it is unset the route does not exist (404), because a missing
+ * secret must look like a missing route and not like a protected one. A wrong or absent header is the same 404: the
+ * route never tells a caller that it exists but is locked.
+ *
+ * WHAT IT MAY NOT DO: change a write path, change an answer, or return everything. The intent filter is required, the
+ * limit is capped, and the key is never logged, echoed or stored.
+ */
+  app.get("/diagnostics/answers", async (request, reply) => {
+    const key = diagnosticsKey();
+    if (key === null) return reply.code(404).send({ error: "NOT_FOUND" });
+    const provided = String((request.headers["x-diagnostics-key"] as string | undefined) ?? "");
+    const a = Buffer.from(provided), b = Buffer.from(key);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return reply.code(404).send({ error: "NOT_FOUND" });
+    const query = asQuery(request.query);
+    const intent = String(query.intent ?? "").trim();
+    if (!intent) return reply.code(400).send({ error: "MISSING_PARAM", message: "intent is required; an unfiltered dump is not served" });
+    const rawLimit = Number(query.limit ?? 50);
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
+    const since = typeof query.since === "string" && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?$/.test(query.since) ? query.since : null;
+    const { rows, total, oldest } = await readAnswerCapturesForDiagnostics(intent, since, limit);
+    // served_by is READ OUT of the capture's own answer_class, never added to the write path.
+    return {
+      intent,
+      limit,
+      since,
+      count: rows.length,
+      total_rows: total,
+      oldest_served_at: oldest,
+      rows: rows.map((row) => {
+        let servedBy: string | null = null;
+        try { servedBy = row.answer_class_json === null ? null : (JSON.parse(row.answer_class_json)?.source ?? null); } catch { servedBy = null; }
+        return { ...row, served_by: typeof servedBy === "string" ? servedBy : null };
+      }),
+    };
+  });
 app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(request.query))));
   app.get("/v1/dns", async (request) => trackIntent("dns", () => handleDns(asQuery(request.query))));
   app.get("/v1/ssl", async (request) => trackIntent("ssl", () => handleSsl(asQuery(request.query))));

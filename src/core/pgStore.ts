@@ -816,6 +816,24 @@ export async function saveAnswerCapturePg(row: import("./answerCapture").AnswerC
   );
 }
 
+/** The diagnostics read on the postgres backend: same shape and the same three answers as the sqlite one. */
+export async function readAnswerCapturesForDiagnosticsPg(intent: string, since: string | null, limit: number): Promise<{
+  rows: import("./answerCapture").AnswerCaptureRow[];
+  total: number;
+  oldest: string | null;
+}> {
+  const rows = await q<import("./answerCapture").AnswerCaptureRow>(
+    `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
+     FROM answer_captures WHERE intent = $1 AND ($2::text IS NULL OR served_at >= $2::text)
+     ORDER BY served_at DESC LIMIT $3`,
+    [intent, since, limit],
+  );
+  const totals = await q<{ total: string; oldest: string | null }>(
+    `SELECT COUNT(*)::text AS total, MIN(served_at) AS oldest FROM answer_captures`,
+  );
+  return { rows, total: Number(totals[0]?.total ?? 0), oldest: totals[0]?.oldest ?? null };
+}
+
 export async function readAnswerCapturesPg(limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> {
   return await q<import("./answerCapture").AnswerCaptureRow>(
     `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at

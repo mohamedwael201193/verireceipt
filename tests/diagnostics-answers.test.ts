@@ -1,0 +1,97 @@
+// THE ANSWER-BODY READ (2026-12-19): the capture writer has recorded what we said since 15 Dec and nothing could read
+// it, so a moving score could not be explained. This route returns one intent's captures - and it must be invisible
+// unless the service was booted with its key, because it returns question text and answer text on a public host.
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+
+const scratch = mkdtempSync('/tmp/diagnostics-answers-');
+process.env.SQLITE_PATH = join(scratch, 'diag.sqlite');
+delete process.env.DATABASE_URL;
+
+import { buildServer } from '../src/server';
+import { closeStorage, initStorage, saveAnswerCapture } from '../src/core/storage';
+
+const KEY = 'test-diagnostics-key-not-a-real-secret';
+const row = (intent: string, servedAt: string, answer: string) => ({
+  capture_id: `cap-${intent}-${servedAt}`,
+  intent,
+  params_json: JSON.stringify({ protocol: 'aave-v3' }),
+  params_truncated: 0,
+  answer_field: 'answer',
+  answer_text: answer,
+  answer_truncated: 0,
+  answer_class_json: JSON.stringify({ outcome: 'yes', source: 'defillama' }),
+  receipt_id: 'rcpt_TEST',
+  receipt_state: 'written',
+  verdict: 'verified',
+  measured: 1,
+  served_at: servedAt,
+});
+
+beforeEach(async () => { await initStorage(); });
+afterEach(() => { vi.unstubAllEnvs(); });
+afterAll(async () => { await closeStorage(); rmSync(scratch, { recursive: true, force: true }); });
+
+describe('the route does not exist unless the service was booted with a key', () => {
+  it('answers 404 when the key variable is unset - not 401, not 200 with nothing', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', '');
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    expect(res.statusCode).toBe(404);
+    await app.close();
+  });
+
+  it('answers 404 to a wrong key and to no key at all, with the same body', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const app = buildServer();
+    const wrong = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': 'nope' } });
+    const none = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL' });
+    expect(wrong.statusCode).toBe(404);
+    expect(none.statusCode).toBe(404);
+    expect(wrong.body).toBe(none.body);
+    await app.close();
+  });
+});
+
+describe('with the key, it returns one intent’s captures and the table facts beside them', () => {
+  it('returns the rows newest first, the total row count and the oldest served_at', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    await saveAnswerCapture(row('TVL_LOOKUP_GENERAL', '2026-12-19T10:00:00.000Z', 'first answer'));
+    await saveAnswerCapture(row('TVL_LOOKUP_GENERAL', '2026-12-19T11:00:00.000Z', 'second answer'));
+    await saveAnswerCapture(row('WEATHER_CHECK_TEMPERATURE', '2026-12-19T09:00:00.000Z', 'other intent'));
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as any;
+    expect(body.intent).toBe('TVL_LOOKUP_GENERAL');
+    expect(body.rows.map((r: any) => r.answer_text)).toEqual(['second answer', 'first answer']);
+    // The intent filter is real: the weather capture is not in the answer.
+    expect(body.rows.some((r: any) => r.intent === 'WEATHER_CHECK_TEMPERATURE')).toBe(false);
+    expect(body.total_rows).toBe(3);
+    expect(body.oldest_served_at).toBe('2026-12-19T09:00:00.000Z');
+    // served_by is read out of the capture's own answer_class, never added to the write path.
+    expect(body.rows[0].served_by).toBe('defillama');
+    await app.close();
+  });
+
+  it('requires the intent filter and caps the limit at 200', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const app = buildServer();
+    const missing = await app.inject({ method: 'GET', url: '/diagnostics/answers', headers: { 'x-diagnostics-key': KEY } });
+    expect(missing.statusCode).toBe(400);
+    const big = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL&limit=5000', headers: { 'x-diagnostics-key': KEY } });
+    expect(big.statusCode).toBe(200);
+    expect((big.json() as any).limit).toBe(200);
+    await app.close();
+  });
+
+  it('a total of zero is reported as zero, not as an error', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=NOT_AN_INTENT', headers: { 'x-diagnostics-key': KEY } });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as any).count).toBe(0);
+    await app.close();
+  });
+});

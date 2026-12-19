@@ -121,6 +121,14 @@ export const saveAnswerCapture = async (row: import("./answerCapture").AnswerCap
 };
 
 /** Captures newest first. Empty when the backend cannot answer, so a reader never turns a storage problem into a claim. */
+export const readAnswerCapturesForDiagnostics = async (
+  intent: string,
+  since: string | null,
+  limit: number,
+): Promise<{ rows: import("./answerCapture").AnswerCaptureRow[]; total: number; oldest: string | null }> => {
+  if (!isPg()) return sqlite.readAnswerCapturesForDiagnostics(intent, since, limit);
+  return pg.readAnswerCapturesForDiagnosticsPg(intent, since, limit);
+};
 export const readAnswerCaptures = async (limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> => {
   try {
     if (!isPg()) return sqlite.readAnswerCaptures(limit);

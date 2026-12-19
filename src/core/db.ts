@@ -1940,6 +1940,29 @@ export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRo
 }
 
 /** Captures newest first, for the reader and the tests. */
+/** The diagnostics read (2026-12-19): one intent's captures, newest first, with the table's total row count and the
+ *  oldest served_at. The count answers "is anything landing at all" and the oldest answers "are the 14-day retention and
+ *  the 20,000-row cap behaving"; a read that returned rows without them would leave both questions to guesswork.
+ *  READ ONLY: no schema change, no write-path change. */
+export function readAnswerCapturesForDiagnostics(intent: string, since: string | null, limit: number): {
+  rows: import("./answerCapture").AnswerCaptureRow[];
+  total: number;
+  oldest: string | null;
+} {
+  const database = getDb();
+  const rows = database
+    .prepare(
+      `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
+       FROM answer_captures WHERE intent = ? AND (? IS NULL OR served_at >= ?)
+       ORDER BY served_at DESC, rowid DESC LIMIT ?`,
+    )
+    .all(intent, since, since, limit) as import("./answerCapture").AnswerCaptureRow[];
+  const totals = database
+    .prepare(`SELECT COUNT(*) AS total, MIN(served_at) AS oldest FROM answer_captures`)
+    .get() as { total: number; oldest: string | null };
+  return { rows, total: Number(totals?.total ?? 0), oldest: totals?.oldest ?? null };
+}
+
 export function readAnswerCaptures(limit = 100): import("./answerCapture").AnswerCaptureRow[] {
   const database = getDb();
   return database
