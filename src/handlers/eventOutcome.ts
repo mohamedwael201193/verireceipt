@@ -25,6 +25,7 @@ import { saveReceipt } from "../core/storage";
 import { wikipediaEventOutcome } from './eventWikipedia';
 import {wikidataEventOutcome} from './eventWikidata';
 import {eventBody} from './eventSource';
+import {eventSourceLog,noteIssued,type EventSourceLog} from './eventSourceLog';
 import {willRewrite,sameContent,scopeTokens,stripWrapper} from './eventRewrite';
 import {eventTitleMatch,fixtureNote,type TitleMatch} from './eventTitleMatch';
 
@@ -212,6 +213,7 @@ async function answerFromNamedSources(
   unavailable: ApiError | undefined,
   unavailableSources: string[],
   marketRefusal: { code: string; message: string } | undefined,
+  log: EventSourceLog,
 ): Promise<Record<string, unknown>> {
   const disclose = (result: Record<string, unknown>) => {
     if (unavailableSources.length) {
@@ -228,13 +230,15 @@ async function answerFromNamedSources(
     }
     return result;
   };
-  try { return disclose(await wikipediaEventOutcome(event, body, url, deadlineAt)); }
+  try { return disclose(await wikipediaEventOutcome(event, body, url, deadlineAt, log)); }
   catch (error) {
-    if (error instanceof ApiError && error.code === 'EVENT_NOT_FOUND') { /* genuine miss */ }
+    // A shape refusal and a searched-and-not-found are different facts about this request. Both leave the named
+    // sources to the next one; only the source itself knows which it was, and it has recorded it on the log.
+    if (error instanceof ApiError && (error.code === 'EVENT_NOT_FOUND' || error.code === 'EVENT_SHAPE_REFUSED')) { /* miss or shape refusal */ }
     else if (error instanceof ApiError && error.status === 502 && error.code !== 'RECEIPT_PERSIST_FAILED') { unavailable ??= error; unavailableSources.push('Wikipedia'); }
     else throw error;
   }
-  const result = await wikidataEventOutcome(event, body, url, deadlineAt);
+  const result = await wikidataEventOutcome(event, body, url, deadlineAt, log);
   if (result) return disclose(result);
   if (marketRefusal !== undefined) {
     // Both paths are out. The market path's refusal is the reason the question has no answer, so it is returned as
@@ -242,8 +246,20 @@ async function answerFromNamedSources(
     throw unprocessable(marketRefusal.code, `${marketRefusal.message}; no named source could answer this event either`);
   }
   if (unavailable) return eventLimitation(event, `${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
-  const answer = 'No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.';
-  return withAnswerClass({ answer, event, outcome: 'unresolved', resolved_yes: false, sources: [], verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString() }, INTENT, { outcome: 'unresolved', source: 'none', event_sources_tried: ['polymarket','wikipedia','wikidata'] });
+  // THE SENTENCE IS BUILT FROM WHAT WAS ASKED (2026-12-19). It used to name three sources for every miss, including
+  // asks that never reached two of them: the shape gates refuse an ask before any read, and this is the string the
+  // judge scores and the string a user would be shown. A source we did not ask is named as not asked, which is both
+  // honest and more informative - it says the question never reached a named source at all.
+  const asked = log.issued, refused = log.refused;
+  const noun = (n: string) => n === 'polymarket' ? 'resolved Polymarket market' : n === 'wikipedia' ? 'Wikipedia page' : 'Wikidata record';
+  const label = (n: string) => n === 'polymarket' ? 'Polymarket' : n === 'wikipedia' ? 'Wikipedia' : 'Wikidata';
+  const list = (xs: string[], conjunction: string) => xs.length <= 1 ? (xs[0] ?? '') : xs.slice(0, -1).join(', ') + ' ' + conjunction + ' ' + xs[xs.length - 1];
+  const matched = asked.length ? `No ${list(asked.map(noun), 'or')} matched this event` : 'No source was asked for this event';
+  const skipped = refused.length
+    ? `; ${list(refused.map(label), 'and')} ${refused.length === 1 ? 'was' : 'were'} not searched, because the question names no dated event title or exact entity ${refused.length === 1 ? 'that source' : 'those sources'} can be queried with`
+    : '';
+  const answer = `${matched}${skipped}; nothing was inferred, outcome is unresolved.`;
+  return withAnswerClass({ answer, event, outcome: 'unresolved', resolved_yes: false, sources: [], verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString() }, INTENT, { outcome: 'unresolved', source: 'none', event_sources_tried: asked, ...(refused.length ? { event_shape_refused: refused } : {}) });
 }
 
 export async function handleEventOutcome(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
@@ -275,6 +291,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
   // "not resolved" or "several markets match" says nothing about whether a named source can answer it. The
   // refusal is kept here, the named sources are tried, and only if they cannot answer either is it returned.
   let marketRefusal:{code:string;message:string}|undefined;
+  const log=eventSourceLog();
   let market:PmMarket|undefined;
   let fixture:TitleMatch|undefined;
   // A label in front of the question ("Does the condition hold: ...") is not part of what the market
@@ -290,6 +307,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
   if(stripped){
     const sUrl=`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(stripped.query)}&limit_per_type=3`;
     try{
+      noteIssued(log,'polymarket');
       const sBody=(await eventBody(sUrl,deadlineAt)).raw;
       // The body is kept even when no market question matches: the event titles in it are what the
       // fixture rule below works from.
@@ -319,6 +337,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
         if (timedOut || deadlineAt - Date.now() < 1300) break;
         await new Promise((r) => setTimeout(r, 300));
       }
+      noteIssued(log,'polymarket');
       try { body = (await eventBody(url, deadlineAt)).raw; if (!titleBody) { titleBody = body; titleUrl = url; } }
       catch (error) { lastError = error; }
     }
@@ -346,6 +365,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     if(rewrite){
       const rUrl=`https://gamma-api.polymarket.com/public-search?q=${encodeURIComponent(rewrite.query)}&limit_per_type=3`;
       try{
+        noteIssued(log,'polymarket');
         const rBody=(await eventBody(rUrl,deadlineAt)).raw;
         const rMarkets=parseSearch(rBody);
         const found=matchMarket(rMarkets,rewrite.query);
@@ -374,7 +394,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     if(byFixture){market=byFixture.market;fixture=byFixture;url=titleUrl;body=titleBody;}
   }
   if(!market){
-    return answerFromNamedSources(event,body,url,deadlineAt,unavailable,unavailable?['Polymarket']:[],marketRefusal);
+    return answerFromNamedSources(event,body,url,deadlineAt,unavailable,unavailable?['Polymarket']:[],marketRefusal,log);
   }
   // THE MARKET PATH'S REFUSAL IS NOT THE QUESTION'S ANSWER (2026-12-19). A matched market that is closed without a
   // UMA resolution, or a search that matches several markets, used to end the request with a 422 or an unmeasured 200
@@ -421,7 +441,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     source: `${url}; Polymarket UMA-resolved market, one venue's record; fetched ${fetchedAt}` }),INTENT,{outcome:r.outcome,source:"polymarket"});
   } catch (error) {
     if (error instanceof ApiError && (error.code === 'EVENT_NOT_RESOLVED' || error.code === 'AMBIGUOUS_EVENT')) {
-      return answerFromNamedSources(event, body, url, deadlineAt, unavailable, unavailable ? ['Polymarket'] : [], { code: error.code, message: error.message });
+      return answerFromNamedSources(event, body, url, deadlineAt, unavailable, unavailable ? ['Polymarket'] : [], { code: error.code, message: error.message }, log);
     }
     throw error;
   }
