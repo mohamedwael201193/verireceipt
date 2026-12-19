@@ -140,17 +140,18 @@ it('an unbound service says the period was not measured and claims no verdict',a
 });
 it('unknown service and calendar period remain not_found without arithmetic',async()=>{const f=vi.fn();vi.stubGlobal('fetch',f);const out=await handleSlaCompliance({service:'unbound service',period:'2026-10'});expect(out.status).toBe('not_found');expect(out.uptime_pct).toBeNull();expect(f).not.toHaveBeenCalled();});
 
-// THE DEGRADATION IS COVERED, NOT MERELY AVOIDED (parent, 19 Dec 14:00Z): what the handler does when the source cannot be
-// read is a period of "30" with STATUSPAGE_MALFORMED and an unavailable status. That is a real answer path, so it gets
-// an assertion instead of relying on the network to stay quiet.
-it('a source that cannot be read answers STATUSPAGE_MALFORMED and unavailable, never a guessed uptime',async()=>{
+// THE DEGRADATION IS COVERED, NOT MERELY AVOIDED, AND IT IS SPELLING-DEPENDENT (19 Dec: reconciled).
+// When the source cannot be read the handler never resolves the window, so out.period ECHOES THE RAW INPUT rather than
+// normalising it: "30" answers "30", "30d" answers "30d", "30 days" answers "30 days". That is why two people driving
+// the same handler reported different periods - they drove different spellings. The assertion is per-spelling for
+// exactly that reason, and it pins the behaviour that actually happens instead of one reading of it.
+it.each(['30','30d','30 days','last 30 days','last 30','p30','p30d','P30D'])('an unread source with period %s echoes the raw input and measures nothing',async(period)=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-23T00:00:00Z'));
  vi.stubGlobal('fetch',async()=>{throw new Error('source down');});
- const out:any=await handleSlaCompliance({service:'github',period:'30d'});
- // DRIVEN, NOT ASSUMED: the handler keeps the period it resolved (30d) and reports the unread source, rather than
- // degrading the period to "30". The assertion follows what it does, not what the report of it said.
- expect(out.period).toBe('30d');
+ const out:any=await handleSlaCompliance({service:'github',period});
+ expect(out.period).toBe(period);
  expect(out.reason_code).toBe('STATUSPAGE_MALFORMED');
  expect(out.status).toBe('unavailable');
  expect(out.uptime_pct).toBeNull();
+ expect(out.compliant).toBeNull();
 });
