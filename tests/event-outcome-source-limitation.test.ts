@@ -46,11 +46,15 @@ describe("a source that cannot be read is a named limitation, never a 5xx", () =
     // The limitation names the source that failed, and the search really was attempted.
     expect(calls.some((u) => u.includes("gamma-api.polymarket.com"))).toBe(true);
   });
-  it("keeps the clean no-match sentence when every source answered and none matched", async () => {
+  it("names only the sources it actually asked when none of them matched", async () => {
     stubSources('{"events":[]}');
     const result: any = await handleEventOutcome({ event: RAIN_Q });
     expect(result.outcome).toBe("unresolved");
-    expect(String(result.answer)).toContain("No resolved Polymarket market, Wikipedia page or Wikidata record matched");
+    // This ask opens with "Will" and names no year, so the named sources refuse its shape before any read:
+    // the sentence says so rather than claiming two searches that never happened.
+    expect(String(result.answer)).toContain("No resolved Polymarket market matched this event");
+    expect(String(result.answer)).toContain("Wikipedia and Wikidata were not searched");
+    expect(String(result.answer)).not.toContain("Wikipedia page or Wikidata record matched");
   });
   it("serves the same limitation when the venue body is not JSON at all", async () => {
     stubSources("<html><body>maintenance</body></html>");

@@ -63,6 +63,8 @@ it('an all-source miss names the sources it tried, as names not counts',async()=
   const ask='Zq9NoSuchEvent cup final';
   const r=await handleEventOutcome({event:ask}).catch(e=>e);
   const cls=answerDiagnostics(INTENT,r).answerClass as Record<string,unknown>;
-  // Reaching this line means polymarket, wikipedia and wikidata were each read and each returned nothing.
-  expect(cls.event_sources_tried).toEqual(['polymarket','wikipedia','wikidata']);
+  // This ask names no dated title and opens with no who-won phrasing, so only Polymarket is ever read: the named
+  // sources refuse its shape before any request goes out, and the list says so instead of naming them as misses.
+  expect(cls.event_sources_tried).toEqual(['polymarket']);
+  expect(cls.event_shape_refused).toEqual(['wikipedia','wikidata']);
 });

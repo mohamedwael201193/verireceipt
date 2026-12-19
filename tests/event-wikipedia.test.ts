@@ -5,7 +5,7 @@ import {join} from 'node:path';
 vi.mock('../src/core/storage', () => ({saveReceipt:vi.fn(async()=>{})}));
 import {saveReceipt} from '../src/core/storage';
 import {sha256Hex} from '../src/core/receipt';
-import {handleEventOutcome} from '../src/handlers/eventOutcome';
+import {handleEventOutcome,eventAskFingerprint} from '../src/handlers/eventOutcome';
 import {electionWinner} from '../src/handlers/eventWikipedia';
 const read=(name:string)=>readFileSync(join(__dirname,'fixtures/event-wikipedia',name+'.json'),'utf8');
 const title='2020 United States presidential election';
@@ -17,7 +17,7 @@ function stub() {
 }
 it('real captured no-match falls back to explicit Wikipedia winner and preserves all bodies and digest',async()=>{
  const f=stub(); const out=await handleEventOutcome({event:title});
- expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',event_class:'election'});expect(out.winner).toBe('Joe Biden');expect(out.outcome).toBe('yes');expect(out.resolved_at).toBeNull();
+ expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',...eventAskFingerprint(title),event_class:'election'});expect(out.winner).toBe('Joe Biden');expect(out.outcome).toBe('yes');expect(out.resolved_at).toBeNull();
  expect(String(out.answer)).toContain('Single-source');expect(String(out.answer)).toContain('CC BY-SA 4.0');expect(f).toHaveBeenCalledTimes(3);
  const [r,e]=vi.mocked(saveReceipt).mock.calls[0];expect(r.raw_response_sha256).toBe(sha256Hex(e));
  const ev=JSON.parse(e);expect(ev.raw_bodies.summary).toBe(read('summary'));expect(ev.raw_bodies.search).toBe(read('search'));expect(ev.raw_bodies.primary).toBe(read('polymarket'));
@@ -35,7 +35,7 @@ it('resolves the node prose form whose capitalisation the gate used to reject',a
  const dotted=await handleEventOutcome({event:'Resolve official outcome for the U.S. Presidential Election held on November 3, 2020'});
  expect(dotted.winner).toBe('Joe Biden');
  expect(dotted.outcome).toBe('yes');
- expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',event_class:'election'});
+ expect(answerDiagnostics('EVENT_OUTCOME_RESOLUTION_GENERAL',out).answerClass).toEqual({outcome:'yes',source:'wikipedia',...eventAskFingerprint('Resolve official outcome for the US Presidential Election held on November 3, 2020'),event_class:'election'});
 });
 it('accepts every spelling of the country token, and refuses the questions that must stay refused',()=>{
  // "U.S." lowercased to "u.s." and \bus\b could not fire across the dots, so it collapsed to "u s" and was refused;
