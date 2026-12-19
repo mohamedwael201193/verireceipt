@@ -150,3 +150,23 @@ different question.
   branch would have reverted the event fallback and put the event answers back to 422 and
   AMBIGUOUS_EVENT.
 - Status: awaiting review for the 19:30Z window on 20 December.
+
+## 2026-12-19 tvl-lists-age-aware-veto (the cap revised to 26 h)
+
+- Pre-rebase tip `c5f4b289f92882ad254ae7152447f82a7b8bc386`, base `df51a8a303a1efe2e587f332c32600b2ecb7c703`.
+- Path set `src/handlers/tvl.ts`, `tests/tvl-compact-split-original.test.ts`,
+  `tests/tvl-lists-age-aware.test.ts`, `tests/tvl.test.ts`.
+- BEFORE `098472d0f2decaee91ae3650b8dd95c6a3f9c5f30e3031c71d2d17d0531cc9d9` at the pre-rebase tip
+  `0f7bdcbdd7f42a3ccb0ce6d182f507067054f747` (the branch content after the parent's 26 h revision, before
+  the rebase), from `git diff --full-index df51a8a 0f7bdcb | sha256sum`.
+- AFTER the rebase: `098472d0f2decaee91ae3650b8dd95c6a3f9c5f30e3031c71d2d17d0531cc9d9` at `609e6806`,
+  from `git diff --full-index 95d3d08 609e680 | sha256sum`. Identical.
+- A further commit on top, `fd56ea699d41474e554b1af8236ddbd135e10c4f`, moved the bundled-seed test's date
+  from twenty-five hours to twenty-seven, because the seed is weighed by the same cap. At that tip the
+  patch hash is `3f656ea576a60753b7b3bebc0a1186211e1fddd7b55bf18306c81097f4a53df5` - a different number
+  because the content changed after the rebase, not because the rebase changed anything.
+- After tip `fd56ea699d41474e554b1af8236ddbd135e10c4f`, rebased onto
+  `95d3d08f703e5b36f2f2a35e234c73239222be06`. `git merge-base --is-ancestor 95d3d08 c5f4b28` exited 1
+  before the rebase.
+- Stat against live: 4 files, +145 -10.
+- Status: awaiting review for the 07:30Z window on 20 December.
