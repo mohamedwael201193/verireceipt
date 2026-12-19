@@ -95,9 +95,13 @@ describe("VENDOR_VERIFY_GENERAL", () => {
     const out = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });
     expect(viesCalls).toBe(1);
     expect(String(out.answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+    // The note states the number of attempts the lookup actually made, not a number written into prose.
+    expect(String(out.answer)).toContain("did not answer after 1 attempt,");
   }, 20000);
 
-  it("a slow-but-connecting registry still gets three attempts before the disclosed non-answer", async () => {
+  // The behaviour is: an abort spends one attempt, a FAST FAILURE still gets three. The 4 s timer covers the whole
+  // fetch, so there is no separate connect deadline and a slow upstream is aborted like a dead route.
+  it("a fast failure still gets three attempts before the disclosed non-answer", async () => {
     let viesCalls = 0;
     vi.stubGlobal("fetch", (url: unknown) => {
       const u = String(url);
@@ -109,7 +113,20 @@ describe("VENDOR_VERIFY_GENERAL", () => {
     const out = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });
     expect(viesCalls).toBe(3);
     expect(String(out.answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+    expect(String(out.answer)).toContain("did not answer after 3 attempts,");
   }, 20000);
+  // A VAT-ONLY ASK IS THE MOST OBVIOUS SHAPE. It used to 502 on the same outage; it now states the limitation first
+  // and claims nothing about the number.
+  it("a VAT-only ask answers the limitation instead of a 502 when the registry is down", async () => {
+    stub({ down: true });
+    const out = await handleVendorVerify({ vat_number: "LU26375245" });
+    expect(String(out.answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+    expect(String(out.answer)).toContain("neither confirmed nor denied");
+    expect(String(out.answer)).toContain("No vendor name was supplied");
+    expect(out.valid).toBeNull();
+    expect(out.vat_number).toBe("LU26375245");
+  });
+
   it("the receipt is persisted over the exact upstream body", async () => {
     stub();
     const result = await handleVendorVerify({ vendor: "Amazon", vat_number: "LU26375245" });

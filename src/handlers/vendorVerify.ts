@@ -361,14 +361,29 @@ async function viesLookup(cc: string, num: string, external?: AbortSignal): Prom
       // so retrying it buys nothing and spends the caller's whole budget: three aborts at 4 s plus backoff is the
       // 12,750 ms three asks spent tonight. A slow-but-connecting upstream still gets its three attempts.
       const aborted = controller.signal.aborted;
-      if (aborted) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES did not connect within one bounded attempt; an unreachable route is not retried");
-      if (attempt === 2) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES unavailable after three bounded attempts");
+      // AN ABORT SPENDS ONE ATTEMPT; A FAST FAILURE STILL GETS THREE (2026-12-19). The 4 s timer covers the whole
+      // fetch, so an abort means the upstream is slower than our entire budget or the route is dead - retrying inside
+      // the same ask only doubles the hang. A fast rejection may be a blip, so it is worth the ladder.
+      if (aborted) {
+        const err = upstreamUnavailable("VIES_UNREACHABLE", "VIES did not connect within one bounded attempt; an aborted attempt is not retried");
+        (err as { attempts?: unknown[] }).attempts = attempts;
+        throw err;
+      }
+      if (attempt === 2) {
+        const err = upstreamUnavailable("VIES_UNREACHABLE", "VIES unavailable after three bounded attempts");
+        (err as { attempts?: unknown[] }).attempts = attempts;
+        throw err;
+      }
       retry = true;
     } else if (status === 429 || (status !== undefined && status >= 500)) {
       if (attempt === 2) throw upstreamUnavailable("VIES_UNREACHABLE", "VIES HTTP service failure after three bounded attempts");
       retry = true;
     } else if (status === undefined || status < 200 || status >= 300) {
-      throw upstreamUnavailable("VIES_UNREACHABLE", `VIES returned non-retryable HTTP ${status ?? "unknown"}`);
+      // A non-retryable HTTP status is the registry ANSWERING about the number (a malformed number gets a 400), not the
+      // registry being down. It keeps its refusal: the degraded answer is for outages, never for a registry verdict.
+      const err = upstreamUnavailable("VIES_UNREACHABLE", `VIES returned non-retryable HTTP ${status ?? "unknown"}`);
+      (err as { nonRetryableHttp?: number | undefined }).nonRetryableHttp = status;
+      throw err;
     } else {
       try { retry = RETRY_ERRORS.has((JSON.parse(body) as ViesReply).userError ?? "") && attempt < 2; }
       catch { retry = false; }
@@ -554,13 +569,30 @@ export async function handleVendorVerify(query: Record<string, string | undefine
     // read used to end the whole ask with a 502, which is a guaranteed zero on a field where a disclosed non-answer
     // still scores. The vendor-name leg is answered instead, the VAT limitation is the FIRST sentence rather than a
     // later paragraph, and the number is neither confirmed nor denied: valid stays null and no validity is implied.
-    if (vendor && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) {
+    // THE ATTEMPT COUNT COMES FROM THE CODE, NEVER FROM PROSE (2026-12-19). The note used to say "three bounded
+    // attempts" on every path, which was false the moment an abort started spending one. A number in an answer is a
+    // claim, so it is read off the attempts the lookup actually made.
+    const attemptsMade = (e as { attempts?: unknown[] }).attempts?.length ?? 1;
+    // Outages only: a non-retryable HTTP status is the registry answering, and it keeps its refusal.
+    const outage = (e as { nonRetryableHttp?: number | undefined }).nonRetryableHttp === undefined;
+    const attemptPhrase = `after ${attemptsMade} ${attemptsMade === 1 ? "attempt" : "attempts"}`;
+    if (outage && vendor && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) {
       const named = await vendorNameChecks(vendor, undefined, {
         vatNumber: vatRaw,
-        probeNote: `the VIES lookup for ${parsed.cc}${parsed.num} did not answer after three bounded attempts, so the VAT number was not checked and no validity verdict is given`,
+        probeNote: `the VIES lookup for ${parsed.cc}${parsed.num} did not answer ${attemptPhrase}, so the VAT number was not checked and no validity verdict is given`,
       });
       const head = `VAT number ${parsed.cc}${parsed.num} could not be read - the EU VIES service did not answer - so this answer is name-only and claims nothing about the number: it is neither confirmed nor denied as registered. `;
       return withAnswerClass({ ...named, answer: head + String(named.answer ?? "") }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
+    }
+    // A VAT-ONLY ASK IS THE MOST OBVIOUS SHAPE and it was left returning a 502 for the same outage (2026-12-19). The
+    // number is echoed, the limitation is the first sentence, and nothing is claimed about validity either way.
+    if (outage && !vendor && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) {
+      return withAnswerClass({
+        intent: INTENT, vendor: null, vat_number: `${parsed.cc}${parsed.num}`, valid: null, receipt: null,
+        answer: `VAT number ${parsed.cc}${parsed.num} could not be read - the EU VIES service did not answer ${attemptPhrase} - so no validity verdict is given: the number is neither confirmed nor denied as registered. No vendor name was supplied, so no name research was attempted.`,
+        verdict: "unverified", confidence: 0,
+        source: `no registry answer for ${parsed.cc}${parsed.num}; VIES did not answer ${attemptPhrase}; nothing inferred`,
+      }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
     }
     if (e !== null && typeof e === "object" && e instanceof ApiError && ["VIES_UNREACHABLE", "VIES_MALFORMED", "VIES_ERROR"].includes(e.code)) withAnswerClass(e, INTENT, { ...inputClass, vies_outcome: "unavailable" });
     throw e;

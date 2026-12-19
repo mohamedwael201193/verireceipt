@@ -176,11 +176,16 @@ describe("answer classes on 200 and refusal responses", () => {
     await get("/v1/vendor-verify?vat_number=DE123456789");
     expect(complete()[0].answer_class).toMatchObject({ vies_outcome: "invalid" });
   });
-  it("vendor: VIES outage refusal is unavailable", async () => {
+  // A VIES OUTAGE IS NOT A REFUSAL (2026-12-19). This row used to assert a 502 for a VAT-only ask. That was the most
+  // obvious shape of the ask returning a guaranteed zero, so it now answers the limitation with the number echoed and
+  // no validity claimed - and the completion line still says the VIES outcome was unavailable.
+  it("vendor: a VIES outage answers the limitation instead of refusing", async () => {
     viesStub({ down: true });
     const res = await get("/v1/vendor-verify?vat_number=LU26375245");
-    expect(res.json().code).toBe("VIES_UNREACHABLE");
-    expect(complete()[0]).toMatchObject({ error_code: "VIES_UNREACHABLE", answer_class: { vies_outcome: "unavailable" } });
+    expect(res.json().code).toBeUndefined();
+    expect(String(res.json().answer).startsWith("VAT number LU26375245 could not be read")).toBe(true);
+    expect(res.json().valid).toBeNull();
+    expect(complete()[0]).toMatchObject({ error_code: null, answer_class: { vies_outcome: "unavailable" } });
   }, 20000);
 });
 
