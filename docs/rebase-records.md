@@ -56,3 +56,19 @@ misread hash is worse than no hash, because it looks like a failed check.
 - After tip `95d3d08f703e5b36f2f2a35e234c73239222be06`, rebased onto `a7a2c1a347461f88c683b2e89fe02bb872d2221c`.
 - Stat against live: 3 files, +155 -19, no deletions against `a7a2c1a`.
 - Status: cleared for the 16:30Z window on 2026-12-19 13:37Z.
+
+## 2026-12-19 answer-sentence (TVL)
+
+- Pre-rebase tip `d254e4801819cdbd01aaebeb63a386b24986c3db`, base `a7a2c1a347461f88c683b2e89fe02bb872d2221c`.
+- Path set `src/handlers/tvl.ts`, `tests/tvl-answer-sentence.test.ts`, `tests/tvl-lists-context.test.ts`,
+  `tests/tvl.test.ts`.
+- BEFORE `20429341fcdf2572ec6dde0db3fe82a4cd9ed3874c0a2d2701d918e378c5d1f4`, from
+  `git diff a7a2c1a d254e48 | sha256sum`. The path set is the whole diff for this branch.
+- AFTER `20429341fcdf2572ec6dde0db3fe82a4cd9ed3874c0a2d2701d918e378c5d1f4`, from
+  `git diff 95d3d08 557b414 | sha256sum`. Identical.
+- After tip `557b4146f3a277707b76dfbcf2bc0865d75b0dc7`, rebased onto `95d3d08f703e5b36f2f2a35e234c73239222be06`
+  (the event fallback that went live at 16:33:56Z). The old tip was not an ancestor of the new live: `git
+  merge-base --is-ancestor 95d3d08 d254e48` exited 1, so shipping it unre-based would have reverted the
+  fallback.
+- Stat against live: 4 files, +96 -21.
+- Status: awaiting the reviewer's rebase-only pass for the 19:30Z window.
