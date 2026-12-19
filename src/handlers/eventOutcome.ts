@@ -187,6 +187,51 @@ function eventLimitation(event: string | undefined, reason: string): Record<stri
     verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString(),
   }, INTENT, {outcome: 'unresolved', source: 'none'});
 }
+/** The named sources, tried in order, with the market path's own refusal carried in. Returns a verified or
+ *  unresolved answer; when NOTHING can answer, the market path's refusal is what the caller gets, because that is
+ *  the true reason this question has no answer and a bare "no match" would hide it. */
+async function answerFromNamedSources(
+  event: string,
+  body: string,
+  url: string,
+  deadlineAt: number,
+  unavailable: ApiError | undefined,
+  unavailableSources: string[],
+  marketRefusal: { code: string; message: string } | undefined,
+): Promise<Record<string, unknown>> {
+  const disclose = (result: Record<string, unknown>) => {
+    if (unavailableSources.length) {
+      const note = unavailableSources.join(' and ') + ' unavailable; this answer uses the next named source, not confirmation from the unavailable source.';
+      result.answer = String(result.answer) + ' ' + note;
+      result.source = String(result.source) + '; ' + note;
+    }
+    if (marketRefusal !== undefined) {
+      // The market path's refusal is disclosed, not swallowed: the reader is told which path refused and which one
+      // answered, so a verified outcome is never mistaken for the market's own record.
+      const note = ` The Polymarket path could not answer this question (${marketRefusal.code}) and this answer comes from a named source instead.`;
+      result.answer = String(result.answer) + note;
+      result.source = String(result.source) + ';' + note;
+    }
+    return result;
+  };
+  try { return disclose(await wikipediaEventOutcome(event, body, url, deadlineAt)); }
+  catch (error) {
+    if (error instanceof ApiError && error.code === 'EVENT_NOT_FOUND') { /* genuine miss */ }
+    else if (error instanceof ApiError && error.status === 502 && error.code !== 'RECEIPT_PERSIST_FAILED') { unavailable ??= error; unavailableSources.push('Wikipedia'); }
+    else throw error;
+  }
+  const result = await wikidataEventOutcome(event, body, url, deadlineAt);
+  if (result) return disclose(result);
+  if (marketRefusal !== undefined) {
+    // Both paths are out. The market path's refusal is the reason the question has no answer, so it is returned as
+    // it was: a 422 for an unresolved market, the unmeasured 200 for an ambiguity.
+    throw unprocessable(marketRefusal.code, `${marketRefusal.message}; no named source could answer this event either`);
+  }
+  if (unavailable) return eventLimitation(event, `${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
+  const answer = 'No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.';
+  return withAnswerClass({ answer, event, outcome: 'unresolved', resolved_yes: false, sources: [], verdict: 'unresolved', confidence: 0, source: 'none', checked_at: new Date().toISOString() }, INTENT, { outcome: 'unresolved', source: 'none' });
+}
+
 export async function handleEventOutcome(query: Record<string, string | undefined>): Promise<Record<string, unknown>> {
   const deadlineAt=Date.now()+2700;
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -212,6 +257,10 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
   const fetchedAt = new Date().toISOString();
   let body='';
   let unavailable:ApiError|undefined;
+  // A refusal ON THE MARKET PATH is not a refusal of the question (2026-12-19): the market venue answering
+  // "not resolved" or "several markets match" says nothing about whether a named source can answer it. The
+  // refusal is kept here, the named sources are tried, and only if they cannot answer either is it returned.
+  let marketRefusal:{code:string;message:string}|undefined;
   let market:PmMarket|undefined;
   let fixture:TitleMatch|undefined;
   // A label in front of the question ("Does the condition hold: ...") is not part of what the market
@@ -235,8 +284,9 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       url=sUrl;body=sBody;
     }catch(error){
       // Finding nothing with the question is not an error: the raw sentence is searched next. A source
-      // that cannot be reached is also not fatal for the same reason. A genuine ambiguity is reported.
-      if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
+      // that cannot be reached is also not fatal for the same reason. An ambiguity is held rather than
+      // thrown: the named sources get their turn, and the ambiguity is only the answer if they cannot answer.
+      if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')marketRefusal={code:error.code,message:error.message};
     }
   }
   if(!market){
@@ -273,7 +323,8 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       unavailable=upstreamUnavailable('POLYMARKET_UNREADABLE','the Polymarket search response is not a market list');
     }
     try{market=matchMarket(markets,event);}catch(error){
-      if(!(error instanceof ApiError)||error.code!=='EVENT_NOT_FOUND')throw error;
+      if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')marketRefusal={code:error.code,message:error.message};
+      else if(!(error instanceof ApiError)||error.code!=='EVENT_NOT_FOUND')throw error;
     }
     // No match for the sentence as asked: retry once with Polymarket's "Will ..." wording.
     // Same match rules, plus the matched question must equal the rewritten query up to stopwords, so no year, date, number or qualifier can differ. A failed retry changes nothing.
@@ -290,7 +341,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
           url=rUrl;body=rBody;
         }
       }catch(error){
-        if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')throw error;
+        if(error instanceof ApiError&&error.code==='AMBIGUOUS_EVENT')marketRefusal={code:error.code,message:error.message};
       }
     }
   }
@@ -309,21 +360,13 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     if(byFixture){market=byFixture.market;fixture=byFixture;url=titleUrl;body=titleBody;}
   }
   if(!market){
-    const unavailableSources:string[]=unavailable?['Polymarket']:[];
-    const disclose=(result:Record<string,unknown>)=>{
-      if(unavailableSources.length){const note=unavailableSources.join(' and ')+' unavailable; this answer uses the next named source, not confirmation from the unavailable source.';result.answer=String(result.answer)+' '+note;result.source=String(result.source)+'; '+note;}
-      return result;
-    };
-    try{return disclose(await wikipediaEventOutcome(event,body,url,deadlineAt));}catch(error){
-      if(error instanceof ApiError&&error.code==='EVENT_NOT_FOUND'){/* genuine miss */}
-      else if(error instanceof ApiError&&error.status===502&&error.code!=='RECEIPT_PERSIST_FAILED'){unavailable??=error;unavailableSources.push('Wikipedia');}
-      else throw error;
-    }
-    const result=await wikidataEventOutcome(event,body,url,deadlineAt);if(result)return disclose(result);
-    if(unavailable)return eventLimitation(event,`${unavailableSources.join(' and ')} could not be read for this event (${unavailable.code}).`);
-    const answer='No resolved Polymarket market, Wikipedia page or Wikidata record matched this event; nothing was inferred, outcome is unresolved.';
-    return withAnswerClass({answer,event,outcome:'unresolved',resolved_yes:false,sources:[],verdict:'unresolved',confidence:0,source:'none',checked_at:new Date().toISOString()},INTENT,{outcome:'unresolved',source:'none'});
+    return answerFromNamedSources(event,body,url,deadlineAt,unavailable,unavailable?['Polymarket']:[],marketRefusal);
   }
+  // THE MARKET PATH'S REFUSAL IS NOT THE QUESTION'S ANSWER (2026-12-19). A matched market that is closed without a
+  // UMA resolution, or a search that matches several markets, used to end the request with a 422 or an unmeasured 200
+  // while a named source could still answer the same event. The refusal is now held and the named sources are tried;
+  // the refusal survives only when they cannot answer either.
+  try {
   const markets=parseSearch(body);
   const r = resolveMarket(market);
   const asOf = new Date().toISOString();
@@ -362,4 +405,10 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     sources: ["Polymarket gamma (UMA-resolved market)"],
   }, receipt, { answer, verdict: "verified", confidence: 0.85,
     source: `${url}; Polymarket UMA-resolved market, one venue's record; fetched ${fetchedAt}` }),INTENT,{outcome:r.outcome,source:"polymarket"});
+  } catch (error) {
+    if (error instanceof ApiError && (error.code === 'EVENT_NOT_RESOLVED' || error.code === 'AMBIGUOUS_EVENT')) {
+      return answerFromNamedSources(event, body, url, deadlineAt, unavailable, unavailable ? ['Polymarket'] : [], { code: error.code, message: error.message });
+    }
+    throw error;
+  }
 }
