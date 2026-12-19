@@ -5034,7 +5034,9 @@ describe('A1 unit: parseFormType / canonicalFormOrThrow (return-or-throw, never 
       // "10-K/A,1" reads as a comma list -> MULTIPLE_FORM_TYPES; still a 422 refusal.
       // ROUND 8: '0' / 'ZZZ' / 'apple' are not junk suffixes on a real form
       // but shapes outside the closed EDGAR vocabulary -> UNKNOWN_FORM.
-      const allowed = ['0', 'ZZZ', 'apple'].includes(raw) ? ['UNKNOWN_FORM'] : ['INVALID_FORM_TYPE', 'MULTIPLE_FORM_TYPES'];
+      // 2026-12-19: a malformed 2..10-part list used to carry MULTIPLE_FORM_TYPES; it now carries its own code,
+      // FORM_LIST_SHAPE (the field rule keeps MULTIPLE_FORM_TYPES). Same 422 refusal, a counter that moves.
+      const allowed = ['0', 'ZZZ', 'apple'].includes(raw) ? ['UNKNOWN_FORM'] : ['INVALID_FORM_TYPE', 'MULTIPLE_FORM_TYPES', 'FORM_LIST_SHAPE'];
       expect(allowed, raw).toContain((err as ApiError).code);
     }
     try {
