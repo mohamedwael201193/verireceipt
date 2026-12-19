@@ -931,11 +931,11 @@ describe('handleTvl with fixture transport', () => {
     // The register is the FIRST sentence and is unchanged. Since 2026-12-15 the answer also carries the
     // lists category, the 1d/7d change and the per-chain split as separate named clauses, each with its own
     // source and snapshot time, so the register is anchored at the start rather than at the end.
-    expect(out.answer).toMatch(/^Aave V3 total value locked is 15,121,752,429\.00 USD, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
+    expect(out.answer).toMatch(/^Aave V3 total value locked \(TVL\) is \$15,121,752,429\.00, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
     // The seeded fixture entry carries chainTvls but no category or change fields, so this ask gains the
     // split clause and no lists clause: the category and 1d/7d assertions live in tvl-lists-context.test.ts,
     // where the entry carries them. A clause is only ever served when its source has the number.
-    expect(String(out.answer)).toMatch(/ Of that, [\d,]+\.\d{2} USD on /);
+    expect(String(out.answer)).toMatch(/ Of that, \$[\d,]+\.\d{2} on /);
     expect(String(out.answer)).toContain('from the DeFiLlama protocol list read at ');
     expect(String(out.answer)).not.toContain('classifies it as');
     expect(String(out.answer)).toContain(`read live at ${today}`);
@@ -1055,7 +1055,7 @@ describe('handleTvl with fixture transport', () => {
     expect(out.protocol_or_chain).toBe('Tezos');
     expect(out.tvl_usd).toBe(123456);
     expect(out.as_of).toBe(LATEST_ISO);
-    expect(String(out.answer)).toMatch(/^Tezos total value locked is 123,456\.00 USD, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^Tezos total value locked \(TVL\) is \$123,456\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
     expect(out.data_status).toBe('latest_history_point_degraded');
     expect(out.source).toBe(
       'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Tezos), latest history point (degraded: no usable live chains value)',
@@ -1164,7 +1164,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBe(12931958948.41916);
     expect(out.scoped_chain).toBe('Ethereum');
     const today = new Date().toISOString().slice(0, 10);
-    expect(out.answer).toMatch(/^Aave V3 total value locked is 15,121,752,429\.00 USD, of which 12,931,958,948\.42 USD is on Ethereum, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(out.answer).toMatch(/^Aave V3 total value locked \(TVL\) is \$15,121,752,429\.00, of which \$12,931,958,948\.42 is on Ethereum, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
     expect(out.verdict).toBe('verified');
     const receipt = out.receipt as Record<string, unknown>;
     expect((receipt.receipt_id as string).startsWith('rcpt_')).toBe(true);
@@ -1178,7 +1178,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBe(415494303.8637);
     expect(out.scoped_chain).toBe('Arbitrum');
     const today = new Date().toISOString().slice(0, 10);
-    expect(String(out.answer)).toMatch(/^Aave V3 total value locked is 15,121,752,429\.00 USD, of which 415,494,303\.86 USD is on Arbitrum, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^Aave V3 total value locked \(TVL\) is \$15,121,752,429\.00, of which \$415,494,303\.86 is on Arbitrum, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
   });
 
   it('multi-word chain: "aave v3 on op mainnet" resolves the chain, refuses with no TVL there', async () => {
@@ -1282,7 +1282,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     const today = new Date().toISOString().slice(0, 10);
     // Anchored at the start for the same reason as the envelope test: the magnitude claim is about the
     // register's first sentence, and the lists and split clauses now follow it.
-    expect(out.answer).toMatch(/^Aave V3 total value locked is 999,999,999\.00 USD, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
+    expect(out.answer).toMatch(/^Aave V3 total value locked \(TVL\) is \$999,999,999\.00, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
   });
 
   it('whole-query resolution wins: "sushi on base" is the protocol sushi-on-base (reviewer pin)', async () => {
@@ -1434,7 +1434,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.protocol_or_chain).toBe('aave-v3');
     expect(out.chain_tvl_usd).toBe(415494303.8637);
     expect(out.scoped_chain).toBe('Arbitrum');
-    expect(String(out.answer)).toMatch(/^Aave V3 total value locked is 15,121,752,429\.00 USD, of which 415,494,303\.86 USD is on Arbitrum, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^Aave V3 total value locked \(TVL\) is \$15,121,752,429\.00, of which \$415,494,303\.86 is on Arbitrum, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
   });
 
   it('suffix retry end-to-end: an unresolvable suffixed phrase keeps the ordinary 422', async () => {
@@ -1535,7 +1535,7 @@ describe('handleTvl chain-scoped queries ("X on Y")', () => {
     expect(out.chain_tvl_usd).toBe(12931958948.41916);
     expect(out.scoped_chain).toBe('Ethereum');
     expect(out.source).toBe('DeFiLlama API (https://api.llama.fi/protocol/aave-v3)');
-    expect(String(out.answer)).toContain('of which 12,931,958,948.42 USD is on Ethereum');
+    expect(String(out.answer)).toContain('of which \$12,931,958,948.42 is on Ethereum');
   });
 
   it('fallback path answers the total with a null chain share when the payload split has no TVL on the named chain', async () => {
@@ -2308,7 +2308,7 @@ describe('handleTvl round-3 end-to-end (B1/B2 tickers and names)', () => {
     expect(out.tvl_usd).toBe(0);
     expect(out.as_of).toBe(LATEST_ISO);
     expect(out.verdict).toBe('verified');
-    expect(String(out.answer)).toMatch(/^BounceBit total value locked is 0\.00 USD, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^BounceBit total value locked \(TVL\) is \$0\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
     expect(out.data_status).toBe('latest_history_point_degraded');
   });
 
@@ -3712,7 +3712,7 @@ describe('handleTvl round-4 (answer carries the as_of date)', () => {
       return fixtureFetch(payload)(u);
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'lido' }, { fetchImpl });
-    expect(String(out.answer)).toContain(`Lido total value locked is 123,456,789.00 USD, per DefiLlama, read live at ${dateStr}`);
+    expect(String(out.answer)).toContain(`Lido total value locked \(TVL\) is \$123,456,789.00, per DefiLlama, read live at ${dateStr}`);
     expect(out.as_of).toBe(new Date(threeDaysAgo * 1000).toISOString());
   });
 
@@ -3770,7 +3770,7 @@ describe('handleTvl round-4 (answer carries the as_of date)', () => {
       return new Response('not found', { status: 404 });
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl });
-    expect(String(out.answer)).toMatch(/^Ethereum total value locked is 35,974,180,659\.00 USD, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^Ethereum total value locked \(TVL\) is \$35,974,180,659\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
     expect(out.data_status).toBe('latest_history_point_degraded');
     expect(out.source).toBe(
       'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Ethereum), latest history point (degraded: no usable live chains value)',
@@ -5440,7 +5440,7 @@ describe('family resolution: a bare family name resolves to the protocol total t
     expect(out.tvl_usd).toBe(13308111181.752598);
     // Anchored at the start: the register is the first sentence, and the lists and split clauses follow it
     // when the seeded entry carries them.
-    expect(out.answer).toMatch(/^Aave total value locked is 13,308,111,181\.75 USD, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
+    expect(out.answer).toMatch(/^Aave total value locked \(TVL\) is \$13,308,111,181\.75, per DefiLlama, read live at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\./);
     expect(calls).toContain('https://api.llama.fi/tvl/aave');
     expect(calls).not.toContain('https://api.llama.fi/tvl/aave-v3');
     // This assertion used to read .not.toBe('parent_aggregate_from_own_endpoint') while the answer was a child read.

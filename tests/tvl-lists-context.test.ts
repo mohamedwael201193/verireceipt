@@ -85,7 +85,7 @@ describe('the answer names the lists category and the 1d/7d change with their sn
     expect(String(out.answer)).toContain(`read at ${new Date(snapshot).toISOString()}`);
     // The register still opens the answer, and the source names both reads.
     expect(String(out.answer)).toMatch(
-      /^Compound Finance total value locked is 984,891,071\.40 USD, per DefiLlama, read live at /,
+      /^Compound Finance total value locked \(TVL\) is \$984,891,071\.40, per DefiLlama, read live at /,
     );
     expect(String(out.source)).toContain('for the total; category, 1d and 7d change from the DeFiLlama protocol list');
   });
@@ -116,7 +116,7 @@ describe('the answer names the per-chain split without ever reading /protocol on
     const out = await handleTvl({ protocol: 'compound-finance' }, { fetchImpl: transport(calls) });
 
     expect(String(out.answer)).toContain(
-      'Of that, 900,000,000.00 USD on Ethereum, 50,000,000.00 USD on Arbitrum and 30,000,000.00 USD on Base, with 1 other chain, from the DeFiLlama protocol list read at ',
+      'Of that, $900,000,000.00 on Ethereum, $50,000,000.00 on Arbitrum and $30,000,000.00 on Base, with 1 other chain, from the DeFiLlama protocol list read at ',
     );
     // The split names the snapshot it came from, so the number is traceable to a time.
     expect(out.chain_tvl_usd).toBe(900000000);

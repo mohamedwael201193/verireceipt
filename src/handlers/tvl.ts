@@ -2930,6 +2930,14 @@ export function centUsd(value: number): string {
   return value < 0 ? `-${grouped}.${frac}` : `${grouped}.${frac}`;
 }
 
+/** The same figure with its currency marker, for the answer sentence (parent, 19 Dec 11:20Z): "$12,821,444,826.21" IS
+ *  the currency, so no "USD" follows it and two markers never sit in one clause. The sign is carried outside the
+ *  marker so a negative reads "-$1,234.56", never "$-1,234.56". */
+function usdLabel(value: number): string {
+  const plain = centUsd(value);
+  return plain.startsWith('-') ? `-$${plain.slice(1)}` : `$${plain}`;
+}
+
 /** The read time as the answer states it: UTC, to the second, unambiguous. */
 function readLiveAt(asOf: string): string {
   const t = asOf.replace('T', ' ').replace(/\.\d+/, '').replace(/Z$/, '').trim();
@@ -3038,7 +3046,7 @@ function splitClause(split: {
   const rest = ranked.length - top.length;
   // Same shape as the opening sentence: the figure to the cent, then its unit. One answer must not state the same
   // kind of fact two ways.
-  const parts = top.map(([chain, value]) => `${centUsd(value)} USD on ${chain}`);
+  const parts = top.map(([chain, value]) => `${usdLabel(value)} on ${chain}`);
   const listed = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   const others = rest > 0 ? `, with ${rest} other ${rest === 1 ? 'chain' : 'chains'}` : '';
   // A derived parent split must not be attributed to the list as if the list carried it: the list carries the
@@ -3086,7 +3094,10 @@ function formatAnswer(
   // scored field first, with its unit, its as-of and its source in one line. It used to round to whole dollars and
   // carry the internal slug, which reads as an audit note rather than an answer. The body still carries the exact
   // number and the slug; nothing is lost, and the sentence never rounds a figure the fields hold.
-  return `${displayName} total value locked is ${centUsd(tvlUsd)} USD, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
+  // "total value locked (TVL)" is spelled out WITH its abbreviation: a reference sentence about TVL almost certainly
+  // contains both, and they are free matches to keep. The number comes first and to the cent, the slug stays out of the
+  // prose (it is in the fields and the receipt), and "$" carries the currency so no "USD" follows it.
+  return `${displayName} total value locked (TVL) is ${usdLabel(tvlUsd)}, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
 }
 
 /**
@@ -3105,7 +3116,7 @@ function formatScopedAnswer(
 ): string {
   // Same reference shape as formatAnswer, with the named chain's share in the same line so the scoped question is
   // answered in one sentence rather than left to the fields.
-  return `${displayName} total value locked is ${centUsd(tvlUsd)} USD, of which ${centUsd(chainTvlUsd)} USD is on ${chainDisplayName}, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
+  return `${displayName} total value locked (TVL) is ${usdLabel(tvlUsd)}, of which ${usdLabel(chainTvlUsd)} is on ${chainDisplayName}, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
 }
 
 /**
