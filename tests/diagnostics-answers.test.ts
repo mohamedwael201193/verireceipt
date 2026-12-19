@@ -129,3 +129,51 @@ describe('a missing table is a reported state, not an error', () => {
     await app.close();
   });
 });
+
+// DEFECT 1 (reviewer, 19 Dec): the locked cases were byte-identical to EACH OTHER but not to a route that does not
+// exist, so the body itself announced that the route was there and locked. One not-found handler now answers every
+// unknown route, and this asserts against a REAL unknown path rather than against the route's own siblings.
+describe('a locked route is indistinguishable from a route that does not exist', () => {
+  it('answers the same bytes as an unknown path, in all three locked cases', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', '');
+    const appUnset = buildServer();
+    const unknown = await appUnset.inject({ method: 'GET', url: '/diagnostics/does-not-exist' });
+    const unsetKey = await appUnset.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL' });
+    expect(unsetKey.statusCode).toBe(404);
+    expect(unsetKey.body).toBe(unknown.body);
+    await appUnset.close();
+
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const appSet = buildServer();
+    const unknown2 = await appSet.inject({ method: 'GET', url: '/diagnostics/does-not-exist' });
+    const wrongKey = await appSet.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': 'nope' } });
+    const noKey = await appSet.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL' });
+    expect(wrongKey.body).toBe(unknown2.body);
+    expect(noKey.body).toBe(unknown2.body);
+    await appSet.close();
+  });
+});
+
+// DEFECT 2 (reviewer, 19 Dec): params_json is whatever the caller sent, and a caller may put a credential in it. It is
+// masked on read - and the mask is VISIBLE, because an empty api_key and a redacted api_key are different facts.
+describe('a credential-shaped parameter is redacted on read, visibly', () => {
+  it('masks key/token/secret/password/auth/sig/credential values and leaves everything else alone', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    await saveAnswerCapture({
+      ...row('TVL_LOOKUP_GENERAL', '2026-12-19T12:00:00.000Z', 'answer'),
+      params_json: JSON.stringify({ protocol: 'aave-v3', api_key: 'sk-live-should-never-appear', empty_secret: '', authorization: 'Bearer x', signature: 'abc' }),
+    });
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    const body = res.json() as any;
+    const params = JSON.parse(body.rows[0].params_json);
+    expect(params.protocol).toBe('aave-v3');
+    expect(params.api_key).toBe('<redacted>');
+    expect(params.authorization).toBe('<redacted>');
+    expect(params.signature).toBe('<redacted>');
+    // A redacted empty value is a MARKER, not an empty string: the two are different facts about the ask.
+    expect(params.empty_secret).toBe('<redacted>');
+    expect(res.body).not.toContain('sk-live-should-never-appear');
+    await app.close();
+  });
+});

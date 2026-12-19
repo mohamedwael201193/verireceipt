@@ -210,12 +210,31 @@ export interface BuildServerOptions {
   captureSave?: (row: import("./core/answerCapture").AnswerCaptureRow) => Promise<void>;
 }
 
-/** The diagnostics key, read ONCE at module load. Null when unset - and then the route answers 404, never 401. The
- *  value is never logged, echoed, written to a fixture or put in an error message. */
+/** A parameter whose name looks like a credential is masked before the row leaves the process. The marker is visible on
+ *  purpose: an empty value and a redacted value are different facts about the ask. */
+const REDACTED = "<redacted>";
+const SECRET_KEY = /key|token|secret|password|auth|sig|credential/i;
+function redactParams(raw: string): string {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return raw; }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) out[k] = SECRET_KEY.test(k) ? REDACTED : v;
+  return JSON.stringify(out);
+}
+
+/** The diagnostics key, read from the environment on each call (not captured at boot, so a test can stub it and the
+ *  route can never answer from a value the process no longer holds). Null when unset - and then the route answers 404,
+ *  never 401. The value is never logged, echoed, written to a fixture or put in an error message. */
 function diagnosticsKey(): string | null {
   const raw = (process.env.VERIRECEIPT_DIAGNOSTICS_KEY ?? "").trim();
   return raw === "" ? null : raw;
 }
+
+/** ONE 404 FOR THE WHOLE HOST (2026-12-19). The diagnostics route must be indistinguishable from a route that does not
+ *  exist, and hand-crafting a Fastify-shaped body for that one route would copy an internal default that drifts. So every
+ *  unknown route answers this body instead: one handler, one shape, nothing to enumerate. */
+const NOT_FOUND_BODY = { error: "NOT_FOUND" } as const;
 
 export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   const captureSave = options.captureSave ?? saveAnswerCapture;
@@ -239,6 +258,8 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   // request from the client. The response-side field would be handlerTimeout, which is unset and defaults to
   // no timeout; if an outer response bound is ever wanted, that is the field, and it is its own decision.
   const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 25_000, connectionTimeout: MAX_HANDLER_DEADLINE_MS + SOCKET_HEADROOM_MS });
+  // One body for every unknown route on the host (see NOT_FOUND_BODY).
+  app.setNotFoundHandler((_request, reply) => reply.code(404).send(NOT_FOUND_BODY));
   // A query parameter sent twice arrives as an array, and a handler that calls a string method on
   // it then throws a 500 we chose ourselves. Read the first value everywhere, before any handler
   // sees it; the route discloses the names it read once through withQueryNotes.
@@ -512,10 +533,10 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
  */
   app.get("/diagnostics/answers", async (request, reply) => {
     const key = diagnosticsKey();
-    if (key === null) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (key === null) return reply.code(404).send(NOT_FOUND_BODY);
     const provided = String((request.headers["x-diagnostics-key"] as string | undefined) ?? "");
     const a = Buffer.from(provided), b = Buffer.from(key);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return reply.code(404).send({ error: "NOT_FOUND" });
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return reply.code(404).send(NOT_FOUND_BODY);
     const query = asQuery(request.query);
     const intent = String(query.intent ?? "").trim();
     if (!intent) return reply.code(400).send({ error: "MISSING_PARAM", message: "intent is required; an unfiltered dump is not served" });
@@ -536,7 +557,11 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
       rows: rows.map((row) => {
         let servedBy: string | null = null;
         try { servedBy = row.answer_class_json === null ? null : (JSON.parse(row.answer_class_json)?.source ?? null); } catch { servedBy = null; }
-        return { ...row, served_by: typeof servedBy === "string" ? servedBy : null };
+        // REDACTED ON READ (2026-12-19): params_json is whatever the caller sent, and a caller may put a credential in
+        // it. The mask is an explicit marker rather than an empty string, so a redacted parameter and a genuinely empty
+        // one stay different facts when this is read back. The write path is untouched; the writer-side fix (storing
+        // only the route's own known parameter names) is a separate change in its own window.
+        return { ...row, params_json: redactParams(row.params_json), served_by: typeof servedBy === "string" ? servedBy : null };
       }),
     };
   });
