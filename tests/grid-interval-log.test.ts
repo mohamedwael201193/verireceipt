@@ -121,6 +121,20 @@ it("answerDiagnostics reports the served interval and the substitution flag from
   });
   expect(direct.gridIntervals).toEqual({ served: "2026-12-20T11:35:00.000Z", requested: undefined, substituted: false });
 
+  // Presence is a string, not merely a defined value: a boolean false must read
+  // as "not substituted", never as a present flag.
+  const booleanFlag = answerDiagnostics("GRID_POWER_PRICE_GENERAL", {
+    interval_start: "2026-12-20T11:35:00.000Z",
+    interval_substitution: false,
+  });
+  expect(booleanFlag.gridIntervals?.substituted).toBe(false);
+
+  const stringFlag = answerDiagnostics("GRID_POWER_PRICE_GENERAL", {
+    interval_start: "2026-12-20T09:00:00.000Z",
+    interval_substitution: "containing_window",
+  });
+  expect(stringFlag.gridIntervals?.substituted).toBe(true);
+
   // Other intents do not carry the grid fields.
   expect(answerDiagnostics("TVL_LOOKUP_GENERAL", { interval_start: "x" }).gridIntervals).toBeUndefined();
 });

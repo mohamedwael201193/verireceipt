@@ -60,12 +60,17 @@ function gridIntervalsOf(payload: unknown): GridIntervalDiagnostics {
   const served = own(payload, 'interval_start');
   const requested = own(payload, 'requested_interval_start');
   // The handler sets interval_substitution only when it served a different
-  // window than the one asked for (latest_finished or containing_window).
+  // window than the one asked for (latest_finished or containing_window), and
+  // it writes a string. Only a string counts as present: this field exists to
+  // tell a direct hit from a substitution, so a boolean false must read as
+  // "not substituted" rather than as a present-but-falsy flag. No live answer
+  // produces a boolean today; the distinction is pinned by a test so a future
+  // writer cannot make the diagnostic lie.
   const kind = own(payload, 'interval_substitution');
   return {
     served: typeof served === 'string' ? served : undefined,
     requested: typeof requested === 'string' ? requested : undefined,
-    substituted: kind !== undefined && kind !== null,
+    substituted: typeof kind === 'string',
   };
 }
 

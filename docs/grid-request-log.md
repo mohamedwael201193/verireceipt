@@ -72,9 +72,12 @@ and no time:
    for the hour that was asked, so the price is not the problem and the response
    shape is. That is a different investigation: what the grader read, not what we
    measured.
-3. `grid_requested_interval` absent — the request builder dropped
-   `interval_start`. Nothing was measured, no receipt exists, and nothing on our
-   side can recover the hour from a request that never named it.
+3. `grid_requested_interval` reads `absent` — the request builder dropped
+   `interval_start`. The field is always on the line; when the request carried no
+   interval its VALUE is the label `absent`, not a missing key, so a reader who
+   finds no absent key has found the wrong thing. Nothing was measured, no
+   receipt exists, and nothing on our side can recover an hour the request never
+   named.
 
 ## Branching rules learned on this change (2026-12-20)
 
