@@ -273,6 +273,14 @@ export function stripPeriodFiller(periodRaw: string): string {
     .trim();
 }
 
+/** "latest / most recent" asks for the newest filing of a type, not a date window. That is an ordering, not a
+ * judgement call: the most recently FILED filing of the named form (or of any form when none is named). The form,
+ * when the ask names one, is already pulled out by extractForms before this runs. */
+export function isLatestPeriodRequest(periodRaw: string): boolean {
+  const p = periodRaw.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  return /\b(?:latest|most recent|newest|current|last filed|last filing)\b/i.test(p);
+}
+
 /** parsePeriod, or null when the text is not a period (INVALID_PERIOD); other errors (fiscal) propagate. */
 export function tryParsePeriod(text: string): Period | null {
   try {
@@ -2431,7 +2439,12 @@ async function handleFilingsCore(
   if (per.rest.trim() === '') {
     throw badRequest('MISSING_PERIOD', 'Query parameter "period" names no period');
   }
-  const period = parsePeriod(per.rest);
+  // A "latest" ask has no date window of its own. The window below spans the whole history only so the rest of the
+  // flow keeps one shape; the selection that matters is made on the form-filtered list further down, and it is
+  // named in the sentence. Older submission pages are NOT crawled for this ask: the newest filing of a form is in
+  // the payload the API already returned, and paging the whole history to find it would spend reads for nothing.
+  const latestMode = isLatestPeriodRequest(periodRaw);
+  const period = latestMode ? { start: '0000-01-01', end: '9999-12-31', label: 'the most recent filing on EDGAR' } : parsePeriod(per.rest);
   const periodYear =
     period.start.endsWith('-01-01') && period.end.endsWith('-12-31') && period.start.slice(0, 4) === period.end.slice(0, 4)
       ? Number(period.start.slice(0, 4))
@@ -2648,7 +2661,7 @@ async function handleFilingsCore(
     }
   }
   matchedLegalName=typeof payload.name==='string'&&payload.name.trim()?payload.name:matchedLegalName;
-  const older = await fetchOlderSubmissionPages(payload, cikMatch, period, userAgent, fetchImpl, timeouts);
+  const older = latestMode ? { filings: [], pages: [], bodies: [] } : await fetchOlderSubmissionPages(payload, cikMatch, period, userAgent, fetchImpl, timeouts);
   const seen = new Set<string>();
   const all: Filing[] = [];
   for (const f of [...buildFilingsFromSubmissions(payload), ...older.filings]) {
@@ -2656,8 +2669,19 @@ async function handleFilingsCore(
     seen.add(f.accession);
     all.push(f);
   }
-  const inPeriod = filterFilingsByPeriod(all, period);
+  const inPeriod = latestMode ? all : filterFilingsByPeriod(all, period);
   const filings = filterFilingsByForm(inPeriod, formSpec);
+  // THE ANCHOR. Most recent by filing date; on a tie, the later accession. Both are named in the sentence, so a
+  // reader sees which filing was picked and can check it, instead of being handed a date with no provenance.
+  const latestPick = latestMode ? pickLatestFiling(filings) : null;
+  if (latestMode && latestPick === null) {
+    throw new ApiError(
+      404,
+      'NO_FILING_OF_TYPE',
+      `No ${formLabel ?? 'filing'} appears in the EDGAR submission record for ${entity}, so there is no most recent one`,
+    );
+  }
+  const counted = latestPick ? [latestPick.filing] : filings;
   if (phraseForm && !multiForm && formLabel !== null) assertPhraseFormUnambiguous(formLabel, all, inPeriod, entity);
   const confidence = cikMatch.matchKind === 'name' ? 0.9 : 1.0;
   const receipt = makeReceipt(INTENT, upstreamUrl, rawBody, '1/1 primary source');
@@ -2681,15 +2705,18 @@ async function handleFilingsCore(
     throw new ApiError(500, 'RECEIPT_STORE_FAILED', 'The receipt could not be stored, so no verified answer is served');
   }
   const family = [...new Set(selectedForms.flatMap(f => [...formFamily(f)]))];
-  const listed = filings.slice(0, MAX_LISTED_FILINGS);
-  const reason = filingReason(filings, entity, period.label, formLabel && family.length === 1 ? formLabel : undefined);
+  const listed = counted.slice(0, MAX_LISTED_FILINGS);
+  const baseReason = filingReason(counted, entity, period.label, formLabel && family.length === 1 ? formLabel : undefined);
+  const reason = latestPick
+    ? { ...baseReason, sentence: `Most recent ${formLabel ? `Form ${formLabel}` : 'filing of any form'} for ${entity}: filed ${latestPick.filing.filing_date}, accession ${latestPick.filing.accession}. Selected as the newest by filing date${latestPick.tieCount > 1 ? `; ${latestPick.tieCount} filings share that date, so the later accession is shown` : ''}.` }
+    : baseReason;
   const fields: Record<string, unknown> = {
     entity,
     ...(matchedLegalName?{matched_legal_name:matchedLegalName}:{}),
     ...(searchEvidence?{resolution_source:searchEvidence.url,resolution_evidence_page:older.pages.length,resolution_sha256:sha256Hex(searchEvidence.body),resolution_evidence_kind:'filtered SEC company-search identity excerpt (legal name and CIK only)'}:{}),
     form_type: formLabel,
     ...(multiForm ? { requested_forms: selectedForms, form_filter_mode: "union of unique accessions; amendments separate" } : {}),
-    filing_count: filings.length,
+    filing_count: counted.length,
     by_type: reason.by_type,
     latest_filing: reason.latest,
     filings: listed.map(filingTitle),
@@ -2762,6 +2789,13 @@ function assertPhraseFormUnambiguous(form: string, all: Filing[], inPeriod: Fili
 /** A legal name with any trailing period removed, so the sentence can add its own without doubling it. */
 export function withoutTrailingPeriod(name: string): string {
   return name.replace(/\.\s*$/, '');
+}
+
+/** The newest filing of the list, by filing date then accession, with how many filings share that date. */
+function pickLatestFiling(filings: readonly Filing[]): { filing: Filing; tieCount: number } | null {
+  if (filings.length === 0) return null;
+  const filing = [...filings].sort((a, b) => b.filing_date.localeCompare(a.filing_date) || b.accession.localeCompare(a.accession))[0];
+  return { filing, tieCount: filings.filter((f) => f.filing_date === filing.filing_date).length };
 }
 
 export function filingReason(filings: readonly Filing[], entity: string, window: string, formScope?: string): {by_type: Record<string,number>;latest: Filing|null;sentence:string} {
