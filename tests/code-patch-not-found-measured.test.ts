@@ -33,7 +33,13 @@ describe("an exact reference GitHub does not have", () => {
     const r: any = await handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA });
     expect(r.measured).not.toBe(true);
     expect(r.patch_exists).toBeUndefined();
+    expect(r.repository).toBeUndefined();
+    expect(r.reference_kind).toBeUndefined();
     expect(String(r.answer)).toContain("No value was measured");
+    // THE BITE: the answer must still be the PATCH_NOT_FOUND limitation, not whatever a mis-routed sub-read would
+    // leave behind (an internal fault, or the measured builder's object). A mutation that routes a check-runs 404
+    // into the measured builder changes this sentence and fails here.
+    expect(String(r.answer)).toContain("GitHub has no repository, commit, pull request or run matching that reference");
   });
 
   it("a 404 on the status read alone is NOT a measurement either", async () => {
@@ -45,5 +51,6 @@ describe("an exact reference GitHub does not have", () => {
     const r: any = await handleCodePatchVerify({ patch: "mohamedwael201193/verireceipt@" + SHA });
     expect(r.measured).not.toBe(true);
     expect(r.patch_exists).toBeUndefined();
+    expect(String(r.answer)).toContain("GitHub has no repository, commit, pull request or run matching that reference");
   });
 });
