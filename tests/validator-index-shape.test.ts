@@ -96,3 +96,11 @@ describe('reviewer findings, 20 Dec', () => {
     });
   });
 });
+
+it('a pubkey-only ask carries no index shape, whatever it fails with', async () => {
+  // The MAX_PARAM_VALUE branch keys on the index being PRESENT, so a value with no index never produces an
+  // empty-string shape. That branch is unreachable today (MAX_PARAM_VALUE only fires from the index grammar), so no
+  // mutation can fail this test - it is a guard proven by inspection, and saying so is better than implying cover.
+  const error = await handleValidator({ validator_pubkey: '0x' + 'ab'.repeat(48) }, { fetchImpl: transport([]) }).catch((e) => e);
+  expect(answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL', error).answerClass?.index_len_bucket).toBeUndefined();
+});
