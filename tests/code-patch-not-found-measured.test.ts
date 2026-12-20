@@ -12,6 +12,10 @@ import { handleCodePatchVerify, resetCodePatchCacheForTests } from "../src/handl
 
 const SHA = "4f7d00ce271d5bbea8ca112167b857ae7bfaabac";
 
+// PROVEN MUTATION (2026-12-20): routing BOTH sub-read 404s (check-runs and commit-status) into the measured builder
+// fails these two cases, 2 failed / 1 passed, with the marker grep'd in the file and the diff printed first. An
+// earlier run mutated only the check-runs site and passed 3/3, because the unmutated status catch rejected the same
+// Promise.all with PATCH_NOT_FOUND and masked it. A mutation is evidence only once it is proven to have applied.
 describe("an exact reference GitHub does not have", () => {
   it("answers a MEASURED 200 naming the repo and the reference", async () => {
     vi.stubGlobal("fetch", async () => new Response("not found", { status: 404 }));
