@@ -333,6 +333,34 @@ export function diagnosticErrorCode(value: unknown): string {
 interface Counts { arrived: number; completed: number; total_latency_ms: number; max_latency_ms: number; statuses: Record<string, number> }
 const counts = new Map<string, Counts>();
 export function intentFor(route: string | undefined): string { return route && Object.hasOwn(ROUTE_INTENTS, route) ? ROUTE_INTENTS[route] : "other"; }
+
+// GRID INTERVAL LOGGING (2026-12-20). A GRID answer covers one settlement interval, and the receipt covers only the
+// interval actually served. Without the interval asked for and a substitution flag on the completion line, a direct
+// hit and a substitution are indistinguishable after the fact: six GRID requests on 2026-12-20 included one pair that
+// could not be told apart, which is the difference between the next fix being the clock rule and being something else.
+// The keys are the names the handler accepts for interval_start; a test pins this list to GRID_INTERVAL_PARAM_NAMES so
+// the two cannot drift. Values are logged only when they are ISO-8601 instants; every other shape is a fixed label,
+// never the caller's text.
+const GRID_INTERVAL_KEYS = ["interval_start", "intervalStart", "interval-start", "interval", "settlement_interval", "settlement_interval_start", "settlementIntervalStart", "start_time", "startTime", "start", "start_at", "timestamp"];
+const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+function gridIntervalLabel(raw: unknown): string {
+  if (typeof raw !== "string") return "absent";
+  const value = raw.trim();
+  if (value === "") return "absent";
+  if (ISO_INSTANT_RE.test(value)) return value;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return "date_only";
+  if (/^\d{9,13}$/.test(value)) return "epoch";
+  return "other";
+}
+function gridIntervalLog(query: unknown, grid?: { served?: string; requested?: string; substituted?: boolean }): Record<string, unknown> {
+  const q = query !== null && typeof query === "object" ? (query as Record<string, unknown>) : {};
+  const key = GRID_INTERVAL_KEYS.find((name) => typeof q[name] === "string" && (q[name] as string).trim() !== "");
+  return {
+    grid_requested_interval: key === undefined ? "absent" : gridIntervalLabel(q[key]),
+    grid_served_interval: grid?.served === undefined ? "none" : gridIntervalLabel(grid.served),
+    grid_interval_substituted: grid?.substituted === true,
+  };
+}
 function bucket(intent: string): Counts {
   let value = counts.get(intent);
   if (!value) { value = { arrived: 0, completed: 0, total_latency_ms: 0, max_latency_ms: 0, statuses: {} }; counts.set(intent, value); }
@@ -503,7 +531,7 @@ export function recordRequestArrival(route?: string, query?: unknown, shape?: { 
   } catch { /* observability never changes a response */ }
 }
 
-export function recordRequestCompletion(route: string | undefined, status: number, latencyMs: number, details: { query?: unknown; errorCode?: unknown; receiptId?:unknown; answerClass?:unknown; reasonCode?:unknown; rawErrorCode?:unknown; errorLabel?:unknown; errorFields?:unknown; disclosedNull?:unknown; nullStatus?:unknown; requestId?:unknown; caller?:unknown; paid?:unknown } = {}): void {
+export function recordRequestCompletion(route: string | undefined, status: number, latencyMs: number, details: { query?: unknown; errorCode?: unknown; receiptId?:unknown; answerClass?:unknown; reasonCode?:unknown; rawErrorCode?:unknown; errorLabel?:unknown; errorFields?:unknown; disclosedNull?:unknown; nullStatus?:unknown; requestId?:unknown; caller?:unknown; paid?:unknown; gridIntervals?:{served?:string;requested?:string;substituted?:boolean} } = {}): void {
   try {
     const intent = intentFor(route), row = bucket(intent);
     const code = Number.isInteger(status) && status >= 100 && status <= 599 ? String(status) : "other";
@@ -549,6 +577,7 @@ export function recordRequestCompletion(route: string | undefined, status: numbe
         ...(typeof details.requestId==='string'&&/^[A-Za-z0-9._:-]{1,64}$/.test(details.requestId)?{request_id:details.requestId}:{}),
         ...(typeof details.caller==='string'&&/^[A-Za-z0-9._:@-]{1,64}$/.test(details.caller)?{caller:details.caller}:{}),
         ...(route === "/v1/macro" ? macroAsk(query) : {}),
+        ...(intent === "GRID_POWER_PRICE_GENERAL" ? gridIntervalLog(query, details.gridIntervals) : {}),
         paid: details.paid===true,
         error_code: details.errorCode == null ? null : diagnosticErrorCode(details.errorCode), status: code, latency_ms: latency }));
     }

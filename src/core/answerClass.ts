@@ -51,12 +51,30 @@ export function fillKnownClassFields(intent:string,payload:unknown):void {
   }
  }catch{}
 }
-export function answerDiagnostics(intent:string,payload:unknown):{receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}{
+/** Log-only view of the interval a GRID request asked for and the interval the answer actually covers.
+ *  The receipt covers only the served interval, so without these two values a direct hit and a substitution look
+ *  identical after the fact (2026-12-20: six GRID requests, and one pair could not be told apart). */
+export interface GridIntervalDiagnostics { served?: string; requested?: string; substituted: boolean }
+
+function gridIntervalsOf(payload: unknown): GridIntervalDiagnostics {
+  const served = own(payload, 'interval_start');
+  const requested = own(payload, 'requested_interval_start');
+  // The handler sets interval_substitution only when it served a different
+  // window than the one asked for (latest_finished or containing_window).
+  const kind = own(payload, 'interval_substitution');
+  return {
+    served: typeof served === 'string' ? served : undefined,
+    requested: typeof requested === 'string' ? requested : undefined,
+    substituted: kind !== undefined && kind !== null,
+  };
+}
+
+export function answerDiagnostics(intent:string,payload:unknown):{receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string;gridIntervals?:GridIntervalDiagnostics}{
  try{const receipt=own(payload,'receipt'),id=own(receipt,'receipt_id');
   // The answer's own reason_code, only when it is a fixed upper-case code: an answer that measured nothing says why,
   // and without this the completion line could not tell one unmeasured branch from another.
   const reason=own(payload,'reason_code');
-  return{...(typeof id==='string'&&/^rcpt_[A-Z0-9]{26}$/.test(id)?{receiptId:id}:{}),answerClass:payload&&typeof payload==='object'?sanitizeAnswerClass(intent,classes.get(payload)):undefined,...(typeof reason==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(reason)?{reasonCode:reason}:{})};}catch{return{};}
+  return{...(typeof id==='string'&&/^rcpt_[A-Z0-9]{26}$/.test(id)?{receiptId:id}:{}),answerClass:payload&&typeof payload==='object'?sanitizeAnswerClass(intent,classes.get(payload)):undefined,...(typeof reason==='string'&&/^[A-Z][A-Z0-9_]{2,47}$/.test(reason)?{reasonCode:reason}:{}),...(intent==='GRID_POWER_PRICE_GENERAL'&&payload&&typeof payload==='object'?{gridIntervals:gridIntervalsOf(payload)}:{})};}catch{return{};}
 }
 
 /** UTF-8 byte length of a free-text input as a fixed bucket, for logging only. */
