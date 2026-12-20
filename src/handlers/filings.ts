@@ -2661,7 +2661,10 @@ async function handleFilingsCore(
     }
   }
   matchedLegalName=typeof payload.name==='string'&&payload.name.trim()?payload.name:matchedLegalName;
-  const older = latestMode ? { filings: [], pages: [], bodies: [] } : await fetchOlderSubmissionPages(payload, cikMatch, period, userAgent, fetchImpl, timeouts);
+  // A latest ask does not crawl the history up front: the newest filing of a form is in the payload already returned.
+  // It DOES crawl it when the recent page holds none of the form asked for AND the payload declares older pages, because
+  // the answer then claims the entity's record holds none - and that claim is only true once the whole record was read.
+  let older = latestMode ? { filings: [], pages: [], bodies: [] } : await fetchOlderSubmissionPages(payload, cikMatch, period, userAgent, fetchImpl, timeouts);
   const seen = new Set<string>();
   const all: Filing[] = [];
   for (const f of [...buildFilingsFromSubmissions(payload), ...older.filings]) {
@@ -2669,8 +2672,21 @@ async function handleFilingsCore(
     seen.add(f.accession);
     all.push(f);
   }
-  const inPeriod = latestMode ? all : filterFilingsByPeriod(all, period);
-  const filings = filterFilingsByForm(inPeriod, formSpec);
+  let inPeriod = latestMode ? all : filterFilingsByPeriod(all, period);
+  let filings = filterFilingsByForm(inPeriod, formSpec);
+  if (latestMode && filings.length === 0 && (Array.isArray(payload.filings?.files) ? payload.filings.files.length : 0) > 0) {
+    // THE PARTIAL-PAGE CASE. filings.files declares older pages; without them the record we read is a page, not the
+    // record. Read them, bounded to the archive's own start, and re-filter. This is the one extra read a latest ask
+    // may spend, and it is spent only where the answer would otherwise claim absence from a partial read.
+    older = await fetchOlderSubmissionPages(payload, cikMatch, { start: '1993-01-01', end: new Date().toISOString().slice(0, 10), label: 'the whole EDGAR filing record' }, userAgent, fetchImpl, timeouts);
+    for (const f of older.filings) {
+      if (seen.has(f.accession)) continue;
+      seen.add(f.accession);
+      all.push(f);
+    }
+    inPeriod = all;
+    filings = filterFilingsByForm(inPeriod, formSpec);
+  }
   // THE ANCHOR. Most recent by filing date; on a tie, the later accession. Both are named in the sentence, so a
   // reader sees which filing was picked and can check it, instead of being handed a date with no provenance.
   const latestPick = latestMode ? pickLatestFiling(filings) : null;
