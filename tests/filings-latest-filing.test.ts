@@ -39,12 +39,29 @@ it("with no form named it takes the newest filing of any form, and the sentence 
   expect(r.answer).toMatch(/accession \d{10}-\d{2}-\d{6}/);
 });
 
-it("a form with no filing refuses with NO_FILING_OF_TYPE, naming the form", async () => {
+it("a form with no filing is a MEASURED ZERO: 200 with filing_count 0, naming the form", async () => {
+  // The submission record was read and holds no S-11. That is a fact established by an exact query, not a guess,
+  // so it is answered as a count of zero. A refusal here would be a hard zero on a question we can answer.
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest S-11" }, setup());
+  expect(r.filing_count).toBe(0);
+  expect(r.verdict).toBeDefined();
+  expect(r.answer).toContain("S-11");
+  expect(r.answer).toContain("read successfully and holds none");
+});
+
+it("an upstream failure is NOT a measurement of absence: it never reads as 'none'", async () => {
+  // The completeness licence only covers a query that succeeded. A read we could not complete is answered as an
+  // unmeasured limitation (the handler's existing rule), and it must never carry a count of zero or the
+  // "holds none" sentence, because that would turn a failure to ask into a claim about the entity.
   const deps = setup();
-  const err: any = await handleFilings({ entity: "AAPL", period: "the latest S-11" }, deps).catch((e) => e);
-  expect(err.code).toBe("NO_FILING_OF_TYPE");
-  expect(err.status).toBe(404);
-  expect(String(err.message)).toContain("S-11");
+  deps.fetchImpl.mockImplementation(async () => { throw new Error("fetch failed"); });
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest 10-K" }, deps).catch((e) => e);
+  if (r && typeof r === "object" && "filing_count" in r) {
+    expect(r.filing_count).not.toBe(0);
+    expect(String(r.answer)).not.toContain("holds none");
+  } else {
+    expect(r.status ?? 0).toBeGreaterThanOrEqual(400);
+  }
 });
 
 it("a tie on filing date takes the later accession, and the sentence says so", async () => {

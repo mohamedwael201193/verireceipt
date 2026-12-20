@@ -2674,13 +2674,11 @@ async function handleFilingsCore(
   // THE ANCHOR. Most recent by filing date; on a tie, the later accession. Both are named in the sentence, so a
   // reader sees which filing was picked and can check it, instead of being handed a date with no provenance.
   const latestPick = latestMode ? pickLatestFiling(filings) : null;
-  if (latestMode && latestPick === null) {
-    throw new ApiError(
-      404,
-      'NO_FILING_OF_TYPE',
-      `No ${formLabel ?? 'filing'} appears in the EDGAR submission record for ${entity}, so there is no most recent one`,
-    );
-  }
+  // NO FILING OF THAT TYPE IS A MEASUREMENT, NOT A REFUSAL (2026-12-20). The submission record was read successfully
+  // and holds no filing of this form: that is a fact established by an exact query, so it is answered as a count of
+  // zero rather than refused. A refusal that is a COMPLETE measurement becomes a 200 carrying that measurement; a
+  // refusal that rests on a partial or ranked read stays a refusal, because completeness is what licenses the change
+  // and not the score. An upstream failure never reaches here - a failure to ask is not a measurement of absence.
   const counted = latestPick ? [latestPick.filing] : filings;
   if (phraseForm && !multiForm && formLabel !== null) assertPhraseFormUnambiguous(formLabel, all, inPeriod, entity);
   const confidence = cikMatch.matchKind === 'name' ? 0.9 : 1.0;
@@ -2707,9 +2705,11 @@ async function handleFilingsCore(
   const family = [...new Set(selectedForms.flatMap(f => [...formFamily(f)]))];
   const listed = counted.slice(0, MAX_LISTED_FILINGS);
   const baseReason = filingReason(counted, entity, period.label, formLabel && family.length === 1 ? formLabel : undefined);
-  const reason = latestPick
-    ? { ...baseReason, sentence: `Most recent ${formLabel ? `Form ${formLabel}` : 'filing of any form'} for ${entity}: filed ${latestPick.filing.filing_date}, accession ${latestPick.filing.accession}. Selected as the newest by filing date${latestPick.tieCount > 1 ? `; ${latestPick.tieCount} filings share that date, so the later accession is shown` : ''}.` }
-    : baseReason;
+  const reason = !latestPick && latestMode
+    ? { ...baseReason, sentence: `No ${formLabel ? `Form ${formLabel}` : 'filing of any form'} appears in ${entity}'s EDGAR submission record, which was read successfully and holds none, so there is no most recent one.` }
+    : latestPick
+      ? { ...baseReason, sentence: `Most recent ${formLabel ? `Form ${formLabel}` : 'filing of any form'} for ${entity}: filed ${latestPick.filing.filing_date}, accession ${latestPick.filing.accession}. Selected as the newest by filing date${latestPick.tieCount > 1 ? `; ${latestPick.tieCount} filings share that date, so the later accession is shown` : ''}.` }
+      : baseReason;
   const fields: Record<string, unknown> = {
     entity,
     ...(matchedLegalName?{matched_legal_name:matchedLegalName}:{}),
