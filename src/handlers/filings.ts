@@ -283,6 +283,15 @@ export function tryParsePeriod(text: string): Period | null {
   }
 }
 
+/** One month vocabulary for every written date the parser reads, so a date means the same thing whether or not the
+ * word "quarter" precedes it. */
+const MONTH_NUMBER = new Map<string, number>([
+  ['jan', 1], ['january', 1], ['feb', 2], ['february', 2], ['mar', 3], ['march', 3],
+  ['apr', 4], ['april', 4], ['may', 5], ['jun', 6], ['june', 6], ['jul', 7], ['july', 7],
+  ['aug', 8], ['august', 8], ['sep', 9], ['sept', 9], ['september', 9], ['oct', 10], ['october', 10],
+  ['nov', 11], ['november', 11], ['dec', 12], ['december', 12],
+]);
+
 function yearInRange(y: number): boolean {
   return y >= 1993 && y <= new Date().getUTCFullYear();
 }
@@ -309,14 +318,8 @@ function calendarQuarterEndingPeriod(period: string, label: string): Period | nu
     const monthFirst = /^([a-z]+)\.?\s+(\d{1,2})(st|nd|rd|th)?(?:,\s*|\s+)(\d{4})$/i.exec(endText);
     const dayFirst = /^(\d{1,2})(st|nd|rd|th)?\s+([a-z]+)\.?(?:,\s*|\s+)(\d{4})$/i.exec(endText);
     if (!monthFirst && !dayFirst) return null;
-    const months = new Map<string, number>([
-      ['jan', 1], ['january', 1], ['feb', 2], ['february', 2], ['mar', 3], ['march', 3],
-      ['apr', 4], ['april', 4], ['may', 5], ['jun', 6], ['june', 6], ['jul', 7], ['july', 7],
-      ['aug', 8], ['august', 8], ['sep', 9], ['sept', 9], ['september', 9], ['oct', 10], ['october', 10],
-      ['nov', 11], ['november', 11], ['dec', 12], ['december', 12],
-    ]);
     const monthName = (monthFirst ? monthFirst[1] : dayFirst![3]).toLowerCase();
-    const resolvedMonth = months.get(monthName);
+    const resolvedMonth = MONTH_NUMBER.get(monthName);
     if (resolvedMonth === undefined) return null;
     month = resolvedMonth;
     day = Number(monthFirst ? monthFirst[2] : dayFirst![1]);
@@ -483,7 +486,47 @@ export function parsePeriod(periodRaw: string): Period {
     return { start: one[1], end: one[1], label: `${label} (filed on that exact date ${one[1]})` };
   }
 
+  // A lone written date is a one-day inclusive range, exactly like the ISO branch above. The month-first and
+  // day-first shapes and the ordinal check are the ones calendarQuarterEndingPeriod already reads, so no new
+  // vocabulary enters the grammar: "22 Nov 2023" is a date whether or not the word "quarter" precedes it. A
+  // numeric date is read only when one of its components cannot be a month (22/11/2023, 11/22/2023); when both
+  // could be (05/06/2023) the order is genuinely ambiguous and the honest answer is the refusal below, not a guess.
+  const written = writtenDate(period);
+  if (written) return { start: written, end: written, label: `${label} (filed on that exact date ${written})` };
+
   throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+}
+
+/** A lone date a person writes, resolved to YYYY-MM-DD, or null when the text is not one date. */
+function writtenDate(period: string): string | null {
+  const monthFirst = /^([a-z]+)\.?\s+(\d{1,2})(st|nd|rd|th)?(?:,\s*|\s+)(\d{4})$/i.exec(period);
+  const dayFirst = /^(\d{1,2})(st|nd|rd|th)?\s+([a-z]+)\.?(?:,\s*|\s+)(\d{4})$/i.exec(period);
+  if (monthFirst || dayFirst) {
+    const monthName = (monthFirst ? monthFirst[1] : dayFirst![3]).toLowerCase();
+    const month = MONTH_NUMBER.get(monthName);
+    if (month === undefined) return null;
+    const day = Number(monthFirst ? monthFirst[2] : dayFirst![1]);
+    const year = Number(monthFirst ? monthFirst[4] : dayFirst![4]);
+    const ordinal = (monthFirst ? monthFirst[3] : dayFirst![2])?.toLowerCase();
+    if (ordinal && ordinal !== ordinalSuffix(day)) return null;
+    return isoDateOrNull(year, month, day);
+  }
+  const numeric = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(period);
+  if (numeric) {
+    const a = Number(numeric[1]), b = Number(numeric[2]), year = Number(numeric[3]);
+    const aMonth = a >= 1 && a <= 12, bMonth = b >= 1 && b <= 12;
+    if (aMonth && bMonth) return null; // both could be the month: refuse rather than guess
+    if (bMonth) return isoDateOrNull(year, b, a); // 22/11/2023
+    if (aMonth) return isoDateOrNull(year, a, b); // 11/22/2023
+    return null;
+  }
+  return null;
+}
+
+function isoDateOrNull(year: number, month: number, day: number): string | null {
+  if (!yearInRange(year)) return null;
+  const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return isValidDateString(iso) ? iso : null;
 }
 
 /** Keep only filings whose filing_date falls inside the period (inclusive). */
