@@ -1409,7 +1409,10 @@ async function handleValidatorObserved(
   if (rawIndex !== undefined && rawPubkey !== undefined) {
     throw badRequest("AMBIGUOUS_VALIDATOR_ID", "Supply either validator_index or validator_pubkey, not both");
   }
-  const bareHex = rawIndex !== undefined && /^[0-9a-fA-F]{96}$/.test(rawIndex) ? "0x" + rawIndex : undefined;
+  // A real BLS key is all-decimal with probability around 1e-20, so requiring one a-f costs nothing and stops a
+  // 96-digit number from being read as a public key: the supported index range stops at ten digits, so such a string
+  // is neither, and it must refuse rather than issue an upstream lookup.
+  const bareHex = rawIndex !== undefined && /^[0-9a-fA-F]{96}$/.test(rawIndex) && /[a-fA-F]/.test(rawIndex) ? "0x" + rawIndex : undefined;
   const pubkeyInput = rawPubkey ?? bareHex ?? (rawIndex !== undefined && VALIDATOR_PUBKEY_RE.test(rawIndex) ? rawIndex : undefined);
   let index: ValidatorIdentifier;
   if (pubkeyInput !== undefined) {
@@ -1968,6 +1971,6 @@ export async function handleValidator(query:Record<string,string|undefined>,deps
   // A refused identifier is logged by shape, never by value: the three INVALID_VALIDATOR_INDEX asks on 20 Dec could
   // not be diagnosed from the logs at all.
   const code=(error as {code?:unknown}).code;
-  withAnswerClass(error,INTENT,{validator_outcome:'refused',...(code==='INVALID_VALIDATOR_INDEX'?validatorIndexRefusalShape(kept.validator_index):{})});
+  withAnswerClass(error,INTENT,{validator_outcome:'refused',...((code==='INVALID_VALIDATOR_INDEX'||(code==='MAX_PARAM_VALUE'&&kept.validator_pubkey===undefined))?validatorIndexRefusalShape(kept.validator_index):{})});
  }}catch{}throw error;}
 }
