@@ -302,7 +302,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       paid: typeof h["x-payment"] === "string" && h["x-payment"].length > 0,
     };
   };
-  const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string}>();
+  const requestAnswers = new WeakMap<object, {receiptId?:string;answerClass?:Record<string,unknown>;reasonCode?:string;gridIntervals?:{served?:string;requested?:string;substituted?:boolean}}>();
   const requestNullAnswers = new WeakMap<object, {disclosedNull:true;nullStatus:string}>(); // any 200 payload whose own liquidity_usd is null; only /v1/liquidity consumes it (requestMetrics), fixed labels only
   app.addHook("preSerialization",async(request,reply,payload)=>{ const mark = phaseMarks.get(request); if (mark) mark.serializing = process.hrtime.bigint();
     try { if(reply.statusCode===200){const intent=payload && typeof payload==='object' ? Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(payload,'receipt')?.value??{},'intent')?.value : undefined;
