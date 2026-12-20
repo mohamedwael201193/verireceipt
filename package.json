@@ -29,7 +29,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:parse": "node scripts/parse-tests.mjs",
     "pretest": "node scripts/parse-tests.mjs",
-    "prebuild": "node scripts/check-policy-review.mjs"
+    "prebuild": "node scripts/check-policy-review.mjs",
+    "test:live": "vitest run --config vitest.live.config.ts"
   },
   "type": "commonjs",
   "version": "2.0.0"
