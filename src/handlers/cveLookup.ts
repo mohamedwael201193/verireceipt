@@ -36,7 +36,7 @@ export function parseNvdCve(id: string, url: string, raw: string): SourceRecord 
   const json = JSON.parse(raw) as Obj;
   if (!Array.isArray(json.vulnerabilities)) throw new Error("malformed NVD result");
   const cve = json.vulnerabilities.find((v: Obj) => v.cve?.id === id)?.cve;
-  // Only an EMPTY result set is "this source holds no record". A non-empty array with no matching id is a source
+  // Only an EMPTY result set, or totalResults === 0 with a non-empty array, is "this source holds no record". A non-empty array with no matching id is a source
   // answering about something else, which stays a genuine failure: folding it in would let a wrong-id body read as
   // an answer that the CVE does not exist.
   const vulnerabilities = json.vulnerabilities as unknown[];
@@ -156,7 +156,10 @@ function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> 
  *  not a 404, so one of those still keeps the request an upstream failure. */
 function everySourceSaidNotFound(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>): boolean {
   const asked = outcomes ?? [];
-  return asked.length > 0 && asked.every((r) => r?.status === 'rejected'
+  // A source the gate never let ask cannot veto an answer from one that did - the same rule the file already applies
+  // to a source disabled by policy. A source that ASKED and failed (timeout, 5xx, 429, transport) still vetoes.
+  const relevant = asked.filter((r) => !(r?.status === 'rejected' && (r as PromiseRejectedResult).reason instanceof NvdGated));
+  return relevant.length > 0 && relevant.every((r) => r?.status === 'rejected'
     && (publicSourceStatus((r as PromiseRejectedResult).reason) === 404 || (r as PromiseRejectedResult).reason instanceof NoCveRecord));
 }
 /** The slots that actually made a request. A source disabled by policy is a rejected slot that never asked, and it must
@@ -183,8 +186,10 @@ async function fetchRecord(url: string, parse: (raw: string) => SourceRecord): P
     }
     try {
       const value = await readPublicBody(url, 1_000_000, 3500);
-      // Do not cache a wrong-ID, rejected or malformed body.
-      tagParse(() => parse(value.raw));
+      // Do not cache a wrong-ID, rejected or malformed body - but DO cache a body that says "no record": it is a
+      // valid answer about that id, and refusing to cache it made every repeat re-read the source and burn the shared
+      // budget, which kept the NVD gate shut for every other id (measured 20 Dec: 200, 502, 502 on three distinct ids).
+      tagParse(() => { try { parse(value.raw); } catch (error) { if (!(error instanceof NoCveRecord)) throw error; } });
       return value;
     } catch (error) {
       if (url.startsWith('https://services.nvd.nist.gov/') && /HTTP (403|429)/.test(String(error))) nvdStoppedUntil = Date.now() + 30 * 60_000;
