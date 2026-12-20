@@ -1350,6 +1350,35 @@ export async function fetchAttestationPerformance(
   };
 }
 
+/**
+ * THE REFUSED IDENTIFIER'S SHAPE, NEVER ITS VALUE (2026-12-20). Three of ten asks in one scoring pass were refused
+ * with INVALID_VALIDATOR_INDEX at 0.7 ms, and nothing in the logs could say what they carried: param_keys are logged,
+ * values are not. These six facts are enough to tell a bare 96-hex key from a comma-grouped integer from garbage,
+ * without ever putting the value in a line.
+ */
+export function validatorIndexRefusalShape(raw: string | undefined): Record<string, unknown> {
+  const s = raw ?? "";
+  const n = s.length;
+  return {
+    index_len_bucket: n === 0 ? "0" : n <= 16 ? "1-16" : n <= 64 ? "17-64" : n <= 128 ? "65-128" : ">128",
+    has_0x: /^0[xX]/.test(s),
+    has_comma: s.includes(","),
+    has_space: /\s/.test(s),
+    is_negative: /^-/.test(s),
+    is_hex96: /^[0-9a-fA-F]{96}$/.test(s),
+  };
+}
+/**
+ * A form that cannot be misread is accepted (2026-12-20): surrounding whitespace, a thousands-grouped integer, and a
+ * bare 96-hex BLS key with no 0x prefix. None of the three can be confused with another identifier shape - a 96-hex
+ * string is not an integer and an integer is not 96 hex - so the widening carries no interpretation. Anything else
+ * still refuses.
+ */
+export function normaliseValidatorIndex(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  return raw.trim().replace(/^[0-9]{1,3}(,[0-9]{3})+$/, (m) => m.replace(/,/g, ""));
+}
+
 const NOT_MEASURED =
   "Not measured: proposer duties and block proposals (no keyless beacon source serves proposer duties; observed 403, 404 and 501), " +
   "sync-committee duties, attestation inclusion delay, and any history beyond two finalized epochs of balance.";
@@ -1375,12 +1404,13 @@ async function handleValidatorObserved(
       );
     }
   }
-  const rawIndex = query.validator_index;
+  const rawIndex = normaliseValidatorIndex(query.validator_index);
   const rawPubkey = query.validator_pubkey;
   if (rawIndex !== undefined && rawPubkey !== undefined) {
     throw badRequest("AMBIGUOUS_VALIDATOR_ID", "Supply either validator_index or validator_pubkey, not both");
   }
-  const pubkeyInput = rawPubkey ?? (rawIndex !== undefined && VALIDATOR_PUBKEY_RE.test(rawIndex) ? rawIndex : undefined);
+  const bareHex = rawIndex !== undefined && /^[0-9a-fA-F]{96}$/.test(rawIndex) ? "0x" + rawIndex : undefined;
+  const pubkeyInput = rawPubkey ?? bareHex ?? (rawIndex !== undefined && VALIDATOR_PUBKEY_RE.test(rawIndex) ? rawIndex : undefined);
   let index: ValidatorIdentifier;
   if (pubkeyInput !== undefined) {
     if (!VALIDATOR_PUBKEY_RE.test(pubkeyInput)) {
@@ -1934,5 +1964,10 @@ async function verifyValidatorAttempt(index: ValidatorIdentifier, deps: Validato
 export async function handleValidator(query:Record<string,string|undefined>,deps:ValidatorDeps={}):Promise<Record<string,unknown>> {
  const {kept,ignored}=splitQuery(query,new Set(["validator_index","validator_pubkey"]));
  try{return withIgnoredKeys(await handleValidatorObserved(kept,deps),ignored);}
- catch(error){try{if(error&&typeof error==='object')withAnswerClass(error,INTENT,{validator_outcome:'refused'});}catch{}throw error;}
+ catch(error){try{if(error&&typeof error==='object'){
+  // A refused identifier is logged by shape, never by value: the three INVALID_VALIDATOR_INDEX asks on 20 Dec could
+  // not be diagnosed from the logs at all.
+  const code=(error as {code?:unknown}).code;
+  withAnswerClass(error,INTENT,{validator_outcome:'refused',...(code==='INVALID_VALIDATOR_INDEX'?validatorIndexRefusalShape(kept.validator_index):{})});
+ }}catch{}throw error;}
 }
