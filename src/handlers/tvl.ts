@@ -2710,6 +2710,31 @@ export function __awaitTvlBackgroundRefreshForTests(): Promise<void> {
  * The skip applies only when BOTH lists are fresh; a missing, partial,
  * or >= 23h cache still refreshes live, as before.
  */
+/** Coarse age bucket for the lists read log line. Buckets, not exact ages, because the question a reader asks is
+ *  "was the cache fresh, due, or past expiry", not "how many milliseconds". */
+export function listsAgeBucket(ageMs: number | null): string {
+  if (ageMs === null) return "none";
+  if (ageMs < 0) return "future";
+  if (ageMs <= 60 * 60_000) return "<=1h";
+  if (ageMs <= 6 * 60 * 60_000) return "1-6h";
+  if (ageMs <= 22 * 60 * 60_000) return "6-22h";
+  if (ageMs < 24 * 60 * 60_000) return "22-24h";
+  return ">=24h";
+}
+
+/** One line per lists read attempt, so "the background read never completes" and "the seed was refused by age" stop
+ *  looking the same from outside. Records the STAGE (warm or request), the OUTCOME (skipped_fresh, completed, failed,
+ *  no_seed) and the age bucket of whatever seeded memory. Never throws: observability must not change an answer. */
+function logListsRead(stage: "warm" | "request", outcome: string, ageMs: number | null, detail?: string): void {
+  try {
+    console.info(JSON.stringify({
+      event: "tvl_lists_read", stage, outcome, age_bucket: listsAgeBucket(ageMs),
+      age_ms: ageMs === null ? null : Math.max(0, Math.round(ageMs)),
+      ...(detail ? { detail } : {}),
+    }));
+  } catch { /* observability never changes an answer */ }
+}
+
 export async function warmLists(
   deps: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<void> {
@@ -2768,12 +2793,23 @@ export async function warmLists(
       !listsShapeIsStale(disk.protocols) &&
       now - seededFetchedAt < LISTS_TTL_MS - LISTS_REFRESH_LEAD_MS
     ) {
+      logListsRead("warm", "skipped_fresh", now - seededFetchedAt, "seeded cache is inside the 23h refresh lead");
       return;
+    }
+    if (seededFetchedAt === null) {
+      logListsRead("warm", "no_seed", null, listsShapeIsStale(disk.protocols) ? "stale-shape snapshot and no usable seed" : "no usable disk or bundled seed");
+    } else if (listsShapeIsStale(disk.protocols)) {
+      logListsRead("warm", "stale_shape", now - seededFetchedAt, "snapshot cannot answer the change or the split, so a live read runs");
     }
     // A5-fix (J2 N2): warmLists reads disk ONCE per call — the snapshot
     // read above is passed to the live refresh as its stale fallback
     // instead of the refresh reading disk a second time.
+    const beforeRefresh = protocolsCache === null ? null : protocolsCache.fetchedAt;
     await getOrStartListsRefresh(fetchImpl, timeoutMs, disk);
+    const afterRefresh = protocolsCache === null ? null : protocolsCache.fetchedAt;
+    const refreshed = afterRefresh !== null && afterRefresh !== beforeRefresh;
+    logListsRead("warm", refreshed ? "completed" : "failed", afterRefresh === null ? null : Date.now() - afterRefresh,
+      refreshed ? undefined : "the refresh returned without a new snapshot (fetch failed, timed out, or was deduped)");
   } catch {
     // Warm-up is best-effort by design.
   }
