@@ -48,6 +48,16 @@ function route(map: { search?: string; trades?: string }, urls: string[] = []) {
   setWashFetchForTests(async (url) => { urls.push(url); if (url.includes("/search/pools")) return map.search ?? "{\"data\":[]}"; if (url.endsWith("/trades")) return map.trades ?? "{\"data\":[]}"; throw new Error("unexpected " + url); });
   return urls;
 }
+/** The address-keyed fallback reads answer 404: the source says this address is neither a pool nor a token.
+ *  Used where the test is about a search page that does not match and nothing else. */
+function routeNoPool(search: string, urls: string[] = []) {
+  setWashFetchForTests(async (url) => {
+    urls.push(url);
+    if (url.includes("/search/pools")) return search;
+    throw Object.assign(new Error("404"), { status: 404 });
+  });
+  return urls;
+}
 // SYNTHETIC trades
 const trade = (i: number, kind: "buy" | "sell", sender: number, usd: number) => ({ attributes: { kind, tx_from_address: "0x" + sender.toString(16).padStart(40, "0"), volume_in_usd: String(usd), block_number: 1000 + i, tx_hash: "0x" + i.toString(16).padStart(64, "0"), block_timestamp: "2026-11-26T10:00:00Z" } });
 const synth = (rows: any[]) => JSON.stringify({ data: rows });
@@ -137,6 +147,7 @@ describe("handleWashTrading", () => {
       const r: any = await handleWashTrading({ subject });
       expect(r).toMatchObject({ wash_volume_pct: null, measured: false, reason_code: "SUBJECT_IS_NOT_AN_ADDRESS", receipt_stored: false, verdict: "inconclusive", confidence: 0 });
     }
+    routeNoPool("{\"data\":[]}");
     await err(handleWashTrading({ subject: "0x" + "ab".repeat(20) }), 422, "SUBJECT_NOT_A_POOL_OR_TOKEN");
   });
   it("refuses an address that is a pool on two networks, and a token with pools on two networks", async () => {
@@ -209,7 +220,9 @@ describe("handleWashTrading", () => {
   });
   it("a search row whose id ends with the subject but whose pool address differs is not an exact match", async () => {
     const row = JSON.parse(S_POOL).data[0]; row.attributes.address = "0x" + "cd".repeat(20);
-    route({ search: JSON.stringify({ data: [row] }) });
+    // The search row is not an exact match, so the address-keyed fallback runs; the source says 404 for this address,
+    // which is the only thing that makes the refusal correct.
+    routeNoPool(JSON.stringify({ data: [row] }));
     await err(handleWashTrading({ subject: POOL }), 422, "SUBJECT_NOT_A_POOL_OR_TOKEN");
   });
 });
@@ -283,7 +296,7 @@ describe("unpriced, oversized and flagged rows (SYNTHETIC)", () => {
   });
   it("a search row whose id is on another pool but whose address field equals the subject is not an exact match", async () => {
     const row = JSON.parse(S_POOL).data[0]; row.id = "eth_0x" + "ef".repeat(20);
-    route({ search: JSON.stringify({ data: [row] }) });
+    routeNoPool(JSON.stringify({ data: [row] }));
     await err(handleWashTrading({ subject: POOL }), 422, "SUBJECT_NOT_A_POOL_OR_TOKEN");
   });
 });

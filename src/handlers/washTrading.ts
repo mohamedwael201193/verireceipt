@@ -15,7 +15,7 @@ import { unstoredReceipt } from '../core/receipt';
 // Subject: a 0x pool address (exact match on /search/pools), or a 0x token address, in which case the
 // highest-reserve pool containing that token is selected and disclosed. Names, pair names and wallet
 // addresses are refused. An address that matches pools on more than one network is refused.
-import { badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { publicSourceFailure, publicSourceStatus, readPublicBody, StartBudget } from "../core/publicSource";
@@ -246,7 +246,25 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
       const body = parseJson(searchRaw ?? "");
       pools = body?.data;
       if (!Array.isArray(pools)) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool search returned no data array; no answer is guessed");
-      sel = selectFrom(pools, addr);
+      try {
+        sel = selectFrom(pools, addr);
+      } catch (error) {
+        // THE SEARCH PAGE IS NOT THE WHOLE SOURCE (2026-12-20). /search/pools is a ranked search, not an exact address
+        // lookup, so a real pool that the page does not surface refused exactly like a wallet address - a hard zero on
+        // the intent where we are rank 1. The address-keyed reads the 429 rescue already uses are the fallback, and the
+        // exact-match test is unchanged: a returned pool is accepted only when its address equals the subject or a
+        // base_token or quote_token id ends with _<subject>. A fallback that finds no exact match rethrows the refusal.
+        if (!(error instanceof ApiError) || error.code !== "SUBJECT_NOT_A_POOL_OR_TOKEN") throw error;
+        const rescue = ADDR.test(addr) ? await rescueWithoutSearch(addr, deadlineAt) : null;
+        if (!rescue) throw error;
+        if (rescue.kind === "pool") {
+          rescuePool = { network: rescue.network, raw: rescue.raw };
+          sel = { chosen: null, network: rescue.network, pool: addr, selection: "the search page did not surface this address, and the source confirms it is a pool on this network" };
+        } else {
+          pools = rescue.pools; poolsRaw = rescue.raw; poolsUrl = rescue.url;
+          try { sel = selectFrom(pools, addr); } catch { throw error; }
+        }
+      }
     }
   }
   if (!sel) throw upstreamUnavailable("INVALID_SOURCE_BODY", "pool identity was not established; no answer is guessed");
