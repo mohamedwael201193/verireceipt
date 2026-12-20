@@ -341,7 +341,7 @@ describe("W1b/c case rule", () => {
 });
 
 describe("required weather source budget", () => {
-  it.each(["fetch", "body"])("%s ignores abort: refuses by 9s with no duplicate request; one settlement frees the host", async (mode) => {
+  it.each(["fetch", "body"])("%s ignores abort: refuses at the station share, not at the 9s deadline; no duplicate request; one settlement frees the host", async (mode) => {
     const { resetWeatherSourcesForTests } = await import("../src/handlers/weatherCheck");
     resetWeatherSourcesForTests();
     vi.useFakeTimers();
@@ -356,7 +356,10 @@ describe("required weather source budget", () => {
     try {
       let settled = false;
       const pending = Promise.all(Array.from({ length: 4 }, () => handleWeatherCheck({ location: "HECA" }))).then((x) => { settled = true; return x; });
-      await vi.advanceTimersByTimeAsync(8999);
+      // 2026-12-20: a station attempt is bounded by its SHARE (1,500 ms), not by the whole 9,000 ms budget, so the
+      // refusal arrives at the share boundary. The rest of this test is unchanged and still proves what it did: the
+      // reads ignore abort, so they stay counted against the host until they settle.
+      await vi.advanceTimersByTimeAsync(1499);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       for (const r of await pending) expect(r).toMatchObject({ reason_code: "WEATHER_SOURCES_UNAVAILABLE", measured: false, temperature_c: null });
@@ -491,9 +494,11 @@ describe("rulings 2026-12-07", () => {
     expect(String(out.resolved_place)).toContain("Oslo");
   });
 
-  it("a model read the remaining budget cannot finish is skipped, and the station path answers with its sentence", async () => {
-    // 8s of the 9s source budget goes to the METAR read, leaving 1000 ms: under the 1200 ms floor the model is not
-    // started, so the station value is served with its own measured-observation sentence.
+  it("a station that takes 8s cannot starve the model: the share cuts it, and the model read still happens", async () => {
+    // REWRITTEN 2026-12-20. The old version of this test pinned the defect: "8s of the 9s source budget goes to the
+    // METAR read". That is exactly what a station attempt may no longer do - it is bounded by its share, so the model
+    // keeps its budget and the answer carries the model value. The station read here is still the one that used to eat
+    // 8s; what changed is that it is cut at 1,500 ms instead of being allowed to take the ask.
     resetWeatherSourcesForTests();
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-23T00:00:00Z"));
     let modelCalls = 0;
@@ -512,11 +517,11 @@ describe("rulings 2026-12-07", () => {
       const pending = handleWeatherCheck({ location: "Cairo" }).then((v) => v, (e) => e);
       await vi.advanceTimersByTimeAsync(8000);
       const out: any = await pending;
-      expect(modelCalls).toBe(0);
-      expect(out.temperature_source).toBeUndefined();
-      expect(out.station_name).toBe("Cairo Intl, QH, EG");
-      expect(String(out.answer)).toContain("Measured temperature");
-      expect(String(out.answer)).not.toContain("Model temperature");
+      expect(modelCalls).toBe(1);
+      expect(out.temperature_source).toBe("model");
+      expect(out.temperature_c).toBe(15.8);
+      // The station never answered, so no station cross-check is claimed.
+      expect(out.station_name).toBeNull();
     } finally { resetWeatherSourcesForTests(); }
   });
 });
