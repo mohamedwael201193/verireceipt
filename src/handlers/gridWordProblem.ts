@@ -29,7 +29,7 @@
 // The parse is deliberately narrow, and the narrowness is the point: a
 // permissive version of this is worse than today's zero, because it would
 // answer a real settlement-point ask with a confident number for an hour
-// nobody read. Three bindings carry that:
+// nobody read. Four bindings carry that:
 //   - the series bracket must be immediately followed by its own unit
 //     ("[88, 92] GBP/MWh"), so a list of hours or a list of zones followed
 //     by an unrelated unit is not a price series;
@@ -37,14 +37,20 @@
 //     unit the series is denominated in (in either notation), so no
 //     conversion is ever implied;
 //   - exactly one recognised aggregation word must appear in the question;
-//     absent or contradictory means no answer, never a default to mean.
+//     absent or contradictory means no answer, never a default to mean;
+//   - the body must not name a supported settlement point or zone. A
+//     zone-named ask is a real-price request even when it carries a
+//     bracketed list ("HB_WEST price cap [88, 92] GBP/MWh applies"), so it
+//     goes to the zone pipeline, which reads a real row or refuses.
 //
-// Known narrow capture, recorded rather than fixed: a zone identifier with a
-// bracketed list immediately followed by a unit ("HB_WEST[1,2] GBP/MWh. What
-// is the peak price?") parses, because the bracket-to-unit adjacency holds.
-// A real settlement-point ask does not look like that, so this is accepted;
-// it becomes reachable if the protocol ever emits a zone string carrying a
-// bracketed list, and that is the line to revisit.
+// The zone match is case-sensitive for every key, and case-insensitive only
+// for keys that contain "_" or ".". Bare keys WEST, NORTH and SOUTH are
+// ordinary English words, and a case-insensitive anywhere-match would refuse
+// a legitimate word problem that says "a grid region in the west". Keys with
+// a separator (HB_WEST, LZ_NORTH, ZONE_A) are unambiguous, so those match in
+// any case.
+
+import { SUPPORTED_ZONES } from "../jobs/gridIngester";
 
 /** The aggregation the question asks for. Closed set: an unrecognised or
  *  contradictory request is not answered here, it falls through to the
@@ -83,6 +89,33 @@ const SERIES_UNIT_RE = /\[([^[\]]{1,240})\]\s*(GBP|£|USD|\$)\s*(?:\/|per\s+)\s*
  *  against a GBP series is the same contradiction as "in USD/MWh". */
 const ASKED_UNIT_RE =
   /(GBP|£|pounds?|sterling|USD|\$|dollars?)\s*(?:\/|per\s+)\s*(?:MWh|megawatt[\s-]*hours?)\b/i;
+
+/** Whole-token matchers for the settlement points and zones this intent
+ *  reads. A bare key (WEST, NORTH, SOUTH) is also an ordinary English word,
+ *  so bare keys match only in their canonical upper-case spelling; keys with
+ *  a separator (HB_WEST, LZ_NORTH, ZONE_A) are unambiguous and match in any
+ *  case. Built once from SUPPORTED_ZONES so a zone added to the ingester is
+ *  covered here without a second list to keep in step. */
+const ZONE_TOKEN_MATCHERS: ReadonlyArray<RegExp> = (() => {
+  const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const keys = Object.keys(SUPPORTED_ZONES);
+  const bare = keys.filter((k) => !/[_.]/.test(k));
+  const separated = keys.filter((k) => /[_.]/.test(k));
+  const out: RegExp[] = [];
+  if (bare.length > 0) {
+    out.push(new RegExp("(?<![A-Za-z0-9_.])(" + bare.map(esc).join("|") + ")(?![A-Za-z0-9_])"));
+  }
+  if (separated.length > 0) {
+    out.push(
+      new RegExp("(?<![A-Za-z0-9_.])(" + separated.map(esc).join("|") + ")(?![A-Za-z0-9_])", "i"),
+    );
+  }
+  return out;
+})();
+
+function namesSupportedZone(body: string): boolean {
+  return ZONE_TOKEN_MATCHERS.some((re) => re.test(body));
+}
 
 const AGGREGATIONS: ReadonlyArray<{ kind: GridWordProblemAggregation; re: RegExp }> = [
   { kind: "peak", re: /\bpeak\b|\bhighest\b|\bmaximum\b|\bmax\b/i },
@@ -165,6 +198,12 @@ export function parseGridWordProblem(text: string | undefined | null): GridWordP
 
   const asked = questionSentences(body);
   if (!asked) return null;
+  // A body that names a supported settlement point or zone is a real-price
+  // request, not a word problem: "HB_WEST price cap [88, 92] GBP/MWh applies"
+  // carries a bracketed range and a price word, and answering it with
+  // arithmetic would be a confident number for an hour nobody read. Those go
+  // to the zone pipeline, which reads a real row or refuses.
+  if (namesSupportedZone(body)) return null;
   // The price word is looked for in the WHOLE body, not only the question
   // sentence: an ask may carry it in the series clause ("the prices are
   // [..] GBP/MWh. What is the average?") or only in the field name it asks
