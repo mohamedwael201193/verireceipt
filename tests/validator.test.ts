@@ -192,12 +192,28 @@ describe("handleValidator validation", () => {
   it("non-integer validator_index -> 400 INVALID_VALIDATOR_INDEX", async () => {
     // "01" / "007" / "00": leading zeros are not an integer literal in
     // the intent schema (validator_index: integer) -> 400 (J1 m3 / J2).
-    for (const bad of ["abc", "-1", "1.5", "0x10", "", "1e3", "+1", " 1", "1 ", "99999999999999999999999", "01", "007", "00"]) {
+    // " 1" and "1 " were here until 2026-12-20: this change accepts surrounding whitespace, so they moved to the
+    // positive assertion below. The eleven that remain are unchanged refusals.
+    for (const bad of ["abc", "-1", "1.5", "0x10", "", "1e3", "+1", "99999999999999999999999", "01", "007", "00"]) {
       await expectApiError(
         handleValidator({ validator_index: bad }),
         400,
         "INVALID_VALIDATOR_INDEX",
       );
+    }
+  });
+
+  it("surrounding whitespace is accepted, and answers for the same index: ' 1' and '1 ' both mean one", async () => {
+    // Moved here on 2026-12-20. The older test listed these two among the refusals because the handler used to take the
+    // string literally; refusing them costs a scored row for a formatting accident. The assertion is the ANSWER, not the
+    // absence of a refusal: the validator_index that comes back must be the one the caller meant.
+    for (const padded of [" 1", "1 "]) {
+      const res = (await handleValidator(
+        { validator_index: padded },
+        { fetchImpl: makeStubFetch(bothAgree(1, "32000000000", "active_ongoing")) },
+      )) as Record<string, unknown>;
+      expect(res.validator_index).toBe(1);
+      expect(res.answer).toContain("Validator 1 is active_ongoing");
     }
   });
 
