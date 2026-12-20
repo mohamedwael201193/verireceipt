@@ -181,6 +181,9 @@ it("refuses the reviewer's hours probe instead of pricing a list of hours", asyn
   // two are not bound and this is not a price series.
   const hoursProbe =
     "Grid power price: HB_WEST over [1, 2, 3, 4] hours in GBP/MWh. What is the average price?";
+  // The probe carries the price word (twice), so its refusal cannot come from
+  // the price-word binding: it comes from the bracket-to-unit adjacency.
+  expect(/prices?/i.test(hoursProbe)).toBe(true);
   expect(parseGridWordProblem(hoursProbe)).toBeNull();
   await expect(
     handleGridPrice({ node_or_zone: hoursProbe, interval_start: "2026-12-20T00:00:00Z" }),
@@ -197,6 +200,8 @@ it("refuses the reviewer's hours probe instead of pricing a list of hours", asyn
 it("refuses a probe whose first bracket is not the priced series", async () => {
   noNetwork();
   const zonesProbe = "zones [1, 2] in GBP/MWh, prices are [88, 92]. What is the peak price?";
+  // Same: the price word is present, so the refusal is adjacency.
+  expect(/prices?/i.test(zonesProbe)).toBe(true);
   expect(parseGridWordProblem(zonesProbe)).toBeNull();
   await expect(
     handleGridPrice({ node_or_zone: zonesProbe, interval_start: "2026-12-20T00:00:00Z" }),
@@ -213,6 +218,43 @@ it("refuses a question that asks for a different unit than the series", async ()
   expect(parseGridWordProblem(unitMismatch)).toBeNull();
   await expect(
     handleGridPrice({ node_or_zone: unitMismatch, interval_start: "2026-12-20T00:00:00Z" }),
+  ).rejects.toMatchObject({ status: 422, code: "UNSUPPORTED_ZONE" });
+});
+
+it("reads the price word from the series clause, not only the question", async () => {
+  noNetwork();
+  // "prices" sits in the series clause; the question only says "the average".
+  const seriesClause =
+    "Grid power price: the prices are [42, 45, 51, 62] GBP/MWh. What is the average?";
+  const parsed = parseGridWordProblem(seriesClause);
+  expect(parsed?.aggregation).toBe("mean");
+  const res: any = await handleGridPrice({
+    node_or_zone: seriesClause,
+    interval_start: "2026-12-20T00:00:00Z",
+  });
+  expect(res.price_gbp_mwh).toBe(50);
+});
+
+it("reads the price word from the field name the ask requests", async () => {
+  noNetwork();
+  // "price_gbp_mwh" has an underscore after "price", which is a word
+  // character: a \bprice\b test would refuse an ask that names its own field.
+  const fieldNameOnly =
+    "Grid power price: the series is [42, 45, 51, 62] GBP/MWh. What is the average? Give price_gbp_mwh as a number.";
+  const res: any = await handleGridPrice({
+    node_or_zone: fieldNameOnly,
+    interval_start: "2026-12-20T00:00:00Z",
+  });
+  expect(res.price_gbp_mwh).toBe(50);
+});
+
+it("refuses a unit contradiction written in words, not only in symbols", async () => {
+  noNetwork();
+  const words =
+    "Grid power price: day-ahead prices are [42, 45, 51, 62] GBP/MWh. What is the average price in dollars per megawatt hour?";
+  expect(parseGridWordProblem(words)).toBeNull();
+  await expect(
+    handleGridPrice({ node_or_zone: words, interval_start: "2026-12-20T00:00:00Z" }),
   ).rejects.toMatchObject({ status: 422, code: "UNSUPPORTED_ZONE" });
 });
 
