@@ -11,7 +11,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
-import { resolveCountry, resolveAggregate, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
+import { resolveCountry, resolveAggregate, parseMacroYear, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
 
 type Row = { id: string; iso3: string; iso2Code: string; name: string; isAggregate: boolean };
 const row = (id: string, iso2Code: string, name: string, isAggregate = false): Row => ({ id, iso3: id, iso2Code, name, isAggregate });
@@ -167,5 +167,62 @@ describe('the answer never lets an aggregate read as a country', () => {
     const out = (await handleMacro({ indicator: 'gdp', country: 'Turkiye', year: '2023' })) as Record<string, unknown>;
     expect(out.country_kind).toBe('country');
     expect(String(out.answer)).not.toContain('is a World Bank aggregate');
+  });
+});
+
+describe('year forms: a fiscal prefix is a year, a range and a relative phrase are not', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); });
+
+  it.each([['2023', 2023], ['FY2023', 2023], ['FY 2023', 2023], ['fy2023', 2023], ['fiscal 2023', 2023], [' 2023 ', 2023]])(
+    '%s is the year %i',
+    (input, expected) => {
+      expect(parseMacroYear(input)).toBe(expected);
+    },
+  );
+
+  it.each(['2023-2024', 'last year', 'this year', '23', 'FY23', 'fiscal year 2023', 'Q4 2023', '', '2023.0'])(
+    '%s is not a year this intent will guess at',
+    (input) => {
+      expect(parseMacroYear(input)).toBeNull();
+    },
+  );
+
+  it('a fiscal year answers as its calendar year', async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'Turkiye', year: 'FY2023' })) as Record<string, unknown>;
+    expect(out.year).toBe(2023);
+  });
+
+  it('a range is refused, and the refusal names the forms that would have worked', async () => {
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async () => new Response(cat));
+    for (const bad of ['2023-2024', 'last year', '23']) {
+      let caught: { status?: number; code?: string; message?: string } | null = null;
+      try {
+        await handleMacro({ indicator: 'gdp', country: 'Turkiye', year: bad });
+      } catch (e) {
+        caught = e as { status?: number; code?: string; message?: string };
+      }
+      expect(caught?.status, bad).toBe(400);
+      expect(caught?.code, bad).toBe('INVALID_YEAR');
+      expect(String(caught?.message), bad).toContain('optionally with a fiscal prefix ("FY2023", "FY 2023", "fiscal 2023")');
+      expect(String(caught?.message), bad).toContain('are not resolved against our clock');
+    }
+  });
+
+  it('a year outside the served range is refused with its own reason, not the format one', async () => {
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async () => new Response(cat));
+    let caught: { status?: number; code?: string; message?: string } | null = null;
+    try {
+      await handleMacro({ indicator: 'gdp', country: 'Turkiye', year: '1950' });
+    } catch (e) {
+      caught = e as { status?: number; code?: string; message?: string };
+    }
+    expect(caught?.code).toBe('INVALID_YEAR');
+    expect(String(caught?.message)).toContain('between 1960 and 2100');
+    expect(String(caught?.message)).not.toContain('fiscal prefix');
   });
 });
