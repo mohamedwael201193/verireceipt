@@ -1971,6 +1971,6 @@ export async function handleValidator(query:Record<string,string|undefined>,deps
   // A refused identifier is logged by shape, never by value: the three INVALID_VALIDATOR_INDEX asks on 20 Dec could
   // not be diagnosed from the logs at all.
   const code=(error as {code?:unknown}).code;
-  withAnswerClass(error,INTENT,{validator_outcome:'refused',...((code==='INVALID_VALIDATOR_INDEX'||(code==='MAX_PARAM_VALUE'&&kept.validator_pubkey===undefined))?validatorIndexRefusalShape(kept.validator_index):{})});
+  withAnswerClass(error,INTENT,{validator_outcome:'refused',...((code==='INVALID_VALIDATOR_INDEX'||(code==='MAX_PARAM_VALUE'&&kept.validator_index!==undefined))?validatorIndexRefusalShape(kept.validator_index):{})});
  }}catch{}throw error;}
 }
