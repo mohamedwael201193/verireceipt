@@ -262,13 +262,12 @@ const rowsBucket = (n: number): string => (n === 0 ? "0" : n <= 5 ? "1-5" : "6+"
  * address produces AND what a pool on a network outside RESCUE_ORDER produces, so this line is not evidence that a
  * pool was missed. search_rows_returned is the field that carries the useful distinction: an empty page for this
  * address is a different failure from a page of rows that did not match. */
-function logRefusal(code: string, addr: string, trace: RescueTrace, rows: number, startedAt: number): void {
+function logRefusal(code: string, trace: RescueTrace, rows: number, startedAt: number): void {
   try {
     console.info(JSON.stringify({
       event: "wash_subject_refused",
       intent: "WASH_TRADING_DETECTION_GENERAL",
       error_code: code,
-      address_shaped: /^0x[0-9a-f]{40}$/.test(addr),
       networks_tried: trace.networks_tried,
       address_reads: trace.address_reads,
       outcomes: trace.outcomes.join(";") || "none",
@@ -281,15 +280,16 @@ function logRefusal(code: string, addr: string, trace: RescueTrace, rows: number
 /** THE LINE THAT ANSWERS THE QUESTION. A 422 counter cannot show that the fallback converts anything; this can. If
  * fallback_used never appears across a scoring pass, the branch is inert and a counter says so instead of a season of
  * guessing. It sits where the outcome is produced, not where the failure is reported. */
-function logFallbackUsed(network: string, foundBy: "trades" | "token_pools", rows: number, startedAt: number): void {
+function logFallbackUsed(network: string, foundBy: "trades" | "token_pools", rows: number | null, path: "search_miss" | "search_429", startedAt: number): void {
   try {
     console.info(JSON.stringify({
       event: "wash_fallback_used",
       intent: "WASH_TRADING_DETECTION_GENERAL",
       fallback_used: true,
+      path,
       network,
       found_by: foundBy,
-      search_rows_returned: rowsBucket(rows),
+      search_rows_returned: rows === null ? "n/a" : rowsBucket(rows),
       latency_ms: Date.now() - startedAt,
     }));
   } catch { /* observability never changes a response */ }
@@ -312,8 +312,14 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
       const st = publicSourceStatus(e) ?? ((e as any)?.status as number | undefined);
       const rescue = st === 429 && ADDR.test(addr) ? await rescueWithoutSearch(addr, deadlineAt) : null;
       if (!rescue) throw sourceFailure(e, "search");
-      if (rescue.kind === "pool") { rescuePool = { network: rescue.network, raw: rescue.raw }; sel = { chosen: null, network: rescue.network, pool: addr, selection: "the search was rate limited, so the exact pool address was read directly on the network whose body answered for it" }; }
-      else { pools = rescue.pools; poolsRaw = rescue.raw; poolsUrl = rescue.url; sel = selectFrom(pools, addr); }
+      if (rescue.kind === "pool") {
+        rescuePool = { network: rescue.network, raw: rescue.raw };
+        sel = { chosen: null, network: rescue.network, pool: addr, selection: "the search was rate limited, so the exact pool address was read directly on the network whose body answered for it" };
+        logFallbackUsed(rescue.network, "trades", null, "search_429", startedAt);
+      } else {
+        pools = rescue.pools; poolsRaw = rescue.raw; poolsUrl = rescue.url; sel = selectFrom(pools, addr);
+        logFallbackUsed(sel.network, "token_pools", null, "search_429", startedAt);
+      }
     }
     if (!pools && !rescuePool) {
       const body = parseJson(searchRaw ?? "");
@@ -331,15 +337,15 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
         const trace: RescueTrace = { networks_tried: 0, address_reads: 0, outcomes: [] };
         const searchRows = pools.length;
         const rescue = ADDR.test(addr) ? await rescueWithoutSearch(addr, deadlineAt, trace) : null;
-        if (!rescue) { logRefusal(error.code, addr, trace, searchRows, startedAt); throw error; }
+        if (!rescue) { logRefusal(error.code, trace, searchRows, startedAt); throw error; }
         if (rescue.kind === "pool") {
           rescuePool = { network: rescue.network, raw: rescue.raw };
           sel = { chosen: null, network: rescue.network, pool: addr, selection: "the search page did not surface this address, and the source confirms it is a pool on this network" };
-          logFallbackUsed(rescue.network, "trades", searchRows, startedAt);
+          logFallbackUsed(rescue.network, "trades", searchRows, "search_miss", startedAt);
         } else {
           pools = rescue.pools; poolsRaw = rescue.raw; poolsUrl = rescue.url;
-          try { sel = selectFrom(pools, addr); } catch { logRefusal(error.code, addr, trace, searchRows, startedAt); throw error; }
-          logFallbackUsed(sel.network, "token_pools", searchRows, startedAt);
+          try { sel = selectFrom(pools, addr); } catch { logRefusal(error.code, trace, searchRows, startedAt); throw error; }
+          logFallbackUsed(sel.network, "token_pools", searchRows, "search_miss", startedAt);
         }
       }
     }

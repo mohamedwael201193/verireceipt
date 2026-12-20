@@ -24,7 +24,7 @@ it("logs fallback_used with the network and the read that found the pool", async
   expect(r.verdict).toBeDefined();
   const used = lines(spy, "wash_fallback_used");
   expect(used).toHaveLength(1);
-  expect(used[0]).toMatchObject({ fallback_used: true, network: "eth", found_by: "trades", search_rows_returned: "1-5", intent: "WASH_TRADING_DETECTION_GENERAL" });
+  expect(used[0]).toMatchObject({ fallback_used: true, path: "search_miss", network: "eth", found_by: "trades", search_rows_returned: "1-5", intent: "WASH_TRADING_DETECTION_GENERAL" });
   expect(JSON.stringify(used[0])).not.toContain(POOL); // never the subject, in any field
 });
 
@@ -43,7 +43,7 @@ it("logs fallback_used with found_by token_pools when the token page is what ans
   expect(r.verdict).toBeDefined();
   const used = lines(spy, "wash_fallback_used");
   expect(used).toHaveLength(1);
-  expect(used[0]).toMatchObject({ fallback_used: true, found_by: "token_pools", search_rows_returned: "0" });
+  expect(used[0]).toMatchObject({ fallback_used: true, path: "search_miss", found_by: "token_pools", search_rows_returned: "0" });
   expect(JSON.stringify(used[0])).not.toContain(TOKEN);
 });
 
@@ -60,13 +60,14 @@ it("the refusal line carries counts and status classes only, with the empty-page
   expect(ref[0]).toMatchObject({
     intent: "WASH_TRADING_DETECTION_GENERAL",
     error_code: "SUBJECT_NOT_A_POOL_OR_TOKEN",
-    address_shaped: true,
     networks_tried: 3,
     address_reads: 6,
     search_rows_returned: "0",
   });
   expect(ref[0].outcomes).toBe("eth:trades_404;eth:tokens_404;base:trades_404;base:tokens_404;bsc:trades_404;bsc:tokens_404");
   expect(typeof ref[0].latency_ms).toBe("number");
+  // address_shaped was dropped: a non-address subject never reaches this line, so the field was a constant true.
+  expect("address_shaped" in ref[0]).toBe(false);
   const raw = JSON.stringify(ref[0]);
   expect(raw).not.toContain(POOL);
   expect(raw).not.toContain(POOL.slice(0, 10));
@@ -117,4 +118,21 @@ it("a non-address subject is answered before any address-keyed read, so neither 
   expect(r.verdict).toBe("inconclusive");
   expect(lines(spy, "wash_subject_refused")).toHaveLength(0);
   expect(lines(spy, "wash_fallback_used")).toHaveLength(0);
+});
+
+it("the 429 rescue writes the same event with path search_429, and says the search rows are n/a", async () => {
+  // The other half of the counter: the rescue answers through the same address-keyed reads when the search is rate
+  // limited. Without this line the counter covered one of the two places the fallback can answer.
+  const spy = vi.spyOn(console, "info").mockImplementation(() => { });
+  setWashFetchForTests(async (url) => {
+    if (url.includes("/search/pools")) throw Object.assign(new Error("429"), { status: 429 });
+    if (url.endsWith(`/pools/${POOL}/trades`)) return TRADES;
+    throw Object.assign(new Error("404"), { status: 404 });
+  });
+  const r: any = await handleWashTrading({ subject: POOL }).catch((e) => e);
+  expect(r.code).toBeUndefined();
+  const used = lines(spy, "wash_fallback_used");
+  expect(used).toHaveLength(1);
+  expect(used[0]).toMatchObject({ fallback_used: true, path: "search_429", network: "eth", found_by: "trades", search_rows_returned: "n/a" });
+  expect(JSON.stringify(used[0])).not.toContain(POOL);
 });
