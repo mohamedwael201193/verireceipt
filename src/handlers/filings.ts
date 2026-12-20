@@ -2163,7 +2163,11 @@ export async function handleFilings(
 /** The class of an upstream failure, read off our own thrown message: the HTTP status when the source
  *  answered, otherwise a fixed label. Never upstream body text, so nothing the source sent can reach
  *  the answer through this. */
-function upstreamFailureClass(detail: string): string {
+function upstreamFailureClass(detail: string, code = ''): string {
+  // A source that never answered is a different fact from one that answered badly, and the receipt reader
+  // should be able to tell them apart (parent ruling 2026-12-20). The code is authoritative: SEC_TIMEOUT is
+  // ours, raised when the request was aborted, so it never falls through to "an error".
+  if (code === 'SEC_TIMEOUT' || /timed? ?out|did not answer within/i.test(detail)) return 'a timeout';
   const status = /\b[45]\d{2}\b/.exec(detail);
   if (status) return status[0];
   if (/fetch failed|network|socket|ECONN|ENOTFOUND|EAI_AGAIN|aborted|timed? ?out/i.test(detail)) return 'no response';
@@ -2191,10 +2195,13 @@ function filingsUnreadAnswer(
   const entity = /^[A-Za-z0-9 .,&'()/\-\u200b\u00a0\u2800]{1,128}$/.test(rawEntity) ? rawEntity : 'the supplied entity';
   const rawPeriod = typeof query.period === 'string' ? query.period.trim() : '';
   const period = /^[A-Za-z0-9 .,&'()/\-]{1,64}$/.test(rawPeriod) ? rawPeriod : 'the supplied period';
+  const failureClass = upstreamFailureClass(detail, code);
   const why =
     code === 'ESEF_UNAVAILABLE'
       ? 'the XBRL International ESEF index could not be read'
-      : `the SEC EDGAR read failed (SEC returned ${upstreamFailureClass(detail)})`;
+      : failureClass === 'a timeout'
+        ? 'the SEC EDGAR read timed out before it answered'
+        : `the SEC EDGAR read failed (SEC returned ${failureClass})`;
   return withIgnoredKeys(
     {
       answer: `No filing count was measured for ${entity} over ${period}: ${why}. No filing count is asserted, and no receipt was written for this answer.`,
