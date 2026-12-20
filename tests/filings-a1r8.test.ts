@@ -422,23 +422,43 @@ describe('A1 r8 stubbed: findings', () => {
     expect(r.form_type).toBeNull();
   });
 
-  it('minor: a hanging SEC fetch fails closed 504 SEC_TIMEOUT (headers, body, and history page)', async () => {
+  it('minor: a hanging SEC fetch answers with the limitation, never a 5xx and never a count (ruling 2026-12-20)', async () => {
+    // The rule this encodes: a failed upstream read ANSWERS and says what failed, because a 5xx makes us invisible
+    // where a disclosed non-answer costs one row - and a null count with "no filing count is asserted" claims nothing.
+    // Where the older rule still bites: a read we only partly completed never answers a count as if it were complete.
     __clearTickersCacheForTests();
     __seedTickersCacheForTests(R8_TICKERS as never);
+    const limitation = async (r: Record<string, unknown>, entity: string, period: string) => {
+      expect(String(r.answer)).toContain(`No filing count was measured for ${entity} over ${period}`);
+      expect(String(r.answer)).toContain('the SEC EDGAR read timed out before it answered');
+      expect(String(r.answer)).toContain('No filing count is asserted');
+      expect(r.filing_count).toBeNull();
+      expect(r.verdict).toBe('no_data');
+      expect(r.data_status).toBe('no_data');
+      expect(r.measured).toBe(false);
+      expect(r.receipt_stored).toBe(false);
+      expect(r.receipt).toBeNull();
+    };
     for (const hang of ['submissions', 'body'] as const) {
       const t0 = Date.now();
-      await expect(
-        handleFilings({ entity: 'AAPL', period: '2023' }, { fetchImpl: stub({ hang }), timeoutMs: 100, deadlineMs: 1000 }),
-      ).rejects.toMatchObject({ status: 504, code: 'SEC_TIMEOUT' });
+      const r = (await handleFilings(
+        { entity: 'AAPL', period: '2023' },
+        { fetchImpl: stub({ hang }), timeoutMs: 100, deadlineMs: 1000 },
+      )) as Record<string, unknown>;
+      await limitation(r, 'AAPL', '2023');
       expect(Date.now() - t0).toBeLessThan(3000);
     }
     const files = { 320193: [{ name: 'CIK0000320193-submissions-001.json', filingCount: 1, filingFrom: '2010-01-01', filingTo: '2010-12-31' }] };
-    await expect(
-      handleFilings({ entity: 'AAPL', period: '2010' }, { fetchImpl: stub({ hang: 'page', files }), timeoutMs: 100, deadlineMs: 1000 }),
-    ).rejects.toMatchObject({ status: 504, code: 'SEC_TIMEOUT' });
+    const page = (await handleFilings(
+      { entity: 'AAPL', period: '2010' },
+      { fetchImpl: stub({ hang: 'page', files }), timeoutMs: 100, deadlineMs: 1000 },
+    )) as Record<string, unknown>;
+    await limitation(page, 'AAPL', '2010');
   });
 
-  it('minor: an empty, short or out-of-range history page fails closed 502 (never a verified undercount)', async () => {
+  it('minor: a history page that breaks the index refuses 502, and one we could not read answers with no count', async () => {
+    // Two different facts, two different shapes (ruling 2026-12-20): an integrity guard is not a read we could not
+    // complete, so it fails closed; a body that could not be read is answered, with a null count and the reason.
     const name = 'CIK0000320193-submissions-001.json';
     const files = { 320193: [{ name, filingCount: 2, filingFrom: '2010-01-01', filingTo: '2010-12-31' }] };
     const good = JSON.stringify(recentOf([['0000320193-10-000001', '2010-01-25', '10-Q'], ['0000320193-10-000097', '2010-10-27', '10-K']]));
@@ -448,13 +468,25 @@ describe('A1 r8 stubbed: findings', () => {
       ['short', JSON.stringify(recentOf([['0000320193-10-000001', '2010-01-25', '10-Q']]))],
       ['out of range', JSON.stringify(recentOf([['0000320193-10-000001', '2010-01-25', '10-Q'], ['0000320193-09-000097', '2009-10-27', '10-K']]))],
       ['past the slack', JSON.stringify(recentOf([['0000320193-10-000001', '2010-01-25', '10-Q'], ['0000320193-11-000097', '2011-01-08', '10-K']]))],
-      ['malformed', '{"accessionNumber":'],
-      ['blank body', ''],
     ]) {
       await expect(
         handleFilings({ entity: 'AAPL', period: '2010' }, { fetchImpl: stub({ files, pages: { [name]: body } }) }),
         label,
-      ).rejects.toMatchObject({ status: 502 });
+      ).rejects.toMatchObject({ status: 502, code: 'FILING_INDEX_MISMATCH' });
+    }
+    for (const [label, body] of [
+      ['malformed', '{"accessionNumber":'],
+      ['blank body', ''],
+    ]) {
+      const r = (await handleFilings(
+        { entity: 'AAPL', period: '2010' },
+        { fetchImpl: stub({ files, pages: { [name]: body } }) },
+      )) as Record<string, unknown>;
+      expect(String(r.answer), label).toContain('No filing count was measured for AAPL over 2010');
+      expect(String(r.answer), label).toContain('the SEC EDGAR read failed (SEC returned a body that could not be read)');
+      expect(r.filing_count, label).toBeNull();
+      expect(r.verdict, label).toBe('no_data');
+      expect(r.receipt_stored, label).toBe(false);
     }
   });
 
