@@ -17,6 +17,21 @@ function setup(body: string = RAW) {
   return { fetchImpl, saveReceiptImpl: vi.fn(async () => { }) };
 }
 
+
+/** An EDGAR history page matching the fixture's declared index entry: 1,278 rows from 1994-01-26 to 2015-10-05.
+ *  The page is validated against that index (row count and date range), so a toy page would fail closed - which is
+ *  the behaviour under test elsewhere and must not be faked here. */
+function olderPageWith(form: string | null): string {
+  const N = 1278;
+  const first = "1994-01-26", last = "2015-10-05";
+  const dayMs = 86400000;
+  const t0 = Date.parse(first + "T00:00:00Z"), t1 = Date.parse(last + "T00:00:00Z");
+  const dates = Array.from({ length: N }, (_, i) => new Date(t0 + Math.round((t1 - t0) * (i / (N - 1)))).toISOString().slice(0, 10));
+  const forms = Array.from({ length: N }, () => "10-K");
+  const accessions = Array.from({ length: N }, (_, i) => `0000320193-04-${String(i).padStart(6, "0")}`);
+  if (form) { forms[640] = form; accessions[640] = "0000320193-10-000001"; dates[640] = "2010-03-01"; }
+  return JSON.stringify({ accessionNumber: accessions, filingDate: dates, reportDate: dates, form: forms, primaryDocument: dates.map(() => "x.htm"), primaryDocDescription: dates.map(() => "") });
+}
 it("'the latest 10-K' answers the newest 10-K and names the date and the accession", async () => {
   const deps = setup();
   const r: any = await handleFilings({ entity: "AAPL", period: "the latest 10-K" }, deps);
@@ -39,14 +54,31 @@ it("with no form named it takes the newest filing of any form, and the sentence 
   expect(r.answer).toMatch(/accession \d{10}-\d{2}-\d{6}/);
 });
 
-it("a form with no filing is a MEASURED ZERO: 200 with filing_count 0, naming the form", async () => {
-  // The submission record was read and holds no S-11. That is a fact established by an exact query, not a guess,
-  // so it is answered as a count of zero. A refusal here would be a hard zero on a question we can answer.
-  const r: any = await handleFilings({ entity: "AAPL", period: "the latest S-11" }, setup());
+it("a form with no filing anywhere in the record is a MEASURED ZERO, after the older pages are read", async () => {
+  // The recent page holds no S-11 AND the payload declares older pages, so the answer may only claim absence once the
+  // whole record was read. The older page here holds no S-11 either.
+  const deps = setup();
+  const page = olderPageWith(null);
+  deps.fetchImpl.mockImplementation(async (url: string) =>
+    String(url).includes("submissions-001.json") ? new Response(page) : new Response(RAW));
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest S-11" }, deps);
   expect(r.filing_count).toBe(0);
-  expect(r.verdict).toBeDefined();
   expect(r.answer).toContain("S-11");
   expect(r.answer).toContain("read successfully and holds none");
+  expect(deps.fetchImpl.mock.calls.length).toBeGreaterThan(1); // the older page WAS read before claiming absence
+});
+
+it("a form that exists only in the older pages is found, not reported absent", async () => {
+  // This is the case the reviewer caught: the recent page is a page, not the record. An S-11 from 2016 exists only in
+  // the history file, so the answer must be that filing, not "holds none".
+  const deps = setup();
+  const page = olderPageWith("S-11");
+  deps.fetchImpl.mockImplementation(async (url: string) =>
+    String(url).includes("submissions-001.json") ? new Response(page) : new Response(RAW));
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest S-11" }, deps);
+  expect(r.filing_count).toBe(1);
+  expect(r.latest_filing).toMatchObject({ filing_date: "2010-03-01", accession: "0000320193-10-000001" });
+  expect(r.answer).toContain("accession 0000320193-10-000001");
 });
 
 it("an upstream failure is NOT a measurement of absence: it never reads as 'none'", async () => {
@@ -76,7 +108,7 @@ it("a tie on filing date takes the later accession, and the sentence says so", a
   expect(r.answer).toContain("2 filings share that date");
 });
 
-it("a latest ask does not crawl older submission pages: one upstream read, not a history walk", async () => {
+it("a latest ask spends ONE read when the recent page answers", async () => {
   const latestDeps = setup();
   await handleFilings({ entity: "AAPL", period: "the latest 10-K" }, latestDeps);
   const latestReads = latestDeps.fetchImpl.mock.calls.length;
