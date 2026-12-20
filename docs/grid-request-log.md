@@ -59,3 +59,35 @@ ask, the answer covered the wrong hour and the clock rule is the next thing to
 look at. If it is false and the row still does not appear, the answer was for
 the right hour and the problem is in the response shape, which is a different
 investigation.
+
+## Reading the three fields, in the order to read them
+
+Written as a diagnosis order, because the next reader will have one ask in hand
+and no time:
+
+1. `grid_interval_substituted` true — the clock rule bit. The answer covers a
+   different hour than the one asked, so the number is real but it is the wrong
+   hour's. The substitution policy is the thing to look at.
+2. `grid_interval_substituted` false and no GRID row appeared — the price was
+   for the hour that was asked, so the price is not the problem and the response
+   shape is. That is a different investigation: what the grader read, not what we
+   measured.
+3. `grid_requested_interval` absent — the request builder dropped
+   `interval_start`. Nothing was measured, no receipt exists, and nothing on our
+   side can recover the hour from a request that never named it.
+
+## Branching rules learned on this change (2026-12-20)
+
+Both from the same incident: a logging branch cut from a clone whose
+`origin/main` was an hour stale, which would have reverted the GRID word-problem
+work and the TVL sentence had it been placed.
+
+1. **Fetch immediately before branching.** Not before the work, not when the
+   clone was made: immediately before `git checkout -b`. A stale `origin/main`
+   is a silent, confident wrong answer about what is live.
+2. **Check ancestry against the serving sha, never against `origin/main`.**
+   `origin/main` is only as fresh as the last fetch; the serving sha is a fact
+   readable from the service (`/health` `git_sha`). `git merge-base
+   --is-ancestor <serving-sha> HEAD` is the check that matters, and it belongs at
+   branch time. The deploy gate enforces it at the far end, but catching it there
+   spends a review cycle on a tree that could never ship.
