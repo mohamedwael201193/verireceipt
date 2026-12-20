@@ -72,7 +72,13 @@ async function readWeatherText(url: string, deadline: number, onFail?: (c: Weath
       let res: Response;
       try { res=await fetch(url,{redirect:"error",signal:controller.signal,headers:{"User-Agent":UA,Accept:"application/json"}}); }
       catch(e) { if(!controller.signal.aborted) note("network_error"); throw e; }
-      if(!res.ok||!res.body){note(weatherHttpClass(res.status));throw Error("weather source unavailable");}
+      // AN EMPTY 2xx IS AN ANSWER, NOT A BROKEN SOURCE (2026-12-20). aviationweather.gov returns 204 with no body
+      // for a station that reports nothing, and it takes 4.8-11.2 s to decide that (measured). Classifying the 204
+      // as http_other put a perfectly good "no observation" into fail_class_counts and sent the walk on to the next
+      // candidate with the budget already gone - which is why every WEATHER_CHECK_TEMPERATURE ask took 9,002 ms.
+      // Returning "" here keeps it out of the failure classes; the caller records it as an empty station and moves on.
+      if(!res.body){ if(res.ok) return ""; note(weatherHttpClass(res.status)); throw Error("weather source unavailable"); }
+      if(!res.ok){note(weatherHttpClass(res.status));throw Error("weather source unavailable");}
       const reader=res.body.getReader();const parts:Uint8Array[]=[];let size=0;
       while(true){const part=await reader.read();if(part.done)break;size+=part.value.byteLength;if(size>2097152){void reader.cancel().catch(()=>{});throw Error("weather body limit");}parts.push(part.value);}
       return Buffer.concat(parts).toString("utf8");
@@ -138,6 +144,7 @@ interface WeatherCheckLog {
   stationRankOfFirstFail: number | null;
   fellThrough: boolean;
   startedAtMs: number;
+  stationAttemptBudgetMs?: number | null;
   parseReason?: "stale" | "no_temp" | "bad_format" | "other";
 }
 function logWeatherCheckFailed(l: WeatherCheckLog): void {
@@ -154,6 +161,7 @@ function logWeatherCheckFailed(l: WeatherCheckLog): void {
       tried_count: countBucket(l.tried),
       candidates_bucket: countBucket(l.candidates),
       used_icao_fallthrough: l.fellThrough,
+      station_attempt_budget_ms: l.stationAttemptBudgetMs ?? null,
       elapsed_ms_bucket: checkElapsedBucket(Date.now() - l.startedAtMs),
       ...(l.parseReason === undefined ? {} : { parse_reason: l.parseReason }),
     }));
@@ -188,6 +196,12 @@ export async function handleWeatherCheck(query: Record<string, string | undefine
     return unmeasuredAnswer(INTENT, code, reason, WEATHER_EMPTY);
   }
 }
+// EACH STATION GETS A SHARE, NOT THE REMAINDER (2026-12-20). aviationweather.gov takes 4.8-11.2 s to answer 204 for
+// a station that reports nothing (measured), and the old code handed every attempt the whole remaining budget, so the
+// first slow station consumed the ask and every later candidate got zero time. The share is what remains divided by the
+// candidates still to try, capped so a healthy station (40-260 ms when it has data) is never cut off by the cap.
+const STATION_ATTEMPT_MAX_MS = 1500;
+const STATION_ATTEMPT_MIN_MS = 400;
 const MODEL_TIMEOUT_MS = 6000;
 /** The least remaining source budget a model read may be started on. Below this the station path answers instead. */
 const MODEL_BUDGET_FLOOR_MS = 1200;
@@ -303,7 +317,10 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   let stationRankOfFirstFail: number | null = null;
   let attemptsStarted = 0;
   let stationAttempts = 0;
-  const fetchText=(url:string)=>readWeatherText(url,sourceDeadline,(c)=>{
+  // The share the last station attempt was given. Reported so a reader can see the answer was bounded by the share
+  // rather than lucky.
+  let stationAttemptBudgetMs: number | null = null;
+  const fetchText=(url:string,deadline:number=sourceDeadline)=>readWeatherText(url,deadline,(c)=>{
     lastFetchClass=c;
     failClassCounts[c]=(failClassCounts[c]??0)+1;
     if(firstFailClass===null){firstFailClass=c;budgetLeftAtFirstFailMs=Math.max(0,sourceDeadline-Date.now());stationRankOfFirstFail=stationAttempts;}
@@ -400,13 +417,16 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
     let body = "";
     let lastError: { code?: string; reason?: string } | null = null;
     let winner: string | null = null;
-    for (const id of ids) {
+    for (const [index, id] of ids.entries()) {
       tried.push(id);
       stationAttempts+=1;
       const metarUrl = `https://aviationweather.gov/api/data/metar?ids=${id}&format=json`;
+      const remainingMs = Math.max(0, sourceDeadline - Date.now());
+      const candidatesLeft = Math.max(1, ids.length - index);
+      stationAttemptBudgetMs = Math.max(STATION_ATTEMPT_MIN_MS, Math.min(STATION_ATTEMPT_MAX_MS, Math.floor(remainingMs / candidatesLeft)));
       let text: string;
       try {
-        text = await fetchText(metarUrl);
+        text = await fetchText(metarUrl, Math.min(sourceDeadline, Date.now() + stationAttemptBudgetMs));
       } catch (e) {
         lastError = e as { code?: string };
         continue;
@@ -481,7 +501,7 @@ async function weatherCheck(query: Record<string, string | undefined>): Promise<
   if (winner === null && !model) {
     const failLog = (reason: WeatherCheckLog["reason"], extra: Partial<WeatherCheckLog> = {}) => logWeatherCheckFailed({
       reason, fetchClass: lastFetchClass ?? "none", firstFailClass, failClassCounts, attemptsStarted, budgetLeftAtFirstFailMs, stationRankOfFirstFail, tried: tried.length, candidates: candidates.length,
-      fellThrough: fellThroughFrom !== null, startedAtMs, ...extra });
+      fellThrough: fellThroughFrom !== null, startedAtMs, stationAttemptBudgetMs, ...extra });
     if (lastError && lastError.code === "UPSTREAM_UNREACHABLE") {
       failLog("metar_unreachable");
       throw upstreamUnavailable("METAR_UNREACHABLE", "the aviationweather.gov METAR feed could not be reached");
