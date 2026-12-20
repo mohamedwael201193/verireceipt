@@ -5149,7 +5149,11 @@ describe('A1 handler (stubbed upstream): form filter, amendments, residue guard,
       const { n, r, calls } = await count(q);
       expect(n, JSON.stringify(q)).toBe(1);
       expect(r.form_type).toBe('10-K');
-      expect(r.answer).toContain('Form 10-K filing');
+      // The sentence was reworded deliberately in f6254bb (REGULATORY_FILING_MONITOR: one count, stated once): the form
+      // is now named inside the surviving sentence and the noun agrees with the count. Pinned to the live wording, not to
+      // a substring both wordings satisfy - "1 matching SEC EDGAR filings (by type:" (the old text) must not pass here.
+      expect(r.answer).toContain('has 1 matching SEC EDGAR filing for Form 10-K');
+      expect(r.answer).not.toContain('matching SEC EDGAR filings (by type: 10-K: 1)');
       expect(calls.fedreg).toBe(0);
       expect(calls.pages).toBe(0); // 2023 lies inside the recent block
     }
