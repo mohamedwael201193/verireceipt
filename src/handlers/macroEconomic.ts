@@ -289,6 +289,37 @@ const COUNTRY_ALIASES: Record<string, string> = {
   kyrgyzstan: "KG",
   slovakia: "SK",
   "slovak republic": "SK",
+  // Official long forms and common variants (2026-12-20). Each one was a 422 COUNTRY_NOT_FOUND on a well-formed
+  // ask. The list stays a table of NAMES, never a prefix or fuzzy rule: "congo" is absent on purpose, because two
+  // real countries answer to it and picking one would put a wrong country's number behind a receipt.
+  "arab republic of egypt": "EG",
+  "egypt arab republic of": "EG",
+  "republic of korea": "KR",
+  "korea, republic of": "KR",
+  "korea south": "KR",
+  "north korea": "KP",
+  "democratic peoples republic of korea": "KP",
+  "islamic republic of iran": "IR",
+  "iran islamic republic of": "IR",
+  "republic of moldova": "MD",
+  "united republic of tanzania": "TZ",
+  "plurinational state of bolivia": "BO",
+  "bolivarian republic of venezuela": "VE",
+  "democratic republic of the congo": "CD",
+  "democratic republic of congo": "CD",
+  "drc": "CD",
+  "the gambia": "GM",
+  "the bahamas": "BS",
+  "micronesia": "FM",
+  "federated states of micronesia": "FM",
+  "burma": "MM",
+  "swaziland": "SZ",
+  "macedonia": "MK",
+  "ksa": "SA",
+  "cote divoire": "CI",
+  "vietnam, rep.": "VN",
+  "gambia": "GM",
+  "bahamas": "BS",
 };
 
 interface WbCountry {
@@ -419,6 +450,21 @@ async function loadCatalog(deadline:number, canStart:()=>boolean=()=>true): Prom
 }
 
 /**
+ * Fold a country input the way a person writes it, not the way the catalog spells it: case, spacing and
+ * DIACRITICS. "Türkiye" and "Turkiye" are the same country, and until 2026-12-20 the accented form was a
+ * 422 COUNTRY_NOT_FOUND in 6.7 ms, before any upstream call (measured: 17:40:05Z on 768e1df). The raw input
+ * is what the receipt keeps; this is only the comparison key.
+ */
+function foldCountryText(input: string): string {
+  return input
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
  * Resolve a country input to a non-aggregate WB country. Exact
  * case-insensitive match on ISO-2 / ISO-3 / WB name, then the alias
  * table. Returns null when nothing matches.
@@ -427,13 +473,13 @@ export function resolveCountry(
   countries: WbCountry[],
   input: string,
 ): WbCountry | null {
-  const q = input.trim().toLowerCase().replace(/\s+/g, " ");
+  const q = foldCountryText(input);
   const real = countries.filter((c) => !c.isAggregate);
   for (const c of real) {
     if (c.iso2Code.toLowerCase() === q || c.iso3.toLowerCase() === q) return c;
   }
   for (const c of real) {
-    if (c.name.toLowerCase() === q) return c;
+    if (foldCountryText(c.name) === q) return c;
   }
   const aliasIso = COUNTRY_ALIASES[q];
   if (aliasIso) {
@@ -790,7 +836,8 @@ export async function handleMacro(
   const seriesKey = macroSeriesKey(country.iso3 || country.id, series.id, requestedYear);
   const wbFields = {
     indicator, indicator_id: series.id, indicator_input: indicatorInput,
-    country: country.name, country_iso3: country.iso3 || country.id,
+    // The ask as it came: folding is a comparison key, never a rewrite of what was asked.
+    country: country.name, country_iso3: country.iso3 || country.id, country_input: countryRaw,
     unit: series.unit, year: requestedYear ?? null,
   };
   const wbClass = { alias_known: true, matched_series: series.id, indicator_selection: closest ? 'closest' : 'exact' };
