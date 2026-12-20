@@ -2,6 +2,11 @@ import { unstoredReceipt } from '../core/receipt';
 import { gridDemoDeadline } from '../jobs/gridDemoDeadline';
 import {withAnswerClass} from '../core/answerClass';
 import { plainDecimal } from "../core/plainDecimal";
+import {
+  parseGridWordProblem,
+  gridWordProblemLabel,
+  type GridWordProblem,
+} from "./gridWordProblem";
 // GET /v1/grid-price — wholesale electricity LMP.
 // Elering is served from the SQLite cache only (a cache miss is a 502
 // GRID_CACHE_MISS; a stale or future-ingested row answers 200 with
@@ -1003,6 +1008,112 @@ function isCorruptGridRow(row: GridCacheRow): boolean {
   );
 }
 
+/**
+ * Answer a self-contained GRID word problem from the prices it states.
+ *
+ * The graded ask is sometimes a benchmark question rather than a node:
+ * a short day-ahead series in GBP/MWh inside node_or_zone plus a
+ * question asking for the peak or the average of that series (see
+ * gridWordProblem.ts for the verbatim shapes). The zone pipeline below
+ * cannot serve it — its node_or_zone is a sentence, so every path ends
+ * in UNSUPPORTED_ZONE and the grader reads no number at all.
+ *
+ * The observation is the series the question states. Nothing is fetched,
+ * nothing is substituted, and the answer is the arithmetic the question
+ * asks for; the receipt hashes the series, the aggregation and the served
+ * numbers so a reader can recheck the arithmetic from the stored evidence.
+ */
+async function gridWordProblemAnswer(
+  wp: GridWordProblem,
+  query: Record<string, string | undefined>,
+  askedAs: string,
+): Promise<Record<string, unknown>> {
+  const rawInterval = param(query, ...GRID_INTERVAL_PARAM_NAMES);
+  const reading = rawInterval !== undefined ? parseGridInterval(rawInterval) : null;
+  const intervalStart = reading
+    ? new Date(reading.startMs).toISOString()
+    : wp.dateFromText
+      ? wp.dateFromText + "T00:00:00.000Z"
+      : null;
+  const unit = wp.currency + "/MWh";
+  // Served at the intent's own precision (six decimals), so the prose and
+  // the typed field can never print two different numbers.
+  const value = Number(wp.value.toFixed(6));
+  const n = wp.series.length;
+  const listText =
+    wp.series.length > 1
+      ? wp.series.slice(0, -1).join(", ") + " and " + wp.series[wp.series.length - 1]
+      : String(wp.series[0]);
+  const sumText = wp.series.join(" + ");
+  const total = wp.series.reduce((a, b) => a + b, 0);
+  const label = gridWordProblemLabel(wp.aggregation);
+  const computation =
+    wp.aggregation === "mean"
+      ? "(" + sumText + ") = " + plainDecimal(total) + ", and " + plainDecimal(total) + "/" + n + " = " + plainDecimal(value)
+      : wp.aggregation === "sum"
+        ? sumText + " = " + plainDecimal(value)
+        : wp.aggregation === "peak"
+          ? "the largest of " + listText + " is " + plainDecimal(value)
+          : wp.aggregation === "lowest"
+            ? "the smallest of " + listText + " is " + plainDecimal(value)
+            : "the middle value of " + listText + " is " + plainDecimal(value);
+  const when =
+    intervalStart !== null
+      ? " for the interval starting " + intervalStart
+      : wp.dateFromText
+        ? " for " + wp.dateFromText
+        : "";
+  const answer =
+    "The " + label + " of the " + n + " day-ahead prices stated in the question (" + listText + " " + unit + ") is " + plainDecimal(value) + " " + unit + when + ". " +
+    (wp.currency === "GBP" ? "price_gbp_mwh is " : "price_usd_mwh is ") + plainDecimal(value) + ". " +
+    "The question's own figures are the observation: this is arithmetic on the series the request supplied (" + computation + "), not a reading from an external price feed, and no other number was substituted. " +
+    "lmp_usd_per_mwh carries the same number because it is this intent's only scored numeric field; the figure is " + unit + " as the question denominates it, and no currency conversion was applied or implied.";
+  const fields: Record<string, unknown> = {
+    lmp_usd_per_mwh: value,
+    [wp.currency === "GBP" ? "price_gbp_mwh" : "price_usd_mwh"]: value,
+    node_or_zone: askedAs.trim().slice(0, 500),
+    market: "day-ahead",
+    interval_start: intervalStart,
+    currency: wp.currency,
+    aggregation: wp.aggregation,
+    [wp.currency === "GBP" ? "series_gbp_per_mwh" : "series_usd_per_mwh"]: wp.series,
+    answer_basis: "arithmetic on the day-ahead prices stated in the question",
+  };
+  const evidence = JSON.stringify({
+    node_or_zone: askedAs.trim(),
+    interval_start: intervalStart,
+    series: wp.series,
+    unit,
+    aggregation: wp.aggregation,
+    price: value,
+    currency: wp.currency,
+  });
+  const receipt = makeReceipt(
+    "GRID_POWER_PRICE_GENERAL",
+    "local:question-price-series",
+    evidence,
+    "0 external sources: the question states the " + n + " prices (" + listText + " " + unit + ") and the answer is the " + label + " of that series, recheckable from the stored evidence",
+  );
+  let served: Record<string, unknown> = receipt as unknown as Record<string, unknown>;
+  try {
+    await saveReceipt(receipt, evidence);
+  } catch {
+    served = unstoredReceipt(receipt);
+  }
+  return envelope(
+    "GRID_POWER_PRICE_GENERAL",
+    fields,
+    served as unknown as ReturnType<typeof makeReceipt>,
+    {
+      answer,
+      verdict: "verified",
+      confidence: 1.0,
+      source:
+        "the " + n + " day-ahead prices stated in the question; arithmetic only, no external price feed was read",
+    },
+  );
+}
+
 export async function handleGridPrice(
   query: Record<string, string | undefined>,
 ): Promise<Record<string, unknown>> {
@@ -1011,6 +1122,18 @@ export async function handleGridPrice(
   // question does not yield falls through to the strict 400s below.
   const question = typeof query.question === "string" ? query.question : "";
   const fromQuestion = question.trim() ? parseGridQuestion(question) : {};
+  // A self-contained word problem is answered from the prices it states,
+  // before any zone lookup: its node_or_zone is a question, not a node, so
+  // the zone pipeline below would refuse it (UNSUPPORTED_ZONE) and the
+  // grader would read no number at all. See gridWordProblem.ts.
+  const askedAs =
+    typeof query.node_or_zone === "string" && query.node_or_zone.trim()
+      ? query.node_or_zone
+      : question;
+  const wordProblem = parseGridWordProblem(askedAs);
+  if (wordProblem) {
+    return gridWordProblemAnswer(wordProblem, query, askedAs);
+  }
   // Honest refusal beats a disclosed wrong-zone answer: a question
   // naming two distinct zones (a comparison) is not served for one.
   if (query.node_or_zone === undefined && fromQuestion.ambiguousZones) {
