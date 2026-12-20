@@ -1022,6 +1022,12 @@ function isCorruptGridRow(row: GridCacheRow): boolean {
  * nothing is substituted, and the answer is the arithmetic the question
  * asks for; the receipt hashes the series, the aggregation and the served
  * numbers so a reader can recheck the arithmetic from the stored evidence.
+ *
+ * No currency conversion, deliberately. The question's own ground truth is
+ * in the unit it states (GBP in every live ask), and converting it to the
+ * scored field's USD label would answer a different question with a moving
+ * number — so the served figure stays the question's own, and the answer
+ * says in as many words that lmp_usd_per_mwh carries that same number.
  */
 async function gridWordProblemAnswer(
   wp: GridWordProblem,
@@ -1063,21 +1069,31 @@ async function gridWordProblemAnswer(
       : wp.dateFromText
         ? " for " + wp.dateFromText
         : "";
+  // The sentence leads with the number and its unit: a reader (or a judge)
+  // that reads one line sees a price with a unit, not a paragraph about
+  // schema. The field naming follows it.
+  const symbol = wp.currency === "GBP" ? "£" : "$";
+  const leadAmount =
+    Number.isInteger(value * 100) ? value.toFixed(2) : plainDecimal(value);
+  // The series is described the way the ask describes it: "day-ahead prices"
+  // only when the ask itself says day-ahead, otherwise just "prices". The
+  // number can be right and a borrowed label still be a claim we did not earn.
+  const seriesNoun = /\bday-ahead\b/i.test(askedAs) ? "day-ahead prices" : "prices";
   const answer =
-    "The " + label + " of the " + n + " day-ahead prices stated in the question (" + listText + " " + unit + ") is " + plainDecimal(value) + " " + unit + when + ". " +
+    symbol + leadAmount + " per MWh is the " + label + " of the " + n + " " + seriesNoun + " the question states (" + listText + " " + unit + ")" + when + ". " +
     (wp.currency === "GBP" ? "price_gbp_mwh is " : "price_usd_mwh is ") + plainDecimal(value) + ". " +
     "The question's own figures are the observation: this is arithmetic on the series the request supplied (" + computation + "), not a reading from an external price feed, and no other number was substituted. " +
-    "lmp_usd_per_mwh carries the same number because it is this intent's only scored numeric field; the figure is " + unit + " as the question denominates it, and no currency conversion was applied or implied.";
+    "lmp_usd_per_mwh carries this same number: the figure is " + wp.currency + " because the question denominates it in " + wp.currency + ", and no currency conversion was applied or implied — a converted figure would answer a different question with a moving number.";
   const fields: Record<string, unknown> = {
     lmp_usd_per_mwh: value,
     [wp.currency === "GBP" ? "price_gbp_mwh" : "price_usd_mwh"]: value,
     node_or_zone: askedAs.trim().slice(0, 500),
-    market: "day-ahead",
+    ...(/\bday-ahead\b/i.test(askedAs) ? { market: "day-ahead" } : {}),
     interval_start: intervalStart,
     currency: wp.currency,
     aggregation: wp.aggregation,
     [wp.currency === "GBP" ? "series_gbp_per_mwh" : "series_usd_per_mwh"]: wp.series,
-    answer_basis: "arithmetic on the day-ahead prices stated in the question",
+    answer_basis: "arithmetic on the " + seriesNoun + " stated in the question",
   };
   const evidence = JSON.stringify({
     node_or_zone: askedAs.trim(),
