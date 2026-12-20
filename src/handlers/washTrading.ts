@@ -163,7 +163,7 @@ function parseJson(raw: string): any { try { return JSON.parse(raw); } catch { t
 /** Which pool a returned page names: the exact pool the subject is, or the highest-reserve pool of the token. Both
  * sides of every comparison are folded with one rule, the same one the cache key uses, so a case-sensitive base58
  * mint still matches however the source cases it. */
-function selectFrom(pools: any[], addr: string): { chosen: any; network: string; pool: string; selection: string } {
+export function selectFrom(pools: any[], addr: string): { chosen: any; network: string; pool: string; selection: string } {
   const fold = (t: unknown) => String(t ?? "").toLowerCase();
   const id = (p: any) => fold(p?.id);
   const exact = pools.filter(p => typeof p?.attributes?.address === "string" && fold(p.attributes.address) === fold(addr) && id(p).endsWith("_" + fold(addr)));
