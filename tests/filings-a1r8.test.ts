@@ -592,14 +592,25 @@ describe('A1 r8 LIVE (real SEC EDGAR)', () => {
     expect((await live({ entity: 'Apple Inc.\u201410-K', period: '2023' })).filing_count).toBe(1);
   }, 120_000);
 
-  it('decision 4: the full SEC title + ticker scan (live company_tickers.json, submissions stubbed) has zero misreads', async () => {
+  it('decision 4, bounded live sample: a spread sample of the real SEC title + ticker list has zero misreads', async () => {
+    // THE FULL SCAN MOVED (2026-12-20): it lives in tests-live/filings-title-scan.live.test.ts and runs on a nightly
+    // schedule. A live read whose runtime is set by the SEC's response cannot be a per-commit gate: at base this test
+    // did not finish inside two minutes (exit 124) while its prune counter climbed, so it was a budget failure, not a
+    // deadlock. What stays here is the same logic on the same real data, bounded: the real company_tickers.json, the
+    // real handler, the first twelve titles (the largest filers) plus every 137th title after them. Deterministic, so a
+    // failure is reproducible, and live end to end - the ticker list is fetched, never a fixture.
     const res = await fetch('https://www.sec.gov/files/company_tickers.json', { headers: { 'User-Agent': process.env.SEC_USER_AGENT as string } });
     expect(res.ok).toBe(true);
     const tickers = (await res.json()) as Record<string, { cik_str: number; ticker: string; title: string }>;
-    const r = await scanAllTitles(tickers);
-    console.log(`LIVE title scan: entries=${Object.keys(tickers).length} titles=${r.titles} queries=${r.queries} ambiguous=${r.ambiguousTitles} failures=${r.failures.length}`);
+    const titles = [...new Set(Object.values(tickers).map((e) => e.title))];
+    expect(titles.length).toBeGreaterThan(5000);
+    const sample = [...titles.slice(0, 12), ...titles.filter((_, i) => i % 137 === 0)].slice(0, 90);
+    const r = await scanAllTitles(tickers, '2023', undefined, sample);
+    console.log(`LIVE title scan sample: entries=${Object.keys(tickers).length} sampled=${sample.length} queries=${r.queries} ambiguous=${r.ambiguousTitles} failures=${r.failures.length}`);
     expect(r.failures).toEqual([]);
     expect(r.fedregCalls).toBe(0);
-    expect(r.titles).toBeGreaterThan(5000);
-  }, 900_000);
+    // A sample that shrank to nothing would satisfy every assertion above, so pin its size and the work it did.
+    expect(sample.length).toBeGreaterThanOrEqual(60);
+    expect(r.queries).toBeGreaterThanOrEqual(sample.length * 3);
+  }, 300_000);
 });
