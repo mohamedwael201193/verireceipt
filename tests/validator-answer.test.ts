@@ -45,7 +45,9 @@ it('keeps per-call closed state/outcome and effective balance only in process-lo
  expect(answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',a).answerClass?.validator_outcome).toBe('verified');
  expect(answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',b).answerClass).toEqual({validator_outcome:'cache_hit',validator_state:'finalized',effective_balance:34000000000});
  const e=await handleValidator({validator_index:'bad'}).catch(e=>e);
- expect(answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',e).answerClass).toEqual({validator_outcome:'refused'});
+ // A refused identifier now carries its SHAPE, never its value (2026-12-20): the three INVALID_VALIDATOR_INDEX
+ // asks on 20 Dec could not be diagnosed from the logs at all.
+ expect(answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',e).answerClass).toEqual({validator_outcome:'refused',index_len_bucket:'1-16',has_0x:false,has_comma:false,has_space:false,is_negative:false,is_hex96:false});
  expect(sanitizeAnswerClass('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',{validator_outcome:'PRIVATE',validator_state:'PRIVATE',effective_balance:-1})).toBeUndefined();
  expect(sanitizeAnswerClass('VALIDATOR_PERFORMANCE_VERIFY_GENERAL',Object.defineProperty({},'effective_balance',{get(){throw Error('PRIVATE');}}))).toBeUndefined();
 });
