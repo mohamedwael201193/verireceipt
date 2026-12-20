@@ -75,3 +75,24 @@ describe('everything else still refuses, and says what shape it was', () => {
     expect(s).not.toContain('abab');
   });
 });
+
+describe('reviewer findings, 20 Dec', () => {
+  it('a 96-digit number is not a public key: no a-f means it refuses rather than looking one up', async () => {
+    const seen: string[] = [];
+    const error = await handleValidator({ validator_index: '9'.repeat(96) }, { fetchImpl: transport(seen) }).catch((e) => e);
+    expect(seen).toEqual([]);
+    expect(error).toMatchObject({ code: 'INVALID_VALIDATOR_INDEX', status: 400 });
+  });
+  it('a pubkey-shaped value with one a-f is still accepted', async () => {
+    const seen: string[] = [];
+    await handleValidator({ validator_index: 'a' + '9'.repeat(95) }, { fetchImpl: transport(seen) }).catch(() => undefined);
+    expect(seen.some((u) => u.includes('/validators/0xa' + '9'.repeat(95)))).toBe(true);
+  });
+  it('an out-of-range integer carries its shape too, so the next one is diagnosable', async () => {
+    const error = await handleValidator({ validator_index: '1234567890' }, { fetchImpl: transport([]) }).catch((e) => e);
+    expect(error).toMatchObject({ code: 'MAX_PARAM_VALUE' });
+    expect(answerDiagnostics('VALIDATOR_PERFORMANCE_VERIFY_GENERAL', error).answerClass).toMatchObject({
+      validator_outcome: 'refused', index_len_bucket: '1-16', is_hex96: false,
+    });
+  });
+});
