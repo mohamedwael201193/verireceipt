@@ -8,8 +8,10 @@
 // The catalog rows below are copied VERBATIM from https://api.worldbank.org/v2/country?format=json&per_page=400
 // (fetched 2026-12-20, 296 rows). They are a fixture so this test is fast and offline; the names are the publisher's
 // own, which is the only thing that makes the assertion meaningful.
-import { describe, it, expect } from 'vitest';
-import { resolveCountry } from '../src/handlers/macroEconomic';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
+import { resolveCountry, resolveAggregate, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
 
 type Row = { id: string; iso3: string; iso2Code: string; name: string; isAggregate: boolean };
 const row = (id: string, iso2Code: string, name: string, isAggregate = false): Row => ({ id, iso3: id, iso2Code, name, isAggregate });
@@ -108,5 +110,62 @@ describe('the pair that must still refuse: a resolver that answers for anything 
   it('an aggregate is not a country: this resolver serves countries only', () => {
     expect(resolves('World')).toBeNull();
     expect(resolves('Euro area')).toBeNull();
+  });
+});
+
+describe('aggregates: served from the catalog by name, never by a hardcoded code', () => {
+  it.each([
+    ['World', 'WLD'],
+    ['world', 'WLD'],
+    ['The World', 'WLD'],
+    ['Euro area', 'EMU'],
+    ['Eurozone', 'EMU'],
+    ['Euro Zone', 'EMU'],
+    ['European Union', 'EUU'],
+    ['EU', 'EUU'],
+    ['Arab World', 'ARB'],
+  ])('%s -> %s', (input, iso3) => {
+    expect(resolveAggregate(CATALOG as never, input)?.iso3).toBe(iso3);
+  });
+
+  it('a made-up aggregate is still a refusal, because the catalog does not carry the name', () => {
+    for (const madeUp of ['World Bank Group', 'Africa', 'Global', 'All countries', 'OECD members', 'Worldwide']) {
+      expect(resolveAggregate(CATALOG as never, madeUp), madeUp).toBeNull();
+    }
+  });
+
+  it('a country name is not an aggregate and an aggregate name is not a country', () => {
+    expect(resolveAggregate(CATALOG as never, 'Turkiye')).toBeNull();
+    expect(resolveCountry(CATALOG as never, 'World')).toBeNull();
+    expect(resolveCountry(CATALOG as never, 'Euro area')).toBeNull();
+  });
+});
+
+describe('the answer never lets an aggregate read as a country', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); });
+
+  it('World answers with a value, and the FIRST thing the sentence says is that it is an aggregate', async () => {
+    // Fixtures are the publisher's own bytes: the World Bank catalog subset and the real WLD GDP observation, fetched
+    // 2026-12-20. The stub serves them, so the assertion is about our sentence, not about the network.
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'World', year: '2023' })) as Record<string, unknown>;
+    expect(out.country_iso3).toBe('WLD');
+    expect(out.country_kind).toBe('aggregate');
+    expect(out.country_input).toBe('World');
+    expect(out.country).toBe('World');
+    expect(String(out.answer).startsWith('World is a World Bank aggregate (WLD), not a single country:')).toBe(true);
+    expect(String(out.answer)).toContain('World in 2023');
+    expect(out.rate_pct).toBeNull();
+  });
+
+  it('a country answer does not carry the aggregate sentence', async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'Turkiye', year: '2023' })) as Record<string, unknown>;
+    expect(out.country_kind).toBe('country');
+    expect(String(out.answer)).not.toContain('is a World Bank aggregate');
   });
 });
