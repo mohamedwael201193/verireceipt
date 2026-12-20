@@ -1,6 +1,6 @@
 import {it,expect,vi,afterEach} from 'vitest';
 import {readFileSync} from 'node:fs';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveAnswerCapture:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
 import {saveReceipt} from '../src/core/storage';
 import {handleFinancialData} from '../src/handlers/financialData';
 import {FINANCIAL_COINS} from '../src/handlers/financialCoins';

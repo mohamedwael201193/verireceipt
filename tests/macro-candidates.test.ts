@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {it,expect,vi,afterEach} from 'vitest';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveAnswerCapture:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
 import {macroCandidateIds} from '../src/handlers/macroCandidates';
 import {catalog,WDI_IDS} from '../src/data/wdiCatalog';
 import {answerDiagnostics,sanitizeAnswerClass} from '../src/core/answerClass';
