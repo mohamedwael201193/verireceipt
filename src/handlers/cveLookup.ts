@@ -28,10 +28,20 @@ function assessment(data: Obj | undefined, assessor: string): Assessment | null 
       typeof data.vectorString !== "string" || !data.vectorString.startsWith(`CVSS:${data.version}/`)) return null;
   return { score: data.baseScore, version: data.version, vector: data.vectorString, assessor };
 }
+/** A source ANSWERED and holds no record for this id (2026-12-20). NVD signals that with a 200 whose
+ *  vulnerabilities array has no matching entry, not with a 404, so the request cannot be read as an outage on that
+ *  basis alone. Distinct from a generic parse failure, which stays an outage. */
+export class NoCveRecord extends Error {}
 export function parseNvdCve(id: string, url: string, raw: string): SourceRecord {
   const json = JSON.parse(raw) as Obj;
   if (!Array.isArray(json.vulnerabilities)) throw new Error("malformed NVD result");
   const cve = json.vulnerabilities.find((v: Obj) => v.cve?.id === id)?.cve;
+  // Only an EMPTY result set is "this source holds no record". A non-empty array with no matching id is a source
+  // answering about something else, which stays a genuine failure: folding it in would let a wrong-id body read as
+  // an answer that the CVE does not exist.
+  const vulnerabilities = json.vulnerabilities as unknown[];
+  const totalResults = typeof json.totalResults === "number" ? json.totalResults : undefined;
+  if (!cve && (vulnerabilities.length === 0 || totalResults === 0)) throw new NoCveRecord("NVD holds no record for the requested CVE ID");
   if (!cve) throw new Error("NVD record does not match requested CVE ID");
   if (cve.vulnStatus === "Rejected") throw new RejectedCveRecord("NVD record is rejected");
   let selected: Assessment | null = null;
@@ -146,7 +156,8 @@ function logCveSourceFailure(outcomes: Array<PromiseSettledResult<SourceRecord> 
  *  not a 404, so one of those still keeps the request an upstream failure. */
 function everySourceSaidNotFound(outcomes: Array<PromiseSettledResult<SourceRecord> | undefined>): boolean {
   const asked = outcomes ?? [];
-  return asked.length > 0 && asked.every((r) => r?.status === 'rejected' && publicSourceStatus((r as PromiseRejectedResult).reason) === 404);
+  return asked.length > 0 && asked.every((r) => r?.status === 'rejected'
+    && (publicSourceStatus((r as PromiseRejectedResult).reason) === 404 || (r as PromiseRejectedResult).reason instanceof NoCveRecord));
 }
 /** The slots that actually made a request. A source disabled by policy is a rejected slot that never asked, and it must
  *  not be read as "did not say 404" - that would restore the 502 for every nonexistent id whenever NVD is off. */
