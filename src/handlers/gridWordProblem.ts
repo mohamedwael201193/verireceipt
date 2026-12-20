@@ -25,6 +25,18 @@
 // for anything that is not exactly that shape, so a real node_or_zone
 // ("TH_NP15_GEN-APND", "HB_WEST", "EE", "CAISO") and a prose question
 // that names a zone keep their existing path untouched.
+//
+// The parse is deliberately narrow, and the narrowness is the point: a
+// permissive version of this is worse than today's zero, because it would
+// answer a real settlement-point ask with a confident number for an hour
+// nobody read. Three bindings carry that:
+//   - the series bracket must be immediately followed by its own unit
+//     ("[88, 92] GBP/MWh"), so a list of hours or a list of zones followed
+//     by an unrelated unit is not a price series;
+//   - the question must ask for a price, and must ask for the same unit the
+//     series is denominated in, so no conversion is ever implied;
+//   - exactly one recognised aggregation word must appear in the question;
+//     absent or contradictory means no answer, never a default to mean.
 
 /** The aggregation the question asks for. Closed set: an unrecognised or
  *  contradictory request is not answered here, it falls through to the
@@ -46,13 +58,17 @@ export interface GridWordProblem {
   value: number;
 }
 
-/** A bracketed run of numbers: "[88, 92, 140, 97]". Bounded so a large
- *  JSON blob in the request cannot be mistaken for a price series. */
-const BRACKET_RE = /\[([^[\]]{1,240})\]/;
+/** A bracketed run of numbers IMMEDIATELY followed by its price-per-MWh
+ *  unit: "[88, 92, 140, 97] GBP/MWh". The bracket and the unit must be
+ *  adjacent, because that adjacency is the only thing that distinguishes a
+ *  price series from any other list a question may carry — a probe reading
+ *  "HB_WEST over [1, 2, 3, 4] hours in GBP/MWh" has one bracket and one
+ *  unit too, and tying them together is what stops it being answered as
+ *  prices. Bounded so a large JSON blob cannot be mistaken for a series. */
+const SERIES_UNIT_RE = /\[([^[\]]{1,240})\]\s*(GBP|£|USD|\$)\s*(?:\/|per\s+)\s*MWh\b/i;
 
-/** The unit the series is denominated in. GBP is what the live asks use;
- *  USD is accepted because the intent's own field is USD-denominated and a
- *  future ask may state dollars, and both are handled identically. */
+/** A unit anywhere in a sentence, used only to check that the question asks
+ *  for the same unit the series is denominated in. */
 const UNIT_RE = /(GBP|£|USD|\$)\s*(?:\/|per\s+)\s*MWh\b/i;
 
 const AGGREGATIONS: ReadonlyArray<{ kind: GridWordProblemAggregation; re: RegExp }> = [
@@ -128,20 +144,25 @@ export function parseGridWordProblem(text: string | undefined | null): GridWordP
   const body = text.trim();
   if (body.length < 40 || !body.includes("[")) return null;
 
-  const bracket = BRACKET_RE.exec(body);
-  if (!bracket) return null;
-  const series = parseSeries(bracket[1]);
+  const match = SERIES_UNIT_RE.exec(body);
+  if (!match) return null;
+  const series = parseSeries(match[1]);
   if (!series) return null;
-
-  const unit = UNIT_RE.exec(body);
-  if (!unit) return null;
-  const currency: "GBP" | "USD" = /^(GBP|£)$/i.test(unit[1]) ? "GBP" : "USD";
+  const currency: "GBP" | "USD" = /^(GBP|£)$/i.test(match[2]) ? "GBP" : "USD";
 
   const asked = questionSentences(body);
   if (!asked) return null;
   // The question must actually ask about a price: a series plus a question
   // about something else is not this shape.
   if (!/\bprices?\b|\bprice\b/i.test(asked)) return null;
+  // A question that asks for a different unit than the series is denominated
+  // in wants a conversion, not an aggregation. Refusing is the only answer
+  // that does not serve a number in the wrong unit.
+  const askedUnit = UNIT_RE.exec(asked);
+  if (askedUnit) {
+    const askedCurrency = /^(GBP|£)$/i.test(askedUnit[1]) ? "GBP" : "USD";
+    if (askedCurrency !== currency) return null;
+  }
 
   const hits = AGGREGATIONS.filter((a) => a.re.test(asked)).map((a) => a.kind);
   const distinct = [...new Set(hits)];
