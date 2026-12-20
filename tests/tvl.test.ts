@@ -5517,6 +5517,9 @@ describe('the answer never claims liveness it does not have', () => {
     // The sentence says WHY this is a history point, not merely that it is one: "latest history point" alone reads as a
     // choice we made, and the reason is the difference between a disclosed limitation and an honest one.
     expect(String(out.answer)).toContain(' - the live chains value was unusable at read time.');
+    expect(String(out.answer)).toMatch(/unusable at read time\.$/);
+    expect(String(out.answer)).not.toContain('undefined');
+    expect((String(out.answer).match(/ - /g) ?? []).length).toBe(1);
     await __awaitTvlProtocolFillForTests();
   });
 
@@ -5526,8 +5529,16 @@ describe('the answer never claims liveness it does not have', () => {
     expect(out.data_status).toBeUndefined();
     expect(String(out.answer)).toContain('read live at');
     expect(String(out.answer)).not.toContain('latest history point at');
-    // A live read carries no degradation clause: the note is for the degraded path only.
+    // A live read carries no degradation clause, and asserting the ABSENCE of the note text is not enough: an optional
+    // parameter appending to a shared template can emit the separator with nothing after it (" - undefined"). Pin the
+    // SHAPE instead - the sentence ends at its timestamp, and no separator appears at all.
     expect(String(out.answer)).not.toContain('unusable at read time');
+    // The live sentence ends its read clause at the timestamp ("... read live at <t> UTC.") and carries no separator;
+    // a chain split may follow in its own sentence, so pin the clause rather than the end of the string.
+    expect(String(out.answer)).toMatch(/read live at [^.]*UTC\./);
+    expect(String(out.answer)).not.toContain(' - ');
+    // ...and the degraded sentence uses exactly one separator, with the clause after it.
+    expect(String(out.answer)).not.toContain('undefined');
     await __awaitTvlProtocolFillForTests();
   });
 
