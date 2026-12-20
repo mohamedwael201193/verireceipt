@@ -255,6 +255,32 @@ const PATCH_EMPTY = { conclusion: null, passed: null, commit: null, pipeline: nu
 function patchUnmeasured(code: string, reason: string, raw?: string): Promise<Record<string, unknown>> {
   return unmeasuredAnswer(INTENT, code, reason, PATCH_EMPTY).then((out) => raw === undefined ? out : withAnswerClass(out, INTENT, patchInputClass(raw)));
 }
+/** GITHUB'S 404 ON AN EXACT REFERENCE IS A MEASUREMENT, NOT A MISS (2026-12-20). A refusal that is a COMPLETE
+ *  measurement becomes a 200 carrying that measurement; a refusal that rests on a partial or ranked read stays a
+ *  refusal. This is the exact case: one repository, one commit/pull/run identifier, asked directly, answered 404.
+ *  It is used ONLY for that identifier fetch - a 404 on a check-runs or status sub-read is not a statement that the
+ *  commit does not exist, and must never produce this answer. */
+async function patchNotFoundMeasured(owner: string, repo: string, kind: string, reference: string, url: string): Promise<Record<string, unknown>> {
+  const what = kind === "pr" ? "pull request" : kind === "run" ? "Actions run" : "commit";
+  const evidence = JSON.stringify({ http_status: 404, source_url: url, requested: `${owner}/${repo} ${what} ${reference}`, observation: "GitHub answered 404 for this exact reference; no CI result exists to read" });
+  const receipt = makeReceipt(INTENT, url, evidence, "GitHub HTTP 404 on an exact reference");
+  try { await saveReceipt(receipt, evidence); } catch { return patchUnmeasured("PATCH_NOT_FOUND", FAILURE_REASONS.PATCH_NOT_FOUND); }
+  return envelope(INTENT, {
+    conclusion: "not_found",
+    measured: true,
+    patch_exists: false,
+    repository: `${owner}/${repo}`,
+    reference_kind: what,
+    reference,
+    source_url: url,
+  }, receipt, {
+    answer: `GitHub has no ${what} ${reference} in ${owner}/${repo}: the exact reference was requested and GitHub answered 404, so no CI result exists to read. This says nothing about other references.`,
+    verdict: "not_found",
+    confidence: 1.0,
+    source: "GitHub REST API (HTTP 404 on an exact reference)",
+  });
+}
+
 const FAILURE_REASONS: Record<string, string> = {
   PATCH_NOT_FOUND: "GitHub has no repository, commit, pull request or run matching that reference, so no CI result was read",
   GITHUB_RATE_LIMITED: "GitHub's unauthenticated API refused the request (rate limit), so no CI result was read",
@@ -294,7 +320,13 @@ async function verifyCodePatch(query: Record<string, string | undefined>): Promi
   let prUrl: string | null = null;
   if (ref.kind !== "commit" || !/^[0-9a-f]{40}$/i.test(ref.ref)) {
     const prApi = ref.kind === "pr" ? `${base}/pulls/${ref.ref}` : ref.kind === "run" ? `${base}/actions/runs/${ref.ref}` : `${base}/commits/${encodeURIComponent(ref.kind === "head" ? "HEAD" : ref.ref)}`;
-    prRaw = await fetchText(prApi).catch((err: unknown) => githubLookupError(err, "repository, commit, pull request or run"));
+    try { prRaw = await fetchText(prApi); }
+    catch (err: unknown) {
+      // fetchText turns GitHub's 404 into PATCH_NOT_FOUND, so the code is the signal here, not the status.
+      // Only this exact-identifier read earns the measured answer. Everything else keeps the old path.
+      if (err instanceof ApiError && err.code === "PATCH_NOT_FOUND") return patchNotFoundMeasured(ref.owner, ref.repo, ref.kind, ref.ref, prApi);
+      githubLookupError(err, "repository, commit, pull request or run");
+    }
     const pr = githubJson(prRaw) as { head?: { sha?: unknown }; head_sha?: unknown; sha?: unknown; html_url?: unknown };
     const resolvedSha = ref.kind === "pr" ? pr.head?.sha : ref.kind === "run" ? pr.head_sha : pr.sha;
     if (typeof resolvedSha !== "string" || !/^[0-9a-f]{40}$/i.test(resolvedSha)) {
