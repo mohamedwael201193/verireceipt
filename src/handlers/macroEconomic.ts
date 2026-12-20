@@ -465,6 +465,22 @@ function foldCountryText(input: string): string {
 }
 
 /**
+ * The year forms this intent accepts (2026-12-20): a bare four-digit year, and a FISCAL year written as "FY2023",
+ * "FY 2023" or "fiscal 2023" - all three mean the calendar year 2023 in this data, and no other reading is guessed.
+ * Ranges ("2023-2024"), relative phrases ("last year", "this year") and short forms ("23", "FY23") return null and are
+ * refused with a sentence naming the accepted forms. A relative year is a question about the calendar, not about the
+ * data, and answering it with our clock would put our guess inside the number.
+ */
+export function parseMacroYear(raw: string): number | null {
+  const s = raw.trim();
+  const bare = /^(\d{4})$/.exec(s);
+  if (bare) return Number(bare[1]);
+  const fiscal = /^(?:fy\s*|fiscal\s+)(\d{4})$/i.exec(s);
+  if (fiscal) return Number(fiscal[1]);
+  return null;
+}
+
+/**
  * Resolve a country input to a non-aggregate WB country. Exact
  * case-insensitive match on ISO-2 / ISO-3 / WB name, then the alias
  * table. Returns null when nothing matches.
@@ -764,12 +780,22 @@ export async function handleMacro(
   let closest=normalizeIndicator(indicatorRaw,true)===null;
   let series = indicator === null ? undefined : SERIES[indicator];
   const indicatorNormalized = indicatorInput !== undefined && indicatorInput !== SUPPORTED_INDICATOR;
-  if (yearRaw !== undefined && !/^\d{4}$/.test(yearRaw)) {
-    throw badRequest("INVALID_YEAR", "year must be a 4-digit calendar year (1960-2100)");
+  const parsedYear = yearRaw === undefined ? undefined : parseMacroYear(yearRaw);
+  if (yearRaw !== undefined && parsedYear === null) {
+    // A refusal that does not say what would have worked is the same defect as the country gate, just quieter
+    // (parent ruling 2026-12-20). Ranges and relative phrases stay refused: resolving "last year" against our clock
+    // would put our guess inside their number, and a range is a different question from a year.
+    throw badRequest(
+      "INVALID_YEAR",
+      `year must be a 4-digit calendar year between 1960 and 2100, optionally with a fiscal prefix ("FY2023", "FY 2023", "fiscal 2023"). Received ${JSON.stringify(yearRaw)}. Ranges ("2023-2024") and relative phrases ("last year", "this year") are not resolved against our clock, because that would put our guess inside the number.`,
+    );
   }
-  const requestedYear = yearRaw === undefined ? undefined : Number(yearRaw);
+  const requestedYear: number | undefined = parsedYear ?? undefined;
   if (requestedYear !== undefined && (requestedYear < 1960 || requestedYear > 2100)) {
-    throw badRequest("INVALID_YEAR", "year must be between 1960 and 2100");
+    throw badRequest(
+      "INVALID_YEAR",
+      `year must be between 1960 and 2100; the World Bank series this intent serves do not start before 1960. Received ${JSON.stringify(yearRaw)}.`,
+    );
   }
 
   let countries: WbCountry[];
