@@ -9,13 +9,15 @@
 // (fetched 2026-12-20, 296 rows). They are a fixture so this test is fast and offline; the names are the publisher's
 // own, which is the only thing that makes the assertion meaningful.
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
-import { resolveCountry, resolveAggregate, parseMacroYear, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
+import { resolveCountry, resolveAggregate, countryMissReason, parseMacroYear, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
 
 type Row = { id: string; iso3: string; iso2Code: string; name: string; isAggregate: boolean };
 const row = (id: string, iso2Code: string, name: string, isAggregate = false): Row => ({ id, iso3: id, iso2Code, name, isAggregate });
 const CATALOG: Row[] = [
+  row('GBR', 'GB', 'United Kingdom'),
+  row('USA', 'US', 'United States'),
   row('TUR', 'TR', 'Turkiye'),
   row('CIV', 'CI', "Cote d'Ivoire"),
   row('KOR', 'KR', 'Korea, Rep.'),
@@ -224,5 +226,77 @@ describe('year forms: a fiscal prefix is a year, a range and a relative phrase a
     expect(caught?.code).toBe('INVALID_YEAR');
     expect(String(caught?.message)).toContain('between 1960 and 2100');
     expect(String(caught?.message)).not.toContain('fiscal prefix');
+  });
+});
+
+describe('name plus code: "United Kingdom (GBR)" is how the evaluator writes it', () => {
+  it.each([
+    ['United Kingdom (GBR)', 'GBR'],
+    ['Egypt (EGY)', 'EGY'],
+    ['Turkiye (TUR)', 'TUR'],
+    ['Saudi Arabia (SAU)', 'SAU'],
+    ['GBR', 'GBR'],
+    ['egypt (egy)', 'EGY'],
+    ['United Kingdom (GB)', 'GBR'],
+  ])('%s -> %s', (input, iso3) => {
+    expect(resolves(input)).toBe(iso3);
+  });
+
+  it('a parenthetical that is not a code falls back to the name, and is not silently stripped', () => {
+    expect(resolves('Turkiye (country)')).toBe('TUR');
+  });
+
+  it('a code the catalog does not carry refuses, and says the code is the problem', () => {
+    expect(resolves('United Kingdom (XYZ)')).toBeNull();
+    expect(countryMissReason(CATALOG as never, 'United Kingdom (XYZ)')).toBe('code_not_in_catalog');
+  });
+
+  it('a name and a code that disagree refuse rather than pick one, because a wrong country is worse than a refusal', () => {
+    expect(resolves('Egypt (GBR)')).toBeNull();
+    expect(countryMissReason(CATALOG as never, 'Egypt (GBR)')).toBe('code_name_mismatch');
+  });
+});
+
+describe('the refusal explains the reason that actually happened', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); });
+
+  const missSentence = async (country: string, catalog = 'tests/fixtures/macro-aggregate/catalog.json') => {
+    vi.stubGlobal('fetch', async () => new Response(readFileSync(catalog, 'utf8')));
+    try {
+      await handleMacro({ indicator: 'gdp', country, year: '2023' });
+      return null;
+    } catch (e) {
+      return e as { status?: number; code?: string; message?: string };
+    }
+  };
+
+  it('a plain country miss does NOT mention aggregates at all', async () => {
+    const e = await missSentence('Wakanda');
+    expect(e?.code).toBe('COUNTRY_NOT_FOUND');
+    expect(String(e?.message)).toContain('no country in the World Bank catalog matches "Wakanda"');
+    expect(String(e?.message)).toContain('"United Kingdom (GBR)"');
+    expect(String(e?.message)).not.toContain('aggregate');
+  });
+
+  it('a name-plus-code refusal names the code, not the aggregate rule', async () => {
+    const e = await missSentence('United Kingdom (XYZ)');
+    expect(String(e?.message)).toContain('is not a code the World Bank catalog carries');
+    expect(String(e?.message)).not.toContain('aggregate');
+  });
+
+  it('an aggregate that the catalog does not carry gets the aggregate sentence, and only then', async () => {
+    // A catalog with no aggregate rows at all: "EU" is an aggregate alias whose target is absent.
+    const noAggregates = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    const parsed = JSON.parse(noAggregates) as [Record<string, unknown>, Array<Record<string, unknown>>];
+    const onlyCountries: [Record<string, unknown>, Array<Record<string, unknown>>] = [
+      parsed[0],
+      parsed[1].filter((r) => (r?.region as { value?: string } | undefined)?.value !== 'Aggregates'),
+    ];
+    const path = '/tmp/macro-catalog-no-aggregates.json';
+    writeFileSync(path, JSON.stringify(onlyCountries));
+    const e = await missSentence('EU', path);
+    expect(e?.code).toBe('COUNTRY_NOT_FOUND');
+    expect(String(e?.message)).toContain('does not carry the aggregate named in "EU"');
+    expect(String(e?.message)).toContain('A World Bank aggregate resolves by the name the catalog carries');
   });
 });
