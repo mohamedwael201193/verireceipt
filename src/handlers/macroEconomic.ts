@@ -531,14 +531,39 @@ export function resolveCountry(
   if (paren) {
     const namePart = paren[1].trim();
     const codePart = paren[2].trim();
-    const byCode = findCountryByCode(countries, codePart);
     const byName = namePart ? resolveCountryCore(countries, namePart) : null;
-    if (byCode && byName && byCode.iso3 !== byName.iso3) return null;
+    const byCode = findCountryByCode(countries, codePart);
+    // THE NAME WINS WHEN THE TWO DISAGREE (parent 2026-12-20), because the name is the field a human wrote and a
+    // parenthetical code is usually derived from it. Nothing is hidden: countryCodeConflict reports the disagreement
+    // and the answer sentence and the receipt both carry it. An ambiguity we can state is answered; one we would have
+    // to hide is refused.
+    if (byName) return byName;
     if (byCode) return byCode;
-    if (COUNTRY_CODE_SHAPE.test(codePart)) return null;
-    return byName;
+    return null;
   }
   return resolveCountryCore(countries, raw);
+}
+
+/**
+ * The disagreement between a name and a parenthetical code, reported so the answer can say what it did (2026-12-20):
+ * either the code names a DIFFERENT country than the name, or the code is not one the catalog carries. Returns null
+ * when there is nothing to disclose.
+ */
+export function countryCodeConflict(
+  countries: WbCountry[],
+  input: string,
+): { code: string; catalogCountry: WbCountry | null } | null {
+  const paren = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(input.trim());
+  if (!paren) return null;
+  const namePart = paren[1].trim();
+  const codePart = paren[2].trim();
+  if (!namePart) return null;
+  const byName = resolveCountryCore(countries, namePart);
+  if (!byName) return null;
+  const byCode = findCountryByCode(countries, codePart);
+  if (byCode && byCode.iso3 === byName.iso3) return null;
+  if (!byCode && !COUNTRY_CODE_SHAPE.test(codePart)) return null;
+  return { code: codePart, catalogCountry: byCode };
 }
 
 /**
@@ -549,7 +574,7 @@ export function resolveCountry(
 export function countryMissReason(
   countries: WbCountry[],
   input: string,
-): "code_name_mismatch" | "code_not_in_catalog" | "aggregate_not_in_catalog" | "not_found" {
+): "code_not_in_catalog" | "aggregate_not_in_catalog" | "not_found" {
   const raw = input.trim();
   const paren = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
   if (paren) {
@@ -557,8 +582,8 @@ export function countryMissReason(
     const codePart = paren[2].trim();
     const byCode = findCountryByCode(countries, codePart);
     const byName = namePart ? resolveCountryCore(countries, namePart) : null;
-    if (byCode && byName && byCode.iso3 !== byName.iso3) return "code_name_mismatch";
-    if (!byCode && COUNTRY_CODE_SHAPE.test(codePart)) return "code_not_in_catalog";
+    // A name that resolves is never a refusal any more: it answers, and any disagreement is disclosed.
+    if (!byName && !byCode && COUNTRY_CODE_SHAPE.test(codePart)) return "code_not_in_catalog";
   }
   const q = foldCountryText(raw);
   const target = AGGREGATE_ALIASES[q];
@@ -889,9 +914,7 @@ export async function handleMacro(
     // aggregate rule.
     const reason = countryMissReason(countries, countryRaw);
     const why =
-      reason === "code_name_mismatch"
-        ? `the name and the code in ${JSON.stringify(countryRaw)} point at two different countries, so neither is used`
-        : reason === "code_not_in_catalog"
+      reason === "code_not_in_catalog"
           ? `the country code in ${JSON.stringify(countryRaw)} is not a code the World Bank catalog carries`
           : reason === "aggregate_not_in_catalog"
             ? `the World Bank catalog does not carry the aggregate named in ${JSON.stringify(countryRaw)}`
@@ -944,6 +967,15 @@ export async function handleMacro(
     series=discovery.series;indicator=discovery.series.name;closest=false;
   }
 
+  // A name and a code that disagree are ANSWERED from the name and disclosed, never refused: an ambiguity we can
+  // state is answered, one we would have to hide is refused (parent 2026-12-20).
+  const codeConflict = country.isAggregate ? null : countryCodeConflict(countries, countryRaw);
+  const conflictFields = codeConflict
+    ? { country_code_in_ask: codeConflict.code, country_code_catalog_iso3: codeConflict.catalogCountry?.iso3 ?? null }
+    : {};
+  const conflictNote = codeConflict
+    ? `The ask was "${countryRaw}", and ${codeConflict.catalogCountry ? `the World Bank catalog maps ${codeConflict.code} to ${codeConflict.catalogCountry.name}` : `${codeConflict.code} is not a code the World Bank catalog carries`}; the NAME was used (${country.name}, ${country.iso3 || country.id}), because the name is the field a human wrote and a code in parentheses is usually derived from it. `
+    : "";
   const iso = country.isAggregate ? country.id : (country.iso2Code || country.id);
   // Official MRNEV selects published, nonempty data. Never guess that
   // the current calendar year already has an annual observation.
@@ -972,6 +1004,7 @@ export async function handleMacro(
     // The ask as it came: folding is a comparison key, never a rewrite of what was asked.
     country: country.name, country_iso3: country.iso3 || country.id, country_input: countryRaw,
     country_kind: country.isAggregate ? "aggregate" : "country",
+    ...conflictFields,
     unit: series.unit, year: requestedYear ?? null,
   };
   const wbClass = { alias_known: true, matched_series: series.id, indicator_selection: closest ? 'closest' : 'exact' };
@@ -1080,6 +1113,7 @@ export async function handleMacro(
     // country-shaped body is the failure mode these two fields exist to prevent.
     country_input: countryRaw,
     country_kind: country.isAggregate ? "aggregate" : "country",
+    ...conflictFields,
     year,
     year_resolution: requestedYear === undefined ? (servedPersisted ? "persisted_observation" : "latest_published_nonempty") : "requested_year",
     as_of: asOf, fetched_at:asOf, ...(observation.stale ? { data_as_of: asOf } : {}), stale:Boolean(observation.stale),
@@ -1102,7 +1136,7 @@ export async function handleMacro(
   }
 
   return withAnswerClass(envelope(INTENT, fields, receiptDoc, {
-    answer: `${observation.stale?`STALE cached World Bank observation for ${year}; acquired ${asOf}, cache age ${Math.floor((Date.now()-Date.parse(asOf))/1000)} seconds, upstream unavailable; not a fresh query. `:''}${country.isAggregate?`${country.name} is a World Bank aggregate (${country.iso3 || country.id}), not a single country: `:''}${indicator==='real interest rate'?'World Bank real interest rate: lending interest rate adjusted for inflation using the GDP deflator, not a policy rate. ':''}${closest?`Closest series used: "${indicator}" (World Bank ${series.id}); requested wording is not an exact supported alias. ${indicator==='trade'?"This is total exports plus imports as %GDP, not exports alone. ":""}`:""}${indicatorNormalized ? `"${indicatorInput}" read as "${indicator}". ` : ""}Mapping: ${indicator} -> World Bank ${series.id}. ${country.name}${requestedYear === undefined ? " latest published observation" : ""}${year === undefined ? "" : ` in ${year}`}: ${hasValue ? `${value} ${series.unit}.${ratePct === null ? " rate_pct is null: this observation is outside the scored 0..100 percent field or is not a percentage." : ""}` : "no data published for the requested observation; rate_pct is null, not zero."}`,
+    answer: `${observation.stale?`STALE cached World Bank observation for ${year}; acquired ${asOf}, cache age ${Math.floor((Date.now()-Date.parse(asOf))/1000)} seconds, upstream unavailable; not a fresh query. `:''}${country.isAggregate?`${country.name} is a World Bank aggregate (${country.iso3 || country.id}), not a single country: `:''}${conflictNote}${indicator==='real interest rate'?'World Bank real interest rate: lending interest rate adjusted for inflation using the GDP deflator, not a policy rate. ':''}${closest?`Closest series used: "${indicator}" (World Bank ${series.id}); requested wording is not an exact supported alias. ${indicator==='trade'?"This is total exports plus imports as %GDP, not exports alone. ":""}`:""}${indicatorNormalized ? `"${indicatorInput}" read as "${indicator}". ` : ""}Mapping: ${indicator} -> World Bank ${series.id}. ${country.name}${requestedYear === undefined ? " latest published observation" : ""}${year === undefined ? "" : ` in ${year}`}: ${hasValue ? `${value} ${series.unit}.${ratePct === null ? " rate_pct is null: this observation is outside the scored 0..100 percent field or is not a percentage." : ""}` : "no data published for the requested observation; rate_pct is null, not zero."}`,
     verdict: observation.stale?"stale":hasValue ? "verified" : "no_data",
     confidence: observation.stale ? 0.5 : hasValue ? 1.0 : 0,
     source: "World Bank API (api.worldbank.org, authoritative publisher)",
