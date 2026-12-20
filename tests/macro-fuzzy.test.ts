@@ -1,6 +1,6 @@
 import {it,expect,vi,afterEach} from 'vitest';
 import {readFileSync} from 'node:fs';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveAnswerCapture:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
 import {handleMacro,normalizeIndicator,resetMacroCachesForTests} from '../src/handlers/macroEconomic';
 import {answerDiagnostics,sanitizeAnswerClass} from '../src/core/answerClass';
 import {buildServer} from '../src/server';
