@@ -1055,7 +1055,7 @@ describe('handleTvl with fixture transport', () => {
     expect(out.protocol_or_chain).toBe('Tezos');
     expect(out.tvl_usd).toBe(123456);
     expect(out.as_of).toBe(LATEST_ISO);
-    expect(String(out.answer)).toMatch(/^Tezos total value locked \(TVL\) is \$123,456\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^Tezos total value locked \(TVL\) is \$123,456\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC - the live chains value was unusable at read time\.$/);
     expect(out.data_status).toBe('latest_history_point_degraded');
     expect(out.source).toBe(
       'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Tezos), latest history point (degraded: no usable live chains value)',
@@ -2308,7 +2308,7 @@ describe('handleTvl round-3 end-to-end (B1/B2 tickers and names)', () => {
     expect(out.tvl_usd).toBe(0);
     expect(out.as_of).toBe(LATEST_ISO);
     expect(out.verdict).toBe('verified');
-    expect(String(out.answer)).toMatch(/^BounceBit total value locked \(TVL\) is \$0\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^BounceBit total value locked \(TVL\) is \$0\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC - the live chains value was unusable at read time\.$/);
     expect(out.data_status).toBe('latest_history_point_degraded');
   });
 
@@ -3770,7 +3770,7 @@ describe('handleTvl round-4 (answer carries the as_of date)', () => {
       return new Response('not found', { status: 404 });
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'ethereum' }, { fetchImpl });
-    expect(String(out.answer)).toMatch(/^Ethereum total value locked \(TVL\) is \$35,974,180,659\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\.$/);
+    expect(String(out.answer)).toMatch(/^Ethereum total value locked \(TVL\) is \$35,974,180,659\.00, per DefiLlama, latest history point at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC - the live chains value was unusable at read time\.$/);
     expect(out.data_status).toBe('latest_history_point_degraded');
     expect(out.source).toBe(
       'DeFiLlama API (https://api.llama.fi/v2/historicalChainTvl/Ethereum), latest history point (degraded: no usable live chains value)',
@@ -5514,6 +5514,9 @@ describe('the answer never claims liveness it does not have', () => {
     expect(out.data_status).toBe('latest_history_point_degraded');
     expect(String(out.answer)).toContain('latest history point at');
     expect(String(out.answer)).not.toContain('read live at');
+    // The sentence says WHY this is a history point, not merely that it is one: "latest history point" alone reads as a
+    // choice we made, and the reason is the difference between a disclosed limitation and an honest one.
+    expect(String(out.answer)).toContain(' - the live chains value was unusable at read time.');
     await __awaitTvlProtocolFillForTests();
   });
 
@@ -5523,6 +5526,8 @@ describe('the answer never claims liveness it does not have', () => {
     expect(out.data_status).toBeUndefined();
     expect(String(out.answer)).toContain('read live at');
     expect(String(out.answer)).not.toContain('latest history point at');
+    // A live read carries no degradation clause: the note is for the degraded path only.
+    expect(String(out.answer)).not.toContain('unusable at read time');
     await __awaitTvlProtocolFillForTests();
   });
 

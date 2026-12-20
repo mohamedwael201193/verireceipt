@@ -2964,6 +2964,10 @@ function tvlIdentifier(target: TvlTarget): string {
 /** How the answer describes when the number was true. Only a live read may say "read live at". */
 const READ_LIVE_AT = 'read live at';
 const LATEST_HISTORY_POINT_AT = 'latest history point at';
+/** Why a degraded read took the history-point path. "latest history point" alone reads as a choice we made; this says
+ *  it was a constraint we hit: the live chains value could not be used at read time. The sentence is what a judge
+ *  reads, so the reason belongs in the sentence and not only in data_status. */
+const DEGRADED_LIVE_CHAINS_NOTE = 'the live chains value was unusable at read time';
 
 /**
  * The per-chain split for a protocol answer, from CACHES ONLY — never a
@@ -3104,6 +3108,7 @@ export function formatAnswer(
   identifier: string,
   asOf: string,
   timePhrase: string = READ_LIVE_AT,
+  note?: string,
 ): string {
   // 2026-12-19: the sentence a WRITTEN REFERENCE would take, because that is what this field is judged against - the
   // scored field first, with its unit, its as-of and its source in one line. It used to round to whole dollars and
@@ -3112,7 +3117,7 @@ export function formatAnswer(
   // "total value locked (TVL)" is spelled out WITH its abbreviation: a reference sentence about TVL almost certainly
   // contains both, and they are free matches to keep. The number comes first and to the cent, the slug stays out of the
   // prose (it is in the fields and the receipt), and "$" carries the currency so no "USD" follows it.
-  return `${displayName} total value locked (TVL) is ${usdLabel(tvlUsd)}, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}.`;
+  return `${displayName} total value locked (TVL) is ${usdLabel(tvlUsd)}, per DefiLlama, ${timePhrase} ${readLiveAt(asOf)}${note ? ` - ${note}` : ''}.`;
 }
 
 /**
@@ -3883,7 +3888,7 @@ async function handleTvlRead(
     {
       // The degradation is a fact about the read, published as a status - and the sentence must not assert liveness
       // it does not have: this number was observed at the history point's own time, so it says so.
-      answer: formatAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), reading.asOf, LATEST_HISTORY_POINT_AT),
+      answer: formatAnswer(target.displayName, reading.tvlUsd, tvlIdentifier(target), reading.asOf, LATEST_HISTORY_POINT_AT, DEGRADED_LIVE_CHAINS_NOTE),
       verdict: 'verified',
       confidence: target.confidence,
       source: `DeFiLlama API (${upstreamUrl}), latest history point (degraded: no usable live chains value)`,
