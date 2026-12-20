@@ -197,8 +197,11 @@ type Rescue = { kind: "pool"; network: string; raw: string; url: string } | { ki
  * without it: the address is read as a pool on each recorded network, then as a token through that network's own pool
  * list. A body that answers for the address is the only thing that selects a network; a 404 everywhere leaves the
  * caller with the same disclosed limitation it had before. */
-async function rescueWithoutSearch(addr: string, deadlineAt: number): Promise<Rescue | null> {
+export type RescueTrace = { networks_tried: number; address_reads: number; outcomes: string[] };
+
+async function rescueWithoutSearch(addr: string, deadlineAt: number, trace?: RescueTrace): Promise<Rescue | null> {
   const budget = () => Math.max(1, Math.min(2500, deadlineAt - Date.now()));
+  const outcome = (network: string, read: "trades" | "tokens", what: string) => { if (trace) trace.outcomes.push(`${network}:${read}_${what}`); };
   // A 429 (or a transport failure) is the source refusing this egress, not this endpoint: the rescue stops there
   // instead of asking five more URLs, because that would be the retry the one-attempt rule forbids. Only a 4xx that
   // says "nothing here" moves on to the next candidate.
@@ -209,21 +212,91 @@ async function rescueWithoutSearch(addr: string, deadlineAt: number): Promise<Re
     if (n >= 400 && n < 500) return false;
     return !s.includes("4xx");
   };
+  const statusOf = (e: unknown): number | undefined => {
+    const s = String(publicSourceStatus(e) ?? ((e as any)?.status ?? ""));
+    const n = Number((/\d{3}/.exec(s) ?? [])[0]);
+    return Number.isFinite(n) ? n : undefined;
+  };
   for (const network of RESCUE_ORDER) {
+    if (trace) trace.networks_tried++;
     const tradesUrl = `${GECKO}/networks/${network}/pools/${addr}/trades`;
-    try { return { kind: "pool", network, raw: await get(tradesUrl, budget(), deadlineAt), url: tradesUrl }; }
-    catch (e) { if (refused(e)) return null; }
+    try {
+      if (trace) trace.address_reads++;
+      const raw = await get(tradesUrl, budget(), deadlineAt);
+      // A 2xx IS NOT AN ANSWER FOR THIS ADDRESS. A body that is not JSON, or JSON with no data array, is the source
+      // answering with something that is not a trade list; today that surfaces as INVALID_SOURCE_BODY further down,
+      // which is safe by accident. Accepting it here only when the data array is present makes it safe on purpose: a
+      // non-array body falls through to the token read for the same network instead of becoming a pool.
+      let listed = false;
+      try { listed = Array.isArray(parseJson(raw)?.data); } catch { listed = false; }
+      if (listed) { outcome(network, "trades", "ok"); return { kind: "pool", network, raw, url: tradesUrl }; }
+      outcome(network, "trades", "non_404");
+    } catch (e) {
+      const n = statusOf(e);
+      outcome(network, "trades", n === 404 ? "404" : "non_404");
+      if (refused(e)) { if (trace) trace.outcomes.push(`${network}:stopped_refused`); return null; }
+    }
     const tokensUrl = `${GECKO}/networks/${network}/tokens/${addr}/pools`;
     try {
+      if (trace) trace.address_reads++;
       const raw = await get(tokensUrl, budget(), deadlineAt);
       const rows = parseJson(raw)?.data;
-      if (Array.isArray(rows) && rows.length > 0) return { kind: "pools", pools: rows, raw, url: tokensUrl };
-    } catch (e) { if (refused(e)) return null; }
+      if (Array.isArray(rows) && rows.length > 0) { outcome(network, "tokens", "ok"); return { kind: "pools", pools: rows, raw, url: tokensUrl }; }
+      outcome(network, "tokens", "non_404");
+    } catch (e) {
+      const n = statusOf(e);
+      outcome(network, "tokens", n === 404 ? "404" : "non_404");
+      if (refused(e)) { if (trace) trace.outcomes.push(`${network}:stopped_refused`); return null; }
+    }
   }
   return null;
 }
 
+/** THE DISCRIMINATOR (2026-12-20). A 422 on this intent cannot be sized from the refusal alone: a real pool the ranked
+ * search page did not surface and a wallet address we were right to refuse leave the same code and the same absence of
+ * a receipt. This line separates them without ever carrying the subject - booleans, counts and status classes only.
+ * The subject, any prefix of it and any hash of it stay out of the log. */
+const rowsBucket = (n: number): string => (n === 0 ? "0" : n <= 5 ? "1-5" : "6+");
+
+/** The refusal line says only what a refusal can honestly say. Every address-keyed read 404ing is what a wallet
+ * address produces AND what a pool on a network outside RESCUE_ORDER produces, so this line is not evidence that a
+ * pool was missed. search_rows_returned is the field that carries the useful distinction: an empty page for this
+ * address is a different failure from a page of rows that did not match. */
+function logRefusal(code: string, addr: string, trace: RescueTrace, rows: number, startedAt: number): void {
+  try {
+    console.info(JSON.stringify({
+      event: "wash_subject_refused",
+      intent: "WASH_TRADING_DETECTION_GENERAL",
+      error_code: code,
+      address_shaped: /^0x[0-9a-f]{40}$/.test(addr),
+      networks_tried: trace.networks_tried,
+      address_reads: trace.address_reads,
+      outcomes: trace.outcomes.join(";") || "none",
+      search_rows_returned: rowsBucket(rows),
+      latency_ms: Date.now() - startedAt,
+    }));
+  } catch { /* observability never changes a response */ }
+}
+
+/** THE LINE THAT ANSWERS THE QUESTION. A 422 counter cannot show that the fallback converts anything; this can. If
+ * fallback_used never appears across a scoring pass, the branch is inert and a counter says so instead of a season of
+ * guessing. It sits where the outcome is produced, not where the failure is reported. */
+function logFallbackUsed(network: string, foundBy: "trades" | "token_pools", rows: number, startedAt: number): void {
+  try {
+    console.info(JSON.stringify({
+      event: "wash_fallback_used",
+      intent: "WASH_TRADING_DETECTION_GENERAL",
+      fallback_used: true,
+      network,
+      found_by: foundBy,
+      search_rows_returned: rowsBucket(rows),
+      latency_ms: Date.now() - startedAt,
+    }));
+  } catch { /* observability never changes a response */ }
+}
+
 async function compute(subject: string, deadlineAt: number, known?: { network: string; pool: string }): Promise<Computed> {
+  const startedAt = Date.now();
   const addr = ADDR.test(subject) ? subject.toLowerCase() : subject;
   const searchUrl = `${GECKO}/search/pools?query=${addr}`;
   let searchRaw: string | null = null, poolsRaw: string | null = null, poolsUrl: string | null = null;
@@ -255,14 +328,18 @@ async function compute(subject: string, deadlineAt: number, known?: { network: s
         // exact-match test is unchanged: a returned pool is accepted only when its address equals the subject or a
         // base_token or quote_token id ends with _<subject>. A fallback that finds no exact match rethrows the refusal.
         if (!(error instanceof ApiError) || error.code !== "SUBJECT_NOT_A_POOL_OR_TOKEN") throw error;
-        const rescue = ADDR.test(addr) ? await rescueWithoutSearch(addr, deadlineAt) : null;
-        if (!rescue) throw error;
+        const trace: RescueTrace = { networks_tried: 0, address_reads: 0, outcomes: [] };
+        const searchRows = pools.length;
+        const rescue = ADDR.test(addr) ? await rescueWithoutSearch(addr, deadlineAt, trace) : null;
+        if (!rescue) { logRefusal(error.code, addr, trace, searchRows, startedAt); throw error; }
         if (rescue.kind === "pool") {
           rescuePool = { network: rescue.network, raw: rescue.raw };
           sel = { chosen: null, network: rescue.network, pool: addr, selection: "the search page did not surface this address, and the source confirms it is a pool on this network" };
+          logFallbackUsed(rescue.network, "trades", searchRows, startedAt);
         } else {
           pools = rescue.pools; poolsRaw = rescue.raw; poolsUrl = rescue.url;
-          try { sel = selectFrom(pools, addr); } catch { throw error; }
+          try { sel = selectFrom(pools, addr); } catch { logRefusal(error.code, addr, trace, searchRows, startedAt); throw error; }
+          logFallbackUsed(sel.network, "token_pools", searchRows, startedAt);
         }
       }
     }
