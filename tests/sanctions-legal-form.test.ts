@@ -128,6 +128,21 @@ describe("sanctions legal-form token stripping", () => {
     // The equal-core rule still requires the stripped cores to be identical: a different core keeps its raw score.
     expect(matchScore("AB InBev", "INBEV")).toBeLessThan(0.85);
   });
+
+  it('"spa" is NOT a legal form: it is an ordinary word, and stripping it invented matches', () => {
+    // Measured against base before the token was removed: these three went from below threshold to a perfect 1.
+    expect(matchScore("Canyon Ranch Spa", "CANYON RANCH")).toBeLessThan(0.85);
+    expect(matchScore("Bali Spa", "BALI")).toBeLessThan(0.85);
+    expect(matchScore("Wellness Spa Resort", "WELLNESS RESORT")).toBeLessThan(0.85);
+  });
+
+  it("a DOTTED legal form is the same form: punctuation inside the abbreviation is not identity", () => {
+    // The generic non-alphanumeric collapse split "S.A." into "s a", so the suffix was never stripped and the pair
+    // never reached the equal-core rule. Both sides are normalised the same way.
+    expect(matchScore("Nestle S.A.", "NESTLE")).toBe(1);
+    expect(matchScore("Nestle SA", "NESTLE")).toBe(1);
+    expect(matchScore("Nestle S.p.A.", "NESTLE")).toBeLessThan(1); // "spa" is not a legal form, so the core differs
+  });
   it("a legal-form-only query against the real list bytes stays unmatched", async () => {
     stubMts();
     const result = await handleSanctionsScreen({ name: "llc" });

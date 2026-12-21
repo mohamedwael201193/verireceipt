@@ -117,7 +117,14 @@ export function parseEu(raw: string): { name: string; raw: string; kind: "primar
 
 export function normalizeName(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+    .toLowerCase()
+    // DOTTED LEGAL FORMS (2026-12-21). "S.A." and "S.p.A." are the same forms as "SA" and "SPA", but the generic
+    // non-alphanumeric collapse below splits them into single letters ("s a", "s p a"), which no legal-form token
+    // matches - so a dotted abbreviation was a false clear: "Nestle S.A." vs "NESTLE" never stripped its suffix.
+    // A run of single letters separated by dots becomes one token. This cannot touch an ordinary word, and both
+    // sides are normalised the same way, so it changes what matches, never how a pair is compared.
+    .replace(/\b(?:[a-z]\.){2,}[a-z]?\.?/g, (m) => m.replace(/\./g, ""))
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
 }
 
 function levenshtein(a: string, b: string): number {
@@ -153,7 +160,13 @@ const LEGAL_FORM_TOKENS = new Set([
   // also ordinary words inside brand names. The equal-core rule still requires the stripped cores to be IDENTICAL,
   // so this can only turn a true same-core pair into a match - it cannot lift a different-core pair to 1, which is
   // the property the 39,528-name measurement above established and this list does not change.
-  "ou", "oy", "ehf", "sarl", "sas", "srl", "spa", "doo", "dooel", "kft", "zrt", "sro",
+    // "spa" is deliberately NOT here (reviewer, 21 Dec): it is an ordinary English word, and stripping it turned
+  // "Canyon Ranch Spa" vs "CANYON RANCH" from 0.8 to 1.0, "Bali Spa" vs "BALI" from 0.667 to 1.0 and "Wellness Spa
+  // Resort" vs "WELLNESS RESORT" from 0.8 to 1.0 - three false matches on the intent where a match is an allegation.
+  // It did not buy the Italian form either: "Eni S.p.A." vs "ENI" was still 0.4, because the dotted spelling is how
+  // OFAC usually writes it. The dotted forms are handled in normalizeName instead, which fixes the ones that can be
+  // fixed without turning a word into a legal suffix.
+  "ou", "oy", "ehf", "sarl", "sas", "srl", "doo", "dooel", "kft", "zrt", "sro",
 ]);
 
 /** A name that stripping would empty keeps its tokens: two legal-form-only
