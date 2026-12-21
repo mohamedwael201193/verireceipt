@@ -781,7 +781,7 @@ async function warmMacroBoot(): Promise<void> {
         // The same URL shape the handler asks for: the observation cache is keyed by URL, so a warm-up
         // that asked with a selector the handler no longer sends would warm a URL nothing reads - which
         // is exactly the extra fetch the boot-warm and cold-start tests caught.
-        const url = `${WB_BASE}/country/${encodeURIComponent(country.iso2Code || country.id)}/indicator/${SERIES[indicator].id}?format=json&per_page=100`;
+        const url = `${WB_BASE}/country/${encodeURIComponent(country.iso3 || country.iso2Code || country.id)}/indicator/${SERIES[indicator].id}?format=json&per_page=100`;
         try { await observeMacro(url,Math.min(deadline,Date.now()+MAX_HANDLER_DEADLINE_MS),undefined,()=>!bootWarmStopped); }
         catch { /* A failed series never prevents warming another explicit series. */ }
       }
@@ -1047,7 +1047,12 @@ export async function handleMacro(
   const conflictNote = codeConflict
     ? `The ask was "${countryRaw}", and ${conflictSentence(codeConflict)}; the NAME was used (${country.name}, ${country.iso3 || country.id}), because the name is the field a human wrote and a code in parentheses is usually derived from it. `
     : "";
-  const iso = country.isAggregate ? country.id : (country.iso2Code || country.id);
+  // ISO3 FIRST (2026-12-21). The World Bank serves /country/US/ as a ONE-ROW series (2025 only) while
+  // /country/USA/ serves the full 66-row history, so every named-year United States ask found no observation and
+  // answered "no data published for the requested observation" - a false statement about the publisher, not a gap in
+  // our data. It was US-only: CN, GB, EG, JP and DE return 66 rows on either spelling. The series key and the receipt
+  // already use iso3, so this changes the URL and nothing else.
+  const iso = country.isAggregate ? country.id : (country.iso3 || country.iso2Code || country.id);
   // Official MRNEV selects published, nonempty data. Never guess that
   // the current calendar year already has an annual observation.
   // https://datahelpdesk.worldbank.org/knowledgebase/articles/898581-api-basic-call-structures
