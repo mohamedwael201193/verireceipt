@@ -456,8 +456,10 @@ const UNMAPPED_LOG_EVERY_MS = 60_000;
 // paths are public and carry nothing personal, so this is the one shape that logs its path; every other shape keeps
 // the 60 s floor and stays pathless. The outcome line is what separates a served /health from a 404'd /health/live.
 const UNMAPPED_LOG_EVERY_MS_HEALTH = 5_000;
-const UNMAPPED_PATH_MAX_CHARS = 64;
-/** Path only: query string and fragment dropped, anything outside a URL-path charset masked, length capped. */
+const UNMAPPED_PATH_MAX_CHARS = 120;
+/** Path only: the query string and the fragment are dropped entirely, anything outside a URL-path charset is masked,
+ * and the result is capped at 120 characters. A path is caller-supplied, so it is the one place a secret could arrive
+ * without us choosing it: no query string, ever, and no unbounded string in a log line. */
 export function unmappedPathForLog(rawUrl: unknown): string | undefined {
   if (typeof rawUrl !== "string" || !rawUrl.startsWith("/")) return undefined;
   const masked = rawUrl.split("?")[0].split("#")[0].replace(/[^A-Za-z0-9/._~-]/g, "?");

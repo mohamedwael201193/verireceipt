@@ -66,7 +66,7 @@ it("a health-shaped path logs its path at 5 s while every other shape keeps the 
 it("the logged path drops the query string and the fragment, masks anything outside a URL path, and is capped", () => {
   expect(unmappedPathForLog("/health/live?token=PRIVATE&entity=PRIVATE#x")).toBe("/health/live");
   expect(unmappedPathForLog("/health/\u0000\u001b[31mred")).toBe("/health/???31mred");
-  expect(unmappedPathForLog("/health/" + "a".repeat(200))).toHaveLength(67);
+  expect(unmappedPathForLog("/health/" + "a".repeat(200))).toHaveLength(123); // 120 + "..."
   expect(unmappedPathForLog(undefined)).toBeUndefined();
   expect(unmappedPathForLog("no-slash")).toBeUndefined();
 });
