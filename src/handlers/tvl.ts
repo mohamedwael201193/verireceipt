@@ -2713,7 +2713,9 @@ export function __awaitTvlBackgroundRefreshForTests(): Promise<void> {
 /** Coarse age bucket for the lists read log line. Buckets, not exact ages, because the question a reader asks is
  *  "was the cache fresh, due, or past expiry", not "how many milliseconds". */
 export function listsAgeBucket(ageMs: number | null): string {
-  if (ageMs === null) return "none";
+  // A NON-FINITE AGE IS NOT AN AGE (reviewer, 21 Dec). NaN fell through every comparison into ">=24h", so a broken
+  // age read as "past expiry" - a line that starts a hunt for an expiry that never happened.
+  if (ageMs === null || !Number.isFinite(ageMs)) return "none";
   if (ageMs < 0) return "future";
   if (ageMs <= 60 * 60_000) return "<=1h";
   if (ageMs <= 6 * 60 * 60_000) return "1-6h";
@@ -2793,7 +2795,8 @@ export async function warmLists(
       !listsShapeIsStale(disk.protocols) &&
       now - seededFetchedAt < LISTS_TTL_MS - LISTS_REFRESH_LEAD_MS
     ) {
-      logListsRead("warm", "skipped_fresh", now - seededFetchedAt, "seeded cache is inside the 23h refresh lead");
+      logListsRead("warm", "skipped_fresh", now - seededFetchedAt,
+        "seeded cache is inside the 23h refresh lead; no fetch was attempted, so this line does not say the lists read works");
       return;
     }
     if (seededFetchedAt === null) {
