@@ -494,11 +494,40 @@ export function parseMacroYear(raw: string): number | null {
  */
 const COUNTRY_CODE_SHAPE = /^[A-Za-z]{2,3}$/;
 
-function findCountryByCode(countries: WbCountry[], code: string): WbCountry | null {
+/**
+ * How a code-shaped token was read (2026-12-21). The distinction is not decoration: the answer sentence says WHERE a
+ * reading came from, and "the World Bank catalog maps UK to United Kingdom" would be a false claim about the publisher
+ * when the mapping is ours.
+ */
+type CodeMatch =
+  | { kind: "country"; country: WbCountry; via: "catalog" | "name_table" }
+  | { kind: "aggregate"; country: WbCountry };
+
+function matchCountryCode(countries: WbCountry[], code: string): CodeMatch | null {
   const c = code.trim().toLowerCase();
   if (!COUNTRY_CODE_SHAPE.test(c)) return null;
   const real = countries.filter((x) => !x.isAggregate);
-  return real.find((x) => x.iso2Code.toLowerCase() === c || x.iso3.toLowerCase() === c) ?? null;
+  const exact = real.find((x) => x.iso2Code.toLowerCase() === c || x.iso3.toLowerCase() === c);
+  if (exact) return { kind: "country", country: exact, via: "catalog" };
+  // A PARENTHETICAL IS READ THE WAY A BARE CODE IS READ (2026-12-21). The catalog's own values come first, then the
+  // name table every bare input already gets. Without this, "United States (USA)", "Saudi Arabia (KSA)",
+  // "United Kingdom (UK)" and "DR Congo (DRC)" - four shapes a person writes - answered correctly and then told the
+  // asker their code was not one the catalog carries, which is true of the publisher and useless to the asker.
+  const aliasIso = COUNTRY_ALIASES[c];
+  if (aliasIso) {
+    const hit = real.find((x) => x.iso2Code === aliasIso);
+    if (hit) return { kind: "country", country: hit, via: "name_table" };
+  }
+  const aggregate = countries.find((x) => x.isAggregate &&
+    (x.iso2Code.toLowerCase() === c || x.iso3.toLowerCase() === c));
+  if (aggregate) return { kind: "aggregate", country: aggregate };
+  return null;
+}
+
+/** A COUNTRY by its code. An aggregate code is not a country, however it is addressed. */
+function findCountryByCode(countries: WbCountry[], code: string): WbCountry | null {
+  const match = matchCountryCode(countries, code);
+  return match?.kind === "country" ? match.country : null;
 }
 
 function resolveCountryCore(countries: WbCountry[], input: string): WbCountry | null {
@@ -519,15 +548,20 @@ function resolveCountryCore(countries: WbCountry[], input: string): WbCountry | 
 }
 
 /**
- * NAME PLUS CODE (2026-12-20). The evaluator writes "United Kingdom (GBR)", and on 768e1df that was a scored zero:
- * a well-formed ask refused COUNTRY_NOT_FOUND in 6.7 ms. So a trailing parenthetical code is read against the
- * catalog's own iso2/iso3 values - never a table we write - and a bare alpha-3 works the same way.
+ * NAME PLUS CODE (2026-12-20, revised 2026-12-21). The evaluator writes "United Kingdom (GBR)", and on 768e1df that was
+ * a scored zero: a well-formed ask refused COUNTRY_NOT_FOUND in 6.7 ms. So a trailing parenthetical is read the way a
+ * bare code is read - the catalog's own iso2/iso3 values first, then the name table - and a bare alpha-3 works the same
+ * way. "United Kingdom", "GBR" and "United Kingdom (GBR)" are one country, not three.
  *
- * The three cases are kept distinct on purpose, because each is a different fact:
+ * The cases are kept distinct on purpose, because each is a different fact:
  *   - code and name agree, or only one of them resolves: that country.
- *   - code and name point at DIFFERENT countries: nothing is returned. Picking either would put a wrong country's
- *     number behind a receipt, which is worse than a refusal.
- *   - the parenthetical is not a code at all ("Georgia (country)"): fall back to the name, never silently strip it.
+ *   - code and name point at DIFFERENT countries ("Egypt (GBR)"): the NAME is used and the disagreement is disclosed in
+ *     the sentence and in two receipt fields (parent ruling 2026-12-20: an ambiguity we can state is answered; one we
+ *     would have to hide is refused).
+ *   - the parenthetical is not a code at all ("Georgia (country)"): fall back to the name, never silently strip it, and
+ *     never read the prose as a code.
+ *   - the parenthetical is an AGGREGATE's code ("European Union (EUU)"): no country. An aggregate is not a country
+ *     however it is addressed; it is served by its catalog name alone.
  */
 export function resolveCountry(
   countries: WbCountry[],
@@ -559,7 +593,7 @@ export function resolveCountry(
 export function countryCodeConflict(
   countries: WbCountry[],
   input: string,
-): { code: string; catalogCountry: WbCountry | null } | null {
+): { code: string; catalogCountry: WbCountry | null; via: "catalog" | "name_table" | "aggregate" | "none"; aggregate: WbCountry | null } | null {
   const paren = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(input.trim());
   if (!paren) return null;
   const namePart = paren[1].trim();
@@ -567,10 +601,27 @@ export function countryCodeConflict(
   if (!namePart) return null;
   const byName = resolveCountryCore(countries, namePart);
   if (!byName) return null;
-  const byCode = findCountryByCode(countries, codePart);
-  if (byCode && byCode.iso3 === byName.iso3) return null;
-  if (!byCode && !COUNTRY_CODE_SHAPE.test(codePart)) return null;
-  return { code: codePart, catalogCountry: byCode };
+  const match = matchCountryCode(countries, codePart);
+  if (match?.kind === "country" && match.country.iso3 === byName.iso3) return null;
+  if (!match && !COUNTRY_CODE_SHAPE.test(codePart)) return null;
+  return {
+    code: codePart,
+    catalogCountry: match?.kind === "country" ? match.country : null,
+    via: match ? (match.kind === "aggregate" ? "aggregate" : match.via) : "none",
+    aggregate: match?.kind === "aggregate" ? match.country : null,
+  };
+}
+
+/**
+ * What to say about a code the name overrode (2026-12-21). Four readings, four sentences: a code the publisher maps, a
+ * code OUR table reads, a code the publisher carries for an aggregate, and a token that is no code at all. The last one
+ * is the only one that may say the catalog does not carry it.
+ */
+export function conflictSentence(c: { code: string; catalogCountry: WbCountry | null; via: "catalog" | "name_table" | "aggregate" | "none"; aggregate: WbCountry | null }): string {
+  if (c.via === "catalog" && c.catalogCountry) return `the World Bank catalog maps ${c.code} to ${c.catalogCountry.name}`;
+  if (c.via === "name_table" && c.catalogCountry) return `our name table reads ${c.code} as ${c.catalogCountry.name}`;
+  if (c.via === "aggregate" && c.aggregate) return `the World Bank catalog carries ${c.code} as the aggregate ${c.aggregate.name}, which is not a country`;
+  return `${c.code} is not a code the World Bank catalog carries`;
 }
 
 /**
@@ -581,7 +632,7 @@ export function countryCodeConflict(
 export function countryMissReason(
   countries: WbCountry[],
   input: string,
-): "code_not_in_catalog" | "aggregate_not_in_catalog" | "not_found" {
+): "code_not_in_catalog" | "aggregate_addressed" | "aggregate_not_in_catalog" | "not_found" {
   const raw = input.trim();
   const paren = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
   if (paren) {
@@ -590,8 +641,17 @@ export function countryMissReason(
     const byCode = findCountryByCode(countries, codePart);
     const byName = namePart ? resolveCountryCore(countries, namePart) : null;
     // A name that resolves is never a refusal any more: it answers, and any disagreement is disclosed.
-    if (!byName && !byCode && COUNTRY_CODE_SHAPE.test(codePart)) return "code_not_in_catalog";
+    if (!byName && !byCode) {
+      // AN AGGREGATE ADDRESSED WITH ITS CODE (2026-12-21). "European Union (EUU)" refused with "the country code in
+      // ... is not a code the World Bank catalog carries", and EUU IS a code the catalog carries - for an aggregate.
+      // The refusal stands (an aggregate is served by its catalog name alone), but it must say that, or the next reader
+      // goes looking in the wrong place again.
+      if (matchCountryCode(countries, codePart)?.kind === "aggregate") return "aggregate_addressed";
+      if (namePart && resolveAggregate(countries, namePart)) return "aggregate_addressed";
+      if (COUNTRY_CODE_SHAPE.test(codePart)) return "code_not_in_catalog";
+    }
   }
+  if (matchCountryCode(countries, raw)?.kind === "aggregate") return "aggregate_addressed";
   const q = foldCountryText(raw);
   const target = AGGREGATE_ALIASES[q];
   if (target && !countries.some((c) => c.isAggregate && foldCountryText(c.name) === target)) return "aggregate_not_in_catalog";
@@ -923,13 +983,17 @@ export async function handleMacro(
     const why =
       reason === "code_not_in_catalog"
           ? `the country code in ${JSON.stringify(countryRaw)} is not a code the World Bank catalog carries`
+          : reason === "aggregate_addressed"
+            ? `the World Bank catalog carries the aggregate named in ${JSON.stringify(countryRaw)}, and an aggregate is served by its catalog name alone`
           : reason === "aggregate_not_in_catalog"
             ? `the World Bank catalog does not carry the aggregate named in ${JSON.stringify(countryRaw)}`
             : `no country in the World Bank catalog matches ${JSON.stringify(countryRaw)}`;
     const forms =
       reason === "aggregate_not_in_catalog"
         ? ` A World Bank aggregate resolves by the name the catalog carries for it ("World", "Euro area", "European Union").`
-        : ` A country resolves by ISO-2 code, ISO-3 code, catalog name, a known long form, or a name with its code in parentheses ("United Kingdom (GBR)").`;
+        : reason === "aggregate_addressed"
+          ? ` A World Bank aggregate resolves by the name the catalog carries for it ("World", "Euro area", "European Union"), with no code in parentheses.`
+          : ` A country resolves by ISO-2 code, ISO-3 code, catalog name, a known long form, or a name with its code in parentheses ("United Kingdom (GBR)").`;
     throw unprocessable("COUNTRY_NOT_FOUND", `${why}.${forms}`);
   }
 
@@ -981,7 +1045,7 @@ export async function handleMacro(
     ? { country_code_in_ask: codeConflict.code, country_code_catalog_iso3: codeConflict.catalogCountry?.iso3 ?? null }
     : {};
   const conflictNote = codeConflict
-    ? `The ask was "${countryRaw}", and ${codeConflict.catalogCountry ? `the World Bank catalog maps ${codeConflict.code} to ${codeConflict.catalogCountry.name}` : `${codeConflict.code} is not a code the World Bank catalog carries`}; the NAME was used (${country.name}, ${country.iso3 || country.id}), because the name is the field a human wrote and a code in parentheses is usually derived from it. `
+    ? `The ask was "${countryRaw}", and ${conflictSentence(codeConflict)}; the NAME was used (${country.name}, ${country.iso3 || country.id}), because the name is the field a human wrote and a code in parentheses is usually derived from it. `
     : "";
   const iso = country.isAggregate ? country.id : (country.iso2Code || country.id);
   // Official MRNEV selects published, nonempty data. Never guess that
