@@ -310,13 +310,16 @@ export function parseFormType(raw: unknown, field = 'form_type'): FormSpec {
   // Two guards keep this from answering a different question. A value that
   // is ITSELF a known form is never split: "ATS-N/MA" and "C/A-W" are real
   // EDGAR forms, and "MA" happens to be a form too, so splitting first would
-  // read one form as a list of two. And a slash that does not split into
+  // read one form as a list of two. That guard is CASE-INSENSITIVE (2026-12-21):
+  // the vocabulary is upper-case and the ask is not, so "ats-n/ma" split into a
+  // union of two forms where base refused with 422. "C/A-W" hid the hole in
+  // either case only because "C" alone is not a form. And a slash that does not split into
   // forms on every side ("AG/ADR", "A/S", "10-K/XYZ") falls through to the
   // single-form path, which refuses it exactly as it does today.
   const slashed = folded.replace(/\s*\/\s*/g, '/');
   if (
     slashed.includes('/') &&
-    !VOCAB.has(slashed) &&
+    !VOCAB.has(slashed.toUpperCase()) &&
     !/\/A$/i.test(slashed) &&
     !/[,;|&+]|\bAND\b|\bOR\b/i.test(slashed)
   ) {
