@@ -37,31 +37,43 @@ echo "== now $(date -u +%H:%M:%SZ)"
 echo "== epoch clock"
 EPOCH_JSON=$(curl -s -m 20 https://devnode.telegraphprotocol.com/api/epoch)
 printf '%s' "$EPOCH_JSON" | head -c 200; echo
-# EPOCH WINDOW (parent 07:48Z 18 DEC). A window timed against the wrong boundary is the one error that cannot be
-# undone, so this refuses rather than trusting arithmetic - mine and the parent's have both been wrong tonight.
-# Deploy inside the last quarter hour before a boundary. ALLOW_OUTSIDE_WINDOW=1 is the only override, and it says
-# so in the output so the record shows the deploy was untimed or out of window on purpose.
+# EPOCH WINDOW, BY CLASS (parent 12:29Z 2026-12-21). The gate used to encode ONE class - "a window is the last quarter
+# hour before a boundary" - so a legitimate mid-epoch deploy was refused by construction, and the only way to use the
+# other class was a boolean override. That is what happened on 5d049a0 at 12:15Z: the gate refused, the override was
+# taken, and the gate proved nothing while reading as protection. A bypassed check is worse than no check.
+# Now the deploy DECLARES its class and the matching rule runs:
+#   pre-edge   inside the last quarter hour before a boundary (<= 900 s)
+#   mid-epoch  at least 30 minutes clear of BOTH edges (>= 1800 s each side)
+# WINDOW_CLASS defaults to pre-edge, which is what every queued window is.
 LEFT=$(printf '%s' "$EPOCH_JSON" | jq -r '.time_until_next_epoch_seconds // empty' 2>/dev/null)
+GATE_LIB="$(cd "$(dirname "$0")" && pwd)/deploy-gate.sh"
+if [ ! -f "$GATE_LIB" ]; then echo "REFUSING: the window gate $GATE_LIB is missing; a gate that cannot run is not a gate that passed."; exit 1; fi
+. "$GATE_LIB"
 # Fail CLOSED on an unreadable clock and on a malformed one (reviewer 08:47Z): LEFT=abc used to skip the -gt test with
-# a shell error and fall through to "window ok", which is a guard that fails open - the same class of defect as the
-# rollback arm that could never pass.
-if [ -z "$LEFT" ]; then
-  case "${ALLOW_OUTSIDE_WINDOW:-0}" in
-    1) echo "== WARNING: epoch clock unreadable and ALLOW_OUTSIDE_WINDOW=1; deploying untimed" ;;
-    *) echo "REFUSING: the epoch clock could not be read, so the window cannot be timed. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1 ;;
-  esac
-elif ! printf '%s' "$LEFT" | grep -qE '^[0-9]+$'; then
-  case "${ALLOW_OUTSIDE_WINDOW:-0}" in
-    1) echo "== WARNING: non-numeric epoch clock ('$LEFT') and ALLOW_OUTSIDE_WINDOW=1" ;;
-    *) echo "REFUSING: the epoch clock returned a non-numeric time_until_next_epoch_seconds ('$LEFT'). A guard that fails open on a malformed read is not a guard. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1 ;;
-  esac
-elif [ "$LEFT" -gt 900 ]; then
-  case "${ALLOW_OUTSIDE_WINDOW:-0}" in
-    1) echo "== WARNING: ${LEFT}s to the boundary, outside the last quarter hour, and ALLOW_OUTSIDE_WINDOW=1" ;;
-    *) echo "REFUSING: ${LEFT}s to the next boundary. A window is the last quarter hour before it (<=900 s)."; exit 1 ;;
-  esac
+# a shell error and fall through to "window ok", which is a guard that fails open.
+if [ -z "$LEFT" ] || ! printf '%s' "$LEFT" | grep -qE '^[0-9]+$'; then
+  if [ "${ALLOW_OUTSIDE_WINDOW:-0}" = "1" ]; then
+    deploy_override_gate "${WINDOW_OVERRIDE_CLASS:-}" "${WINDOW_OVERRIDE_REASON:-}" || exit 1
+    echo "== WARNING: the epoch clock is unusable ('${LEFT}') and an override was declared; deploying untimed"
+  else
+    echo "REFUSING: the epoch clock returned no usable time_until_next_epoch_seconds ('${LEFT}'), so the window cannot be timed. An override must set ALLOW_OUTSIDE_WINDOW=1 with WINDOW_OVERRIDE_CLASS and WINDOW_OVERRIDE_REASON."
+    exit 1
+  fi
 else
-  echo "== window ok: ${LEFT}s to the boundary"
+  WINDOW_CLASS=${WINDOW_CLASS:-pre-edge}
+  GATE_OUT=$(deploy_window_gate "$WINDOW_CLASS" "$LEFT"); GATE_RC=$?
+  echo "$GATE_OUT"
+  if [ "$GATE_RC" -ne 0 ]; then
+    if [ "${ALLOW_OUTSIDE_WINDOW:-0}" = "1" ]; then
+      # The override is a refusal to CLASSIFY, not a refusal to check: the operator must say which class they think it
+      # is and why the gate disagreed, and both go into the record.
+      deploy_override_gate "${WINDOW_OVERRIDE_CLASS:-}" "${WINDOW_OVERRIDE_REASON:-}" || exit 1
+      echo "== WARNING: the gate disagreed: ${GATE_OUT}"
+    else
+      echo "REFUSING: the window gate disagreed and no override was declared. Declare WINDOW_CLASS=pre-edge or WINDOW_CLASS=mid-epoch; to override, set ALLOW_OUTSIDE_WINDOW=1 with WINDOW_OVERRIDE_CLASS and WINDOW_OVERRIDE_REASON."
+      exit 1
+    fi
+  fi
 fi
 # ROLLBACK TARGET (parent 07:48Z 18 DEC): the sha that is actually serving, read from a cache-busted /health, never a
 # literal. A stale constant rolls a bad deploy back to a build two changes old, which is worse than the failure it
