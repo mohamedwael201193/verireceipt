@@ -11,7 +11,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { readFileSync, writeFileSync } from 'node:fs';
 vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
-import { resolveCountry, resolveAggregate, countryMissReason, parseMacroYear, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
+import { resolveCountry, resolveAggregate, countryMissReason, countryCodeConflict, parseMacroYear, handleMacro, resetMacroCachesForTests } from '../src/handlers/macroEconomic';
 
 type Row = { id: string; iso3: string; iso2Code: string; name: string; isAggregate: boolean };
 const row = (id: string, iso2Code: string, name: string, isAggregate = false): Row => ({ id, iso3: id, iso2Code, name, isAggregate });
@@ -246,14 +246,24 @@ describe('name plus code: "United Kingdom (GBR)" is how the evaluator writes it'
     expect(resolves('Turkiye (country)')).toBe('TUR');
   });
 
-  it('a code the catalog does not carry refuses, and says the code is the problem', () => {
-    expect(resolves('United Kingdom (XYZ)')).toBeNull();
-    expect(countryMissReason(CATALOG as never, 'United Kingdom (XYZ)')).toBe('code_not_in_catalog');
+  it('a name that resolves answers even when the code is unknown, and the conflict is reported', () => {
+    expect(resolves('United Kingdom (XYZ)')).toBe('GBR');
+    expect(countryCodeConflict(CATALOG as never, 'United Kingdom (XYZ)')).toEqual({ code: 'XYZ', catalogCountry: null });
   });
 
-  it('a name and a code that disagree refuse rather than pick one, because a wrong country is worse than a refusal', () => {
-    expect(resolves('Egypt (GBR)')).toBeNull();
-    expect(countryMissReason(CATALOG as never, 'Egypt (GBR)')).toBe('code_name_mismatch');
+  it('a name and a code that DISAGREE answer from the name, and say which was used', () => {
+    // Parent ruling 2026-12-20: an ambiguity we can state is answered; one we would have to hide is refused. Picking
+    // the name silently would be the defect; picking it and saying so keeps the row and hides nothing.
+    expect(resolves('Egypt (GBR)')).toBe('EGY');
+    const conflict = countryCodeConflict(CATALOG as never, 'Egypt (GBR)');
+    expect(conflict?.code).toBe('GBR');
+    expect(conflict?.catalogCountry?.iso3).toBe('GBR');
+  });
+
+  it('nothing to disclose when the name and the code agree, or when there is no parenthetical', () => {
+    expect(countryCodeConflict(CATALOG as never, 'Egypt (EGY)')).toBeNull();
+    expect(countryCodeConflict(CATALOG as never, 'Egypt')).toBeNull();
+    expect(countryCodeConflict(CATALOG as never, 'Turkiye (country)')).toBeNull();
   });
 });
 
@@ -278,8 +288,9 @@ describe('the refusal explains the reason that actually happened', () => {
     expect(String(e?.message)).not.toContain('aggregate');
   });
 
-  it('a name-plus-code refusal names the code, not the aggregate rule', async () => {
-    const e = await missSentence('United Kingdom (XYZ)');
+  it('a name that does not resolve beside an unknown code refuses, and names the code, not the aggregate rule', async () => {
+    const e = await missSentence('Wakanda (XYZ)');
+    expect(e?.code).toBe('COUNTRY_NOT_FOUND');
     expect(String(e?.message)).toContain('is not a code the World Bank catalog carries');
     expect(String(e?.message)).not.toContain('aggregate');
   });
@@ -298,5 +309,42 @@ describe('the refusal explains the reason that actually happened', () => {
     expect(e?.code).toBe('COUNTRY_NOT_FOUND');
     expect(String(e?.message)).toContain('does not carry the aggregate named in "EU"');
     expect(String(e?.message)).toContain('A World Bank aggregate resolves by the name the catalog carries');
+  });
+});
+
+describe('a disagreement is answered, disclosed in the sentence and carried in the fields', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); });
+
+  it('"Egypt (GBR)" answers for Egypt, names both values, and says the name was used', async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'Egypt (GBR)', year: '2023' })) as Record<string, unknown>;
+    expect(out.country_iso3).toBe('EGY');
+    expect(out.country_code_in_ask).toBe('GBR');
+    expect(out.country_code_catalog_iso3).toBe('GBR');
+    expect(String(out.answer)).toContain('The ask was "Egypt (GBR)", and the World Bank catalog maps GBR to United Kingdom; the NAME was used (Egypt, Arab Rep., EGY)');
+    expect(String(out.answer)).toContain('the name is the field a human wrote');
+  });
+
+  it('"United Kingdom (XYZ)" answers for the United Kingdom and says the code is not carried', async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'United Kingdom (XYZ)', year: '2023' })) as Record<string, unknown>;
+    expect(out.country_iso3).toBe('GBR');
+    expect(out.country_code_in_ask).toBe('XYZ');
+    expect(out.country_code_catalog_iso3).toBeNull();
+    expect(String(out.answer)).toContain('The ask was "United Kingdom (XYZ)", and XYZ is not a code the World Bank catalog carries; the NAME was used (United Kingdom, GBR)');
+  });
+
+  it('an agreeing pair carries no conflict fields at all', async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'Egypt (EGY)', year: '2023' })) as Record<string, unknown>;
+    expect(out.country_iso3).toBe('EGY');
+    expect(out).not.toHaveProperty('country_code_in_ask');
+    expect(String(out.answer)).not.toContain('the NAME was used');
   });
 });
