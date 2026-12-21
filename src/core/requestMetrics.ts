@@ -432,7 +432,8 @@ export function safeRequestEnums(route: string, query: unknown): Record<string, 
 }
 export type UnmappedRouteShape = "v1_prefix_unknown" | "non_v1" | "root" | "health" | "receipts" | "api" | "other";
 export type UnmappedMethodClass = "get" | "post" | "head" | "options" | "other";
-/** Closed route-shape label for a path that maps to no intent. The path text itself is never stored or logged. */
+/** Closed route-shape label for a path that maps to no intent. The path text itself is never stored or logged, with one
+ * exception added 2026-12-21: a health-shaped path carries its own path (see UNMAPPED_LOG_EVERY_MS_HEALTH). */
 export function unmappedRouteShape(rawUrl: unknown): UnmappedRouteShape {
   if (typeof rawUrl !== "string" || !rawUrl.startsWith("/")) return "other";
   const p = rawUrl.split("?")[0].split("#")[0];
@@ -448,6 +449,20 @@ export function unmappedMethodClass(method: unknown): UnmappedMethodClass {
   return m === "GET" ? "get" : m === "POST" ? "post" : m === "HEAD" ? "head" : m === "OPTIONS" ? "options" : "other";
 }
 const UNMAPPED_LOG_EVERY_MS = 60_000;
+// HEALTH-SHAPED PATHS CARRY THEIR PATH, AND THE OUTCOME CARRIES ITS STATUS (2026-12-21). A 404 on a health form is a
+// silent failure on the caller's side: a monitor pointed at "/health/" or "/health/live" gets a 404 and we never learn
+// which form it asked for. The 60 s floor could not tell those apart - it records that the SHAPE fired in a minute,
+// never which form, and the arrival line cannot carry a status at all because the status does not exist yet. Health
+// paths are public and carry nothing personal, so this is the one shape that logs its path; every other shape keeps
+// the 60 s floor and stays pathless. The outcome line is what separates a served /health from a 404'd /health/live.
+const UNMAPPED_LOG_EVERY_MS_HEALTH = 5_000;
+const UNMAPPED_PATH_MAX_CHARS = 64;
+/** Path only: query string and fragment dropped, anything outside a URL-path charset masked, length capped. */
+export function unmappedPathForLog(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== "string" || !rawUrl.startsWith("/")) return undefined;
+  const masked = rawUrl.split("?")[0].split("#")[0].replace(/[^A-Za-z0-9/._~-]/g, "?");
+  return masked.length > UNMAPPED_PATH_MAX_CHARS ? `${masked.slice(0, UNMAPPED_PATH_MAX_CHARS)}...` : masked;
+}
 /**
  * The TVL ask itself, logged verbatim (2026-12-15). Every other route logs only the shape of its input, and that
  * rule stays: this is the one exception, and it is deliberate. Without the protocol string a resolution cannot be
@@ -512,14 +527,17 @@ export function recordSlowRequest(
 }
 
 const unmappedLastLogged = new Map<UnmappedRouteShape, number>();
+const unmappedHealthLastLogged = new Map<string, number>();
 export function recordRequestArrival(route?: string, query?: unknown, shape?: { method?: unknown; url?: unknown }): void {
   try {
     const intent = intentFor(route); bucket(intent).arrived++;
     if (intent === "other" && shape !== undefined) {
       const route_shape = unmappedRouteShape(shape.url), now = Date.now(), last = unmappedLastLogged.get(route_shape);
-      if (last === undefined || now - last >= UNMAPPED_LOG_EVERY_MS) {
+      const every = route_shape === "health" ? UNMAPPED_LOG_EVERY_MS_HEALTH : UNMAPPED_LOG_EVERY_MS;
+      if (last === undefined || now - last >= every) {
         unmappedLastLogged.set(route_shape, now);
-        console.info(JSON.stringify({ event: "unmapped_request", method_class: unmappedMethodClass(shape.method), route_shape }));
+        const logged_path = route_shape === "health" ? unmappedPathForLog(shape.url) : undefined;
+        console.info(JSON.stringify({ event: "unmapped_request", method_class: unmappedMethodClass(shape.method), route_shape, ...(logged_path === undefined ? {} : { path: logged_path }) }));
       }
     }
     if (intent !== "other") console.info(JSON.stringify({ event: "request_start", intent, path: route,
@@ -590,7 +608,27 @@ export function requestMetricsSnapshot(): Record<string, unknown> {
     mean_latency_ms: row.completed ? Math.round(row.total_latency_ms / row.completed * 10) / 10 : 0,
   }]));
 }
-export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); }
+/**
+ * The outcome of a health-shaped path that mapped to no intent and was REFUSED, with the status the arrival line
+ * cannot know. One line per (path, status) per 5 s: the question this answers is "which health form is 404ing", and
+ * until this existed a served /health and a 404'd /health/live were the same line. Nothing but the path and the status
+ * is recorded.
+ */
+export function recordUnmappedHealthOutcome(rawUrl: unknown, status: number): void {
+  try {
+    // A served health answer needs no second line: the arrival line already carries it. What has no other witness is a
+    // health form that was REFUSED, so this line exists for status >= 400 and nothing else.
+    if (!Number.isFinite(status) || status < 400) return;
+    if (unmappedRouteShape(rawUrl) !== "health") return;
+    const path = unmappedPathForLog(rawUrl);
+    if (path === undefined) return;
+    const key = `${path} ${status}`, now = Date.now(), last = unmappedHealthLastLogged.get(key);
+    if (last !== undefined && now - last < UNMAPPED_LOG_EVERY_MS_HEALTH) return;
+    unmappedHealthLastLogged.set(key, now);
+    console.info(JSON.stringify({ event: "unmapped_health", path, status }));
+  } catch { /* observability never changes a response */ }
+}
+export function resetRequestMetricsForTests(): void { counts.clear(); unmappedLastLogged.clear(); unmappedHealthLastLogged.clear(); }
 
 /**
  * CALLER-ABORT ELAPSED TIME (2026-12-17). The only route to a caller's real patience: a request the caller gave up on

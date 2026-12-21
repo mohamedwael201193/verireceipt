@@ -69,7 +69,7 @@ import { handleEventOutcome } from "./handlers/eventOutcome";
 import { handleTravelDisruption } from "./handlers/travelDisruption";
 import { handleEmailSecurity } from "./handlers/emailSecurity";
 import { exactQuery, firstValueQuery, ignoredQueryKeys, repeatedQueryKeys, withIgnoredKeys, withQueryNotes } from "./core/exactQuery";
-import { intentFor, diagnosticErrorCode, recordRequestArrival, recordCallerAbort, recordRequestCompletion, recordSlowRequest, requestMetricsSnapshot } from "./core/requestMetrics";
+import { intentFor, diagnosticErrorCode, recordRequestArrival, recordCallerAbort, recordRequestCompletion, recordSlowRequest, recordUnmappedHealthOutcome, requestMetricsSnapshot } from "./core/requestMetrics";
 import { handleMacro } from "./handlers/macroEconomic";
 import { handleWashTrading } from "./handlers/washTrading";
 import { handleTokenHolders, holderUpstreamForQuery, startHolderBootWarm, stopHolderBootWarm } from "./handlers/tokenHolders";
@@ -402,6 +402,9 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       serialize_ms: Math.max(0, elapsedMs - serializeStart),
     });
     recordRequestCompletion(request.routeOptions.url, reply.statusCode, elapsedMs, { ...askIdentity(request), query: request.query, errorCode: requestErrors.get(request), rawErrorCode: requestRawErrors.get(request), errorLabel: requestErrorLabels.get(request), errorFields: requestErrorFields.get(request), ...requestAnswers.get(request), ...requestNullAnswers.get(request) });
+    // An unmapped path has no route to attribute a status to, so the arrival line cannot say whether a health form was
+    // served or 404'd. This one does, for health-shaped paths that were refused (2026-12-21).
+    recordUnmappedHealthOutcome(request.url, reply.statusCode);
   });
 
   // Initialise storage (creates tables on first run). Handlers rely on it
@@ -471,7 +474,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   // call observes an upstream) instead of a hardcoded {}. /health
   // stays cheap: reads the last result and launches nonblocking bounded source checks,
   // no DB touch.
-  app.get("/health", async () => {
+  const healthAnswer = async () => {
     refreshSourceReachability();
     const loopLag = getLoopLagSnapshot();
     return {
@@ -491,7 +494,13 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
       requests: requestMetricsSnapshot(),
       process_state: processStateSnapshot(),
     };
-  });
+  };
+  // A TRAILING SLASH IS A FORM A LEGITIMATE CALLER EXPECTS (2026-12-21): /health/ answered 404, and a monitor that
+  // gets a 404 is a silent failure on its side that we would never learn about. Same handler, same body, no wildcard
+  // and no new route family: one alias. /health/<anything else> still 404s, and now logs its path and status so the
+  // next window can name the form instead of guessing at it.
+  app.get("/health", healthAnswer);
+  app.get("/health/", healthAnswer);
 
   
 // Three intents publish no request schema at all (AIR_QUALITY_INDEX_GENERAL,

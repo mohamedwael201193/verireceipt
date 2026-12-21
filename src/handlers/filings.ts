@@ -2830,6 +2830,21 @@ async function handleFilingsCore(
   }
   const family = [...new Set(selectedForms.flatMap(f => [...formFamily(f)]))];
   const listed = counted.slice(0, MAX_LISTED_FILINGS);
+  // WHICH NUMBER IS WHICH KIND OF QUANTITY (2026-12-21). In latest mode filing_count is 1 and the record may hold many,
+  // so "Only the first 1 are listed" was true and nonsense at once: it joined a returned count to a record count as if
+  // they were the same measure. The replacement names what its own number counts, and the two provenances are not
+  // interchangeable - a count read from the whole form history is the record's, while a count taken from the recent
+  // submissions page is the page's, and calling that one the record's would be a false statement that sounds more
+  // authoritative than the sentence it replaces. olderPagesDeclared === 0 means the recent page IS the whole record.
+  const olderPagesDeclared = Array.isArray(payload.filings?.files) ? payload.filings.files.length : 0;
+  const countCoversWholeRecord = older.pages.length > 0 || olderPagesDeclared === 0;
+  // Fires only when the count exceeds what was returned, so a one-filing record says nothing extra, and the tie
+  // disclosure above is untouched: that sentence is about two filings on one date, not about how many were returned.
+  const truncationClause = latestPick
+    ? (counted.length >= filings.length ? '' : countCoversWholeRecord
+      ? ` The record holds ${filings.length} filings${formLabel ? ' of this form' : ''}; the most recent is shown.`
+      : ` The most recent is chosen from the ${filings.length} entries on the submissions page; older filings are not counted here.`)
+    : (listed.length < filings.length ? ` Only the first ${listed.length} are listed; the count of ${filings.length} covers all of them.` : '');
   const baseReason = filingReason(counted, entity, period.label, formLabel && family.length === 1 ? formLabel : undefined);
   // A NAMED PERIOD IS NAMED IN THE SENTENCE. When the ask scoped itself ("for 2023"), the sentence says so; without
   // this the zero case would claim the entity's whole record holds none, which is a false statement about the record
@@ -2880,7 +2895,7 @@ async function handleFilingsCore(
     answer: (matchedLegalName?`Matched SEC legal name: ${withoutTrailingPeriod(matchedLegalName)}. `:'') + (ignoredForms.length>0?`The form_type ${ignoredForms.join(' and ')} is not an EDGAR form and was ignored${formSpec.kind==='none'?', so all forms are counted':''}. `:'') + reason.sentence + (family.length > 1
         ? ` The form family is counted as follows: ${multiForm ? 'union; amendments separate; ' : ''}counting ${family.map((f) => `${f} ${fields.form_counts ? (fields.form_counts as Record<string, number>)[f] : 0}`).join(' + ')}${multiForm ? '' : ': EDGAR renamed this form in Release 24.4'}.`
         : ''
-    ) + (listed.length < filings.length ? ` Only the first ${listed.length} are listed; the count of ${filings.length} covers all of them.` : ''),
+    ) + truncationClause,
     verdict: 'verified',
     confidence,
     source: 'SEC EDGAR Submissions API',
