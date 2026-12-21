@@ -667,7 +667,16 @@ app.get("/v1/tx", async (request) => trackIntent("tx", () => handleTx(asQuery(re
     }
     return handleCryptoTransferVerify({ ...query, chain, tx_hash: hash });
   }));
-  app.get("/v1/weather-check", async (request) => trackIntent("weather-check", () => handleWeatherCheck(asQuery(request.query))));
+  app.get("/v1/weather-check", async (request) => trackIntent("weather-check", () => {
+    const query = asQuery(request.query);
+    // A dated ask is a question about a recorded day, not about now. It takes the archive path that
+    // /v1/weather-history serves, so the answer names the recorded day with its station and distance rather than
+    // reporting today's METAR as if it answered the date. A date the archive cannot hold is answered by that path's
+    // own limitation (DATE_BEFORE_ARCHIVE, DATE_BEYOND_FORECAST, DATE_UNREADABLE) with the date in the sentence; it
+    // never falls back to the current reading. An ask with no date is the current observation, unchanged.
+    const dated = query.date?.trim();
+    return dated !== undefined && dated !== "" ? wiredWeather.past(query) : handleWeatherCheck(query);
+  }));
   app.get("/v1/event-outcome", async (request) => trackIntent("event-outcome", () => handleEventOutcome(asQuery(request.query))));
   app.get("/v1/travel-disruption", async (request) => trackIntent("travel-disruption", () => handleTravelDisruption(asQuery(request.query))));
   app.get("/v1/email-security", async (request) => trackIntent("email-security", async () => { const url = request.raw.url ?? "", allowed = ["domain", "record_type", "query"]; return withQueryNotes(await handleEmailSecurity(exactQuery(url, allowed)), ignoredQueryKeys(url, allowed), repeatedQueryKeys(url)); }, "dns.google"));
