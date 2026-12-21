@@ -70,7 +70,13 @@ describe("near misses are separated from matches", () => {
     const ans = String(out.answer);
     expect(out.matched).toBe(false);
     expect(out.verdict).toBe("no_match");
-    expect(ans.startsWith('"ANGLO CARIBBEAN SHIPPING": no match above threshold')).toBe(true);
+    // 2026-12-21: sentence one is now the plain-language clause rather than the old register ("no match above
+    // threshold against <every list with its parentheticals>"). What this test exists for is unchanged - a clear case
+    // must mark its closest candidates as below threshold and never as a match - so the opener is asserted in its new
+    // form and the verdict is asserted separately.
+    expect(ans.startsWith('"ANGLO CARIBBEAN SHIPPING": does not appear on the ')).toBe(true);
+    expect(ans).toContain("sanctions lists.");
+    expect(ans).not.toContain("MATCH");
     expect(ans).toContain("below-threshold candidate");
     expect(ans).toContain("not matches");
     expect(ans).toContain("below threshold and not this person");

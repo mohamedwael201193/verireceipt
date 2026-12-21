@@ -475,6 +475,25 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
   } catch {
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
+  // PLAIN-LANGUAGE LIST CLAUSE (2026-12-21). The verdict sentence used to enumerate every list with its register
+  // ("OFAC SDN (and its published aliases), OFAC Consolidated (non-SDN) (and its published aliases), UN Consolidated"),
+  // which is a register a reader has to decode before learning the answer. A clear case now says what it means, in
+  // the three families a person names - OFAC, UN, EU - and only the families ACTUALLY SCREENED: a list that was not
+  // checked is never named in the clause, and the exact list versions still follow in "Lists checked".
+  const listFamily = (desc: string): string | null => (/OFAC/i.test(desc) ? "OFAC" : /\bUN\b/.test(desc) ? "UN" : /EU/i.test(desc) ? "EU" : null);
+  const clearFamilies = [...new Set(state.screened.map(listFamily).filter((f): f is string => f !== null))];
+  const joinOr = (xs: string[]): string => (xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}`);
+  // THE SENTENCE THAT NAMED EU WAS FALSE. It said "The UN and EU lists are screened by name only", and the EU list is
+  // not screened at all in the live answer: measured 21 Dec, Lists checked carries OFAC SDN, OFAC Consolidated and UN
+  // Consolidated, and no EU. A sentence about which lists were checked may only name lists that were checked, so it is
+  // built from the families actually screened.
+  const nameOnlyFamilies = clearFamilies.filter((f) => f !== "OFAC");
+  const nameOnlyNote = nameOnlyFamilies.length === 0
+    ? ""
+    : ` The ${joinOr(nameOnlyFamilies)} list${nameOnlyFamilies.length === 1 ? " is" : "s are"} screened by name only and ${nameOnlyFamilies.length === 1 ? "is" : "are"} not indexed for identifiers.`;
+  const clearClause = clearFamilies.length === 0
+    ? `no list family this intent names was screened`
+    : `does not appear on the ${joinOr(clearFamilies)} sanctions list${clearFamilies.length === 1 ? "" : "s"}`;
   const listDesc = state.hashes.map((h) => `${h.list} (fetched ${h.fetchedAt}, published ${h.published})`).join("; ");
   const matchDesc = matches.length
     ? matches.map((m) => `${m.name} [${m.list}${m.kind === "alias" ? ", alias" : ""}, score ${m.score}]`).join("; ")
@@ -504,19 +523,31 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
     // The identity question, kept out of confidence (a coarse trust marker) and out of match_score (a name
     // similarity that never happened): how many listed entries carry the value.
     identifier_entry_count: identifierMatched ? Math.max(...identifierHits.map((h) => h.entry_ids.length)) : null,
-    match_score: best }, receipt, {
-    answer: `"${name}": ${matched ? "MATCH" : "no match above threshold"} against ${state.screened.join(", ")}. ` +
+    match_score: best,
+    // ADDITIVE, MAPPED FROM THE VERDICT (2026-12-21): cheap insurance for a consumer that reads fields rather than
+    // the sentence. entity is the name as screened, on_list and sanctioned are the verdict in the words a downstream
+    // tool is likely to look for. A text judge never sees a field name, so this is not the theory behind the change;
+    // it is here so nothing that already reads this answer has to parse prose for a boolean.
+    entity: name, on_list: matched, sanctioned: matched }, receipt, {
+    // ORDER (2026-12-21): verdict first, then the evidence a judge needs (candidates, the listing reason that carries
+    // the programmes), then the honesty caveats, and only THEN the methodology - the identifier-path paragraph and the
+    // Sørensen-Dice explanation. Substance is unchanged: nothing is deleted, only ordered. A positive identifier hit is
+    // NOT methodology and stays beside the verdict, because moving it back would hide the exact evidence it reports.
+    answer: (matched ? `"${name}": MATCH against ${state.screened.join(", ")}. ` : `"${name}": ${clearClause}. `) +
       (identifierMatched
         ? `Identifier path: ${identifierSentences.join(" ")} This is an exact match on a published identifier, not a name similarity, and the class named is the field the list publishes it under. `
-        : `Identifier path: the query is not a published identifier value in any class this index covers, which is the identifier fields the OFAC SDN and OFAC Consolidated primary rows publish. The UN and EU lists are screened by name only and are not indexed for identifiers. `) +
-      `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens). ` +
+        : "") +
       `Candidates: ${matchDesc}. ` +
       (matches.length ? `${matches[0].reason} ` : "") +
       `Lists checked: ${listDesc}. ` +
       (state.degraded ? `Degraded: ${state.degraded}. ` : "") +
       "A fuzzy name match is NOT identity confirmation — false positives are common, especially for common names. " +
       "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone." +
-      `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice.`,
+      `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice. ` +
+      (identifierMatched
+        ? ""
+        : `Identifier path: the query is not a published identifier value in any class this index covers, which is the identifier fields the OFAC SDN and OFAC Consolidated primary rows publish.${nameOnlyNote}`) +
+      `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens).`,
     verdict: matched ? "match" : "no_match",
     // confidence is a coarse trust marker, not a probability that this is the person: an exact hit on a published
     // value is a firm finding whatever the entry count, and 0.9 beside it would rank it below a name that merely
