@@ -248,7 +248,7 @@ describe('name plus code: "United Kingdom (GBR)" is how the evaluator writes it'
 
   it('a name that resolves answers even when the code is unknown, and the conflict is reported', () => {
     expect(resolves('United Kingdom (XYZ)')).toBe('GBR');
-    expect(countryCodeConflict(CATALOG as never, 'United Kingdom (XYZ)')).toEqual({ code: 'XYZ', catalogCountry: null });
+    expect(countryCodeConflict(CATALOG as never, 'United Kingdom (XYZ)')).toEqual({ code: 'XYZ', catalogCountry: null, via: 'none', aggregate: null });
   });
 
   it('a name and a code that DISAGREE answer from the name, and say which was used', () => {
@@ -402,5 +402,103 @@ describe('the US long forms a person actually writes', () => {
     expect(resolves('Congo')).toBeNull();
     expect(resolves('Republic of')).toBeNull();
     expect(resolves('United States of')).toBeNull();
+  });
+});
+
+// 07:55Z 21 Dec (parent): a real external ask scored on epoch 236 at 2026-12-20T17:55:04Z - "United Kingdom (GBR)" -
+// came back 422 COUNTRY_NOT_FOUND with "country not found in the World Bank catalog: United Kingdom (GBR) (aggregate
+// regions are not served)". Wrong twice: the United Kingdom is in the catalog and the ask is not an aggregate. The
+// resolution was fixed on this branch on 20 Dec; what was missing is the assertions the parent named, so each block
+// below pins one shape that would otherwise break silently.
+const AGG_CATALOG: Row[] = (() => {
+  const parsed = JSON.parse(readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8')) as [unknown, Array<Record<string, unknown>>];
+  return parsed[1].map((r) => ({
+    id: String(r.id), iso3: String(r.id), iso2Code: String(r.iso2Code), name: String(r.name),
+    isAggregate: (r.region as { value?: string } | undefined)?.value === 'Aggregates',
+  }));
+})();
+const resolvesIn = (catalog: Row[], input: string): string | null => resolveCountry(catalog as never, input)?.iso3 ?? null;
+
+describe('name, code and name-plus-code are one country, not three', () => {
+  it('"United Kingdom", "GBR" and "United Kingdom (GBR)" resolve to the same country', () => {
+    const byName = resolveCountry(CATALOG as never, 'United Kingdom');
+    const byCode = resolveCountry(CATALOG as never, 'GBR');
+    const byBoth = resolveCountry(CATALOG as never, 'United Kingdom (GBR)');
+    expect([byName?.iso3, byCode?.iso3, byBoth?.iso3]).toEqual(['GBR', 'GBR', 'GBR']);
+    expect(new Set([byName, byCode, byBoth].map((c) => c?.id)).size).toBe(1);
+  });
+
+  it('the handler serves the shape that scored zero, with no caveat sentence', async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    try {
+      const out = (await handleMacro({ indicator: 'gdp', country: 'United Kingdom (GBR)', year: '2023' })) as Record<string, unknown>;
+      expect(out.country_iso3).toBe('GBR');
+      expect(out).not.toHaveProperty('country_code_in_ask');
+      expect(String(out.answer)).not.toContain('the NAME was used');
+    } finally { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); }
+  });
+
+  it('an abbreviation in the parentheses is one country too, and is not called a code the catalog lacks', () => {
+    // GUARD: the name-table leg of matchCountryCode. Remove it and these three still ANSWER - the name wins - but each
+    // one says the asker's code "is not a code the World Bank catalog carries". That is true of the publisher and
+    // false as an explanation: the code resolved, through the same table a bare "UK" or "KSA" resolves through.
+    for (const [input, iso3] of [['United Kingdom (UK)', 'GBR'], ['United States (USA)', 'USA'], ['Saudi Arabia (KSA)', 'SAU']]) {
+      expect(resolves(input), input).toBe(iso3);
+      expect(countryCodeConflict(CATALOG as never, input), input).toBeNull();
+    }
+  });
+});
+
+describe('an aggregate region carrying a code still refuses, and the reason names the aggregate', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); });
+
+  it.each(['European Union (EUU)', 'Euro area (EMU)', 'Arab World (ARB)', 'World (WLD)'])('%s is not a country', (input) => {
+    expect(resolvesIn(AGG_CATALOG, input)).toBeNull();
+  });
+
+  it('the refusal says an aggregate was addressed, not that the catalog lacks the code', async () => {
+    // GUARD: the aggregate_addressed branch of countryMissReason. Remove it and this ask refuses with "the country
+    // code in "European Union (EUU)" is not a code the World Bank catalog carries" - the same wrong-reason defect the
+    // 17:55:04Z row exposed, one layer along: EUU IS a code the catalog carries, for an aggregate.
+    vi.stubGlobal('fetch', async () => new Response(readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8')));
+    const e = await (async () => {
+      try { await handleMacro({ indicator: 'gdp', country: 'European Union (EUU)', year: '2023' }); return null; }
+      catch (err) { return err as { code?: string; message?: string }; }
+    })();
+    expect(e?.code).toBe('COUNTRY_NOT_FOUND');
+    expect(String(e?.message)).toContain('carries the aggregate named in "European Union (EUU)"');
+    expect(String(e?.message)).toContain('with no code in parentheses');
+    expect(String(e?.message)).not.toContain('is not a code the World Bank catalog carries');
+  });
+
+  it('a bare aggregate code refuses the same way, with the same reason', () => {
+    expect(resolvesIn(AGG_CATALOG, 'WLD')).toBeNull();
+    expect(resolvesIn(AGG_CATALOG, 'EUU')).toBeNull();
+    expect(countryMissReason(AGG_CATALOG as never, 'WLD')).toBe('aggregate_addressed');
+    expect(countryMissReason(AGG_CATALOG as never, 'EUU')).toBe('aggregate_addressed');
+  });
+});
+
+describe('a parenthesised string that is not an ISO code never becomes one', () => {
+  it('prose in the parentheses falls back to the name and is not read as a code', () => {
+    expect(resolves('Turkiye (country)')).toBe('TUR');
+    expect(resolves('Egypt (Arab Republic of Egypt)')).toBe('EGY');
+    expect(countryCodeConflict(CATALOG as never, 'Turkiye (country)')).toBeNull();
+  });
+
+  it('a parenthetical with no name beside it resolves to nothing, rather than to a country named by the prose', () => {
+    expect(resolves('(country)')).toBeNull();
+    expect(countryMissReason(CATALOG as never, 'Wakanda (country)')).toBe('not_found');
+  });
+
+  it('a code-shaped token the catalog does not carry is disclosed, never silently swallowed', () => {
+    // GUARD: countryCodeConflict returning an object for a code-shaped token that matches nothing. Make it return null
+    // unless the code RESOLVES (the obvious "nothing to disclose" reading) and "United Kingdom (XYZ)" answers for the
+    // United Kingdom with no caveat at all - a code nothing carries, quietly dropped. Three tests fail that way.
+    // "XYZ" is not an ISO code, and the answer says so instead of pretending it read one.
+    expect(countryCodeConflict(CATALOG as never, 'United Kingdom (XYZ)'))
+      .toEqual({ code: 'XYZ', catalogCountry: null, via: 'none', aggregate: null });
   });
 });
