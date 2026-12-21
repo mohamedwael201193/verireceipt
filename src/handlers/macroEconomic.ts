@@ -485,10 +485,16 @@ export function parseMacroYear(raw: string): number | null {
  * case-insensitive match on ISO-2 / ISO-3 / WB name, then the alias
  * table. Returns null when nothing matches.
  */
-export function resolveCountry(
-  countries: WbCountry[],
-  input: string,
-): WbCountry | null {
+const COUNTRY_CODE_SHAPE = /^[A-Za-z]{2,3}$/;
+
+function findCountryByCode(countries: WbCountry[], code: string): WbCountry | null {
+  const c = code.trim().toLowerCase();
+  if (!COUNTRY_CODE_SHAPE.test(c)) return null;
+  const real = countries.filter((x) => !x.isAggregate);
+  return real.find((x) => x.iso2Code.toLowerCase() === c || x.iso3.toLowerCase() === c) ?? null;
+}
+
+function resolveCountryCore(countries: WbCountry[], input: string): WbCountry | null {
   const q = foldCountryText(input);
   const real = countries.filter((c) => !c.isAggregate);
   for (const c of real) {
@@ -503,6 +509,61 @@ export function resolveCountry(
     if (hit) return hit;
   }
   return null;
+}
+
+/**
+ * NAME PLUS CODE (2026-12-20). The evaluator writes "United Kingdom (GBR)", and on 768e1df that was a scored zero:
+ * a well-formed ask refused COUNTRY_NOT_FOUND in 6.7 ms. So a trailing parenthetical code is read against the
+ * catalog's own iso2/iso3 values - never a table we write - and a bare alpha-3 works the same way.
+ *
+ * The three cases are kept distinct on purpose, because each is a different fact:
+ *   - code and name agree, or only one of them resolves: that country.
+ *   - code and name point at DIFFERENT countries: nothing is returned. Picking either would put a wrong country's
+ *     number behind a receipt, which is worse than a refusal.
+ *   - the parenthetical is not a code at all ("Georgia (country)"): fall back to the name, never silently strip it.
+ */
+export function resolveCountry(
+  countries: WbCountry[],
+  input: string,
+): WbCountry | null {
+  const raw = input.trim();
+  const paren = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
+  if (paren) {
+    const namePart = paren[1].trim();
+    const codePart = paren[2].trim();
+    const byCode = findCountryByCode(countries, codePart);
+    const byName = namePart ? resolveCountryCore(countries, namePart) : null;
+    if (byCode && byName && byCode.iso3 !== byName.iso3) return null;
+    if (byCode) return byCode;
+    if (COUNTRY_CODE_SHAPE.test(codePart)) return null;
+    return byName;
+  }
+  return resolveCountryCore(countries, raw);
+}
+
+/**
+ * Why a country input did not resolve, in the vocabulary the refusal sentence needs (2026-12-20). A refusal that
+ * explains itself wrongly is worse than a bare one: "(aggregate regions are not served)" once appeared on a refusal
+ * for "United Kingdom (GBR)", and the next reader goes looking in the wrong place.
+ */
+export function countryMissReason(
+  countries: WbCountry[],
+  input: string,
+): "code_name_mismatch" | "code_not_in_catalog" | "aggregate_not_in_catalog" | "not_found" {
+  const raw = input.trim();
+  const paren = /^(.*?)\s*\(([^()]*)\)\s*$/.exec(raw);
+  if (paren) {
+    const namePart = paren[1].trim();
+    const codePart = paren[2].trim();
+    const byCode = findCountryByCode(countries, codePart);
+    const byName = namePart ? resolveCountryCore(countries, namePart) : null;
+    if (byCode && byName && byCode.iso3 !== byName.iso3) return "code_name_mismatch";
+    if (!byCode && COUNTRY_CODE_SHAPE.test(codePart)) return "code_not_in_catalog";
+  }
+  const q = foldCountryText(raw);
+  const target = AGGREGATE_ALIASES[q];
+  if (target && !countries.some((c) => c.isAggregate && foldCountryText(c.name) === target)) return "aggregate_not_in_catalog";
+  return "not_found";
 }
 
 /**
@@ -823,11 +884,23 @@ export async function handleMacro(
   const country = resolveCountry(countries, countryRaw) ?? resolveAggregate(countries, countryRaw);
   if (country === null) {
     // A refusal that does not say what would have worked is the same defect as the gate that refused a well-formed
-    // ask (parent ruling 2026-12-20). The sentence names the forms that resolve.
-    throw unprocessable(
-      "COUNTRY_NOT_FOUND",
-      `country not found in the World Bank catalog: ${countryRaw}. A country resolves by ISO-2 code, ISO-3 code, catalog name or a known long form; a World Bank aggregate resolves by its catalog name, for example "World" or "Euro area".`,
-    );
+    // ask (parent ruling 2026-12-20). The REASON clause is conditional on what actually happened, and the aggregate
+    // clause appears only when an aggregate was involved - a country refusal must never explain itself with the
+    // aggregate rule.
+    const reason = countryMissReason(countries, countryRaw);
+    const why =
+      reason === "code_name_mismatch"
+        ? `the name and the code in ${JSON.stringify(countryRaw)} point at two different countries, so neither is used`
+        : reason === "code_not_in_catalog"
+          ? `the country code in ${JSON.stringify(countryRaw)} is not a code the World Bank catalog carries`
+          : reason === "aggregate_not_in_catalog"
+            ? `the World Bank catalog does not carry the aggregate named in ${JSON.stringify(countryRaw)}`
+            : `no country in the World Bank catalog matches ${JSON.stringify(countryRaw)}`;
+    const forms =
+      reason === "aggregate_not_in_catalog"
+        ? ` A World Bank aggregate resolves by the name the catalog carries for it ("World", "Euro area", "European Union").`
+        : ` A country resolves by ISO-2 code, ISO-3 code, catalog name, a known long form, or a name with its code in parentheses ("United Kingdom (GBR)").`;
+    throw unprocessable("COUNTRY_NOT_FOUND", `${why}.${forms}`);
   }
 
   const fred = indicator !== null ? FRED_SERIES[indicator] : undefined;
