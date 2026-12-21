@@ -382,3 +382,25 @@ describe('an aggregate CODE is not a country either: the code path is guarded th
     expect(caught.map((e) => e.code)).toEqual(['COUNTRY_NOT_FOUND', 'COUNTRY_NOT_FOUND']);
   });
 });
+
+// 04:46Z 21 Dec (parent): "United States of America" - the most common long form a person writes for the US - was a 422
+// COUNTRY_NOT_FOUND, because the table had "united states" and "america" but not the official long form. These are
+// table entries, not a rule: no article-stripping and no punctuation folding, one entry per form a person writes. The
+// refuse-pairs stay exactly where they are, because a table that answers everything is the failure mode this list
+// exists to avoid.
+describe('the US long forms a person actually writes', () => {
+  it.each(['united states of america', 'United States of America', 'U.S.A.', 'the united states', 'usa', 'america', 'united states'])('%s resolves to USA', (input) => {
+    expect(resolves(input)).toBe('USA');
+  });
+
+  it('a bare "us" resolves through the catalog iso2 code, with no table entry needed', () => {
+    expect(resolves('us')).toBe('USA');
+    expect(resolves('US')).toBe('USA');
+  });
+
+  it('and the refuse-pairs are untouched by the addition', () => {
+    expect(resolves('Congo')).toBeNull();
+    expect(resolves('Republic of')).toBeNull();
+    expect(resolves('United States of')).toBeNull();
+  });
+});
