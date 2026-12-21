@@ -79,6 +79,18 @@ describe("the answer leads with the verdict and puts the methodology last", () =
     expect(listedBy).toBeLessThan(answer.indexOf("Best name-similarity"));
   });
 
+  it("no sentence runs into the next one: every full stop is followed by a space", async () => {
+    // Reviewer, 21 Dec: the answer carried "anyone.A non-match" (pre-existing at base) and "identifiers.Best
+    // name-similarity" (introduced by this reorder, which concatenates the identifier note and the score sentence).
+    // Both are the same defect - a sentence boundary with no space - and a reader sees it as a typo in a legal screen.
+    stub();
+    for (const name of ["Securitize Holdings Ltd", "Aerocaribbean Airlines"]) {
+      const answer = String((await ask(name)).answer);
+      expect(answer).not.toMatch(/\.[A-Z]/);
+      expect(answer).not.toMatch(/[a-z][A-Z][a-z]/);
+    }
+  });
+
   it("the verdict is also readable as fields, mapped from it rather than parsed out of prose", async () => {
     stub();
     const clear = await ask("Securitize Holdings Ltd");
