@@ -298,6 +298,47 @@ export function parseFormType(raw: unknown, field = 'form_type'): FormSpec {
       }
     }
   }
+  // 2026-12-21: a "/" between two forms is a LIST, not an amendment. An ask
+  // on 2026-12-20 carried form_type "10-K/10-Q/8-K" and was refused 422
+  // INVALID_FORM_TYPE ("amendment suffix must be exactly \"/A\", got
+  // \"/10-Q/8-K\""): three forms were asked for and one malformed form was
+  // inferred. The trailing segment alone decides, because "/A" is itself a
+  // real EDGAR amendment suffix — "144/A", "SC 13D/A" and "10-K/A" stay
+  // amendments and take the single-form path below unchanged, while
+  // "10-K/10-Q/8-K" splits into three.
+  //
+  // Two guards keep this from answering a different question. A value that
+  // is ITSELF a known form is never split: "ATS-N/MA" and "C/A-W" are real
+  // EDGAR forms, and "MA" happens to be a form too, so splitting first would
+  // read one form as a list of two. And a slash that does not split into
+  // forms on every side ("AG/ADR", "A/S", "10-K/XYZ") falls through to the
+  // single-form path, which refuses it exactly as it does today.
+  const slashed = folded.replace(/\s*\/\s*/g, '/');
+  if (
+    slashed.includes('/') &&
+    !VOCAB.has(slashed) &&
+    !/\/A$/i.test(slashed) &&
+    !/[,;|&+]|\bAND\b|\bOR\b/i.test(slashed)
+  ) {
+    const parts = slashed.split('/').map((p) => p.trim());
+    const forms: string[] = [];
+    let allForms = parts.length >= 2;
+    for (const p of parts) {
+      try {
+        forms.push(canonicalFormOrThrow(p));
+      } catch {
+        allForms = false;
+        break;
+      }
+    }
+    if (allForms) {
+      if (parts.length > 10) {
+        throw unprocessable('FORM_LIST_SHAPE', 'form list must contain 2..10 nonempty exact EDGAR forms');
+      }
+      const unique = [...new Set(forms)];
+      return unique.length === 1 ? { kind: 'form', form: unique[0] } : { kind: 'forms', forms: unique };
+    }
+  }
   if (/[,;|&+]|\bAND\b|\bOR\b/i.test(folded)) {
     const parts = folded.split(/[,;|&+]|\bAND\b|\bOR\b/i).map(p => p.trim());
     // 2026-12-19: this is a different rule from the one in mergeFormSpecs and it now says so. A list of the wrong
