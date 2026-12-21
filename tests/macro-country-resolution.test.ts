@@ -348,3 +348,37 @@ describe('a disagreement is answered, disclosed in the sentence and carried in t
     expect(String(out.answer)).not.toContain('the NAME was used');
   });
 });
+
+// 04:45Z 21 Dec (reviewer, via the parent): the mutation that did NOT bite was a HOLE, not dead code. findCountryByCode -
+// the path taken when the ask carries a parenthetical code and the name part does not resolve - has its own
+// !isAggregate filter, and with it removed "Wakanda (WLD)", "(EUU)" and "(ARB)" all resolve to the aggregate while all
+// 73 tests stayed green. That guard protects exactly the boundary this branch exists to draw: an aggregate is not a
+// country, however it is addressed. Tests only; the handler is untouched.
+describe('an aggregate CODE is not a country either: the code path is guarded the same way as the name path', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); resetMacroCachesForTests(); });
+
+  it('a non-resolving name beside an aggregate code resolves to nothing', () => {
+    expect(resolves('Wakanda (WLD)')).toBeNull();
+    expect(resolves('Wakanda (EUU)')).toBeNull();
+    expect(resolves('Wakanda (ARB)')).toBeNull();
+  });
+
+  it('a bare aggregate code in the parenthetical resolves to nothing', () => {
+    expect(resolves('(EUU)')).toBeNull();
+    expect(resolves('(WLD)')).toBeNull();
+  });
+
+  it('and the handler refuses both, rather than answering a country question with an aggregate', async () => {
+    vi.stubGlobal('fetch', async () => new Response(readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8')));
+    const caught: Array<{ status?: number; code?: string }> = [];
+    for (const country of ['Wakanda (WLD)', '(EUU)']) {
+      try {
+        await handleMacro({ indicator: 'gdp', country, year: '2023' });
+      } catch (e) {
+        caught.push(e as { status?: number; code?: string });
+      }
+    }
+    expect(caught.length).toBe(2);
+    expect(caught.map((e) => e.code)).toEqual(['COUNTRY_NOT_FOUND', 'COUNTRY_NOT_FOUND']);
+  });
+});
