@@ -95,9 +95,11 @@ CREATE TABLE IF NOT EXISTS answer_captures (
   measured INTEGER,
   served_at TEXT NOT NULL
 );
--- No ALTER follows this CREATE on purpose. The table has never been deployed (its first commit, 1e66878, is not on
--- main), so there is no older shape to migrate and the CREATE is the single source of truth: every boot, fresh or
--- existing, runs this one statement inside the schema transaction and gets the same columns. An ALTER here would add a
+-- No ALTER follows this CREATE on purpose. The table was created by this statement on every boot, fresh or existing,
+-- inside the schema transaction, so the CREATE is the single source of truth and there is no older shape to migrate.
+-- (This comment used to say the table had never been deployed. That stopped being true on 16 Dec 2026, when captures
+-- began landing: 8,027 rows by 21 Dec. The statement below is unchanged by that - it is IF NOT EXISTS in the schema
+-- transaction - but the comment now says what the table actually is.) An ALTER here would add a
 -- statement that can only fail, on the boot path, to no benefit.
 CREATE INDEX IF NOT EXISTS answer_captures_served_at ON answer_captures (served_at);
 CREATE INDEX IF NOT EXISTS answer_captures_intent ON answer_captures (intent, served_at);
@@ -835,8 +837,9 @@ export async function readAnswerCapturesForDiagnosticsPg(intent: string, since: 
   table_missing: boolean;
 }> {
   // The same distinction on postgres: to_regclass is null when the table was never created, and that is reported as a
-  // state rather than thrown. pgStore's own comment says this table "has never been deployed", so this is the state the
-  // route is most likely to meet in production.
+  // state rather than thrown. MEASURED 21 Dec 2026: the table IS deployed and held 8,027 rows with an oldest capture of
+  // 2026-12-16T01:23:10.791Z, so this is the UNLIKELY state in production - it is here because "never created" and
+  // "empty" are different findings and a reader must be able to tell them apart.
   const exists = await q<{ present: string | null }>(`SELECT to_regclass('public.answer_captures')::text AS present`);
   if ((exists[0]?.present ?? null) === null) return { rows: [], total: 0, oldest: null, table_missing: true };
   const rows = await q<import("./answerCapture").AnswerCaptureRow>(

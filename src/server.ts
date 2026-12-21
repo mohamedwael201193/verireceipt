@@ -563,14 +563,26 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
     const rawLimit = Number(query.limit ?? 50);
     const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
     const since = typeof query.since === "string" && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?$/.test(query.since) ? query.since : null;
-    const { rows, total, oldest, table_missing } = await readAnswerCapturesForDiagnostics(intent, since, limit);
+    // A READ THAT THROWS MUST NOT ANNOUNCE THE ROUTE (parent, 04:36Z 21 Dec). The postgres read can throw rather than
+    // report, and a 500 from an otherwise invisible route tells a scanner the route exists - the one thing its design
+    // was trying not to do. So a thrown read answers exactly what a path that does not exist answers, and the failure
+    // is recorded server-side in fixed vocabulary only: never the intent text, never a parameter, never a value.
+    let read: Awaited<ReturnType<typeof readAnswerCapturesForDiagnostics>>;
     // AN EMPTY ANSWER NAMES THE VOCABULARY (parent, 04:36Z 21 Dec). Captures are keyed by the handler's own INTENT
     // constant, and for most handlers that is the route-level "*_GENERAL" name while the scores use scored ids. From
     // outside, "we answered nothing under that name" and "that name is not the one we store" look identical, so an
     // empty answer carries the names the table actually holds. include_intents=1 asks for the same list with rows.
-    const intentsPresent = (rows.length === 0 || String(query.include_intents ?? "") === "1") && !table_missing
-      ? await listAnswerCaptureIntents(50)
-      : null;
+    let intentsPresent: { intent: string; count: number }[] | null = null;
+    try {
+      read = await readAnswerCapturesForDiagnostics(intent, since, limit);
+      if ((read.rows.length === 0 || String(query.include_intents ?? "") === "1") && !read.table_missing) {
+        intentsPresent = await listAnswerCaptureIntents(50);
+      }
+    } catch {
+      console.warn(JSON.stringify({ event: 'diagnostics_read_failure', reason: 'read_threw' }));
+      return reply.code(404).send(NOT_FOUND_BODY);
+    }
+    const { rows, total, oldest, table_missing } = read;
     // served_by is READ OUT of the capture's own answer_class, never added to the write path.
     return {
       intent,
