@@ -76,14 +76,36 @@ describe("CAISO DLAP natural names", () => {
   }
 });
 
-describe("DLAPs we have no feed for still refuse", () => {
+describe("DLAP natural names: SDG&E resolves to its own node", () => {
+  // Refused as unsupported until 2026-12-21; CAISO OASIS does publish
+  // DLAP_SDGE-APND, so the name resolves the same way SCE and PG&E do.
+  // The node is the one the person named.
   for (const s of [
     "SDG&E default load aggregation point",
-    "DLAP_SDGE-APND",
-    "DLAP_VEA-APND",
+    "sdg&e default load aggregation point",
+    "SDGE DLAP",
+    "sdg&e dlap",
+    "SDG&E",
+    "sdge",
+    "San Diego Gas and Electric",
+    "San Diego Gas & Electric",
+  ]) {
+    it(`serves ${JSON.stringify(s)} from DLAP_SDGE-APND`, () => recognized(s, "DLAP_SDGE-APND"));
+  }
+  for (const zone of ["DLAP_SDGE-APND"]) {
+    it(`still serves the canonical identifier ${zone}`, () => recognized(zone, zone));
+    it(`still serves lowercase ${zone}`, () => recognized(zone.toLowerCase(), zone));
+  }
+});
+
+describe("DLAPs we have no feed for still refuse", () => {
+  for (const s of [
     "SCE service territory",
     "Southern California Edison service area",
+    "SDG&E service territory",
     "PJM default load aggregation point",
+    "DLAP_VEA-APND",
+    "DLAP_NOPE-APND",
   ]) {
     it(`refuses ${JSON.stringify(s)} with UNSUPPORTED_ZONE`, async () => {
       await expect(handleGridPrice({ node_or_zone: s, interval_start: INTERVAL })).rejects.toMatchObject({
