@@ -669,8 +669,10 @@ const GRID_NATURAL_ZONE_ALIASES: Record<string, string> = {
   // resolution, not the substitution of another zone's price: the served
   // answer names DLAP_SCE-APND / DLAP_PGAE-APND in node_or_zone, market
   // and the prose, the same disclosure standard as a hub short name.
-  // Only the two DLAPs we already serve are here; DLAP_SDGE-APND and
-  // DLAP_VEA-APND stay an honest 422 UNSUPPORTED_ZONE.
+  // SDG&E was left out of this table on 2026-12-06 because it was refused as unsupported; OASIS does publish
+  // DLAP_SDGE-APND (measured 2026-12-21), so it resolves here for the same reason the other two do.
+  // A SERVICE TERRITORY is still not a DLAP: "SCE service territory" and "PJM default load aggregation point"
+  // keep their 422.
   sce: "DLAP_SCE-APND",
   "sce dlap": "DLAP_SCE-APND",
   "sce default load aggregation point": "DLAP_SCE-APND",
@@ -682,6 +684,14 @@ const GRID_NATURAL_ZONE_ALIASES: Record<string, string> = {
   "pgae default load aggregation point": "DLAP_PGAE-APND",
   "pg&e default load aggregation point": "DLAP_PGAE-APND",
   "pacific gas and electric": "DLAP_PGAE-APND",
+  sdge: "DLAP_SDGE-APND",
+  "sdg&e": "DLAP_SDGE-APND",
+  "sdge dlap": "DLAP_SDGE-APND",
+  "sdg&e dlap": "DLAP_SDGE-APND",
+  "sdge default load aggregation point": "DLAP_SDGE-APND",
+  "sdg&e default load aggregation point": "DLAP_SDGE-APND",
+  "san diego gas and electric": "DLAP_SDGE-APND",
+  "san diego gas & electric": "DLAP_SDGE-APND",
 };
 
 /** Canonical supported zone for a natural place name, or undefined. */

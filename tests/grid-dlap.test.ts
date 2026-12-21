@@ -100,11 +100,13 @@ async function code(p: Promise<unknown>): Promise<{ status: number; code: string
 }
 
 describe("DLAP nodes: registration mirrors the hubs", () => {
-  it("exactly the two requested nodes are added, with the hub market, interval and source", () => {
-    for (const n of ["DLAP_PGAE-APND", "DLAP_SCE-APND"]) expect(SUPPORTED_ZONES[n]).toEqual({ ...SUPPORTED_ZONES["TH_NP15_GEN-APND"] });
-    expect(Object.keys(SUPPORTED_ZONES).filter(k => k.startsWith("DLAP_")).sort()).toEqual(["DLAP_PGAE-APND", "DLAP_SCE-APND"]);
+  it("exactly the three DLAP nodes are added, with the hub market, interval and source", () => {
+    for (const n of ["DLAP_PGAE-APND", "DLAP_SCE-APND", "DLAP_SDGE-APND"]) expect(SUPPORTED_ZONES[n]).toEqual({ ...SUPPORTED_ZONES["TH_NP15_GEN-APND"] });
+    expect(Object.keys(SUPPORTED_ZONES).filter(k => k.startsWith("DLAP_")).sort()).toEqual(["DLAP_PGAE-APND", "DLAP_SCE-APND", "DLAP_SDGE-APND"]);
     expect(SUPPORTED_ZONES["TH_NP15_GEN-APND"].windowMin).toBe(60);
     expect(SUPPORTED_ZONES["DLAP_SCE-APND"].market).toBe("CAISO");
+    // The background ingester is unchanged: the DLAPs are served on demand only.
+    expect(CAISO_HUB_NODES).not.toContain("DLAP_SDGE-APND");
   });
   it("the three trading hubs and the system node are unchanged", () => {
     expect([...CAISO_HUB_NODES]).toEqual(["TH_NP15_GEN-APND", "TH_SP15_GEN-APND", "TH_ZP26_GEN-APND"]);
@@ -119,7 +121,7 @@ describe("DLAP nodes: registration mirrors the hubs", () => {
 });
 
 describe("DLAP nodes: on-demand fetch and answer", () => {
-  for (const [node, value] of [["DLAP_PGAE-APND", 60.16249], ["DLAP_SCE-APND", 61.5]] as const) {
+  for (const [node, value] of [["DLAP_PGAE-APND", 60.16249], ["DLAP_SCE-APND", 61.5], ["DLAP_SDGE-APND", 58.20305]] as const) {
     it(`${node}: fetched live for one hour, cached, answer names the node and the product, disclosure fields as for hubs`, async () => {
       expect(getGridPrice(node, HOUR)).toBeNull();
       await withOasis(zipFor(node, value), async (urls) => {
@@ -157,9 +159,9 @@ describe("DLAP nodes: on-demand fetch and answer", () => {
 });
 
 describe("DLAP nodes: refusals and the fold rules", () => {
-  it("DLAP_SDGE-APND, DLAP_VEA-APND and unknown nodes stay 422 UNSUPPORTED_ZONE with no upstream call", async () => {
+  it("unknown nodes and malformed DLAP spellings stay 422 UNSUPPORTED_ZONE with no upstream call", async () => {
     await withOasis(zipFor("DLAP_SDGE-APND", 1), async (urls) => {
-      for (const bad of ["DLAP_SDGE-APND", "DLAP_VEA-APND", "DLAP_PGAE", "DLAP_PGAE-APND-EXTRA", "DLAP_NOPE-APND"]) {
+      for (const bad of ["DLAP_VEA-APND", "DLAP_PGAE", "DLAP_PGAE-APND-EXTRA", "DLAP_NOPE-APND"]) {
         expect(await code(handleGridPrice({ node_or_zone: bad, interval_start: HOUR })), bad).toEqual({ status: 422, code: "UNSUPPORTED_ZONE" });
       }
       expect(urls).toHaveLength(0);
