@@ -273,12 +273,38 @@ export function stripPeriodFiller(periodRaw: string): string {
     .trim();
 }
 
-/** "latest / most recent" asks for the newest filing of a type, not a date window. That is an ordering, not a
- * judgement call: the most recently FILED filing of the named form (or of any form when none is named). The form,
- * when the ask names one, is already pulled out by extractForms before this runs. */
+/** The phrases that ask for an ordering rather than a period. The form, when the ask names one, is already pulled out
+ * by extractForms before this runs. */
+const LATEST_PHRASE = /\b(?:latest|most recent|newest|current|last filed|last filing)\b/gi;
+
+/** What is left of a period once the latest phrase is removed: "the latest 2023 10-K" leaves "the 2023 10-K". */
+export function latestPhraseResidue(periodRaw: string): string {
+  return periodRaw
+    .normalize('NFKC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(LATEST_PHRASE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** A named period that survived the latest phrase: a year, a quarter or half token, or a month name. */
+const NAMED_PERIOD_RESIDUE = /\b(?:1[89]|20)\d{2}\b|\b(?:q[1-4]|quarters?|h[12]|half|halves)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/i;
+
+/**
+ * "latest / most recent" asks for the newest filing of a type, not a date window. That is an ordering, not a period.
+ *
+ * BUT AN ORDERING MAY NOT EAT THE QUESTION (reviewer, 04:18Z 21 Dec). "the latest 2023 10-K" used to refuse
+ * INVALID_PERIOD; taking latest mode there answers the 2026 filing and drops the 2023, which is worse than the
+ * refusal because the sentence names a filing the asker did not ask for. So the phrase is stripped first and, if a
+ * year, a quarter token or a month survives it, this is NOT a latest ask: it falls through to parsePeriod, which
+ * honours the named period or refuses exactly as it did before. "the latest 10-K" and "the latest filing" keep
+ * working, because nothing period-shaped survives the strip.
+ */
 export function isLatestPeriodRequest(periodRaw: string): boolean {
   const p = periodRaw.normalize('NFKC').replace(/\s+/g, ' ').trim();
-  return /\b(?:latest|most recent|newest|current|last filed|last filing)\b/i.test(p);
+  if (!/\b(?:latest|most recent|newest|current|last filed|last filing)\b/i.test(p)) return false;
+  return !NAMED_PERIOD_RESIDUE.test(latestPhraseResidue(p));
 }
 
 /** parsePeriod, or null when the text is not a period (INVALID_PERIOD); other errors (fiscal) propagate. */

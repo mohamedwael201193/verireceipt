@@ -5,7 +5,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { handleFilings, __seedTickersCacheForTests, __clearTickersCacheForTests } from "../src/handlers/filings";
+import { handleFilings, isLatestPeriodRequest, __seedTickersCacheForTests, __clearTickersCacheForTests } from "../src/handlers/filings";
 
 const RAW = readFileSync(join(__dirname, "fixtures/corporate-registry/edgar-submissions-apple.json"), "utf8");
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); __clearTickersCacheForTests(); });
@@ -117,4 +117,52 @@ it("a latest ask spends ONE read when the recent page answers", async () => {
   const windowReads = windowDeps.fetchImpl.mock.calls.length;
   expect(latestReads).toBe(1);
   expect(windowReads).toBeGreaterThan(latestReads);
+});
+
+// 04:18Z 21 Dec, reviewer's defect: latest mode used to EAT A NAMED PERIOD. "the latest 2023 10-K" refused
+// INVALID_PERIOD before the branch, and taking latest mode there answered the 2026-11-03 filing while the asker
+// asked about 2023 - a confident answer to a different question, which is worse than the refusal. The rule now: strip
+// the latest phrase first, and if a year, a quarter token or a month survives it, this is NOT a latest ask.
+async function refusalFor(period: string): Promise<any> {
+  const deps = setup();
+  return handleFilings({ entity: "AAPL", period }, deps).then(() => null, (e) => e);
+}
+
+it("'the latest 2023 10-K' does NOT answer the 2026 filing: the named year wins, and it refuses as it did before", async () => {
+  const err = await refusalFor("the latest 2023 10-K");
+  expect(err).not.toBeNull();
+  expect(err.code).toBe("INVALID_PERIOD");
+  expect(err.status).toBe(400);
+  expect(String(err.message)).toContain("latest 2023");
+  expect(String(err.message)).not.toContain("2026-11-03");
+});
+
+it("'the most recent 2019 10-K' does NOT answer the 2026 filing", async () => {
+  const err = await refusalFor("the most recent 2019 10-K");
+  expect(err).not.toBeNull();
+  expect(err.code).toBe("INVALID_PERIOD");
+  expect(String(err.message)).not.toContain("2026-11-03");
+});
+
+it("'latest quarter' no longer answers a filing of any form", async () => {
+  const err = await refusalFor("latest quarter");
+  expect(err).not.toBeNull();
+  expect(err.code).toBe("INVALID_PERIOD");
+  expect(String(err.message)).not.toContain("filed 2026");
+});
+
+it("the residue test names what it drops: a year, a quarter token or a month survives, a form does not", () => {
+  // "the latest 10-K" leaves "the 10-K": a form is not a period, so latest mode still applies.
+  expect(isLatestPeriodRequest("the latest 10-K")).toBe(true);
+  expect(isLatestPeriodRequest("the latest filing")).toBe(true);
+  expect(isLatestPeriodRequest("the most recent 10-Q")).toBe(true);
+  // A year, a quarter/half token, or a month left behind means a period was asked for.
+  expect(isLatestPeriodRequest("the latest 2023 10-K")).toBe(false);
+  expect(isLatestPeriodRequest("the most recent 2019 10-K")).toBe(false);
+  expect(isLatestPeriodRequest("latest quarter")).toBe(false);
+  expect(isLatestPeriodRequest("latest Q3 10-K")).toBe(false);
+  expect(isLatestPeriodRequest("latest March 10-K")).toBe(false);
+  expect(isLatestPeriodRequest("latest H1 filing")).toBe(false);
+  // And the phrase itself is still required.
+  expect(isLatestPeriodRequest("2023 10-K")).toBe(false);
 });
