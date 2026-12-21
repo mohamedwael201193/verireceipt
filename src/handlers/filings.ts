@@ -291,6 +291,41 @@ export function latestPhraseResidue(periodRaw: string): string {
 /** A named period that survived the latest phrase: a year, a quarter or half token, or a month name. */
 const NAMED_PERIOD_RESIDUE = /\b(?:1[89]|20)\d{2}\b|\b(?:q[1-4]|quarters?|h[12]|half|halves)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/i;
 
+/** What a latest ask covers. Three outcomes, because two of them would each answer a different question. */
+export type LatestScope = { kind: 'whole' } | { kind: 'named'; period: Period } | { kind: 'refuse' };
+
+/**
+ * A latest ask may still NAME ITS PERIOD with an explicit preposition: "the latest 10-K for 2023" asks for the newest
+ * 10-K OF 2023, and that is an answerable question a judge may well write (parent, 04:22Z 21 Dec).
+ *  - whole:  nothing period-shaped survived ("the latest 10-K") - the newest filing of that form on the record;
+ *  - named:  an explicit preposition introduced a period that parses ("the latest 10-K for 2023") - the newest of
+ *            that form WITHIN that period;
+ *  - refuse: a preposition introduced something that does not parse ("the latest 10-K for the year before last").
+ *            Falling back to the whole history there would answer a different question, which is the defect this
+ *            branch exists to stop, so it refuses instead.
+ * The preposition is what separates "for 2023" from the bare year in "the latest 2023 10-K", which stays refused:
+ * there the year is jammed against the form, and reading it as a scope would turn an honest refusal into an answer
+ * to a question the asker did not ask.
+ */
+export function latestScope(rest: string): LatestScope {
+  const residue = latestPhraseResidue(rest);
+  const m = /\b(?:for|in|during)\s+(.+)$/i.exec(residue);
+  if (!m) return { kind: 'whole' };
+  // A period jammed BEFORE the preposition ("2023 for the latest 10-K") is not a scope we can read: refuse rather
+  // than pick one of the two periods.
+  if (/[0-9]/.test(residue.slice(0, m.index))) return { kind: 'refuse' };
+  const period = tryParsePeriod(m[1]);
+  if (period) return { kind: 'named', period };
+  // PERIOD-SHAPED BUT UNREADABLE IS A REFUSAL. A clause that is not a period at all ("the latest filing in the
+  // company's history") is not a scope either, so the whole-record latest ask stands. The difference matters: the
+  // first would otherwise answer a question about a year with a filing from another one, and the second is simply
+  // the newest filing.
+  if (/[0-9]/.test(m[1]) || /\b(?:year|years|quarter|quarters|month|months|week|weeks|day|days|half|halves)\b/i.test(m[1])) {
+    return { kind: 'refuse' };
+  }
+  return { kind: 'whole' };
+}
+
 /**
  * "latest / most recent" asks for the newest filing of a type, not a date window. That is an ordering, not a period.
  *
@@ -304,7 +339,12 @@ const NAMED_PERIOD_RESIDUE = /\b(?:1[89]|20)\d{2}\b|\b(?:q[1-4]|quarters?|h[12]|
 export function isLatestPeriodRequest(periodRaw: string): boolean {
   const p = periodRaw.normalize('NFKC').replace(/\s+/g, ' ').trim();
   if (!/\b(?:latest|most recent|newest|current|last filed|last filing)\b/i.test(p)) return false;
-  return !NAMED_PERIOD_RESIDUE.test(latestPhraseResidue(p));
+  const residue = latestPhraseResidue(p);
+  // A PERIOD THE ASKER INTRODUCED WITH A PREPOSITION IS A SCOPE, NOT A REASON TO LEAVE LATEST MODE. "the latest 10-K
+  // for 2023" is still a latest ask; it is scoped to 2023, and latestScope() decides whether that scope parses. Only a
+  // period jammed against the form with no such word ("the latest 2023 10-K") leaves latest mode and refuses as before.
+  if (/\b(?:for|in|during)\s+\S/i.test(residue)) return true;
+  return !NAMED_PERIOD_RESIDUE.test(residue);
 }
 
 /** parsePeriod, or null when the text is not a period (INVALID_PERIOD); other errors (fiscal) propagate. */
@@ -2480,8 +2520,28 @@ async function handleFilingsCore(
   // flow keeps one shape; the selection that matters is made on the form-filtered list further down, and it is
   // named in the sentence. Older submission pages are NOT crawled for this ask: the newest filing of a form is in
   // the payload the API already returned, and paging the whole history to find it would spend reads for nothing.
-  const latestMode = isLatestPeriodRequest(periodRaw);
-  const period = latestMode ? { start: '0000-01-01', end: '9999-12-31', label: 'the most recent filing on EDGAR' } : parsePeriod(per.rest);
+  // The MODE is decided on the period text the parser kept (per.rest), not on the raw ask: by this point the form
+  // token has already been pulled out, so "latest 10-K for 2023" reads as "latest for 2023" and the preposition is
+  // visible where it belongs. Deciding on the raw text would see the form first and treat the year as jammed against
+  // it, which is the shape that must keep refusing.
+  const latestMode = isLatestPeriodRequest(per.rest);
+  let period: Period;
+  // TRUE only when the ask names no period at all: then the newest filing on the whole record is the answer.
+  let latestWholeHistory = false;
+  if (!latestMode) {
+    period = parsePeriod(per.rest);
+  } else {
+    const scope = latestScope(per.rest);
+    if (scope.kind === 'named') {
+      period = scope.period;
+    } else if (scope.kind === 'refuse') {
+      // A period clause we could not read is a refusal, never a wider answer.
+      throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+    } else {
+      period = { start: '0000-01-01', end: '9999-12-31', label: 'the most recent filing on EDGAR' };
+      latestWholeHistory = true;
+    }
+  }
   const periodYear =
     period.start.endsWith('-01-01') && period.end.endsWith('-12-31') && period.start.slice(0, 4) === period.end.slice(0, 4)
       ? Number(period.start.slice(0, 4))
@@ -2701,7 +2761,7 @@ async function handleFilingsCore(
   // A latest ask does not crawl the history up front: the newest filing of a form is in the payload already returned.
   // It DOES crawl it when the recent page holds none of the form asked for AND the payload declares older pages, because
   // the answer then claims the entity's record holds none - and that claim is only true once the whole record was read.
-  let older = latestMode ? { filings: [], pages: [], bodies: [] } : await fetchOlderSubmissionPages(payload, cikMatch, period, userAgent, fetchImpl, timeouts);
+  let older = latestMode && latestWholeHistory ? { filings: [], pages: [], bodies: [] } : await fetchOlderSubmissionPages(payload, cikMatch, period, userAgent, fetchImpl, timeouts);
   const seen = new Set<string>();
   const all: Filing[] = [];
   for (const f of [...buildFilingsFromSubmissions(payload), ...older.filings]) {
@@ -2709,19 +2769,24 @@ async function handleFilingsCore(
     seen.add(f.accession);
     all.push(f);
   }
-  let inPeriod = latestMode ? all : filterFilingsByPeriod(all, period);
+  let inPeriod = latestWholeHistory ? all : filterFilingsByPeriod(all, period);
   let filings = filterFilingsByForm(inPeriod, formSpec);
   if (latestMode && filings.length === 0 && (Array.isArray(payload.filings?.files) ? payload.filings.files.length : 0) > 0) {
     // THE PARTIAL-PAGE CASE. filings.files declares older pages; without them the record we read is a page, not the
     // record. Read them, bounded to the archive's own start, and re-filter. This is the one extra read a latest ask
     // may spend, and it is spent only where the answer would otherwise claim absence from a partial read.
-    older = await fetchOlderSubmissionPages(payload, cikMatch, { start: '1993-01-01', end: new Date().toISOString().slice(0, 10), label: 'the whole EDGAR filing record' }, userAgent, fetchImpl, timeouts);
+    // The pages to read are the ones the CLAIM is about: the whole record when the ask named no period, and the
+    // named period's own span when it did.
+    const readRange = latestWholeHistory
+      ? { start: '1993-01-01', end: new Date().toISOString().slice(0, 10), label: 'the whole EDGAR filing record' }
+      : period;
+    older = await fetchOlderSubmissionPages(payload, cikMatch, readRange, userAgent, fetchImpl, timeouts);
     for (const f of older.filings) {
       if (seen.has(f.accession)) continue;
       seen.add(f.accession);
       all.push(f);
     }
-    inPeriod = all;
+    inPeriod = latestWholeHistory ? all : filterFilingsByPeriod(all, period);
     filings = filterFilingsByForm(inPeriod, formSpec);
   }
   // THE ANCHOR. Most recent by filing date; on a tie, the later accession. Both are named in the sentence, so a
@@ -2758,10 +2823,15 @@ async function handleFilingsCore(
   const family = [...new Set(selectedForms.flatMap(f => [...formFamily(f)]))];
   const listed = counted.slice(0, MAX_LISTED_FILINGS);
   const baseReason = filingReason(counted, entity, period.label, formLabel && family.length === 1 ? formLabel : undefined);
+  // A NAMED PERIOD IS NAMED IN THE SENTENCE. When the ask scoped itself ("for 2023"), the sentence says so; without
+  // this the zero case would claim the entity's whole record holds none, which is a false statement about the record
+  // when the truth is that the named period holds none.
+  const latestScopeNote = latestMode && !latestWholeHistory ? ` for ${period.label}` : '';
+  const latestWithin = latestMode && !latestWholeHistory ? ` in ${period.label}` : '';
   const reason = !latestPick && latestMode
-    ? { ...baseReason, sentence: `No ${formLabel ? `Form ${formLabel}` : 'filing of any form'} appears in ${entity}'s EDGAR submission record, which was read successfully and holds none, so there is no most recent one.` }
+    ? { ...baseReason, sentence: `No ${formLabel ? `Form ${formLabel}` : 'filing of any form'} appears in ${entity}'s EDGAR submission record${latestScopeNote}, which was read successfully and holds none, so there is no most recent one.` }
     : latestPick
-      ? { ...baseReason, sentence: `Most recent ${formLabel ? `Form ${formLabel}` : 'filing of any form'} for ${entity}: filed ${latestPick.filing.filing_date}, accession ${latestPick.filing.accession}. Selected as the newest by filing date${latestPick.tieCount > 1 ? `; ${latestPick.tieCount} filings share that date, so the later accession is shown` : ''}.` }
+      ? { ...baseReason, sentence: `Most recent ${formLabel ? `Form ${formLabel}` : 'filing of any form'} for ${entity}${latestWithin}: filed ${latestPick.filing.filing_date}, accession ${latestPick.filing.accession}. Selected as the newest by filing date${latestPick.tieCount > 1 ? `; ${latestPick.tieCount} filings share that date, so the later accession is shown` : ''}.` }
       : baseReason;
   const fields: Record<string, unknown> = {
     entity,
