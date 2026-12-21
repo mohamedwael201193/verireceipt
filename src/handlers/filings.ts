@@ -292,59 +292,69 @@ export function latestPhraseResidue(periodRaw: string): string {
 const NAMED_PERIOD_RESIDUE = /\b(?:1[89]|20)\d{2}\b|\b(?:q[1-4]|quarters?|h[12]|half|halves)\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/i;
 
 /** What a latest ask covers. Three outcomes, because two of them would each answer a different question. */
-export type LatestScope = { kind: 'whole' } | { kind: 'named'; period: Period } | { kind: 'refuse' };
+export type LatestScope =
+  | { kind: 'not-latest' }
+  | { kind: 'whole' }
+  | { kind: 'named'; period: Period }
+  | { kind: 'refuse' };
+
+/** Words that make a clause period-shaped: unreadable, but still about a period, so it must refuse rather than widen. */
+const PERIOD_SHAPED = /\b(?:year|years|quarter|quarters|month|months|week|weeks|day|days|half|halves)\b/i;
 
 /**
- * A latest ask may still NAME ITS PERIOD with an explicit preposition: "the latest 10-K for 2023" asks for the newest
- * 10-K OF 2023, and that is an answerable question a judge may well write (parent, 04:22Z 21 Dec).
- *  - whole:  nothing period-shaped survived ("the latest 10-K") - the newest filing of that form on the record;
- *  - named:  an explicit preposition introduced a period that parses ("the latest 10-K for 2023") - the newest of
- *            that form WITHIN that period;
- *  - refuse: a preposition introduced something that does not parse ("the latest 10-K for the year before last").
- *            Falling back to the whole history there would answer a different question, which is the defect this
- *            branch exists to stop, so it refuses instead.
- * The preposition is what separates "for 2023" from the bare year in "the latest 2023 10-K", which stays refused:
- * there the year is jammed against the form, and reading it as a scope would turn an honest refusal into an answer
- * to a question the asker did not ask.
+ * What a latest ask covers, and the single place that decides it.
+ *
+ * A latest ask may NAME ITS PERIOD, and both ways people write it count (parent, 04:22Z and 04:27Z 21 Dec):
+ *   "the latest 10-K for 2023"  - the preposition introduces the period;
+ *   "the latest 2023 10-K"      - the year sits beside the form, which is how people actually write it.
+ * Both are the same ask and both answer the newest filing of the named form inside 2023.
+ *  - not-latest: no latest phrase at all;
+ *  - whole:      no period survived ("the latest 10-K", "the latest filing") - the newest on the record;
+ *  - named:      a period that parses - the newest of that form WITHIN it;
+ *  - refuse:     the clause is period-SHAPED but unreadable ("2023 and 2024", "the year before last", "2027"), or a
+ *                period with no form for it to scope ("latest quarter"). Widening to the whole record there would
+ *                answer a question about one period with a filing from another, which is the defect this branch exists
+ *                to stop. Refusing costs a row; answering the wrong question costs the row AND the trust in it.
  */
-export function latestScope(rest: string): LatestScope {
-  const residue = latestPhraseResidue(rest);
+export function latestScope(text: string, formNamed = false): LatestScope {
+  const p = text.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  if (!/\b(?:latest|most recent|newest|current|last filed|last filing)\b/i.test(p)) return { kind: 'not-latest' };
+  const residue = latestPhraseResidue(p);
+  // (1) A preposition introduced the period: "for 2023", "in 2023", "during 2023".
   const m = /\b(?:for|in|during)\s+(.+)$/i.exec(residue);
-  if (!m) return { kind: 'whole' };
-  // A period jammed BEFORE the preposition ("2023 for the latest 10-K") is not a scope we can read: refuse rather
-  // than pick one of the two periods.
-  if (/[0-9]/.test(residue.slice(0, m.index))) return { kind: 'refuse' };
-  const period = tryParsePeriod(m[1]);
-  if (period) return { kind: 'named', period };
-  // PERIOD-SHAPED BUT UNREADABLE IS A REFUSAL. A clause that is not a period at all ("the latest filing in the
-  // company's history") is not a scope either, so the whole-record latest ask stands. The difference matters: the
-  // first would otherwise answer a question about a year with a filing from another one, and the second is simply
-  // the newest filing.
-  if (/[0-9]/.test(m[1]) || /\b(?:year|years|quarter|quarters|month|months|week|weeks|day|days|half|halves)\b/i.test(m[1])) {
-    return { kind: 'refuse' };
+  if (m) {
+    // A period jammed BEFORE the preposition ("2023 for the latest 10-K") is not a scope we can read: refuse rather
+    // than pick one of the two periods.
+    if (/[0-9]/.test(residue.slice(0, m.index))) return { kind: 'refuse' };
+    const period = tryParsePeriod(m[1]);
+    if (period) return { kind: 'named', period };
+    if (/[0-9]/.test(m[1]) || PERIOD_SHAPED.test(m[1])) return { kind: 'refuse' };
+    // Not a period at all ("the latest filing in the company's history"): not a scope, so the whole-record ask stands.
+    return { kind: 'whole' };
   }
+  // (2) A bare period BESIDE A NAMED FORM: "the latest 2023 10-K". Same scope, same filter, same older-page read.
+  if (formNamed && residue !== '') {
+    const period = tryParsePeriod(residue);
+    if (period) return { kind: 'named', period };
+    if (/[0-9]/.test(residue) || PERIOD_SHAPED.test(residue)) return { kind: 'refuse' };
+    return { kind: 'whole' };
+  }
+  // (3) Nothing period-shaped survived the phrase: the newest filing on the record. A period-shaped residue with no
+  // form to scope it stays a refusal, exactly as it was before either widening.
+  if (NAMED_PERIOD_RESIDUE.test(residue)) return { kind: 'refuse' };
   return { kind: 'whole' };
 }
 
 /**
  * "latest / most recent" asks for the newest filing of a type, not a date window. That is an ordering, not a period.
  *
- * BUT AN ORDERING MAY NOT EAT THE QUESTION (reviewer, 04:18Z 21 Dec). "the latest 2023 10-K" used to refuse
- * INVALID_PERIOD; taking latest mode there answers the 2026 filing and drops the 2023, which is worse than the
- * refusal because the sentence names a filing the asker did not ask for. So the phrase is stripped first and, if a
- * year, a quarter token or a month survives it, this is NOT a latest ask: it falls through to parsePeriod, which
- * honours the named period or refuses exactly as it did before. "the latest 10-K" and "the latest filing" keep
- * working, because nothing period-shaped survives the strip.
+ * BUT AN ORDERING MAY NOT EAT THE QUESTION (reviewer, 04:18Z 21 Dec). This predicate says whether latest mode applies;
+ * latestScope() says what it covers, and is the only place the period decision is made. A period-shaped clause with
+ * nothing to scope it is NOT latest mode: it falls through to parsePeriod, which refuses it as it always did.
  */
-export function isLatestPeriodRequest(periodRaw: string): boolean {
-  const p = periodRaw.normalize('NFKC').replace(/\s+/g, ' ').trim();
-  if (!/\b(?:latest|most recent|newest|current|last filed|last filing)\b/i.test(p)) return false;
-  const residue = latestPhraseResidue(p);
-  // A PERIOD THE ASKER INTRODUCED WITH A PREPOSITION IS A SCOPE, NOT A REASON TO LEAVE LATEST MODE. "the latest 10-K
-  // for 2023" is still a latest ask; it is scoped to 2023, and latestScope() decides whether that scope parses. Only a
-  // period jammed against the form with no such word ("the latest 2023 10-K") leaves latest mode and refuses as before.
-  if (/\b(?:for|in|during)\s+\S/i.test(residue)) return true;
-  return !NAMED_PERIOD_RESIDUE.test(residue);
+export function isLatestPeriodRequest(periodRaw: string, formNamed = false): boolean {
+  const kind = latestScope(periodRaw, formNamed).kind;
+  return kind === 'whole' || kind === 'named';
 }
 
 /** parsePeriod, or null when the text is not a period (INVALID_PERIOD); other errors (fiscal) propagate. */
@@ -2520,27 +2530,25 @@ async function handleFilingsCore(
   // flow keeps one shape; the selection that matters is made on the form-filtered list further down, and it is
   // named in the sentence. Older submission pages are NOT crawled for this ask: the newest filing of a form is in
   // the payload the API already returned, and paging the whole history to find it would spend reads for nothing.
-  // The MODE is decided on the period text the parser kept (per.rest), not on the raw ask: by this point the form
-  // token has already been pulled out, so "latest 10-K for 2023" reads as "latest for 2023" and the preposition is
-  // visible where it belongs. Deciding on the raw text would see the form first and treat the year as jammed against
-  // it, which is the shape that must keep refusing.
-  const latestMode = isLatestPeriodRequest(per.rest);
+  // The SCOPE is decided on the period text the parser kept (per.rest), not on the raw ask: by this point the form
+  // token has been pulled out, so the period is visible where it belongs. Whether a form was named is passed in,
+  // because a bare period beside a named form ("the latest 2023 10-K") is a scope while a bare period on its own
+  // ("the latest 2023") is not.
+  const scope = latestScope(per.rest, per.forms.length > 0);
+  const latestMode = scope.kind === 'whole' || scope.kind === 'named';
   let period: Period;
   // TRUE only when the ask names no period at all: then the newest filing on the whole record is the answer.
   let latestWholeHistory = false;
-  if (!latestMode) {
-    period = parsePeriod(per.rest);
+  if (scope.kind === 'named') {
+    period = scope.period;
+  } else if (scope.kind === 'refuse') {
+    // A period clause we could not read is a refusal, never a wider answer.
+    throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+  } else if (scope.kind === 'whole') {
+    period = { start: '0000-01-01', end: '9999-12-31', label: 'the most recent filing on EDGAR' };
+    latestWholeHistory = true;
   } else {
-    const scope = latestScope(per.rest);
-    if (scope.kind === 'named') {
-      period = scope.period;
-    } else if (scope.kind === 'refuse') {
-      // A period clause we could not read is a refusal, never a wider answer.
-      throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
-    } else {
-      period = { start: '0000-01-01', end: '9999-12-31', label: 'the most recent filing on EDGAR' };
-      latestWholeHistory = true;
-    }
+    period = parsePeriod(per.rest);
   }
   const periodYear =
     period.start.endsWith('-01-01') && period.end.endsWith('-12-31') && period.start.slice(0, 4) === period.end.slice(0, 4)
