@@ -48,3 +48,34 @@ describe("nothing that already worked moved", () => {
     expect(parsePeriod("2023").end).toBe("2023-12-31");
   });
 });
+
+describe("the ISO branch carries the same year guard as the year-only branch (reviewer, 04:18Z 21 Dec)", () => {
+  // The widening's comment claimed written dates behave "exactly like the ISO branch", but written dates reached
+  // yearInRange through isoDateOrNull while a lone ISO date did not: "1992-11-22" answered a one-day window in a year
+  // EDGAR cannot hold filings in, which is a "verified" zero for a question that has no filings to find. The guard
+  // belongs on both branches, and these tests are what keeps the claim in the comment true.
+  it("refuses a lone ISO date in a year the source cannot hold", () => {
+    expect(() => parsePeriod("1992-11-22")).toThrowError(/Unparseable period/);
+  });
+  it("refuses a lone ISO date after the current year", () => {
+    expect(() => parsePeriod("2027-11-22")).toThrowError(/Unparseable period/);
+  });
+  it("keeps both boundary years that CAN hold filings", () => {
+    expect(parsePeriod("1993-01-01").start).toBe("1993-01-01");
+    const now = `${new Date().getUTCFullYear()}-01-01`;
+    expect(parsePeriod(now).start).toBe(now);
+  });
+  it("written and ISO dates now agree, year for year", () => {
+    const verdict = (text: string): string => {
+      try { parsePeriod(text); return "accepted"; } catch { return "refused"; }
+    };
+    for (const [iso, written] of [
+      ["1992-11-22", "22 Nov 1992"],
+      ["1993-11-22", "22 Nov 1993"],
+      ["2023-11-22", "22 Nov 2023"],
+      ["2027-11-22", "22 Nov 2027"],
+    ]) {
+      expect({ iso, written, agree: verdict(iso) === verdict(written) }).toEqual({ iso, written, agree: true });
+    }
+  });
+});

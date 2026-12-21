@@ -477,16 +477,23 @@ export function parsePeriod(periodRaw: string): Period {
     return { start, end, label };
   }
 
-  // A lone ISO date is a one-day inclusive range, disclosed in the label.
+  // A lone ISO date is a one-day inclusive range, disclosed in the label. The YEAR IS HELD TO THE SAME RANGE as the
+  // year-only branch above (reviewer, 04:18Z 21 Dec): "1992-11-22" is a one-day window in a year EDGAR cannot hold
+  // filings in, so without this guard it answers a "verified" zero - the exact defect the year-only guard was written
+  // to avoid. Written dates reach the same guard through isoDateOrNull, so the two branches now genuinely agree.
   const one = /^(\d{4}-\d{2}-\d{2})$/.exec(period);
   if (one) {
     if (!isValidDateString(one[1])) {
       throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
     }
+    if (!yearInRange(Number(one[1].slice(0, 4)))) {
+      throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+    }
     return { start: one[1], end: one[1], label: `${label} (filed on that exact date ${one[1]})` };
   }
 
-  // A lone written date is a one-day inclusive range, exactly like the ISO branch above. The month-first and
+  // A lone written date is a one-day inclusive range, exactly like the ISO branch above: same one-day shape, and
+  // the same 1993..current-year guard, applied here by isoDateOrNull. The month-first and
   // day-first shapes and the ordinal check are the ones calendarQuarterEndingPeriod already reads, so no new
   // vocabulary enters the grammar: "22 Nov 2023" is a date whether or not the word "quarter" precedes it. A
   // numeric date is read only when one of its components cannot be a month (22/11/2023, 11/22/2023); when both
