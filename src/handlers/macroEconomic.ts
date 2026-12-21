@@ -280,6 +280,13 @@ const COUNTRY_ALIASES: Record<string, string> = {
   usa: "US",
   america: "US",
   "united states": "US",
+  // 04:46Z 21 Dec (parent): the most common LONG form a person writes for the US was a 422 COUNTRY_NOT_FOUND, because
+  // the table had "united states" and "america" but not the official long form. A bare "us" needs no entry: it IS the
+  // catalog's iso2Code, so the code path resolves it - a test pins that so a change to the code path cannot silently
+  // break it. These are names, not a rule: no article-stripping, no punctuation folding, one entry per form written.
+  "united states of america": "US",
+  "u.s.a.": "US",
+  "the united states": "US",
   "south africa": "ZA",
   "hong kong": "HK",
   macau: "MO",
