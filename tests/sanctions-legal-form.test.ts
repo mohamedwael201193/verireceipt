@@ -120,6 +120,14 @@ describe("sanctions legal-form token stripping", () => {
   it("two empty names score 0", () => {
     expect(matchScore("", "")).toBe(0);
   });
+  it("a national legal suffix does not turn a listed entity into a clear", () => {
+    // 2026-12-18: the feed asks both "Garantex Europe" and "Garantex Europe OU" for an OFAC SDN entity. Without
+    // "ou" in the strip set the shortened form scored 0.8333 against the 0.85 threshold and answered no match.
+    expect(matchScore("Garantex Europe", "GARANTEX EUROPE OU")).toBe(1);
+    expect(matchScore("Baltic Port Services", "BALTIC PORT SERVICES OY")).toBe(1);
+    // The equal-core rule still requires the stripped cores to be identical: a different core keeps its raw score.
+    expect(matchScore("AB InBev", "INBEV")).toBeLessThan(0.85);
+  });
   it("a legal-form-only query against the real list bytes stays unmatched", async () => {
     stubMts();
     const result = await handleSanctionsScreen({ name: "llc" });

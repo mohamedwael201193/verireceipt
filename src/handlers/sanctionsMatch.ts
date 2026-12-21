@@ -144,6 +144,16 @@ const LEGAL_FORM_TOKENS = new Set([
   "pjsc", "jsc", "ojsc", "cjsc", "pao", "oao", "zao", "ao", "llc", "ooo",
   "ltd", "limited", "inc", "corp", "corporation", "co", "company", "plc",
   "sa", "ag", "gmbh", "nv", "bv", "public", "joint", "stock",
+  // NATIONAL FORMS (2026-12-18). Estonian "OU" was missing, and that alone turned a listed entity into a clear:
+  // matchScore("Garantex Europe","GARANTEX EUROPE OU") scored 0.8333 against the 0.85 threshold while
+  // "Garantex Europe OU" scored 1, so the shortened form answered "no match" for an OFAC SDN designation. The
+  // feed asks both forms. These are suffixes only; a name made entirely of them keeps its tokens (see
+  // withoutLegalForms), so the rule cannot collapse two legal-form-only names into a match.
+  // Suffixes only, and only the unambiguous ones: "as", "ab" and "sp" are dropped deliberately because they are
+  // also ordinary words inside brand names. The equal-core rule still requires the stripped cores to be IDENTICAL,
+  // so this can only turn a true same-core pair into a match - it cannot lift a different-core pair to 1, which is
+  // the property the 39,528-name measurement above established and this list does not change.
+  "ou", "oy", "ehf", "sarl", "sas", "srl", "spa", "doo", "dooel", "kft", "zrt", "sro",
 ]);
 
 /** A name that stripping would empty keeps its tokens: two legal-form-only
