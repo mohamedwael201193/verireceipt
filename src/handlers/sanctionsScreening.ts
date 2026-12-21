@@ -542,11 +542,11 @@ export async function handleSanctionsScreen(query: Record<string, string | undef
       `Lists checked: ${listDesc}. ` +
       (state.degraded ? `Degraded: ${state.degraded}. ` : "") +
       "A fuzzy name match is NOT identity confirmation — false positives are common, especially for common names. " +
-      "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone." +
+      "A below-threshold candidate is a name that merely looks similar: it is not a match, and naming it is not an allegation against anyone. " +
       `A non-match is NOT a legal clearance: only the lists named here were screened, as of their published dates${state.degraded ? " (the degraded list named above was not)" : ""}; other lists (UK OFSI, national lists) were not checked. This is not legal advice. ` +
       (identifierMatched
         ? ""
-        : `Identifier path: the query is not a published identifier value in any class this index covers, which is the identifier fields the OFAC SDN and OFAC Consolidated primary rows publish.${nameOnlyNote}`) +
+        : `Identifier path: the query is not a published identifier value in any class this index covers, which is the identifier fields the OFAC SDN and OFAC Consolidated primary rows publish.${nameOnlyNote} `) +
       `Best name-similarity score ${best} (threshold ${MATCH_THRESHOLD}; scoring: max of token-set Sørensen-Dice and normalized Levenshtein, 1 when the names' token sets are equal once legal-form tokens are dropped, or max(raw, 0.9) when the query's core tokens are all present in a listed name that adds only Slavic patronymic tokens).`,
     verdict: matched ? "match" : "no_match",
     // confidence is a coarse trust marker, not a probability that this is the person: an exact hit on a published
