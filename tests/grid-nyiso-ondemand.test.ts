@@ -81,31 +81,33 @@ describe('GRID NYISO on-demand fetch: a published hour fills the miss', () => {
 });
 
 describe('GRID NYISO on-demand fetch: fails closed', () => {
-  it('a dated file NYISO no longer publishes (404) is 502 GRID_CACHE_MISS and caches nothing', async () => {
+  it('a dated file NYISO no longer publishes (404) answers a disclosed null GRID_CACHE_MISS and caches nothing', async () => {
     // Measured 2026-12-21: MIS serves the dated file from 2026-12-10 on and
     // 404s before that. 2026-12-05T00:00Z is the hour of the other 12-20 ask.
     const fetchMock = stubMIS(null, 404);
-    const error = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: '2026-12-05T00:00:00.000Z' }).catch((e) => e);
-    expect(error.code).toBe('GRID_CACHE_MISS');
-    expect(error.status).toBe(502);
+    const body: any = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: '2026-12-05T00:00:00.000Z' });
+    expect(body.reason_code).toBe('GRID_CACHE_MISS');
+    expect(body.lmp_usd_per_mwh).toBeNull();
     // Transport failures are retried, bounded by NYISO_LIVE_ATTEMPTS.
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(saveGridPrice).not.toHaveBeenCalled();
     expect(saveReceipt).not.toHaveBeenCalled();
   });
 
-  it('a file that exists but has no row for the hour is 502, not retried, nothing cached', async () => {
+  it('a file that exists but has no row for the hour answers a disclosed null, not retried, nothing cached', async () => {
     const fetchMock = stubMIS([HEADER, row('12/12/2026 15:05:00', '31.15')].join('\n'));
-    const error = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: HOUR }).catch((e) => e);
-    expect(error.code).toBe('GRID_CACHE_MISS');
+    const body: any = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: HOUR });
+    expect(body.reason_code).toBe('GRID_CACHE_MISS');
+    expect(body.lmp_usd_per_mwh).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(saveGridPrice).not.toHaveBeenCalled();
   });
 
   it('an empty LBMP for the hour is a missing price, never a $0.00', async () => {
     stubMIS([HEADER, row('12/12/2026 15:00:00', '')].join('\n'));
-    const error = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: HOUR }).catch((e) => e);
-    expect(error.code).toBe('GRID_CACHE_MISS');
+    const body: any = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: HOUR });
+    expect(body.reason_code).toBe('GRID_CACHE_MISS');
+    expect(body.lmp_usd_per_mwh).toBeNull();
     expect(saveGridPrice).not.toHaveBeenCalled();
   });
 
@@ -114,10 +116,10 @@ describe('GRID NYISO on-demand fetch: fails closed', () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', fetchMock);
-    const p = handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: HOUR }).catch((e) => e);
+    const p = handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: HOUR });
     await vi.advanceTimersByTimeAsync(GRID_NYISO_ONDEMAND_TIMEOUT_MS + 1_000);
-    const error = await p;
-    expect(error.code).toBe('GRID_CACHE_MISS');
+    const body: any = await p;
+    expect(body.reason_code).toBe('GRID_CACHE_MISS');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -131,6 +131,19 @@ async function expectApiError(
   throw new Error("expected ApiError " + status + " " + code + " but call succeeded");
 }
 
+/** A node and interval with no cached row is a disclosed 200, not a 5xx: the same treatment as a stale row. Assert the
+ *  shape AND the thing that must never change - the scored field is null, nothing was substituted, and the sentence
+ *  says so. A 5xx here is recorded at the node as our failure; a disclosed null keeps the intent qualified. */
+async function expectCacheMiss(promise: Promise<any>): Promise<any> {
+  const body = await promise;
+  expect(body.reason_code).toBe("GRID_CACHE_MISS");
+  expect(body.lmp_usd_per_mwh).toBeNull();
+  expect(body.measured).toBe(false);
+  expect(body.receipt_stored).toBe(false);
+  expect(String(body.answer)).toContain("lmp_usd_per_mwh is null (not zero)");
+  return body;
+}
+
 describe("handleGridPrice validation", () => {
   it("unreadable interval_start -> answered 200 with nulls, unverified, no receipt row", async () => {
     // A 400 for the shape of the field this intent grades is scored by the
@@ -231,11 +244,9 @@ describe("handleGridPrice validation", () => {
     }
   });
 
-  it("cache miss -> 502 GRID_CACHE_MISS (never fabricates a price)", async () => {
-    await expectApiError(
+  it("cache miss -> 200 GRID_CACHE_MISS with a null price (never fabricates one)", async () => {
+    await expectCacheMiss(
       handleGridPrice({ node_or_zone: "EE", interval_start: "2026-01-01T00:00:00.000Z" }),
-      502,
-      "GRID_CACHE_MISS",
     );
   });
 
@@ -258,12 +269,10 @@ describe("handleGridPrice validation", () => {
   it("off-boundary NYISO interval floors to its 5-minute window and fails closed when that window is not cached", async () => {
     // NYISO has no on-demand fetch. The floor must be visible in the miss,
     // and no price is ever fabricated for a window we do not hold.
-    const err = await expectApiError(
+    const miss = await expectCacheMiss(
       handleGridPrice({ node_or_zone: "ZONE_J", interval_start: "2026-11-19T05:17:00Z" }),
-      502,
-      "GRID_CACHE_MISS",
     );
-    expect(err.message).toContain("05:15");
+    expect(String(miss.interval_start)).toContain("05:15");
   });
 });
 
@@ -346,10 +355,8 @@ describe("handleGridPrice cache hit + envelope", () => {
     expect(r1.node_or_zone).toBe("EE");
     expect(r1.market).toBe("Elering EE");
     expect(r1.currency).toBe("USD");
-    await expectApiError(
+    await expectCacheMiss(
       handleGridPrice({ node_or_zone: "EE", interval_start: t2 }),
-      502,
-      "GRID_CACHE_MISS",
     );
   });
 
@@ -1116,10 +1123,8 @@ describe("GRID round-2 J2: Elering missing-zone on throw (M3)", () => {
     }
     // And the handler serves no Elering price for an unseeded interval:
     // 502 GRID_CACHE_MISS, never a wrong zone's price.
-    await expectApiError(
+    await expectCacheMiss(
       handleGridPrice({ node_or_zone: "EE", interval_start: "2026-01-03T00:00:00.000Z" }),
-      502,
-      "GRID_CACHE_MISS",
     );
   });
 
@@ -1298,10 +1303,8 @@ describe("GRID round-2 J2: refusal-matrix gaps (M6)", () => {
     // LT at 2026-01-02 was never seeded by any test in this file: on the
     // fresh temp DB this is the empty-DB path (the first-run ingester
     // has not written anything for it either).
-    await expectApiError(
+    await expectCacheMiss(
       handleGridPrice({ node_or_zone: "LT", interval_start: "2026-01-02T00:00:00.000Z" }),
-      502,
-      "GRID_CACHE_MISS",
     );
   });
 });
@@ -1745,10 +1748,8 @@ describe("GRID round-4: fall-back shift gated on a provably chronological repeat
     await runStubNyiso(csv);
     expect(getGridPrice("ZONE_A", "2026-11-01T05:30:00.000Z")).toBeNull();
     // Handler fail-closes on the unserved EDT interval (502, not a price).
-    await expectApiError(
+    await expectCacheMiss(
       handleGridPrice({ node_or_zone: "ZONE_A", interval_start: "2026-11-01T05:30:00.000Z" }),
-      502,
-      "GRID_CACHE_MISS",
     );
     // 06:30Z is pre-R3 last-wins residue (111.11, the EDT price, at the
     // EST instant) — NOT a verified EDT/EST split. Pinned so no reader
@@ -2181,12 +2182,11 @@ describe("GRID-NP15: a CAISO request with no node is answered for the NP15 hub (
     const realFetch = globalThis.fetch;
     globalThis.fetch = (() => Promise.reject(new Error("stubbed OASIS failure"))) as typeof fetch;
     try {
-      const err = await expectApiError(
+      const miss = await expectCacheMiss(
         handleGridPrice({ node_or_zone: "CAISO", interval_start: t }),
-        502,
-        "GRID_CACHE_MISS",
       );
-      expect(err.message).toContain("TH_NP15_GEN-APND");
+      expect(String(miss.node_or_zone)).toBe("TH_NP15_GEN-APND");
+      expect(String(miss.answer)).toContain("TH_NP15_GEN-APND");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -2353,7 +2353,7 @@ describe("GRID-NP15: a CAISO request with no node is answered for the NP15 hub (
       // now the 200 GRID_CACHE_STALE limitation with the price null.
       const settled: any = await handleGridPrice({ node_or_zone: "CAISO", interval_start: future }).then(r => r, e => e);
       const staleLimitation = settled?.reason_code === "GRID_CACHE_STALE" && settled?.lmp_usd_per_mwh === null;
-      const missRefusal = settled?.status === 502 && String(settled?.code) === "GRID_CACHE_MISS";
+      const missRefusal = settled?.reason_code === "GRID_CACHE_MISS" && settled?.lmp_usd_per_mwh === null;
       expect(staleLimitation || missRefusal).toBe(true);
       // Off-boundary floors to the containing hour; upstream down and that
       // hour not cached is still a fail-closed miss, never a guess.
@@ -2464,10 +2464,8 @@ describe("GRID A4: on-demand single-hub OASIS fetch (stubbed)", () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (() => Promise.reject(new Error("stubbed OASIS failure"))) as typeof fetch;
     try {
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "TH_SP15_GEN-APND", interval_start: hour }),
-        502,
-        "GRID_CACHE_MISS",
       );
       expect(getGridPrice("TH_SP15_GEN-APND", hour)).toBeNull();
     } finally {
@@ -2737,10 +2735,8 @@ describe("GRID A4-FIX F2: empty/whitespace MW is a missing price, never $0.00", 
     expect(getGridPrice("TH_NP15_GEN-APND", hour)).toBeNull();
     const restore = stubOasisZip(zip);
     try {
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: hour }),
-        502,
-        "GRID_CACHE_MISS",
       );
     } finally {
       restore();
@@ -2873,10 +2869,8 @@ describe("GRID A4-FIX F4: an RTM row is never served as a DAM price", () => {
     const restore = stubOasisZip(zip);
     try {
       expect(await fetchCaisoDamLmp("TH_NP15_GEN-APND", hour)).toBeNull();
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: hour }),
-        502,
-        "GRID_CACHE_MISS",
       );
     } finally {
       restore();
@@ -3152,10 +3146,8 @@ describe("GRID A4-FIX NYISO: empty/whitespace LBMP is a missing price, never $0.
     const restore = stubNyisoCsv(csv);
     try {
       await runIngesterOnce();
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "ZONE_J", interval_start: iso }),
-        502,
-        "GRID_CACHE_MISS",
       );
     } finally {
       restore();
@@ -3262,10 +3254,8 @@ describe("GRID A4-FIX2 F-N1/F-N3: impossible NYISO wall times and non-decimal LB
       // receipt (J2 round-2 F-N1, Feb-30 row 99.99): the handler must
       // find nothing there and mint no receipt.
       const before = receiptCount();
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "ZONE_J", interval_start: "2026-03-02T05:05:00.000Z" }),
-        502,
-        "GRID_CACHE_MISS",
       );
       expect(receiptCount()).toBe(before);
     } finally {
@@ -3436,10 +3426,8 @@ describe("GRID A4-FIX3 F-R3-1/F-R3-2: sub-100-year walls never cached; poisoned 
       // The handler query J2 round-3 served as verified with a receipt
       // (77.77 @ 1924-02-29T05:05Z): it must now 502 with no receipt.
       const before = receiptCount();
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "ZONE_J", interval_start: "1924-02-29T05:05:00.000Z" }),
-        502,
-        "GRID_CACHE_MISS",
       );
       expect(receiptCount()).toBe(before);
     } finally {
@@ -3595,10 +3583,8 @@ describe("A9 CAISO live fetch retry + single-flight (stubbed)", () => {
       return new Response("unavailable", { status: 503 });
     }) as typeof fetch;
     try {
-      await expectApiError(
+      await expectCacheMiss(
         handleGridPrice({ node_or_zone: "TH_NP15_GEN-APND", interval_start: HOUR }),
-        502,
-        "GRID_CACHE_MISS",
       );
       expect(fetchCalls).toBe(CAISO_LIVE_ATTEMPTS);
       expect(getGridPrice("TH_NP15_GEN-APND", HOUR)).toBeNull();
@@ -4702,7 +4688,7 @@ describe("Brief L: closed failure labels for the on-demand CAISO fetch (logging 
     expect(["TH_NP15_GEN-APND", "TH_SP15_GEN-APND", "TH_ZP26_GEN-APND", "LAPLMG1_7_B2"].map(caisoNodeClass)).toEqual(["np15", "sp15", "zp26", "other"]);
   });
 
-  it("handler: logs one grid_live_fetch_failed line and the same keys reach the GRID_CACHE_MISS refusal fields, with no node or interval text", async () => {
+  it("handler: logs one grid_live_fetch_failed line and keeps every failure field out of the served miss, with no node or interval text", async () => {
     const lines: string[] = [];
     const realWarn = console.warn;
     console.warn = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
@@ -4713,19 +4699,19 @@ describe("Brief L: closed failure labels for the on-demand CAISO fetch (logging 
     }) as typeof fetch;
     const interval = "2026-09-10T20:00:00.000Z";
     try {
-      const err = await handleGridPrice({ node_or_zone: NODE, interval_start: interval }).catch((e) => e);
-      expect(err.code).toBe("GRID_CACHE_MISS");
-      expect(err.status).toBe(502);
+      const body: any = await handleGridPrice({ node_or_zone: NODE, interval_start: interval });
+      // A missing row is a disclosed 200 now, not a thrown refusal, so there is no refusal-field merge point: the
+      // failure detail stays on the one grid_live_fetch_failed line and out of the answer.
+      expect(body.reason_code).toBe("GRID_CACHE_MISS");
+      expect(body.lmp_usd_per_mwh).toBeNull();
       const mine = lines.filter((l) => l.includes("grid_live_fetch_failed"));
       expect(mine).toHaveLength(1);
       const parsed = JSON.parse(mine[0]);
       expect(parsed).toMatchObject({ event: "grid_live_fetch_failed", market: "CAISO", failure: "http_5xx", attempts: 3, node_class: "sp15", interval_age: "gt_72h" });
       expect(Object.keys(parsed).sort()).toEqual(["attempts", "event", "failure", "interval_age", "market", "node_class"]);
-      const cls = refusalParamClass("/v1/grid-price", "GRID_CACHE_MISS", { node_or_zone: NODE, interval_start: interval }, undefined, err.logFields);
-      expect(cls).toMatchObject({ failure: "http_5xx", attempts: 3, node_class: "sp15", interval_age: "gt_72h" });
-      const all = mine.join("\n") + JSON.stringify(cls) + JSON.stringify(err.logFields);
-      expect(all).not.toMatch(/SP15_GEN|APND|2026-09-10|20:00/i);
-      expect(JSON.stringify(err.responseBody ?? {})).not.toMatch(/http_5xx/);
+      // The keys that used to reach the refusal fields now live only on the warning line; nothing else carries them.
+      expect(JSON.stringify(mine)).not.toMatch(/SP15_GEN|APND|2026-09-10|20:00/i);
+      expect(JSON.stringify(body)).not.toMatch(/http_5xx|grid_live_fetch_failure/);
     } finally {
       console.warn = realWarn;
       globalThis.fetch = realFetch;

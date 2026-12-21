@@ -273,16 +273,18 @@ describe("GET /health — A6 additive fields (git_sha, loop_lag_ms, upstreams)",
     expect(primaryUpstreamForGridZone("FI")).toBe("elering");
   });
 
-  it("a live NYISO cache miss (502) populates nyiso last_err, not caiso-oasis", async () => {
-    // ZONE_J at a 2020 interval has no cache row (ingester covers recent
-    // windows only; NYISO is cache-only) → 502 GRID_CACHE_MISS. If a row
-    // somehow existed the call would be 200 and nyiso last_ok would be
-    // set instead — either way the NYISO entry, not caiso-oasis, moves.
+  it("a live NYISO cache miss answers a disclosed 200 and still populates nyiso last_err, not caiso-oasis", async () => {
+    // ZONE_J at a 2020 interval has no cache row (the ingester covers recent
+    // windows only) and NYISO no longer publishes that dated file. The miss is
+    // answered as a disclosed 200 with the scored field null, and because a live
+    // fetch was attempted and failed, the NYISO entry - not caiso-oasis - records it.
     const res = await app.inject({
       method: "GET",
       url: "/v1/grid-price?node_or_zone=ZONE_J&interval_start=2020-01-01T00:00:00Z",
     });
-    expect([200, 502]).toContain(res.statusCode);
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as Record<string, unknown>).reason_code).toBe("GRID_CACHE_MISS");
+    expect((res.json() as Record<string, unknown>).lmp_usd_per_mwh).toBeNull();
     const health = await app.inject({ method: "GET", url: "/health" });
     const upstreams = (health.json() as Record<string, unknown>).upstreams as Record<
       string,
@@ -290,12 +292,8 @@ describe("GET /health — A6 additive fields (git_sha, loop_lag_ms, upstreams)",
     >;
     const nyiso = upstreams["nyiso"];
     expect(nyiso).toBeDefined();
-    if (res.statusCode === 502) {
-      expect(typeof nyiso.last_err).toBe("string");
-      expect(nyiso.last_error).toBe("GRID_CACHE_MISS");
-    } else {
-      expect(typeof nyiso.last_ok).toBe("string");
-    }
+    expect(typeof nyiso.last_err).toBe("string");
+    expect(nyiso.last_error).toBe("GRID_CACHE_MISS");
   }, 30_000);
 
   it("a live handler call populates its upstream via the route wrapper", async () => {

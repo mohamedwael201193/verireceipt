@@ -69,7 +69,7 @@ it("a real zone in node_or_zone wins over a word problem in another param", asyn
       interval_start: "2026-12-20T00:00:00Z",
       question: AVERAGE_ASK,
     }),
-  ).rejects.toMatchObject({ status: 502, code: "GRID_CACHE_MISS" });
+  ).resolves.toMatchObject({ reason_code: "GRID_CACHE_MISS", lmp_usd_per_mwh: null, measured: false });
   // Exactly one fetch: the zone path still tries the network, so a zero here
   // would mean the counter (or the path) had stopped working.
   expect(fetchSpy).toHaveBeenCalledTimes(1);

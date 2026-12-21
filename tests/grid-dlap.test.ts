@@ -139,12 +139,13 @@ describe("DLAP nodes: on-demand fetch and answer", () => {
       expect(getGridPrice(node, HOUR)?.lmp_usd_per_mwh).toBe(value);
     });
   }
-  it("a body whose rows belong to a different node is never served for the requested node (honest 502 miss)", async () => {
+  it("a body whose rows belong to a different node is never served for the requested node (honest disclosed miss)", async () => {
     const hour = "2026-11-18T05:00:00.000Z";
     const zip = makeCaisoZip("PRC_LMP.csv", [CAISO_HEADER, caisoLmpRow("DLAP_SCE-APND", "2026-11-18T05:00:00-00:00", "2026-11-18T06:00:00-00:00", 9.9)].join("\n"));
     await withOasis(zip, async () => {
-      const r = await code(handleGridPrice({ node_or_zone: "DLAP_PGAE-APND", interval_start: hour }));
-      expect(r.status).toBe(502);
+      const r: any = await handleGridPrice({ node_or_zone: "DLAP_PGAE-APND", interval_start: hour });
+      expect(r.reason_code).toBe("GRID_CACHE_MISS");
+      expect(r.lmp_usd_per_mwh).toBeNull();
     });
     expect(getGridPrice("DLAP_PGAE-APND", hour)).toBeNull();
   });

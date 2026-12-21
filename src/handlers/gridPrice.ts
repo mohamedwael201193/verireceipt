@@ -2,6 +2,7 @@ import { unstoredReceipt } from '../core/receipt';
 import { gridDemoDeadline } from '../jobs/gridDemoDeadline';
 import {withAnswerClass} from '../core/answerClass';
 import { plainDecimal } from "../core/plainDecimal";
+import { primaryUpstreamForGridZone, recordUpstreamError } from "../core/upstreams";
 import {
   parseGridWordProblem,
   gridWordProblemLabel,
@@ -567,6 +568,61 @@ function gridCacheStaleAnswer(
       source: "no price was served: the cache could not be proven fresh and no source confirmed one",
     },
   );
+}
+
+/** A node and interval we hold no cached row for is a legitimate "we do not have it", not a server error. It answers
+ * the same shape as the stale limitation: 200, the scored field null, and a sentence that says what is missing and
+ * where the cache's coverage actually ends. A 5xx is recorded at the node as our failure and disqualifies the intent,
+ * while a disclosed null keeps it qualified and tells the caller exactly what was not measured - the same reasoning
+ * that governs the stale path above and the wash-trading pool-source limitation. Nothing is ever substituted: the
+ * scored field stays null and no price is served in its place. */
+function gridCacheMissingAnswer(
+  nodeOrZone: string,
+  intervalStart: string,
+  market: string,
+  detail: string,
+): Record<string, unknown> {
+  const evidence = JSON.stringify({
+    reason_code: "GRID_CACHE_MISS",
+    node_or_zone: nodeOrZone,
+    market,
+    interval_start: intervalStart,
+    detail,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured: no cached price exists for this node and interval and no source supplied one",
+  });
+  const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:grid-cache-miss", evidence, detail);
+  const servedReceipt = unstoredReceipt(receipt);
+  return envelope(
+    "GRID_POWER_PRICE_GENERAL",
+    {
+      lmp_usd_per_mwh: null,
+      node_or_zone: nodeOrZone,
+      market,
+      interval_start: intervalStart,
+      currency: "USD",
+      measured: false,
+      reason_code: "GRID_CACHE_MISS",
+      receipt_stored: false,
+    },
+    servedReceipt as unknown as ReturnType<typeof makeReceipt>,
+    {
+      answer: `No price was measured for ${nodeOrZone} at ${intervalStart}: ${detail}. lmp_usd_per_mwh is null (not zero), no price was substituted, and no receipt was written for this answer.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "no price was served: no cached row exists for this node and interval and no source supplied one",
+    },
+  );
+}
+
+/** The sentence's factual half: where this node's cache actually starts and ends, stated only from the range read.
+ *  An unreadable range says so rather than claiming an empty cache. */
+function gridCacheMissDetail(nodeOrZone: string, intervalStart: string, position: string, oldest?: string, newest?: string): string {
+  if (position === "empty") return `no cached price has ever been stored for ${nodeOrZone}, so no row exists for that interval`;
+  if (position === "older" && oldest) return `the cache for ${nodeOrZone} starts at ${oldest} and the requested interval is earlier than that, so no row exists for it`;
+  if (position === "newer" && newest) return `the cache for ${nodeOrZone} ends at ${newest} and the requested interval is later than that, so no row exists for it`;
+  if (position === "within") return `the cache for ${nodeOrZone} covers the interval around it, but no row is stored for that exact interval`;
+  return `no cached price is stored for ${nodeOrZone} at that interval`;
 }
 
 /**
@@ -1436,8 +1492,12 @@ export async function handleGridPrice(
   // falls through to the 502 GRID_CACHE_MISS below — never a guess.
   let fetchedLive = false;
   let liveFailureFields: Record<string, string | number> | undefined;
+  // Whether an on-demand fetch was actually attempted for this interval. A miss that never contacted a source must
+  // not claim one failed; a miss after a real attempt must still reach /health now that the answer is a 200.
+  let liveFetchAttempted = false;
   if (!row && zone.market === "CAISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
+    liveFetchAttempted = true;
     const livePromise = fetchCaisoDamLmp(normalizedZone, intervalStart);
     try {
       fetched = await livePromise;
@@ -1469,6 +1529,7 @@ export async function handleGridPrice(
   // CAISO path above; a fetch/parse failure falls through to 502.
   if (!row && zone.market === "MISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
+    liveFetchAttempted = true;
     try {
       fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
     } catch {
@@ -1527,6 +1588,7 @@ export async function handleGridPrice(
   // a stale provisional row still answers the disclosed limitation.
   if (!row && zone.market === "NYISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
+    liveFetchAttempted = true;
     try {
       fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
     } catch {
@@ -1546,20 +1608,28 @@ export async function handleGridPrice(
     }
   }
   if (!row) {
-    const error=upstreamUnavailable("GRID_CACHE_MISS","no cached price for " + normalizedZone + " at " + intervalStart);
+    // A missing row is answered, not thrown: 200 with the scored field null and the coverage stated. See
+    // gridCacheMissingAnswer. The range read below is what makes the sentence factual rather than generic.
     let position='unknown';
+    let oldest:string|undefined;
+    let newest:string|undefined;
     try {
       const alias=resolveGridAlias(normalizedZone);
       let diagnosticTimer:ReturnType<typeof setTimeout>|undefined;
       const ranges=await Promise.race([Promise.all([getGridRange(normalizedZone),...(alias?[getGridRange(alias)]:[])]),new Promise<never>((_,reject)=>{diagnosticTimer=setTimeout(()=>reject(Error('diagnostic deadline')),100);})]).finally(()=>clearTimeout(diagnosticTimer));
-      const oldest=ranges.map(r=>r.oldest).filter((v):v is string=>typeof v==='string').sort()[0];
-      const newest=ranges.map(r=>r.newest).filter((v):v is string=>typeof v==='string').sort().at(-1);
+      oldest=ranges.map(r=>r.oldest).filter((v):v is string=>typeof v==='string').sort()[0];
+      newest=ranges.map(r=>r.newest).filter((v):v is string=>typeof v==='string').sort().at(-1);
       if(!oldest&&!newest)position='empty';
       else if(oldest&&newest&&Number.isFinite(Date.parse(oldest))&&Number.isFinite(Date.parse(newest)))position=Date.parse(intervalStart)<Date.parse(oldest)?'older':Date.parse(intervalStart)>Date.parse(newest)?'newer':'within';
-    }catch{} // Diagnostics must not replace the original refusal.
-    if(liveFailureFields)error.logFields=liveFailureFields;
-    withAnswerClass(error,'GRID_POWER_PRICE_GENERAL',{grid_market:zone.market.startsWith('Elering ')?'Elering':['CAISO','NYISO','MISO','ERCOT'].includes(zone.market)?zone.market:'unknown',grid_interval_position:position});
-    throw error;
+    }catch{} // Diagnostics must not replace the answer.
+    // The answer is a 200 now, so the error hook that maps a thrown refusal to an upstream entry never fires. A live
+    // fetch that was attempted and failed is still a source failure and still belongs in /health, so it is recorded
+    // here rather than lost with the status code. A pure cache miss (no fetch attempted) records nothing: no upstream
+    // was contacted, and claiming one failed would be a fact we do not have.
+    if (liveFetchAttempted) recordUpstreamError(primaryUpstreamForGridZone(normalizedZone), "GRID_CACHE_MISS");
+    const answer = gridCacheMissingAnswer(normalizedZone, intervalStart, zone.market, gridCacheMissDetail(normalizedZone, intervalStart, position, oldest, newest));
+    withAnswerClass(answer,'GRID_POWER_PRICE_GENERAL',{grid_market:zone.market.startsWith('Elering ')?'Elering':['CAISO','NYISO','MISO','ERCOT'].includes(zone.market)?zone.market:'unknown',grid_interval_position:position});
+    return answer;
   }
 
   let storedDemo=!fetchedLive && normalizedZone==="TH_NP15_GEN-APND" && (GRID_DEMO_INTERVALS as readonly string[]).includes(intervalStart)
