@@ -15,11 +15,15 @@ import {
 // rolling window, so a historical re-fetch is not feasible; a post-
 // close Elering row that has never been successfully written at or
 // after the provisional close is served with an honest unverified
-// envelope (not verified / 1.0). NYISO is cache-first: a stale
+// envelope (not verified / 1.0). NYISO is cache-first with an ON-DEMAND
+// fallback too: a stale
 // provisional row answers 200 with lmp_usd_per_mwh null and reason_code
 // GRID_CACHE_STALE, but after the
 // §20.3 close a cached hour is revalidated from the official dated
-// MIS CSV (fetchNyisoRtLbmp). CAISO is cache-first with an ON-DEMAND
+// MIS CSV (fetchNyisoRtLbmp), and an hour with NO cached row is fetched
+// live from that same dated CSV while NYISO still publishes it (MIS
+// keeps roughly the last ten days) and cached before it is served.
+// CAISO is cache-first with an ON-DEMAND
 // fallback: a CAISO node or the CAISO system whose hour is missing
 // or stale is fetched live from CAISO OASIS PRC_LMP day-ahead for
 // exactly that hour (see fetchCaisoDamLmp in src/jobs/gridIngester.ts)
@@ -372,6 +376,13 @@ export const GRID_CACHE_TTL_MS = 60 * 60 * 1000;
  */
 export const GRID_UNCONFIRMED_VERDICT = "unverified";
 export const GRID_UNCONFIRMED_CONFIDENCE = 0.5;
+
+/** Wall-clock bound for an on-demand NYISO dated-CSV fetch on the
+ *  request path; every retry inside fetchNyisoRtLbmp shares it. MIS
+ *  serves the file in well under a second, so the bound only bites when
+ *  the upstream hangs — and a hung fetch must not hold a GRID request
+ *  open (the 120 s default is an ingester budget, not a request one). */
+export const GRID_NYISO_ONDEMAND_TIMEOUT_MS = 20_000;
 
 const ELERING_NO_HISTORICAL_REFETCH =
   "no historical re-fetch; Elering dashboard API is a short rolling window";
@@ -1399,10 +1410,12 @@ export async function handleGridPrice(
   }
   // A4 on-demand CAISO fetch (single hub): a missing hour is fetched
   // live from OASIS PRC_LMP DAM for exactly this hour and cached
-  // BEFORE it is served, so a retry is a cache hit. A NYISO or
-  // Elering miss is still 502 GRID_CACHE_MISS (pinned by tests); NYISO
-  // live fetch is used to revalidate an existing post-close row, not
-  // to fill a miss. A
+  // BEFORE it is served, so a retry is a cache hit. A NYISO miss is
+  // fetched live too, from the dated MIS CSV, while NYISO still
+  // publishes that day's file (see the NYISO block below). An Elering
+  // miss is still 502 GRID_CACHE_MISS (pinned by tests): the Elering
+  // dashboard API is a short rolling window, so there is nothing to
+  // re-fetch. A
   // failed live fetch (or an OASIS answer with no price for the hour)
   // falls through to the 502 GRID_CACHE_MISS below — never a guess.
   let fetchedLive = false;
@@ -1474,6 +1487,41 @@ export async function handleGridPrice(
       row = {
         lmp_usd_per_mwh: fetched.lmp,
         market: "ERCOT",
+        ingested_at: ingestedAt,
+        upstream_url: fetched.upstreamUrl,
+      };
+      fetchedLive = true;
+      nowMs = Date.now();
+    }
+  }
+  // NYISO on-demand fetch: the dated MIS realtime_zone CSV is
+  // re-fetchable, so a missing hour inside NYISO's published archive
+  // window is fetched live and cached BEFORE it is served — the same
+  // cache-before-serving rule as the CAISO/MISO/ERCOT paths above.
+  // This is the gap behind the two GRID asks that were answered
+  // 502 GRID_CACHE_MISS on 2026-12-20 (N.Y.C. at 2026-12-05T00:00Z and
+  // at 2026-12-12T20:00Z): the ingester only writes its recent window,
+  // so an older hour had no row and the handler never fetched one. The
+  // fetch is bounded and fails closed — an hour whose dated file is
+  // gone (MIS keeps roughly the last ten days; measured 2026-12-21,
+  // the file exists from 2026-12-10 on and 404s before that), or whose
+  // file carries no usable row for this hour, still answers 502
+  // GRID_CACHE_MISS. The fetch never invents a price for an hour NYISO
+  // does not publish, and it does not touch the stale-row path above:
+  // a stale provisional row still answers the disclosed limitation.
+  if (!row && zone.market === "NYISO") {
+    let fetched: { lmp: number; upstreamUrl: string } | null = null;
+    try {
+      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
+    } catch {
+      fetched = null;
+    }
+    if (fetched) {
+      const ingestedAt = new Date().toISOString();
+      await saveGridPrice(normalizedZone, intervalStart, fetched.lmp, "NYISO", ingestedAt, fetched.upstreamUrl);
+      row = {
+        lmp_usd_per_mwh: fetched.lmp,
+        market: "NYISO",
         ingested_at: ingestedAt,
         upstream_url: fetched.upstreamUrl,
       };
