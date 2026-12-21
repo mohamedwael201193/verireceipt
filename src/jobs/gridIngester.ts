@@ -1894,10 +1894,15 @@ export function fetchCaisoDamLmp(
  * delivery date. Fail-closed: any fetch, parse, missing-row or
  * missing-value problem throws; the handler turns that into the
  * same refusal family as a cache miss — never a guess.
+ *
+ * The optional timeoutMs bounds the single fetch. The ingester omits it
+ * and gets fetchText's ingester budget; the handler passes its request
+ * budget so a request-path fetch never runs on an ingester default.
  */
 export async function fetchMisoDaLmp(
   node: string,
   intervalStartIso: string,
+  timeoutMs?: number,
 ): Promise<{ lmp: number; upstreamUrl: string } | null> {
   const startMs = Date.parse(intervalStartIso);
   if (Number.isNaN(startMs)) return null;
@@ -1907,7 +1912,7 @@ export async function fetchMisoDaLmp(
   const dd = String(est.getUTCDate()).padStart(2, "0");
   const hourEnding = est.getUTCHours() + 1; // 1..24
   const upstreamUrl = MISO_REPORTS_URL + String(y) + mm + dd + "_da_expost_lmp.csv";
-  const text = await fetchText(upstreamUrl);
+  const text = await fetchText(upstreamUrl, timeoutMs);
   const lines = text.split("\n");
   let header: string[] | null = null;
   const heCol = "HE " + hourEnding;
@@ -1995,10 +2000,15 @@ function parseErcotTable(html: string): { header: string[]; rows: string[][] } |
  * unservable from this page shape (pinned by a hypothetical-page test).
  * A missing table/header/column or a non-numeric cell throws (fail
  * closed); a well-formed page with no row for the hour returns null.
+ *
+ * The optional timeoutMs bounds the single fetch. The ingester omits it
+ * and gets fetchText's ingester budget; the handler passes its request
+ * budget so a request-path fetch never runs on an ingester default.
  */
 export async function fetchErcotDamSpp(
   node: string,
   intervalStartIso: string,
+  timeoutMs?: number,
 ): Promise<{ lmp: number; upstreamUrl: string } | null> {
   const startMs = Date.parse(intervalStartIso);
   if (Number.isNaN(startMs)) return null;
@@ -2009,7 +2019,7 @@ export async function fetchErcotDamSpp(
   const operDay = String(parts.mo).padStart(2, "0") + "/" + String(parts.d).padStart(2, "0") + "/" + parts.y;
   const hourEnding = parts.h + 1;
   const upstreamUrl = ERCOT_CDR_URL + yyyymmdd + "_dam_spp";
-  const text = await fetchText(upstreamUrl);
+  const text = await fetchText(upstreamUrl, timeoutMs);
   const parsed = parseErcotTable(text);
   if (!parsed) {
     throw new Error("ERCOT cdr page missing Oper Day table: " + upstreamUrl);

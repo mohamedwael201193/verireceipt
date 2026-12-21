@@ -373,6 +373,31 @@ export const GRID_CACHE_TTL_MS = 60 * 60 * 1000;
 export const GRID_UNCONFIRMED_VERDICT = "unverified";
 export const GRID_UNCONFIRMED_CONFIDENCE = 0.5;
 
+/** Wall-clock bound for ANY grid fetch on the REQUEST path — every
+ *  post-close revalidation below, in every market, and the on-demand
+ *  NYISO miss fill on the branch that adds it. Every retry inside the
+ *  fetch shares it.
+ *
+ *  WHY A REQUEST BUDGET EXISTS AT ALL: the live fetchers carry a 120 s
+ *  default (fetchCaisoDamLmp, fetchNyisoRtLbmp) because a background
+ *  ingester may legitimately spend two minutes on a source. A REQUEST
+ *  may not. On a scored ask the handler's caller is waiting, so a
+ *  two-minute fetch is not a slow answer — it is the difference
+ *  between a slow row and no row at all. Before this constant the
+ *  revalidation calls below passed no budget and inherited the 120 s
+ *  ingester default, so a hung upstream could hold a GRID request open
+ *  for two minutes.
+ *
+ *  ONE CONSTANT, NOT TWO THAT AGREE: every request-path call site reads
+ *  this value. Two magic numbers that are supposed to match drift the
+ *  first time one is tuned.
+ *
+ *  MISO and ERCOT are bounded here explicitly rather than by
+ *  fetchText's own FETCH_TIMEOUT_MS default: that default is the
+ *  ingester's budget, and the point of this constant is that no
+ *  request-path fetch depends on an ingester default. */
+export const GRID_REQUEST_FETCH_TIMEOUT_MS = 20_000;
+
 const ELERING_NO_HISTORICAL_REFETCH =
   "no historical re-fetch; Elering dashboard API is a short rolling window";
 const FAILED_REVALIDATION =
@@ -1441,7 +1466,8 @@ export async function handleGridPrice(
   if (!row && zone.market === "MISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
+      // Request path: bounded by the request budget, never an ingester default.
+      fetched = await fetchMisoDaLmp(normalizedZone, intervalStart, GRID_REQUEST_FETCH_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
@@ -1464,7 +1490,8 @@ export async function handleGridPrice(
   if (!row && zone.market === "ERCOT") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchErcotDamSpp(normalizedZone, intervalStart);
+      // Request path: bounded by the request budget, never an ingester default.
+      fetched = await fetchErcotDamSpp(normalizedZone, intervalStart, GRID_REQUEST_FETCH_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
@@ -1567,7 +1594,8 @@ export async function handleGridPrice(
   if (zone.market === "CAISO" && !storedDemo && (stale || corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchCaisoDamLmp(normalizedZone, intervalStart);
+      // Request path: bounded by the request budget, never the 120 s ingester default.
+      fetched = await fetchCaisoDamLmp(normalizedZone, intervalStart, GRID_REQUEST_FETCH_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
@@ -1595,7 +1623,8 @@ export async function handleGridPrice(
   if (zone.market === "MISO" && (stale || corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
+      // Request path: bounded by the request budget, never an ingester default.
+      fetched = await fetchMisoDaLmp(normalizedZone, intervalStart, GRID_REQUEST_FETCH_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
@@ -1621,7 +1650,8 @@ export async function handleGridPrice(
   if (zone.market === "ERCOT" && (stale || corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchErcotDamSpp(normalizedZone, intervalStart);
+      // Request path: bounded by the request budget, never an ingester default.
+      fetched = await fetchErcotDamSpp(normalizedZone, intervalStart, GRID_REQUEST_FETCH_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
@@ -1649,7 +1679,8 @@ export async function handleGridPrice(
   if (zone.market === "NYISO" && !stale && (corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
+      // Request path: bounded by the request budget, never the 120 s ingester default.
+      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_REQUEST_FETCH_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
