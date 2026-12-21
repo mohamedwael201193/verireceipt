@@ -102,9 +102,15 @@ export const SUPPORTED_ZONES: Record<string, GridZoneInfo> = {
   "TH_SP15_GEN-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   "TH_ZP26_GEN-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   // Default load aggregation points (source: https://www.caiso.com/documents/dlap-to-slap-mapping.csv). Served on demand like the hubs;
-  // deliberately NOT in CAISO_NODES, so the background ingester and the three-hub list are unchanged. DLAP_SDGE-APND and DLAP_VEA-APND stay unsupported.
+  // deliberately NOT in CAISO_NODES, so the background ingester and the three-hub list are unchanged.
+  // SDGE is here because CAISO OASIS publishes a DAM LMP_PRC row for it under exactly this node id (measured
+  // 2026-12-21 on the 2026-12-10T08:00Z hour: $58.20305) and because it was refused twice on asks the field answered.
+  // It was listed as "unsupported" until then on the belief that there was no feed; there is.
+  // DLAP_VEA-APND is NOT here: OASIS publishes that node too ($50.23919 on the same hour), but no ask has ever named
+  // it, so adding it is a coverage decision rather than a refusal fix. Say so here rather than leaving it to a guess.
   "DLAP_PGAE-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   "DLAP_SCE-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
+  "DLAP_SDGE-APND": { market: "CAISO", source: CAISO_SOURCE, url: CAISO_OASIS_URL, windowMin: 60 },
   // MISO day-ahead ExPost LMPs (hourly). The real-time 5-min ExPost
   // feed carries CP nodes only — no hubs — so hub coverage is
   // day-ahead only (measured 2026-11-23 against the live feeds).
@@ -1579,7 +1585,7 @@ export function isSettledGridInterval(
 }
 
 /** CAISO default load aggregation points served on demand (not ingested in the background). */
-export const CAISO_DLAP_NODES: readonly string[] = ["DLAP_PGAE-APND", "DLAP_SCE-APND"];
+export const CAISO_DLAP_NODES: readonly string[] = ["DLAP_PGAE-APND", "DLAP_SCE-APND", "DLAP_SDGE-APND"];
 const CAISO_NODES = ["TH_NP15_GEN-APND", "TH_SP15_GEN-APND", "TH_ZP26_GEN-APND"];
 
 /** The three CAISO trading hubs served (a "CAISO" system request is answered for NP15). */
