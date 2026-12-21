@@ -505,6 +505,17 @@ export function parsePeriod(periodRaw: string): Period {
     if (!isValidDateString(start) || !isValidDateString(end) || start > end) {
       throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
     }
+    // AN EXPLICIT RANGE IS HELD TO THE SAME YEAR BOUND (parent, 04:22Z 21 Dec). "1992-01-01..1992-12-31" answered a
+    // "verified" zero for a year EDGAR cannot hold filings in, which is the same defect class as the lone date. The
+    // refusal is only when EVERY year the range touches is outside 1993..current-year: a range that reaches into the
+    // archive still has filings to find, and clipping it at the boundary would answer a narrower window than the one
+    // asked for without saying so.
+    const firstYear = Number(start.slice(0, 4));
+    const lastYear = Number(end.slice(0, 4));
+    const currentYear = new Date().getUTCFullYear();
+    if (lastYear < 1993 || firstYear > currentYear) {
+      throw badRequest('INVALID_PERIOD', `Unparseable period: "${periodRaw}"`);
+    }
     return { start, end, label };
   }
 
