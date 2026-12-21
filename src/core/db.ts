@@ -1976,7 +1976,7 @@ export function readAnswerCapturesForDiagnostics(intent: string, since: string |
     .prepare(
       `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
        FROM answer_captures WHERE intent = ? AND (? IS NULL OR served_at >= ?)
-       ORDER BY served_at DESC, rowid DESC LIMIT ?`,
+       ORDER BY served_at DESC, capture_id DESC LIMIT ?`,
     )
     .all(intent, since, since, limit) as import("./answerCapture").AnswerCaptureRow[];
   const totals = database

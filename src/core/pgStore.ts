@@ -845,7 +845,7 @@ export async function readAnswerCapturesForDiagnosticsPg(intent: string, since: 
   const rows = await q<import("./answerCapture").AnswerCaptureRow>(
     `SELECT capture_id, intent, params_json, params_truncated, answer_field, answer_text, answer_truncated, answer_class_json, receipt_id, receipt_state, verdict, measured, served_at
      FROM answer_captures WHERE intent = $1 AND ($2::text IS NULL OR served_at >= $2::text)
-     ORDER BY served_at DESC LIMIT $3`,
+     ORDER BY served_at DESC, capture_id DESC LIMIT $3`,
     [intent, since, limit],
   );
   const totals = await q<{ total: string; oldest: string | null }>(

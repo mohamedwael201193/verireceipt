@@ -254,3 +254,25 @@ describe('an empty answer names the vocabulary the table actually holds', () => 
     await app.close();
   });
 });
+
+// 04:39Z 21 Dec (reviewer's shape-agreement pass): the two readers agreed on all four fields but not on TIE ORDER.
+// sqlite ordered served_at DESC, rowid DESC; postgres ordered served_at DESC with no second key, so two captures with
+// the same served_at could come back in a different order depending on which backend answered - and a diagnostics route
+// whose answers cannot be compared across deployments is the one thing it exists not to be. Both now break the tie on
+// capture_id DESC, which is unique on both backends.
+describe('the two readers break a served_at tie the same way', () => {
+  it('returns same-served_at captures in capture_id DESC order, not in insertion order', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    const sameInstant = '2026-12-21T03:00:00.000Z';
+    // Inserted in DESCENDING id order, so insertion order (rowid DESC = last inserted first) and capture_id DESC
+    // disagree: a reader that falls back to rowid answers cap_aaa first and this test fails.
+    for (const id of ['cap_zzz', 'cap_aaa']) {
+      await saveAnswerCapture({ ...row('TIE_ORDER_GENERAL', sameInstant, `answer-${id}`), capture_id: id });
+    }
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TIE_ORDER_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    const ids = ((res.json() as any).rows as Array<{ capture_id: string }>).map((r) => r.capture_id);
+    expect(ids).toEqual(['cap_zzz', 'cap_aaa']);
+    await app.close();
+  });
+});
