@@ -105,6 +105,13 @@ const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]00:00)$/;
  * hand-written client plausibly uses for the same field. A 400 for the
  * name we happened to code to is scored by the node as no answer at all.
  */
+/** The names a caller may use for the settlement point. `node` is the field the
+ *  intent registry's own asks use, and it was ignored: a well-formed ask that
+ *  named its node under `node` was answered for the market's primary hub (or
+ *  refused for a missing node) while the same value under `node_or_zone`
+ *  resolved correctly. Both spellings are the same request. */
+export const GRID_NODE_PARAM_NAMES = ["node_or_zone", "node"] as const;
+
 export const GRID_INTERVAL_PARAM_NAMES = [
   "interval_start",
   "intervalStart",
@@ -1163,17 +1170,16 @@ export async function handleGridPrice(
   // before any zone lookup: its node_or_zone is a question, not a node, so
   // the zone pipeline below would refuse it (UNSUPPORTED_ZONE) and the
   // grader would read no number at all. See gridWordProblem.ts.
+  const askedNode = param(query, ...GRID_NODE_PARAM_NAMES);
   const askedAs =
-    typeof query.node_or_zone === "string" && query.node_or_zone.trim()
-      ? query.node_or_zone
-      : question;
+    typeof askedNode === "string" && askedNode.trim() ? askedNode : question;
   const wordProblem = parseGridWordProblem(askedAs);
   if (wordProblem) {
     return gridWordProblemAnswer(wordProblem, query, askedAs);
   }
   // Honest refusal beats a disclosed wrong-zone answer: a question
   // naming two distinct zones (a comparison) is not served for one.
-  if (query.node_or_zone === undefined && fromQuestion.ambiguousZones) {
+  if (askedNode === undefined && fromQuestion.ambiguousZones) {
     throw badRequest(
       "AMBIGUOUS_ZONE",
       "question names more than one zone (" +
@@ -1181,7 +1187,7 @@ export async function handleGridPrice(
         "); ask for one zone at a time",
     );
   }
-  let nodeOrZone = query.node_or_zone ?? fromQuestion.nodeOrZone;
+  let nodeOrZone = askedNode ?? fromQuestion.nodeOrZone;
   // True only when the request named neither a node nor a market and the CAISO system default was
   // applied; the answer states it in prose.
   let defaultedZone = false;
