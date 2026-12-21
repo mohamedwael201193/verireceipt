@@ -52,6 +52,13 @@ it('a trailing /A stays an amendment and a real slash form is never split',()=>{
  // splitting first would read one form as a list of two.
  expect(parseFormType('ATS-N/MA')).toEqual({kind:'form',form:'ATS-N/MA'});
  expect(parseFormType('C/A-W')).toEqual({kind:'form',form:'C/A-W'});
+ // THE CASE DIMENSION IS NOT DECORATIVE (2026-12-21, reviewer's defect): the known-form guard compared the ask
+ // against an upper-case vocabulary without upper-casing it, so "ats-n/ma" split into ATS-N + MA and answered a union
+ // of two forms to a question that named one, where base refused with 422. "C/A-W" survived in either case only by
+ // accident ("C" alone is not a form), which is why the hole showed only where both sides are real forms.
+ for (const spelling of ['ats-n/ma','Ats-N/Ma','aTs-N/mA']) {
+   expect(parseFormType(spelling),spelling).toEqual({kind:'form',form:'ATS-N/MA'});
+ }
  // "A" on its own is not a form, so an amendment in the middle of a list is
  // ambiguous rather than a list of forms, and is refused as it is today.
  expect(()=>parseFormType('10-K/A/10-Q')).toThrow();
