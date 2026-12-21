@@ -35,6 +35,14 @@ export function namedEvent(event: string): string {
         .trim();
     const dated = /^(.*?)\s+(?:held|scheduled|taking place)\s+on\s+.*?\b((?:19|20)\d{2})\b\.?$/i.exec(title);
     if (dated && !/\b(?:19|20)\d{2}\b/.test(dated[1])) title = `${dated[2]} ${dated[1]}`.trim();
+    // A TRAILING NOUN THAT NAMES THE FIELD, NOT THE EVENT (2026-12-21). "2024 United States presidential
+    // election winner" is the same event as "2024 United States presidential election" asked for its winner,
+    // and the exact-title lookup missed on the appended word alone: the whole question was answered
+    // "unresolved" while the same event without it verified three times in the same window. The suffix is
+    // stripped only when it is the entire tail and a year still names the event, so an ask whose own title
+    // ends in one of these words keeps it ("... runoff winner" is not reduced to "... runoff").
+    const askedField = /^(.*?)[\s,]+(?:winner|winners|result|results|outcome|outcomes|final result|final outcome)$/i.exec(title);
+    if (askedField && /\b(?:19|20)\d{2}\b/.test(askedField[1])) title = askedField[1].trim();
     if (/^(?:did|will|has|was|is|would|could|should|does|can)\b/i.test(title) || !/\b(?:19|20)\d{2}\b/.test(title))
         // A SHAPE refusal, not a miss: nothing was read, so the caller must not report Wikipedia as searched.
         throw unprocessable('EVENT_SHAPE_REFUSED', 'Wikipedia fallback requires an exact dated event title or who-won question; unsupported conditions are refused');

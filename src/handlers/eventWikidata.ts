@@ -8,8 +8,14 @@ import {withAnswerClass} from '../core/answerClass';
 const INTENT='EVENT_OUTCOME_RESOLUTION_GENERAL';
 /** No arbitrary proposition or undated title can enter this resolver. */
 export function wikidataTitle(event:string):string|null{
- if(!/^(?:who (?:won|wins)|won|winner of)\s+/i.test(event))return null;
- const title=event.replace(/^(?:who (?:won|wins)|won|winner of)\s+(?:the\s+)?/i,'').replace(/\?$/,'').trim();
+ // "X winner" and "winner of X" are the same request (2026-12-21): the appended noun defeated this gate on
+ // the same ask that Wikipedia missed on the same word, so both named sources went unasked and the row was
+ // answered unresolved. The trailing form is converted into the prefix form this resolver already accepts;
+ // nothing else about the gate changes, and a title with no year is still refused below.
+ const tail=/^(.*?)[\s,]+(?:winner|winners)$/i.exec(event.trim());
+ const asked=tail&&/\b\d{4}\b/.test(tail[1])?`winner of ${tail[1].trim()}`:event;
+ if(!/^(?:who (?:won|wins)|won|winner of)\s+/i.test(asked))return null;
+ const title=asked.replace(/^(?:who (?:won|wins)|won|winner of)\s+(?:the\s+)?/i,'').replace(/\?$/,'').trim();
  return title&&title.length<=120&&(/\b\d{4}\b/.test(title)||/\b[IVXLCDM]+\b/.test(title))?title:null;
 }
 /** A body that is not JSON is the source not answering, and it carries its own code so the caller can
