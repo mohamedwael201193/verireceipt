@@ -30,3 +30,36 @@ it.each(['all','any','all forms','any form','*'])('refuses explicit all alias %s
  await expect(ask('10-K',{form:all})).rejects.toMatchObject({status:422,code:'CONFLICTING_FORM_TYPE'});
  await expect(ask(all,{form:'10-K'})).rejects.toMatchObject({status:422,code:'CONFLICTING_FORM_TYPE'});
 });
+
+// 2026-12-21: a "/" between forms is a list, not an amendment. The ask that
+// exposed it carried form_type "10-K/10-Q/8-K" (REGULATORY_FILING_MONITOR_
+// GENERAL, 2026-12-20, 422 INVALID_FORM_TYPE "amendment suffix must be
+// exactly /A, got /10-Q/8-K"). These pin that the same ask now answers a
+// union of three forms, and that the amendment spellings it was confused
+// with still read as amendments.
+it.each(['10-K/10-Q/8-K','10-K / 10-Q / 8-K'])('slash-separated forms select a union, not an amendment (%s)',async form=>{
+ const r=await ask(form);
+ expect(r.requested_forms).toEqual(['10-K','10-Q','8-K']);
+ expect(r.form_counts).toEqual({'10-K':1,'10-Q':3,'8-K':8});
+ expect(r.filing_count).toBe(12);
+ expect(r.answer).toContain('union; amendments separate');
+});
+it('a trailing /A stays an amendment and a real slash form is never split',()=>{
+ expect(parseFormType('144/A')).toEqual({kind:'form',form:'144/A'});
+ expect(parseFormType('10-K/A')).toEqual({kind:'form',form:'10-K/A'});
+ expect(parseFormType('SC 13D/A')).toEqual({kind:'form',form:'SC 13D/A'});
+ // "ATS-N/MA" and "C/A-W" are single EDGAR forms, and "MA" is itself a form:
+ // splitting first would read one form as a list of two.
+ expect(parseFormType('ATS-N/MA')).toEqual({kind:'form',form:'ATS-N/MA'});
+ expect(parseFormType('C/A-W')).toEqual({kind:'form',form:'C/A-W'});
+ // "A" on its own is not a form, so an amendment in the middle of a list is
+ // ambiguous rather than a list of forms, and is refused as it is today.
+ expect(()=>parseFormType('10-K/A/10-Q')).toThrow();
+ expect(parseFormType('10-K/10-K')).toEqual({kind:'form',form:'10-K'});
+});
+it('a slash that does not split into forms is refused exactly as before',()=>{
+ expect(()=>parseFormType('10-K/XYZ')).toThrow();
+ expect(()=>parseFormType('AG/ADR')).toThrow();
+ expect(()=>parseFormType('A/S')).toThrow();
+ expect(()=>parseFormType('10-K/10-Q/8-K/')).toThrow();
+});
