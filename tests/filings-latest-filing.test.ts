@@ -128,20 +128,25 @@ async function refusalFor(period: string): Promise<any> {
   return handleFilings({ entity: "AAPL", period }, deps).then(() => null, (e) => e);
 }
 
-it("'the latest 2023 10-K' does NOT answer the 2026 filing: the named year wins, and it refuses as it did before", async () => {
-  const err = await refusalFor("the latest 2023 10-K");
-  expect(err).not.toBeNull();
-  expect(err.code).toBe("INVALID_PERIOD");
-  expect(err.status).toBe(400);
-  expect(String(err.message)).toContain("latest 2023");
-  expect(String(err.message)).not.toContain("2026-11-03");
+// SUPERSEDED 04:27Z 21 Dec (parent): these two shapes used to refuse, and a refusal cost the row for word order.
+// The invariant they were written for - never answer the 2026 filing to a 2023 ask - is unchanged and is what the
+// rewritten tests assert, now that the named year is answered instead of refused.
+it("'the latest 2023 10-K' answers the 2023 filing, never the 2026 one", async () => {
+  const deps = setup();
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest 2023 10-K" }, deps);
+  expect(r.filing_count).toBe(1);
+  expect(r.form_type).toBe("10-K");
+  expect(r.latest_filing).toMatchObject({ filing_date: "2023-11-03", accession: "0000320193-23-000106" });
+  expect(String(r.answer)).toContain("2023-11-03");
+  expect(String(r.answer)).not.toContain("2026-11-03");
 });
 
-it("'the most recent 2019 10-K' does NOT answer the 2026 filing", async () => {
-  const err = await refusalFor("the most recent 2019 10-K");
-  expect(err).not.toBeNull();
-  expect(err.code).toBe("INVALID_PERIOD");
-  expect(String(err.message)).not.toContain("2026-11-03");
+it("'the most recent 2019 10-K' answers the 2019 filing, never the 2026 one", async () => {
+  const deps = setup();
+  const r: any = await handleFilings({ entity: "AAPL", period: "the most recent 2019 10-K" }, deps);
+  expect(r.filing_count).toBe(1);
+  expect(String(r.latest_filing.filing_date).startsWith("2019-")).toBe(true);
+  expect(String(r.answer)).not.toContain("2026-11-03");
 });
 
 it("'latest quarter' no longer answers a filing of any form", async () => {
@@ -222,9 +227,48 @@ it("a clause that is not a period at all is not a scope: the whole-record latest
   expect(r.latest_filing).toMatchObject({ filing_date: "2026-11-19" });
 });
 
-it("the v4 refusals still hold: a bare year jammed against the form is not a scope", async () => {
-  for (const period of ["the latest 2023 10-K", "latest quarter"]) {
+it("the v4 refusals still hold for the shapes that are not a form-and-year pair", async () => {
+  // 04:27Z: "the latest 2023 10-K" is now ANSWERED (a bare year beside a named form is a scope), so it left this
+  // list. What stays refused is a period with nothing to scope it, which is the rule v4 wrote.
+  for (const period of ["latest quarter"]) {
     const err = await refusalFor(period);
     expect({ period, code: err?.code }).toEqual({ period, code: "INVALID_PERIOD" });
   }
+});
+
+// 04:27Z 21 Dec (parent): the branch now proves the ask is answerable, so the same ask written the way people actually
+// write it - a bare year beside the form - must answer the same thing instead of refusing. Same scope, same filter,
+// same older-page read; and the refusals stay wherever the extraction cannot tell which period was meant.
+it("'the latest 2023 10-K' (bare year beside the form) answers the 2023 filing and names the form", async () => {
+  const deps = setup();
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest 2023 10-K" }, deps);
+  expect(r.filing_count).toBe(1);
+  expect(r.form_type).toBe("10-K");
+  expect(r.latest_filing).toMatchObject({ filing_date: "2023-11-03", accession: "0000320193-23-000106" });
+  expect(r.answer).toContain("Form 10-K");
+  expect(r.answer).toContain("in 2023");
+});
+
+it("'the latest 2023 10-Q' answers the 2023 10-Q and not a 10-K", async () => {
+  const deps = setup();
+  const r: any = await handleFilings({ entity: "AAPL", period: "the latest 2023 10-Q" }, deps);
+  expect(r.filing_count).toBe(1);
+  expect(r.form_type).toBe("10-Q");
+  expect(r.latest_filing).toMatchObject({ filing_date: "2023-08-04", accession: "0000320193-23-000077" });
+  expect(r.answer).toContain("Form 10-Q");
+  expect(r.answer).not.toContain("Form 10-K");
+});
+
+it("'the latest 2023 and 2024 10-K' refuses rather than picking one of the two years", async () => {
+  const err = await refusalFor("the latest 2023 and 2024 10-K");
+  expect(err?.code).toBe("INVALID_PERIOD");
+});
+
+it("v4's rule still holds for anything that is not a form-and-year pair", async () => {
+  // No form named, so a bare period has nothing to scope and stays a refusal.
+  expect((await refusalFor("the latest 2023"))?.code).toBe("INVALID_PERIOD");
+  // A period-shaped word with no form stays a refusal.
+  expect((await refusalFor("latest quarter"))?.code).toBe("INVALID_PERIOD");
+  // A year out of the source's range stays a refusal even beside a form.
+  expect((await refusalFor("the latest 2027 10-K"))?.code).toBe("INVALID_PERIOD");
 });
