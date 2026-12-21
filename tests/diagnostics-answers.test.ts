@@ -221,3 +221,36 @@ describe('the pattern is exempt where a name is an identifier, and the truncated
     expect(uncappedRegisteredRoutes()).toEqual([]);
   });
 });
+
+// 04:36Z 21 Dec (parent): the capture table is keyed by the handler's INTENT constant, which for most handlers is the
+// route-level "*_GENERAL" name while the scores use scored ids. An operator asking for CORPORATE_REGISTRY got an empty
+// answer identical to "we never answered", and reached for the counters instead. An empty answer now names the
+// vocabulary the table actually holds, and include_intents=1 asks for it beside rows.
+describe('an empty answer names the vocabulary the table actually holds', () => {
+  it('a scored id that matches nothing returns the real names with their counts', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    await saveAnswerCapture(row('CORPORATE_REGISTRY_LOOKUP_GENERAL', '2026-12-21T02:00:00.000Z', 'answer'));
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=CORPORATE_REGISTRY', headers: { 'x-diagnostics-key': KEY } });
+    const body = res.json() as any;
+    expect(res.statusCode).toBe(200);
+    expect(body.count).toBe(0);
+    const names = (body.intents_present as Array<{ intent: string; count: number }>).map((r) => r.intent);
+    expect(names).toContain('CORPORATE_REGISTRY_LOOKUP_GENERAL');
+    expect(String(body.intent_note)).toContain('INTENT constant');
+    await app.close();
+  });
+
+  it('a matching intent returns its rows and no vocabulary list unless it is asked for', async () => {
+    vi.stubEnv('VERIRECEIPT_DIAGNOSTICS_KEY', KEY);
+    await saveAnswerCapture(row('TVL_LOOKUP_GENERAL', '2026-12-21T02:10:00.000Z', 'answer'));
+    const app = buildServer();
+    const res = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL', headers: { 'x-diagnostics-key': KEY } });
+    const body = res.json() as any;
+    expect(body.count).toBeGreaterThan(0);
+    expect(body.intents_present).toBeUndefined();
+    const withList = await app.inject({ method: 'GET', url: '/diagnostics/answers?intent=TVL_LOOKUP_GENERAL&include_intents=1', headers: { 'x-diagnostics-key': KEY } });
+    expect((withList.json() as any).intents_present.length).toBeGreaterThan(0);
+    await app.close();
+  });
+});

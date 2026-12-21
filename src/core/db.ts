@@ -1944,6 +1944,21 @@ export function saveAnswerCapture(row: import("./answerCapture").AnswerCaptureRo
  *  oldest served_at. The count answers "is anything landing at all" and the oldest answers "are the 14-day retention and
  *  the 20,000-row cap behaving"; a read that returned rows without them would leave both questions to guesswork.
  *  READ ONLY: no schema change, no write-path change. */
+/** WHICH INTENTS THIS TABLE ACTUALLY HOLDS, with a count each (parent, 04:36Z 21 Dec). The capture table is keyed by
+ *  the handler's own INTENT constant, and for most handlers that is the route-level "*_GENERAL" name while the scores
+ *  use a different vocabulary. Without this, an operator asking "did we answer CORPORATE_REGISTRY" gets an empty answer
+ *  that looks identical to "we never answered", and reaches for the counters instead. Read only, capped. */
+export function listAnswerCaptureIntents(limit: number): { intent: string; count: number }[] {
+  const database = getDb();
+  const present = database
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'answer_captures'`)
+    .get() as { name?: string } | undefined;
+  if (present?.name === undefined) return [];
+  return database
+    .prepare(`SELECT intent, COUNT(*) AS count FROM answer_captures GROUP BY intent ORDER BY count DESC, intent ASC LIMIT ?`)
+    .all(limit) as { intent: string; count: number }[];
+}
+
 export function readAnswerCapturesForDiagnostics(intent: string, since: string | null, limit: number): {
   rows: import("./answerCapture").AnswerCaptureRow[];
   total: number;

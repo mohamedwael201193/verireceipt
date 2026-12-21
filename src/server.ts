@@ -92,7 +92,7 @@ import { installGracefulShutdown } from "./core/shutdown";
 import { maybeMigrateOnBoot } from "./tools/bootMigrate";
 import { registerReceiptRoutes } from "./core/receiptRoutes";
 import { envelope, makeReceipt, sha256Hex } from "./core/receipt";
-import { saveReceipt, saveAnswerCapture, readAnswerCapturesForDiagnostics } from "./core/storage";
+import { saveReceipt, saveAnswerCapture, readAnswerCapturesForDiagnostics, listAnswerCaptureIntents } from "./core/storage";
 import { captureAnswer } from "./core/answerCapture";
 import { registerAccuracyRoute } from "./core/accuracy";
 import { getJobsSnapshot, getLoopLagSnapshot, startLoopLagSampler } from "./core/loopLag";
@@ -564,6 +564,13 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
     const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
     const since = typeof query.since === "string" && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?$/.test(query.since) ? query.since : null;
     const { rows, total, oldest, table_missing } = await readAnswerCapturesForDiagnostics(intent, since, limit);
+    // AN EMPTY ANSWER NAMES THE VOCABULARY (parent, 04:36Z 21 Dec). Captures are keyed by the handler's own INTENT
+    // constant, and for most handlers that is the route-level "*_GENERAL" name while the scores use scored ids. From
+    // outside, "we answered nothing under that name" and "that name is not the one we store" look identical, so an
+    // empty answer carries the names the table actually holds. include_intents=1 asks for the same list with rows.
+    const intentsPresent = (rows.length === 0 || String(query.include_intents ?? "") === "1") && !table_missing
+      ? await listAnswerCaptureIntents(50)
+      : null;
     // served_by is READ OUT of the capture's own answer_class, never added to the write path.
     return {
       intent,
@@ -574,6 +581,13 @@ async function notMeasuredBody(intent: string, nulls: Record<string, unknown>, r
       oldest_served_at: oldest,
       // A missing table is reported, never thrown: "never created" and "empty" are different findings.
       table_missing,
+      ...(intentsPresent === null
+        ? {}
+        : {
+            intents_present: intentsPresent,
+            intent_note:
+              "intent matches the handler's INTENT constant, which is usually the route-level *_GENERAL name. A scored id may differ; take the name from intents_present.",
+          }),
       rows: rows.map((row) => {
         let servedBy: string | null = null;
         try { servedBy = row.answer_class_json === null ? null : (JSON.parse(row.answer_class_json)?.source ?? null); } catch { servedBy = null; }

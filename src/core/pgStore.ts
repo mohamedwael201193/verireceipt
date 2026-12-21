@@ -817,6 +817,17 @@ export async function saveAnswerCapturePg(row: import("./answerCapture").AnswerC
 }
 
 /** The diagnostics read on the postgres backend: same shape and the same three answers as the sqlite one. */
+/** The same list on postgres: which intents the table holds, with a count each. */
+export async function listAnswerCaptureIntentsPg(limit: number): Promise<{ intent: string; count: number }[]> {
+  const exists = await q<{ present: string | null }>(`SELECT to_regclass('public.answer_captures')::text AS present`);
+  if ((exists[0]?.present ?? null) === null) return [];
+  const rows = await q<{ intent: string; count: string }>(
+    `SELECT intent, COUNT(*)::text AS count FROM answer_captures GROUP BY intent ORDER BY COUNT(*) DESC, intent ASC LIMIT $1`,
+    [limit],
+  );
+  return rows.map((r) => ({ intent: r.intent, count: Number(r.count) }));
+}
+
 export async function readAnswerCapturesForDiagnosticsPg(intent: string, since: string | null, limit: number): Promise<{
   rows: import("./answerCapture").AnswerCaptureRow[];
   total: number;

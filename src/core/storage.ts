@@ -129,6 +129,11 @@ export const readAnswerCapturesForDiagnostics = async (
   if (!isPg()) return sqlite.readAnswerCapturesForDiagnostics(intent, since, limit);
   return pg.readAnswerCapturesForDiagnosticsPg(intent, since, limit);
 };
+/** The distinct intents the capture table holds, with a count each. Empty when the backend cannot answer. */
+export const listAnswerCaptureIntents = async (limit = 50): Promise<{ intent: string; count: number }[]> => {
+  if (!isPg()) return sqlite.listAnswerCaptureIntents(limit);
+  return pg.listAnswerCaptureIntentsPg(limit);
+};
 export const readAnswerCaptures = async (limit = 100): Promise<import("./answerCapture").AnswerCaptureRow[]> => {
   try {
     if (!isPg()) return sqlite.readAnswerCaptures(limit);
