@@ -354,6 +354,37 @@ describe("G3: implausible zero fails closed on every chain (stubbed fetch)", () 
     await expectApiError(handleGasPrice({ chain: "sepolia" }), 502, "IMPLAUSIBLE_ZERO");
   });
 
+  // GAS PRECISION (22 Dec rider). The same-second pair at 2026-12-21T20:34:43Z: asked {"chain":"base"} in the same
+  // second, another miner answered "0.00600214 gwei (6002140 wei per gas)" and we answered "0.006 gwei". The digits are
+  // the source's, so the test asserts the input's own precision first and then that we echo it - not that we produce a
+  // particular string.
+  it("base carries the source's full precision, in the field and in the sentence", async () => {
+    const BASE = CHAIN_RPCS["base"];
+    // The input's own shape first: if this hex stops being 6,002,140 wei the case stops being about precision.
+    expect(BigInt("0x5b95dc")).toBe(6002140n);
+    stubGasFetch("base", Object.fromEntries(BASE.map((url: string) => [url, { kind: "ok", value: "0x5b95dc" } as StubOutcome])));
+    const res = (await handleGasPrice({ chain: "base" })) as Record<string, unknown>;
+    expect(res.gas_price_wei).toBe("6002140");
+    expect(res.gas_price_gwei).toBe(0.00600214);
+    const answer = String(res.answer);
+    expect(answer).toContain("0.00600214 gwei");
+    expect(answer).toContain("(6002140 wei per gas)");
+    // The dollar line, the source and the read timestamp are kept, not replaced by the precision.
+    expect(answer).toContain("21,000-gas transfer costs about $");
+    expect(answer).toContain("Read at ");
+  });
+
+  it("a round wei value still serves the gwei digits, so a wei field alone would not be enough", async () => {
+    const BASE = CHAIN_RPCS["base"];
+    expect(BigInt("0x5b8d80")).toBe(6000000n);
+    stubGasFetch("base", Object.fromEntries(BASE.map((url: string) => [url, { kind: "ok", value: "0x5b8d80" } as StubOutcome])));
+    const res = (await handleGasPrice({ chain: "base" })) as Record<string, unknown>;
+    expect(res.gas_price_wei).toBe("6000000");
+    expect(res.gas_price_gwei).toBe(0.006);
+    expect(String(res.answer)).toContain("0.006 gwei");
+    expect(String(res.answer)).toContain("(6000000 wei per gas)");
+  });
+
   it("mainnet dust agreement that rounds to 0 gwei still fails closed", async () => {
     stubGasFetch("ethereum", Object.fromEntries(
       CHAIN_RPCS["ethereum"].map((url: string) => [url, { kind: "ok", value: "0x13" } as StubOutcome]),
@@ -383,7 +414,10 @@ describe("G2: avalanche quorum (stubbed fetch)", () => {
     });
     const res = (await handleGasPrice({ chain: "avax" })) as Record<string, unknown>;
     expect(res.chain).toBe("avalanche");
-    expect(res.gas_price_gwei).toBe(7.5);
+    // The fixture is 7,500,000,150 wei, not a round 7.5 gwei: the 150 wei used to be rounded away at six decimals.
+    expect(res.gas_price_gwei).toBe(7.50000015);
+    expect(res.gas_price_wei).toBe("7500000150");
+    expect(String(res.answer)).toContain("7500000150 wei per gas");
     expect(res.verdict).toBe("verified");
   });
 });
