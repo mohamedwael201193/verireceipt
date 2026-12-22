@@ -2143,7 +2143,7 @@ async function fetchNyisoRtLbmpOnce(
     // Whole days, floored: the boundary DAY counts as inside the window, so a 404 on it still stamps. Only a date at
     // least MIS_PUBLISHED_WINDOW_DAYS+1 days back is treated as unpublished.
     const ageDays = Math.floor((Date.now() - startMs) / 86_400_000);
-    if (error instanceof Error && /^HTTP 404\b/.test(error.message) && ageDays > MIS_PUBLISHED_WINDOW_DAYS) return null;
+    if (error instanceof Error && /^HTTP 404\b/.test(error.message) && (ageDays > MIS_PUBLISHED_WINDOW_DAYS || ageDays < 0)) return null;
     throw error;
   }
   return parseNyisoRtLbmpFromCsv(text, node, startMs, url);

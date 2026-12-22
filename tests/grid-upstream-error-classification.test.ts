@@ -19,6 +19,7 @@ vi.mock('../src/core/storage', () => ({
 }));
 
 import { handleGridPrice } from '../src/handlers/gridPrice';
+import { fetchNyisoRtLbmp } from '../src/jobs/gridIngester';
 import { getUpstreamsSnapshot, resetUpstreamsForTests } from '../src/core/upstreams';
 
 /** An hour well outside MIS's published window, which is what makes the dated file 404. */
@@ -95,5 +96,21 @@ describe("a 404 inside the published window is a fault, not a coverage fact", ()
     // on a host that was right is recoverable, silence about a broken path is not.
     await handleGridPrice({ iso: 'NYISO', node_or_zone: 'N.Y.C.', interval_start: hoursAgo(MIS_PUBLISHED_WINDOW_DAYS) });
     expect(nyisoEntry()?.last_error).toBe('GRID_CACHE_MISS');
+  });
+});
+
+// THE OTHER SIDE OF THE SAME COIN (reviewer, 22 Dec). Tomorrow's dated file 404s today, so a FUTURE interval is as
+// unpublished as an ancient one and the guard should be total rather than partial.
+//
+// This case calls the EXPORTED fetchNyisoRtLbmp directly, on purpose. Through the handler it cannot be reached: gridPrice
+// substitutes the latest finished interval before any live fetch, so a future startMs never arrives here, and a handler-
+// level test would be asserting the substitution rather than the clause. A guard that only covers the paths a handler
+// happens to take is a guard that is wrong the first time something else calls the function - which is exactly why the
+// exported surface is what gets tested.
+describe("a future date is unpublished too", () => {
+  it("returns a miss instead of throwing, for a 404 on an interval in the future", async () => {
+    stubMIS(404);
+    const tomorrow = new Date(Date.now() + DAY).toISOString().replace(/\.\d{3}Z$/, '.000Z');
+    await expect(fetchNyisoRtLbmp('N.Y.C.', tomorrow, 5000)).resolves.toBeNull();
   });
 });
