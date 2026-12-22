@@ -234,7 +234,34 @@ export async function handleSportsScore(query: Record<string, string | undefined
   }
   const m = matches[0];
   if (m.home_score === null || m.away_score === null) {
-    throw withAnswerClass(upstreamUnavailable("SCORE_NOT_FINAL", `${m.league} ${m.away_team} at ${m.home_team} (${m.date}) has no recorded score yet (status: ${m.status}); refusing to invent one`), INTENT, sportsAnswerClass(m.league, "not_final", Boolean(explicitDate), game));
+    // DEGRADE WITH DISCLOSURE (22 Dec): a fixture that has not finished is an absence, not an outage. The branch above
+    // already answers a missing fixture with 200 and verdict not_found, so this one answers too instead of throwing a
+    // 502: the same handler must not give two classes to two absences. The sentence names the fixture's own status and
+    // date rather than asserting there will never be a score.
+    const notFinalEvidence = JSON.stringify({
+      game_query: game, matched: { league: m.league, home_team: m.home_team, away_team: m.away_team, home_score: null, away_score: null, status: m.status, date: m.date },
+      scope: "NHL and MLB official scoreboards for the dates searched; other leagues are not answered by this endpoint",
+      as_of: asOf, upstream_bodies: bodies,
+      honesty: "the fixture was matched and its scoreboard record carries no score yet; scores are null, never zero, and no final result is claimed",
+      fetched_at: asOf,
+    });
+    const notFinalDesc = m.league === "NHL"
+      ? `NHL official scoreboard https://api-web.nhle.com/v1/score/{${dates.join(",")}} (fetched ${asOf})`
+      : `MLB official statsapi schedule https://statsapi.mlb.com/api/v1/schedule (hydrate=linescore, fetched ${asOf})`;
+    const notFinalReceipt = makeReceipt(INTENT, notFinalDesc.slice(0, 500), notFinalEvidence, "keyless official league scoreboards; exact upstream bodies embedded");
+    notFinalReceipt.fetched_at = asOf;
+    try {
+      await saveReceipt(notFinalReceipt, notFinalEvidence);
+    } catch {
+      throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    }
+    const notFinalAnswer = `${m.league}, ${m.date}: ${m.away_team} at ${m.home_team} has no recorded score yet (status: ${m.status}), so no score was measured. A fixture that has not finished is not a zero and not a final result; the scoreboard record was read and carries no score at this time.`;
+    return withAnswerClass(envelope(INTENT, {
+      home_team: m.home_team, away_team: m.away_team, home_score: null, away_score: null,
+      status: m.status, date: m.date, league: m.league, found: true, measured: false,
+      data_status: "not_final", reason_code: "SCORE_NOT_FINAL", requested_date: explicitDate,
+      summary: notFinalAnswer,
+    }, notFinalReceipt, { answer: notFinalAnswer, verdict: "unverified", confidence: 0, source: notFinalDesc }), INTENT, sportsAnswerClass(m.league, "not_final", Boolean(explicitDate), game));
   }
 
   const evidence = JSON.stringify({

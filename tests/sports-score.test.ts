@@ -91,13 +91,25 @@ describe("SPORTS_SCORE_GENERAL", () => {
     expect(res.body).not.toContain("ESPN");
     await app.close();
   });
-  it("a matched game with no recorded score is a 502, never an estimate", async () => {
+  // DEGRADE WITH DISCLOSURE (22 Dec): a fixture that has not finished is an absence, not an outage, and the branch
+  // above already answers a missing fixture with 200 + not_found. Same handler, same class.
+  it("a matched game with no recorded score is answered with null scores, never an estimate", async () => {
     const live = NHL.replace('"score": 2', '"x": 2'); // Rangers home score removed
     stub({ nhlBody: live });
     const app = buildServer();
     const res = await app.inject({ method: "GET", url: "/v1/sports-score?game=Hurricanes%20at%20Rangers" });
-    expect(res.statusCode).toBe(502);
-    expect(res.json().code).toBe("SCORE_NOT_FINAL");
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.reason_code).toBe("SCORE_NOT_FINAL");
+    expect(body.measured).toBe(false);
+    expect(body.home_score).toBeNull();
+    expect(body.away_score).toBeNull();
+    expect(body.found).toBe(true);
+    // The sentence names the fixture's own status and date, and does not assert there will never be a score.
+    expect(String(body.answer)).toContain("has no recorded score yet");
+    expect(String(body.answer)).toContain("not a final result");
+    expect(String(body.answer)).toMatch(/status: /);
+    expect(String(body.answer)).not.toMatch(/will never/);
     await app.close();
   });
   it("a league outage fails closed with a 502", async () => {
