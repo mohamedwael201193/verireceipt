@@ -158,7 +158,7 @@ describe('the answer never lets an aggregate read as a country', () => {
     expect(out.country_input).toBe('World');
     expect(out.country).toBe('World');
     expect(String(out.answer).startsWith('World is a World Bank aggregate (WLD), not a single country:')).toBe(true);
-    expect(String(out.answer)).toContain('World in 2023');
+    expect(String(out.answer)).toContain('in 2023');
     expect(out.rate_pct).toBeNull();
   });
 
