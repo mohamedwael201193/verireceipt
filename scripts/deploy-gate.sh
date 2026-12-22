@@ -30,6 +30,36 @@ deploy_override_gate() {
   return 0
 }
 
+# THE BOUNDARY MUST STILL BE IN THE FUTURE (22 Dec, live defect). At 08:20Z the epoch endpoint reported current_epoch
+# 248 with next_epoch_at 2026-12-22T07:42:25Z - thirty-eight minutes PAST - and a countdown clamped at exactly 0 rather
+# than going negative. So the endpoint did not freeze; it saturated. A clamped 0 reaches deploy_window_gate as "0 s to
+# the boundary", and the pre-edge rule allows that as the boundary instant itself, so a clock that has stopped rolling
+# reads to the gate as a perfect window. That is a check reporting success while the thing it controls is not happening,
+# which is the defect this whole gate exists to remove.
+#
+# A boundary in the past is an ERROR, not a margin, and it is not overridable: an override names a CLASS it believes in
+# and a reason the gate disagreed, and with a stale boundary there is no margin to classify. Saturation at 0 is why this
+# has to compare the boundary against the clock instead of trusting the countdown.
+deploy_boundary_sanity() {
+  local next_iso="${1:-}" now="${2:-}"
+  if [ -z "$next_iso" ] || [ -z "$now" ]; then
+    echo "REFUSING: the epoch clock gave no boundary ('${next_iso}') or no local time ('${now}'), so there is no boundary to measure against."
+    return 1
+  fi
+  local next_ep
+  next_ep=$(date -u -d "$next_iso" +%s 2>/dev/null)
+  if [ -z "$next_ep" ]; then
+    echo "REFUSING: the epoch clock's boundary '${next_iso}' is not a time this gate can read, so the window cannot be timed."
+    return 1
+  fi
+  if [ "$next_ep" -lt "$now" ]; then
+    echo "REFUSING: the boundary the gate measures against (${next_iso}) is already $(( now - next_ep ))s in the past, so the epoch clock has not rolled and a stale boundary cannot be used as a margin. This refusal cannot be overridden: there is no class to claim."
+    return 1
+  fi
+  echo "== boundary ok: ${next_iso} is $(( next_ep - now ))s ahead of now"
+  return 0
+}
+
 deploy_window_gate() {
   local class="$1" left="$2" dur="${3:-$EPOCH_DURATION_S}"
   case "$class" in

@@ -49,6 +49,15 @@ LEFT=$(printf '%s' "$EPOCH_JSON" | jq -r '.time_until_next_epoch_seconds // empt
 GATE_LIB="$(cd "$(dirname "$0")" && pwd)/deploy-gate.sh"
 if [ ! -f "$GATE_LIB" ]; then echo "REFUSING: the window gate $GATE_LIB is missing; a gate that cannot run is not a gate that passed."; exit 1; fi
 . "$GATE_LIB"
+# THE BOUNDARY MUST STILL BE IN THE FUTURE (22 Dec): the endpoint saturates its countdown at 0, so a clock that stopped
+# rolling hands the gate "0 s to the boundary" and the pre-edge rule allows it as the boundary instant. Check the
+# boundary itself against the clock, before the class rule, and refuse by name. Not overridable: with a stale boundary
+# there is no margin to classify, and "the window is due" is exactly the reasoning that would make an override look right.
+NEXT_AT=$(printf '%s' "$EPOCH_JSON" | jq -r '.next_epoch_at // empty' 2>/dev/null)
+if ! deploy_boundary_sanity "$NEXT_AT" "$(date -u +%s)"; then
+  echo "REFUSING: the window cannot be timed against a boundary that has already passed. No deploy, no override."
+  exit 1
+fi
 # Fail CLOSED on an unreadable clock and on a malformed one (reviewer 08:47Z): LEFT=abc used to skip the -gt test with
 # a shell error and fall through to "window ok", which is a guard that fails open.
 if [ -z "$LEFT" ] || ! printf '%s' "$LEFT" | grep -qE '^[0-9]+$'; then

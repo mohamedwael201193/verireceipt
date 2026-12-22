@@ -30,6 +30,16 @@ function override(cls: string, why: string): { rc: number; out: string } {
   }
 }
 
+function sanity(nextIso: string, nowIso: string): { rc: number; out: string } {
+  const now = Math.floor(Date.parse(nowIso) / 1000);
+  const script = `. "${GATE}"; deploy_boundary_sanity "${nextIso}" ${now}`;
+  try {
+    return { rc: 0, out: execFileSync("bash", ["-c", script], { encoding: "utf8" }).trim() };
+  } catch (error: any) {
+    return { rc: typeof error.status === "number" ? error.status : 1, out: String(error.stdout ?? "").trim() };
+  }
+}
+
 describe("pre-edge class: the last quarter hour before a boundary", () => {
   it("allows a deploy inside the last quarter hour", () => {
     const r = gate("pre-edge", 781);
@@ -96,5 +106,43 @@ describe("an override must name the class it claims and why the gate disagreed",
     expect(r.rc).toBe(0);
     expect(r.out).toContain("Declared class: mid-epoch");
     expect(r.out).toContain("Operator's reason: a sentence change");
+  });
+});
+
+// 2026-12-22, the live defect: the epoch endpoint saturated its countdown at 0 while next_epoch_at stayed at
+// 2026-12-22T07:42:25Z, thirty-eight minutes in the past. The clamp is why these cases matter: a 0 reaches the class
+// rule as "the boundary instant" and the pre-edge class ALLOWS it, so the class rule alone cannot tell a stuck clock
+// from a perfect window. The first case below is the live value, fed as it was served.
+describe("a boundary in the past is an error, not a margin", () => {
+  it("refuses the value the live clock actually served on 22 Dec: 07:42:25Z read at 08:20:10Z", () => {
+    const r = sanity("2026-12-22T07:42:25Z", "2026-12-22T08:20:10Z");
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("is already 2265s in the past");
+    expect(r.out).toContain("cannot be overridden");
+  });
+  it("allows a boundary that is genuinely ahead of the clock", () => {
+    const r = sanity("2026-12-22T10:42:25Z", "2026-12-22T10:30:00Z");
+    expect(r.rc).toBe(0);
+    expect(r.out).toContain("boundary ok");
+    expect(r.out).toContain("745s ahead of now");
+  });
+  it("allows the boundary instant itself, which the pre-edge class already treats as in-window", () => {
+    expect(sanity("2026-12-22T10:42:25Z", "2026-12-22T10:42:25Z").rc).toBe(0);
+  });
+  it("refuses a boundary it cannot read rather than letting it through", () => {
+    const r = sanity("not-a-time", "2026-12-22T10:30:00Z");
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("not a time this gate can read");
+  });
+  it("refuses a missing boundary", () => {
+    expect(sanity("", "2026-12-22T10:30:00Z").rc).toBe(1);
+  });
+  // This is the case the sanity check exists for, kept as a test so the reason is visible: the class rule ALONE says
+  // yes to the saturated clock. If this ever starts refusing, the sanity check is no longer load-bearing and the
+  // reason for it should be re-read rather than the check quietly removed.
+  it("shows why the class rule alone is not enough: a clamped 0 is ALLOWED by pre-edge", () => {
+    const r = gate("pre-edge", 0);
+    expect(r.rc).toBe(0);
+    expect(r.out).toContain("window ok: pre-edge");
   });
 });
