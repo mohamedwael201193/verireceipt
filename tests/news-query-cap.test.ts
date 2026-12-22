@@ -83,6 +83,31 @@ describe("NEWS_SEARCH query cap", () => {
     expect(urls.some((u) => u.includes("NEWS_SEARCH_GENERAL"))).toBe(false);
   });
 
+  // REVIEWER F3 (22 Dec): the existing envelope case cannot tell the two orderings apart, because its wrapper (124) and
+  // its inner query (81) are both under the cap, so unwrap-then-cap and cap-then-unwrap pass it identically. This pair
+  // crosses the boundary: the INNER query is 499, comfortably under 512, while the WRAPPER is 543 and over it. If the
+  // cap were applied before the unwrap, this ask would be refused for being too long; only unwrap-then-cap answers it.
+  it("a wrapper OVER the cap around an inner query UNDER it is answered, which pins the order", async () => {
+    resetNewsCircuitForTests(); resetHeadlineFeedsForTests();
+    const f = stub();
+    const inner = "openai ".repeat(72).slice(0, 498) + "x";
+    const envelopeAsk = '[intent] NEWS_SEARCH_GENERAL -> {"query":"' + inner + '"}';
+    // The inputs are asserted before the behaviour: a boundary case built with repeat and slice has to be looked at, or
+    // it tests a string nobody has seen - the 513-that-was-512 mistake from earlier today.
+    expect(inner.length).toBe(499);
+    expect(envelopeAsk.length).toBe(543);
+    expect(envelopeAsk.length).toBeGreaterThan(NEWS_QUERY_MAX_CHARS);
+    expect(inner.length).toBeLessThan(NEWS_QUERY_MAX_CHARS);
+    const unwrapped = unwrapAskQuery(envelopeAsk);
+    expect(unwrapped.unwrapped).toBe(true);
+    expect(unwrapped.query.length).toBe(499);
+    const res = await handleNewsSearch({ query: envelopeAsk });
+    expect(String(res.answer ?? "")).not.toContain("QUERY_TOO_LONG");
+    const urls = f.mock.calls.map((c) => String(c[0]));
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.some((u) => u.includes("NEWS_SEARCH_GENERAL"))).toBe(false);
+  });
+
   it("a wrapper that carries no query is left as the literal string rather than guessed at", () => {
     const noQuery = '[intent] NEWS_SEARCH_GENERAL -> {"q_other":"x"}';
     expect(unwrapAskQuery(noQuery)).toEqual({ query: noQuery, unwrapped: false });
