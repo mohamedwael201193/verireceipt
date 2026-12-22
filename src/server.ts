@@ -501,6 +501,22 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   // next window can name the form instead of guessing at it.
   app.get("/health", healthAnswer);
   app.get("/health/", healthAnswer);
+  // The base URL is what a reader types first, and until now it answered 404 {"error":"NOT_FOUND"} while /health
+  // answered 200. A judge, a reviewer or a person pasting the hostname landed on a 404 from a service that was up.
+  // This is a fixed body: no dynamic content, no redirect, nothing that can fail. `git_sha` is the same value /health
+  // serves and is "unknown" when the variable is absent, which is a string either way.
+  app.get("/", async () => ({
+    service: "verireceipt",
+    status: "ok",
+    git_sha: gitSha(),
+    what_this_is:
+      "A measurement service: each /v1/<intent> route answers one question from a named source and returns a receipt, or says plainly that nothing was measured and why.",
+    endpoints: {
+      health: "/health",
+      receipts: "/receipts/{receipt_id}",
+      receipt_raw_evidence: "/receipts/{receipt_id}/raw",
+    },
+  }));
 
   
 // Three intents publish no request schema at all (AIR_QUALITY_INDEX_GENERAL,
