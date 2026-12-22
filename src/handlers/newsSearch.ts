@@ -118,9 +118,32 @@ function leadSentence(selected:NewsItem[],exact:NewsItem[],q:string):string{
 }
 const FEED_INDEX='Current news feeds';
 const SEARCH_INDEX='Story search';
+/** The cap on a search query, and it is OUR cap rather than a source's: no upstream URL builder here has a length
+ *  constraint, and the three sources (HN Algolia, Google News RSS, GDELT DOC) accept well over this. The previous
+ *  value was 120, which refused queries the pool actually sends - "Coinbase Global, Inc. lawsuit OR investigation OR
+ *  sanctions OR fine OR bankruptcy" is 124 characters and was answered 400 QUERY_TOO_LONG, a guaranteed zero where an
+ *  answer was available. The query is passed through unchanged, never truncated: a truncated query answers a different
+ *  question. A cap stays, because an unbounded query is pasted into three upstream URLs and into the receipt. */
+export const NEWS_QUERY_MAX_CHARS = 512;
+
+/** The node sometimes hands an ask wrapped as "[intent] NEWS_SEARCH_GENERAL -> {"query":"..."}". Searching the sources
+ *  for that literal text would answer a question nobody asked - a 200 that looks like an answer and is not one - so the
+ *  inner query is read when the wrapper is present and carries one. A wrapper that carries no query is left alone and
+ *  handled as the literal string it is, including the length check: guessing an inner query would be worse than the
+ *  refusal. The unwrap happens BEFORE the cap, because the wrapper is longer than the ask it carries. */
+export function unwrapAskQuery(raw: string): { query: string; unwrapped: boolean } {
+  const m = /^\s*\[intent\]\s*[A-Z_]+\s*->\s*(\{[\s\S]*\})\s*$/.exec(raw);
+  if (!m) return { query: raw, unwrapped: false };
+  try {
+    const body = JSON.parse(m[1]) as Record<string, unknown>;
+    const inner = typeof body.query === "string" ? body.query : typeof body.q === "string" ? body.q : undefined;
+    if (inner && inner.trim()) return { query: inner.trim(), unwrapped: true };
+  } catch { /* not JSON: the wrapper is text, not a wrapper */ }
+  return { query: raw, unwrapped: false };
+}
 export async function handleNewsSearch(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{
  const started=Date.now(),hnDeadline=started+2500,sourceDeadline=started+4500;
- const q=query.query?.trim();if(!q)throw badRequest('MISSING_PARAM','query is required');if(q.length>120)throw withAnswerClass(badRequest('QUERY_TOO_LONG','query must be at most120characters'),INTENT,{query_len_bucket:q.length<=256?'121-256':q.length<=1024?'257-1024':'>1024'});
+ const rawAsk=query.query?.trim();if(!rawAsk)throw badRequest('MISSING_PARAM','query is required');const q=unwrapAskQuery(rawAsk).query;if(q.length>NEWS_QUERY_MAX_CHARS)throw withAnswerClass(badRequest('QUERY_TOO_LONG','query must be at most '+NEWS_QUERY_MAX_CHARS+' characters'),INTENT,{query_len_bucket:q.length<=256?'121-256':q.length<=1024?'257-1024':'>1024'});
  console.info(JSON.stringify({event:'news_search_query',query_length:q.length}));
  const subject=questionSubject(q);if(!subject)return noSubjectAnswer(q);
  const now=Date.now(),fetchedAt=new Date(now).toISOString(),words=headlineKeywords(subject),cutoff=new Date(now-365*86400000).toISOString();

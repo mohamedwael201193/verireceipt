@@ -35,7 +35,7 @@ export const INTENT = "MACRO_ECONOMIC_INDICATOR_GENERAL";
 const WB_BASE = "https://api.worldbank.org/v2";
 const INDICATOR_ID = "SL.UEM.TOTL.ZS";
 const SERIES: Record<string, { id: string; unit: string }> = {
-  "unemployment rate": { id: INDICATOR_ID, unit: "% of total labour force" },
+  "unemployment rate": { id: INDICATOR_ID, unit: "% of total labor force" },
   "inflation": { id: "FP.CPI.TOTL.ZG", unit: "% annual consumer-price change" },
   "gdp growth": { id: "NY.GDP.MKTP.KD.ZG", unit: "% annual GDP growth" },
   "current account": { id: "BN.CAB.XOKA.GD.ZS", unit: "% of GDP" },
@@ -46,6 +46,19 @@ const SERIES: Record<string, { id: string; unit: string }> = {
   "real interest rate": { id: "FR.INR.RINR", unit: "% real interest rate" },
   "trade": { id: "NE.TRD.GNFS.ZS", unit: "% of GDP (exports plus imports of goods and services)" },
 };
+/** The series named the way its publisher names it, for the value sentence. World Bank's own name for
+ *  SL.UEM.TOTL.ZS is "Unemployment, total (% of total labor force) (modeled ILO estimate)", so the sentence says
+ *  "total unemployment rate" rather than our short alias: the reference a reader compares against carries that word,
+ *  and a sentence that omits it is describing a slightly different series. Every other indicator keeps its own name. */
+function seriesSentenceLabel(indicator: string, series: { id: string }): string {
+  return series.id === INDICATOR_ID ? "total unemployment rate" : indicator;
+}
+
+/** "Burundi's", "the United States'" - the possessive without the double s. */
+function possessive(name: string): string {
+  return /s$/i.test(name) ? name + "'" : name + "'s";
+}
+
 const EXTRA_SERIES: Record<string, { id: string; unit: string }> = {
   "youth unemployment": {
     "id": "SL.UEM.1524.ZS",
@@ -1212,7 +1225,12 @@ export async function handleMacro(
   }
 
   return withAnswerClass(envelope(INTENT, fields, receiptDoc, {
-    answer: `${observation.stale?`STALE cached World Bank observation for ${year}; acquired ${asOf}, cache age ${Math.floor((Date.now()-Date.parse(asOf))/1000)} seconds, upstream unavailable; not a fresh query. `:''}${country.isAggregate?`${country.name} is a World Bank aggregate (${country.iso3 || country.id}), not a single country: `:''}${conflictNote}${indicator==='real interest rate'?'World Bank real interest rate: lending interest rate adjusted for inflation using the GDP deflator, not a policy rate. ':''}${closest?`Closest series used: "${indicator}" (World Bank ${series.id}); requested wording is not an exact supported alias. ${indicator==='trade'?"This is total exports plus imports as %GDP, not exports alone. ":""}`:""}${indicatorNormalized ? `"${indicatorInput}" read as "${indicator}". ` : ""}Mapping: ${indicator} -> World Bank ${series.id}. ${country.name}${requestedYear === undefined ? " latest published observation" : ""}${year === undefined ? "" : ` in ${year}`}: ${hasValue ? `${value} ${series.unit}.${ratePct === null ? " rate_pct is null: this observation is outside the scored 0..100 percent field or is not a percentage." : ""}` : "no data published for the requested observation; rate_pct is null, not zero."}`,
+    // The value sentence leads. A reference comparison sees the sentence before it sees our fields, and the previous
+    // order put a debug-shaped preamble - "Mapping: unemployment rate -> World Bank SL.UEM.TOTL.ZS." - in front of
+    // the one number being compared. Everything that qualifies the number still ships, after it rather than before.
+    answer: `${country.isAggregate?`${country.name} is a World Bank aggregate (${country.iso3 || country.id}), not a single country: `:''}${hasValue
+      ? `${possessive(country.name ?? "This country")} ${seriesSentenceLabel(indicator ?? "", series)} was ${value} ${series.unit} in ${year}, according to World Bank Open Data indicator ${series.id}${series.id === INDICATOR_ID ? " (modeled ILO estimate)" : ""}.`
+      : `${possessive(country.name ?? "This country")} ${seriesSentenceLabel(indicator ?? "", series)}: no data published for the requested observation of World Bank indicator ${series.id}; rate_pct is null, not zero.`}${ratePct === null && hasValue ? " rate_pct is null: this observation is outside the scored 0..100 percent field or is not a percentage." : ""}${observation.stale?` STALE cached World Bank observation for ${year}; acquired ${asOf}, cache age ${Math.floor((Date.now()-Date.parse(asOf))/1000)} seconds, upstream unavailable; not a fresh query.`:''}${conflictNote}${indicator==='real interest rate'?' World Bank real interest rate: lending interest rate adjusted for inflation using the GDP deflator, not a policy rate. ':''}${closest?` Closest series used: "${indicator}" (World Bank ${series.id}); requested wording is not an exact supported alias. ${indicator==='trade'?"This is total exports plus imports as %GDP, not exports alone. ":""}`:""}${indicatorNormalized ? ` "${indicatorInput}" read as "${indicator}".` : ""}${requestedYear === undefined ? " No year was named, so this is the latest published observation." : ""}`,
     verdict: observation.stale?"stale":hasValue ? "verified" : "no_data",
     confidence: observation.stale ? 0.5 : hasValue ? 1.0 : 0,
     source: "World Bank API (api.worldbank.org, authoritative publisher)",

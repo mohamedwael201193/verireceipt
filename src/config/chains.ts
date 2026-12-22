@@ -161,10 +161,16 @@ export const CHAIN_RPCS: Record<string, string[]> = {
     "https://bsc-dataseed1.defibit.io",
     "https://bsc-dataseed1.ninicoin.io",
   ],
+  // Three legs, three OPERATORS. Until 2026-12-22 two of the three were publicnode under different hostnames
+  // (ethereum-sepolia-rpc and ethereum-sepolia), so a quorum that read "two of three agreed" could be one operator
+  // answering twice - and on the 210 floor it was: both publicnode legs split from each other, one present and one
+  // null, and the answer was refused with RPC_QUORUM_DISAGREEMENT while two independent providers held the same
+  // transaction. sepolia.drpc.org is an independent operator, verified 2026-12-21 against a real transaction from
+  // the current head with content identical to both existing legs. The test asserts operators, not hostnames.
   sepolia: [
     "https://ethereum-sepolia-rpc.publicnode.com",
     "https://sepolia.gateway.tenderly.co",
-    "https://ethereum-sepolia.publicnode.com",
+    "https://sepolia.drpc.org",
   ],
   // Base Sepolia (chain 84532): the frozen TrapTest gate is 12/12 cases on
   // this chain. Two legs (2-of-2 quorum); both verified live 2026-11-20.
