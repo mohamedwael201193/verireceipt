@@ -65,7 +65,7 @@ export function publisherLabel(item: NewsItem): string {
 }
 /** Logging labels only (closed enums, never topic text); never part of the response or the evidence. */
 export function relaxedKind(relaxed:string|null):'none'|'hn7_any_keyword'|'bbc_closest'|'gnews_keyword'|'other'{
-  return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':relaxed.startsWith('Google News keyword search')?'gnews_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed'))?'bbc_closest':'other';
+  return relaxed===null?'none':relaxed.startsWith('HN Algolia any-keyword')?'hn7_any_keyword':relaxed.startsWith('Google News keyword search')?'gnews_keyword':(relaxed.startsWith('BBC title keyword overlap')||relaxed.startsWith('most recent item in closest mapped category feed')||relaxed.startsWith('topic-matching item in closest mapped category feed'))?'bbc_closest':'other';
 }
 export function topAgeBucket(published:string|undefined,nowMs:number):'lt_1h'|'1_6h'|'6_24h'|'24_72h'|'gt_72h'|'none'{
   const t=published===undefined?NaN:Date.parse(published);if(!Number.isFinite(t))return 'none';
@@ -192,8 +192,17 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // category itself ("technology", "business"). A niche phrase that happens to map ("openai",
   // "spaceflight") is not matched by whatever the feed published most recently, so it has to
   // earn its place through the title match, the search, or the disclosed fallbacks.
-  const categoryOnly=keywords.length===1&&feed!==null&&BROAD_CATEGORY_TOPICS.has(topic.trim().toLowerCase());
-  const exactTopic=categoryOnly?topicItems:topicItems.filter(i=>topicMatches(topic,i.title));
+  // A MAPPED FEED IS A CATEGORY GUESS, NOT A TOPIC SEARCH (parent ruling, 22 Dec). The old line let a broad-category
+  // topic ("markets", "technology") take its mapped feed UNFILTERED, so the feed's newest item led whatever it was
+  // about: a "markets" ask led with a gaming story because that was the newest item in the business feed, while 62
+  // Google News matches for the topic were never reached. The topic filter now applies to a mapped feed like any other
+  // source. What replaces the preference is the topic search: a Google News query for "markets" IS a topic search, and
+  // when the two disagree the search is more likely right about the topic because it was asked about the topic.
+  const broadCategoryTopic=feed!==null&&BROAD_CATEGORY_TOPICS.has(topic.trim().toLowerCase());
+  const exactTopic=topicItems.filter(i=>topicMatches(topic,i.title));
+  // Whether the mapped feed was checked and had items is disclosed below, so a fall-through is visible rather than
+  // silent: a feed that published nothing and a feed that published things about something else are different facts.
+  const feedChecked=feed!==null&&topicItems.length>0;
   let top: NewsItem | null = exactTopic[0] ?? hn[0] ?? recent[0] ?? null;
   let relaxed:string|null=null;
   const feedItems=feedResults.flatMap(f=>(parsedSource(f.result,parseBbcRss)??[]).map(i=>({...i,index:`BBC ${f.category} current RSS`,outlet:`BBC ${f.category} current RSS`,category:f.category}))).filter(i=>Number.isFinite(Date.parse(i.published))&&Date.parse(i.published)<=now&&inWindow(i,wideCutoff));
@@ -203,7 +212,11 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   let relaxedPool: NewsItem[] = [];
   if(!top){const widened=rankHn((wide.result?parsedSource(wide.result,parseHn)??[]:[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,wideCutoff)&&Date.parse(i.published)<=now));relaxedPool=widened;top=widened[0]??null;if(top)relaxed='HN Algolia any-keyword match in the widened 7 days window';}
   if(!top){const overlap=rankRecent(feedItems.filter(i=>anyHeadlineKeyword(keywords,i.title)));relaxedPool=overlap;top=overlap[0]??null;if(top)relaxed='BBC title keyword overlap across the science, technology, world, business and health feeds, last 7 days';}
-  if(!top&&feed){const categoryRanked=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')));relaxedPool=categoryRanked;top=categoryRanked[0]??null;if(top)relaxed=`most recent item in closest mapped category feed ${feed.label}, last 7 days`;}
+  // THE MAPPED-CATEGORY LAST RESORT IS TOPIC-FILTERED TOO (same ruling). Leaving this one path unfiltered would have moved
+  // the defect rather than fixed it: the lead would still be the feed's newest item, only labelled as a fallback. A
+  // category feed may contribute an item here only if its title matches the topic; otherwise the answer falls through to
+  // the disclosed no-match, which is the honest outcome for a topic nobody published about in the window.
+  if(!top&&feed){const categoryRanked=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')&&(broadCategoryTopic?topicMatches(topic,i.title):true)));relaxedPool=categoryRanked;top=categoryRanked[0]??null;if(top)relaxed=`${broadCategoryTopic?'topic-matching item in':'most recent item in'} closest mapped category feed ${feed.label}, last 7 days`;}
   // Last widening before a zero is declared: Google News searched on the single most distinctive keyword instead of the
   // whole phrase. Best-effort and budget-gated, and the answer says which of these actually happened rather than
   // claiming a fallback that never ran.
@@ -242,7 +255,15 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   }
   // What each widening actually did, stated as data: the answer text carries the finding,
   // the envelope and the receipt carry the coverage and fallback facts.
+  const feedState = feed === null
+    ? "no topical feed is mapped to this topic"
+    : topicItems.length === 0
+      ? `the mapped ${feed.label} feed had no item in the window`
+      : exactTopic.length > 0
+        ? `the mapped ${feed.label} feed had ${topicItems.length} recent items and ${exactTopic.length} mentioned the topic`
+        : `the mapped ${feed.label} feed had ${topicItems.length} recent items and none mentioned the topic, so the lead came from the topic search rather than from the feed`;
   const fallbackStates = [
+    feedState,
     wide.result ? "the HN 7-day any-keyword widening ran" : "the HN 7-day any-keyword widening did not run",
     feedItems.length ? "the BBC title-overlap fallback had items to consider" : "the BBC title-overlap fallback had no items to consider",
     gnewsWidening === "ran" ? `the Google News keyword widening ran (q="${gnewsKeyword}")${gnewsRelevanceNote?" but "+gnewsRelevanceNote:""}`
@@ -258,7 +279,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     : "";
   const evidence = JSON.stringify({ topic, topic_source: topicSource, topic_supplied: topicSource === "question_text" ? supplied : undefined, window_hours: windowHours, cutoff: cutoffIso, as_of: asOf,
     indexes, unavailable_indexes: failed,topic_feed:feed,topic_feed_items:topicItems,topic_feed_available:topicParsed!==null,
-    top_rule: "most recent item from explicitly mapped topical outlet feed, else highest-points HN story in window, else most recent match across Google News RSS search and BBC World current feed; then disclosed7dayHNanykeyword, BBCtitleoverlap, mappedcategory fallback; ties by source priority then title",
+    top_rule: "highest-points HN story whose title matches the topic in window, else the most recent topic match across the Google News RSS search and the topic-filtered BBC feeds; a mapped topical feed contributes only items whose title matches the topic and is never used unfiltered, and a mapped feed that had items but matched none is disclosed as checked-and-unmatched; then disclosed 7dayHNanykeyword, BBCtitleoverlap and mappedcategory fallbacks; ties by source priority then title",
     hn_matches: hn, gnews_matches: gnews, gdelt_matches: gdelt, bbc_matches: bbc,
     omitted_indexes:["GDELT omitted from headlines hot path to avoid rate pressure"],
     source_policy: "HN Algolia story index; Google News RSS search; five named BBC current feeds. GDELT not requested; never comprehensive coverage",
@@ -274,10 +295,16 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     logNewsPersistFailure(INTENT,persistErr,persistStartedAt,failed.includes(GNEWS_INDEX));
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
+  // THE FALL-THROUGH IS PART OF THE ANSWER, not only of the evidence: "the feed had nothing" and "the feed had things
+  // about something else" are different facts, and a reader comparing this answer with the feed's front page deserves
+  // to be told which one happened.
+  const feedFallThrough = feedChecked && exactTopic.length === 0
+    ? ` The mapped ${feed.label} feed was checked and none of its ${topicItems.length} recent items mentioned "${topic}", so the lead is not from that feed.`
+    : "";
   if (!top) {
     const answer =
       `No headline matching "${topic}" found in the last ${windowHours}h. ` +
-      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it.` + topicNote;
+      `top_headline is null because nothing matched, not because the field could not be measured, and nothing is asserted for it.` + topicNote + feedFallThrough;
     return withAnswerClass(envelope(INTENT, {
       topic, top_headline: null,
       headlines: [] as string[],
@@ -316,13 +343,13 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   const topHeadlineClamped = topHeadlineField !== top.title;
   const servedAnswer = (topHeadlineClamped
     ? `${answer} The top_headline field is shortened to the contract's ${TOP_HEADLINE_MAX_BYTES}-byte limit; the title as written is in headline_details, and the raw evidence behind the receipt's audit_url keeps the source body it came from.`
-    : answer) + topicNote;
+    : answer) + topicNote + feedFallThrough;
   return withAnswerClass(envelope(INTENT, {
     topic, top_headline: topHeadlineField,topic_feed:feed,
     // A broad word answered by its category feed is not an exact keyword match, and the
     // field has to say so: the sentence stays short, the scope is not disguised.
-    match_scope: relaxed ?? (categoryOnly && top === exactTopic[0]
-      ? `mapped category feed ${feed!.label} (category coverage, not an exact keyword match)`
+    match_scope: relaxed ?? (feed !== null && exactTopic.length > 0 && top === exactTopic[0]
+      ? `mapped category feed ${feed!.label}, title matched the topic`
       : "requested window"),
     sources_searched: searched, sources_unavailable: failed, fallbacks: fallbackStates,
     coverage_note: "named sources only, never comprehensive news coverage",
