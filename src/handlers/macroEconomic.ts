@@ -945,7 +945,15 @@ export async function handleMacro(
   }
   let closest=normalizeIndicator(indicatorRaw,true)===null;
   let series = indicator === null ? undefined : SERIES[indicator];
-  const indicatorNormalized = indicatorInput !== undefined && indicatorInput !== SUPPORTED_INDICATOR;
+  // THE "read as" CLAUSE NAMES A SUBSTITUTION, so it may only appear when there was one (reviewer F4, 22 Dec). It used to
+  // fire whenever the input was anything but the intent's own name, so an ask for "gdp" - which resolves to itself -
+  // ended with the non-sequitur `"gdp" read as "gdp".` A sentence that restates the input as if it were a translation
+  // reads as a machine talking to itself, and it costs on exactly the asks we already answer correctly.
+  // A literal comparison, not a normalized one: "UNEMPLOYMENT   RATE" is a variant the contract already discloses as
+  // "read as \"unemployment rate\"", and collapsing case and whitespace would have silenced that disclosure to fix the
+  // repetition. What must not appear is the input restating itself, which is the one case where the two strings are
+  // identical after trimming.
+  const indicatorNormalized = indicatorInput !== undefined && indicatorInput.trim() !== (indicator ?? "");
   const parsedYear = yearRaw === undefined ? undefined : parseMacroYear(yearRaw);
   if (yearRaw !== undefined && parsedYear === null) {
     // A refusal that does not say what would have worked is the same defect as the country gate, just quieter

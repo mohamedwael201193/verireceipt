@@ -6,7 +6,8 @@
 // well writes "Japan's total unemployment rate was 2.614% in 2022, according to the World Bank Open Data indicator
 // SL.UEM.TOTL.ZS (modeled ILO estimate)." So the sentence leads with the value, names the country and year, and puts
 // the indicator and its publisher in one clause after it.
-import { afterEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => {}) }));
 import { handleMacro, resetMacroCachesForTests } from "../src/handlers/macroEconomic";
 
@@ -46,4 +47,24 @@ it("a name ending in s takes the possessive without the doubled s", async () => 
       : catalogUS));
   const out = await handleMacro({ country: "USA", indicator: "gdp", year: "2023" });
   expect(String(out.answer)).toMatch(/^United States' gdp was/);
+});
+
+// REVIEWER F4 (22 Dec): the "read as" clause names a substitution, so it may only appear when there was one. The guard
+// compared the input against SUPPORTED_INDICATOR - the UNEMPLOYMENT enum - no matter which indicator had resolved, so
+// for every indicator except unemployment it fired unconditionally and an ask for "gdp" ended with the non-sequitur
+// `"gdp" read as "gdp".` It reads as a machine translating a word into itself, and it lands on the asks we already
+// answer correctly, which is the cheapest kind of loss to avoid.
+//
+// The disclosure half is already pinned where the substitution really happens: tests/macro.test.ts:180-198 serves the
+// unemployment variants and requires `"<variant>" read as "unemployment rate"`, and requires NO disclosure for the
+// exact enum value. This case pins the other side, so a guard that suppressed the clause everywhere would fail there.
+describe("the alias clause names a substitution, not a repetition", () => {
+  it("does not restate an input that resolves to itself", async () => {
+    const obs = readFileSync('tests/fixtures/macro-aggregate/wld-gdp.json', 'utf8');
+    const cat = readFileSync('tests/fixtures/macro-aggregate/catalog.json', 'utf8');
+    vi.stubGlobal('fetch', async (u: unknown) => new Response(String(u).includes('/indicator/') ? obs : cat));
+    const out = (await handleMacro({ indicator: 'gdp', country: 'World', year: '2023' })) as Record<string, unknown>;
+    expect(String(out.answer)).not.toContain('read as');
+    expect(String(out.answer)).toContain("World's gdp was");
+  });
 });

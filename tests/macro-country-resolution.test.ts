@@ -158,6 +158,11 @@ describe('the answer never lets an aggregate read as a country', () => {
     expect(out.country_input).toBe('World');
     expect(out.country).toBe('World');
     expect(String(out.answer).startsWith('World is a World Bank aggregate (WLD), not a single country:')).toBe(true);
+    // RESTORED AND STRENGTHENED (reviewer F4, 22 Dec). At a19796b this read `toContain('World in 2023')`, a property of
+    // the old "Mapping: gdp -> ... World in 2023:" shape. The value-first sentence carries the year inside its clause, so
+    // the literal phrase cannot come back without reverting the shape; the assertion now pins the aggregate subject and
+    // the year separately, which is stricter than 'in 2023' on its own and does not depend on the retired preamble.
+    expect(String(out.answer)).toContain("World's gdp was");
     expect(String(out.answer)).toContain('in 2023');
     expect(out.rate_pct).toBeNull();
   });
