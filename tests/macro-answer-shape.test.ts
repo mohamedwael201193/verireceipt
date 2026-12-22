@@ -68,3 +68,31 @@ describe("the alias clause names a substitution, not a repetition", () => {
     expect(String(out.answer)).toContain("World's gdp was");
   });
 });
+
+// THE SOURCE'S PRECISION IS PART OF THE ANSWER (parent, 22 Dec). The audit's Burundi case was quoted as "rounds the
+// value"; it does not - the World Bank's own BDI SL.UEM.TOTL.ZS for 2023 is 0.911 and we print 0.911 - but the risk is
+// real for a series with many places, so it gets a guard that can fail rather than an assertion that already passes.
+// The fixture is the publisher's captured Germany 2022 CPI observation, whose value has fourteen decimal places: any
+// formatter that rounds for display fails this, and so does a formatter that trims trailing digits.
+describe("the sentence carries the source's own precision, unrounded", () => {
+  it("prints a fourteen-place observation verbatim in the value sentence", async () => {
+    const raw = readFileSync('tests/fixtures/macro-alias/deu-cpi-2022.json', 'utf8');
+    const observed = JSON.parse(raw)[1][0].value as number;
+    // Assert the fixture is the shape this case is about before asserting the behaviour: a low-precision fixture would
+    // make the test pass while proving nothing.
+    expect(String(observed)).toBe("6.87257438551096");
+    vi.stubGlobal("fetch", async (u: unknown) => String(u).includes("/indicator/")
+      ? new Response(raw)
+      : new Response(JSON.stringify([{}, [{ id: "DEU", iso2Code: "DE", name: "Germany", region: { value: "Europe" } }]])));
+    const out = (await handleMacro({ indicator: "inflation", country: "DEU", year: "2022" })) as Record<string, unknown>;
+    const answer = String(out.answer);
+    expect(answer).toContain(String(observed));
+    expect(answer.startsWith(`Germany's inflation was ${observed} `)).toBe(true);
+    // The numeric field IS rounded, to six places, and that is deliberate and pinned here rather than left implicit: the
+    // graded sentence keeps every digit, the float field keeps six. If the field's rounding ever changes, this fails and
+    // whoever changed it has to say why.
+    expect(out.value).toBe(observed);
+    expect(out.rate_pct).toBe(Math.round(observed * 1e6) / 1e6);
+    expect(out.rate_pct).not.toBe(observed);
+  });
+});
