@@ -62,13 +62,20 @@ interface Feed {
   url: string;
   kind: "ip" | "cidr" | "domain" | "wildcard-domain" | "url";
   floor: number; // truncation floor: fewer parsed entries than this = refuse
+  /** The URL is a MANIFEST listing the feed's parts, one relative filename per line. The publisher split the file and the
+   *  single-path URL died with it (Phishing.Database, 21-22 Dec): following the publisher's own manifest means a further
+   *  split is picked up rather than 404ing the intent again. */
+  manifest?: boolean;
 }
 const FEEDS: Feed[] = [
   { name: "Spamhaus DROP", url: "https://www.spamhaus.org/drop/drop.txt", kind: "cidr", floor: 500 },
   { name: "Emerging Threats compromised-ips", url: "https://rules.emergingthreats.net/blockrules/compromised-ips.txt", kind: "ip", floor: 100 },
   { name: "blocklist.de all-attacks", url: "https://lists.blocklist.de/lists/all.txt", kind: "ip", floor: 5000 },
   { name: "stamparm ipsum", url: "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt", kind: "ip", floor: 5000 },
-  { name: "Phishing.Database ACTIVE domains", url: "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt", kind: "domain", floor: 100000 },
+  // 2026-12-22: the publisher moved this list into a directory and split it into parts (ACTIVE1.txt 370,718 entries and
+  // ACTIVE2.txt 22,701 at the time of the change), leaving the single .txt path 404ing. The manifest is the publisher's own
+  // index of those parts, so we follow it instead of pinning a part number that will drift again.
+  { name: "Phishing.Database ACTIVE domains", url: "https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt", kind: "domain", floor: 100000, manifest: true },
   { name: "HaGeZi Threat Intelligence Feeds (full)", url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.txt", kind: "wildcard-domain", floor: 500000 },
   { name: "OpenPhish community feed", url: "https://openphish.com/feed.txt", kind: "url", floor: 50 },
 ];
@@ -89,6 +96,21 @@ export function resetThreatIntelCacheForTests(testFloors?: Record<string, number
   floors = testFloors
     ? { ...Object.fromEntries(FEEDS.map((f) => [f.name, 0])), ...testFloors }
     : Object.fromEntries(FEEDS.map((f) => [f.name, f.floor]));
+}
+
+/** One feed's body. A manifest feed is fetched through its publisher's own index: read the manifest, resolve each part
+ *  against the manifest's directory, fetch them all, and concatenate in the order the publisher lists them. A part that
+ *  fails fails the FEED - a partial list is not this feed, and screening against half a blocklist while calling it the
+ *  same feed is the kind of quiet wrongness this file exists to avoid. */
+async function fetchFeedBody(feed: Feed): Promise<{ body: string; lastModified: string }> {
+  if (!feed.manifest) return fetchText(feed.url);
+  const manifest = await fetchText(feed.url);
+  const dir = feed.url.slice(0, feed.url.lastIndexOf("/") + 1);
+  const parts = [...new Set(manifest.body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")))]
+    .filter((l) => !/^https?:\/\//i.test(l) || l.startsWith(dir));
+  if (!parts.length) throw new Error(`manifest listed no parts (${feed.url})`);
+  const bodies = await Promise.all(parts.map((p) => fetchText(/^https?:\/\//i.test(p) ? p : dir + p)));
+  return { body: bodies.map((b) => b.body).join("\n"), lastModified: manifest.lastModified };
 }
 
 async function fetchText(url: string): Promise<{ body: string; lastModified: string }> {
@@ -132,7 +154,7 @@ function parseEntries(feed: Feed, raw: string): string[] {
 // retained as unavailable metadata, never treated as empty clean lists.
 export async function loadFeedView(): Promise<FeedView> {
   if (cache && Date.now() - cache.at < (cache.view.unavailable.length ? 60_000 : CACHE_TTL_MS)) return cache.view;
-  const settled = await Promise.allSettled(FEEDS.map((f) => fetchText(f.url)));
+  const settled = await Promise.allSettled(FEEDS.map((f) => fetchFeedBody(f)));
   const states: FeedState[] = [];
   const failed: string[] = [];
   settled.forEach((r, i) => {
