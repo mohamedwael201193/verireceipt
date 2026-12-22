@@ -443,16 +443,30 @@ it('recent relevant7day HN match stays7days with one request, future hit exclude
  const out=await handleNewsSearch({query:'openai'});expect(out.hn_window_days).toBe(7);expect(calls).toBe(1);expect(out.answer).not.toContain(future.title);const st=await getReceiptEvidence((out.receipt as any).receipt_id);const e=JSON.parse(Buffer.from(st.evidence!).toString());expect(e.hn_matches).toHaveLength(1);expect(e.hn_matches[0].title).toBe(recent.title);
 });
 
-it('mapped technology feed supplies10dated outlet items with exact raw proof, not a single HN story',async()=>{
+it('mapped technology feed is read and kept as raw proof, and its unmatched items do not lead a broad ask',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-25T07:00:00Z'));
  const raw=readFileSync(join(__dirname,'fixtures/news/bbc-technology-20261125.xml'),'utf8');const seen:string[]=[];
  vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);seen.push(url);if(url.includes('/technology/'))return new Response(raw);throw Error('other source down');});
- const out=await handleNewsHeadlines({topic:'technology',window_hours:'720'});const details=out.headline_details as any[];expect(details.length).toBeGreaterThanOrEqual(5);expect(details.length).toBeLessThanOrEqual(10);expect(details[0].title).toBe(out.top_headline);expect(details.every(i=>i.outlet==='BBC technology current RSS'&&Number.isFinite(Date.parse(i.published)))).toBe(true);expect(seen).toContain('https://feeds.bbci.co.uk/news/technology/rss.xml');const st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).raw_bodies.topic_feed).toBe(raw);
+ // UPDATED (22 Dec, parent ruling). This used to assert that the feed supplied 5-10 dated outlet items as the exact
+ // answer to a broad "technology" ask. None of those recorded titles mentions "technology", so under the new rule they
+ // are read, disclosed and kept as raw proof, but they do not lead. What the case still proves is unchanged and is the
+ // reason it exists: the feed is actually requested, its items are parsed and dated, and the publisher's bytes are in
+ // the receipt - it is not a single HN story standing in for a feed.
+ const out=await handleNewsHeadlines({topic:'technology',window_hours:'720'});
+ expect(seen).toContain('https://feeds.bbci.co.uk/news/technology/rss.xml');
+ expect(out.top_headline).toBeNull();
+ const st=await getReceiptEvidence((out.receipt as any).receipt_id);
+ const evidence=JSON.parse(Buffer.from(st.evidence!).toString());
+ expect(evidence.raw_bodies.topic_feed).toBe(raw);
+ expect(evidence.topic_feed_items.length).toBeGreaterThanOrEqual(5);
+ expect(evidence.topic_feed_items.every((i:any)=>Number.isFinite(Date.parse(i.published)))).toBe(true);
+ expect(String(out.answer)).toContain('feed was checked and none of its');
+ expect(String(out.fallbacks)).toContain('none mentioned the topic');
 });
 it('topic feeds are closed mapping and ambiguous categories never silently choose one',async()=>{const {topicFeed}=await import('../src/handlers/newsHeadlines');expect(topicFeed('business')?.url).toBe('https://feeds.bbci.co.uk/news/business/rss.xml');expect(topicFeed('health')?.url).toContain('/health/');expect(topicFeed('climate')?.url).toContain('/science_and_environment/');expect(topicFeed('technology business')).toBeNull();expect(topicFeed('../../private')).toBeNull();});
 it('topical feed excludes future and expired items in exact answer and evidence',async()=>{
- vi.useFakeTimers();vi.setSystemTime(FROZEN);const one=(title:string,date:string)=>`<item><title>${title}</title><link>https://example.org/${title}</link><pubDate>${date}</pubDate></item>`;const raw='<rss><channel>'+one('valid','Sun, 22 Nov 2026 23:00:00 GMT')+one('future','Tue, 24 Nov 2026 23:00:00 GMT')+one('expired','Thu, 19 Nov 2026 23:00:00 GMT')+'</channel></rss>';
- vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response(raw);throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBe('valid');expect(out.headlines).toEqual(['valid']);expect(String(out.answer)).toBe('Top headlines for "technology", last 24h:\n1. valid (BBC News)');const st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).topic_feed_items.map((i:any)=>i.title)).toEqual(['valid']);
+ vi.useFakeTimers();vi.setSystemTime(FROZEN);const one=(title:string,date:string)=>`<item><title>${title}</title><link>https://example.org/${title}</link><pubDate>${date}</pubDate></item>`;const raw='<rss><channel>'+one('technology valid','Sun, 22 Nov 2026 23:00:00 GMT')+one('technology future','Tue, 24 Nov 2026 23:00:00 GMT')+one('technology expired','Thu, 19 Nov 2026 23:00:00 GMT')+'</channel></rss>';
+ vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response(raw);throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBe('technology valid');expect(out.headlines).toEqual(['technology valid']);expect(String(out.answer)).toBe('Top headlines for "technology", last 24h:\n1. technology valid (BBC News)');const st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).topic_feed_items.map((i:any)=>i.title)).toEqual(['technology valid']);
 });
 it('empty sole topical feed remains searched and reachable, mapped failure is degraded',async()=>{
  vi.stubGlobal('fetch',async(u:any)=>{if(String(u).includes('/technology/'))return new Response('<rss><channel></channel></rss>');throw Error('down');});const out=await handleNewsHeadlines({topic:'technology'});expect(out.top_headline).toBeNull();expect((out.sources_searched as string[])).toContain('BBC technology current RSS');expect(out.source).not.toContain('no source reachable');let st=await getReceiptEvidence((out.receipt as any).receipt_id);expect(JSON.parse(Buffer.from(st.evidence!).toString()).indexes).toContain('BBC technology current RSS');
@@ -471,27 +485,35 @@ it('a niche phrase that maps to a category is not answered by whatever that feed
  expect(niche.top_headline).toBe('Advancing chip design with OpenAI models');
  expect(String(niche.answer)).not.toContain('chip powerhouse');
  resetHeadlineFeedsForTests();
+ // UPDATED (22 Dec, parent ruling), not deleted: the broad half used to assert that the mapped feed's newest item led a
+ // broad-category ask. That is the behaviour being retired - a feed is a category guess, and its newest item may be about
+ // something else entirely. The chip story does not mention "technology", so it must not lead, and the fall-through is
+ // disclosed with the count of items the feed had.
  const broad=await handleNewsHeadlines({topic:'technology',window_hours:'168'});
- expect(broad.top_headline).toBe('India wants to be a chip powerhouse');
- expect(String(broad.answer)).toBe(`Top headlines for "technology", last 168h:\n1. India wants to be a chip powerhouse (BBC News)`);
+ expect(broad.top_headline).not.toBe('India wants to be a chip powerhouse');
+ expect(String(broad.answer)).not.toContain('chip powerhouse');
+ expect(String(broad.answer)).toContain('feed was checked and none of its 1 recent items mentioned "technology"');
 });
-it('a broad mapped word is answered by its category feed and match_scope says so',async()=>{
+// UPDATED (22 Dec, parent ruling): a broad mapped word is still answered by its category feed, but only when that feed
+// has an item whose title matches the topic. The two fixtures below now name the topic, because a headline that does not
+// mention it is exactly what the old rule let lead.
+it('a broad mapped word is answered by its category feed when the feed covers it, and match_scope says so',async()=>{
  vi.useFakeTimers();vi.setSystemTime(FROZEN);
  const rss=(t:string,link:string)=>`<?xml version="1.0"?><rss version="2.0"><channel><item><title>${t}</title><link>${link}</link><pubDate>${new Date(FROZEN.getTime()-3600_000).toUTCString()}</pubDate></item></channel></rss>`;
  const emptyRss='<rss><channel></channel></rss>';
  vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);
   if(url.includes('hn.algolia.com'))return new Response('{"hits":[]}',{status:200});
   if(url.includes('news.google.com'))return new Response(emptyRss,{status:200});
-  if(url.includes('/science_and_environment/'))return new Response(rss('Arctic sea ice hits a record low','https://bbc.example/ice'),{status:200});
-  if(url.includes('/world/'))return new Response(rss('Westminster passes a new budget','https://bbc.example/budget'),{status:200});
+  if(url.includes('/science_and_environment/'))return new Response(rss('Climate: Arctic sea ice hits a record low','https://bbc.example/ice'),{status:200});
+  if(url.includes('/world/'))return new Response(rss('UK budget: Westminster passes a new budget','https://bbc.example/budget'),{status:200});
   return new Response(emptyRss,{status:200});});
  const climate=await handleNewsHeadlines({topic:'climate',window_hours:'24'});
- expect(climate.top_headline).toBe('Arctic sea ice hits a record low');
- expect(String(climate.match_scope)).toBe('mapped category feed BBC science_and_environment current RSS (category coverage, not an exact keyword match)');
+ expect(climate.top_headline).toBe('Climate: Arctic sea ice hits a record low');
+ expect(String(climate.match_scope)).toBe('mapped category feed BBC science_and_environment current RSS, title matched the topic');
  expect(climate.coverage_note).toBe('named sources only, never comprehensive news coverage');
  resetHeadlineFeedsForTests();
  const uk=await handleNewsHeadlines({topic:'uk',window_hours:'24'});
- expect(uk.top_headline).toBe('Westminster passes a new budget');
+ expect(uk.top_headline).toBe('UK budget: Westminster passes a new budget');
  expect(String(uk.match_scope)).toContain('mapped category feed BBC world current RSS');
 });
 it('a mapped word that names a subject is not treated as a broad category',async()=>{
