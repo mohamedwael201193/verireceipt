@@ -80,14 +80,25 @@ describe("THREAT_INTELLIGENCE_INDICATOR", () => {
     const matches = result.matches as { feed: string }[];
     expect(matches.some((m) => m.feed === "OpenPhish community feed")).toBe(true);
   });
-  it("one failed feed fails CLOSED with 502, never a partial clean answer", async () => {
+  // DEGRADE WITH DISCLOSURE (22 Dec, parent ruling): a failed feed is reported in the served sentence, not refused.
+  it("one failed feed degrades with the disclosure in the sentence, never a partial clean answer", async () => {
     stub(["openphish"]);
-    await expect(handleThreatIndicator({ indicator: "8.8.8.8" })).rejects.toMatchObject({ status: 502, code: "THREAT_FEED_DEGRADED" });
+    const r = await handleThreatIndicator({ indicator: "8.8.8.8" });
+    expect(r.screening_complete).toBe(false);
+    expect(r.malicious).toBe(false);
+    expect(String(r.answer)).toContain("screening was INCOMPLETE");
+    expect(String(r.answer)).toContain("OpenPhish community feed");
+    expect(String(r.answer)).toContain("NOT a clean result");
+    expect(String(r.answer)).toContain("INCOMPLETE SCREENING");
   });
-  it("a truncated list fails CLOSED, never screened against", async () => {
+  it("a truncated list is named as unavailable and never screened against", async () => {
     resetThreatIntelCacheForTests({ "Spamhaus DROP": 100000 });
     stub();
-    await expect(handleThreatIndicator({ indicator: "8.8.8.8" })).rejects.toMatchObject({ status: 502, code: "THREAT_FEED_DEGRADED" });
+    const r = await handleThreatIndicator({ indicator: "8.8.8.8" });
+    expect(r.screening_complete).toBe(false);
+    expect((r.unavailable_feeds as string[]).join(" ")).toContain("parsed to only");
+    expect(String(r.answer)).toContain("Spamhaus DROP");
+    expect(String(r.answer)).toContain("NOT a clean result");
   });
   it("validates the indicator", async () => {
     stub();

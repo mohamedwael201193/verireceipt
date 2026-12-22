@@ -27,7 +27,7 @@ import { probeUrlHeaders } from './urlProbe';
 import { structureReasons } from './urlStructure';
 import { withAnswerClass } from '../core/answerClass';
 import { missingParamAnswer, param } from "../core/params";
-import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, normalizeUrlInput, type IndicatorMatch } from "./threatIntel";
+import { loadFeedView, threatCoverage, requireScreeningFeeds, coverageClause, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, normalizeUrlInput, type IndicatorMatch } from "./threatIntel";
 
 export const INTENT = "URL_SCAN_VERDICT";
 
@@ -102,7 +102,8 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
     if (!matches.some((x) => x.feed === m.feed && x.raw === m.raw)) matches.push(m);
   }
   const blocklistSafe = matches.length === 0;
-  requireBoundedThreatView(view, raw, !blocklistSafe);
+  const coverage = threatCoverage(view, raw, "url");
+  requireScreeningFeeds(coverage);
   // The structural tier runs only when no blocklist lists the URL: a listing is
   // evidence on its own, and structure can neither create nor downgrade it. It is
   // the same module URL_SAFE uses, so the two endpoints cannot disagree about a
@@ -114,11 +115,14 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
   // safe is the graded field and means safe to visit, not merely unlisted: a host
   // whose structure carries a risk signal is not safe to visit, whatever the
   // blocklists say about it.
-  const safe = blocklistSafe && structureList.length === 0;
-  const verdict = matches.length ? "Malicious" : structureList.length ? "Suspicious" : view.unavailable.length ? "Unknown" : "Safe";
+  // DEGRADE WITH DISCLOSURE (22 Dec): `safe` is a graded verdict word, so it is never true when a feed was missing or
+  // fewer than the usual two applicable feeds were read. A listing or a structural signal still says false on its own
+  // evidence; an unscreened clean answer is null, with the reason in the served sentence, rather than a plausible true.
+  const safe: boolean | null = !blocklistSafe ? false : structureList.length ? false : coverage.degraded ? null : true;
+  const verdict = matches.length ? "Malicious" : structureList.length ? "Suspicious" : coverage.degraded ? "Unknown" : "Safe";
   const liveProbe = safe
     ? await probeUrlHeaders(raw)
-    : {kind:"not attempted",stop: matches.length ? "listed-target-not-contacted" : "structural-signal-not-contacted",hops:[]};
+    : {kind:"not attempted",stop: matches.length ? "listed-target-not-contacted" : structureList.length ? "structural-signal-not-contacted" : "screening-incomplete-not-contacted",hops:[]};
   const asOf = new Date().toISOString();
   const feedMeta = states.map((s) => ({ feed: s.feed.name, url: s.feed.url, entries: s.lines.length, sha256: s.sha256, published: s.published }));
   const evidence = JSON.stringify({
@@ -141,14 +145,17 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
   const checkedDesc = `${states.length} feeds (${feedMeta.map((f) => `${f.feed}: ${f.entries} entries`).join(", ")})`;
-  const answer = safe
+  const clause = coverageClause(coverage);
+  const answer = safe === null
+    ? `Cannot report ${urlShown} safe to visit: no phishing or malware report for this URL or its host ${host} in the ${coverage.applicable.length} applicable feeds that were read (${coverage.applicable.map((s) => s.feed.name).join(", ")}) as of ${asOf}, and its structure carries no risk signal, but ${clause}. That is NOT a clean result and NOT a clearance: an unscreened list is not an empty one, blocklists are not safelists, the page body was not fetched or analysed, and the URL itself was not contacted.`
+    : safe
     ? `Yes, ${urlShown} appears safe to visit: no phishing or malware report for this URL or its host ${host} in any of the ${states.length} blocklists checked (${checkedDesc}) as of ${asOf}, and its structure carries no risk signal. ` +
       `This is a blocklist screening, not a guarantee: blocklists are not safelists, page body was not fetched or analysed, and a site with no listing can still be hostile. Header-only observation: ${(liveProbe as {stop_note?:string|null}).stop_note ?? liveProbe.stop}; it does not change the safe field, which is blocklist-based plus the structural check above.`
     : matches.length
       ? `No, ${urlShown} is NOT safe to visit: reported by ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. ` +
-        `Checked against ${checkedDesc}. The URL itself was not fetched or analysed.`
+        `Checked against ${checkedDesc}${clause ? `, where ${clause}` : ""}. The URL itself was not fetched or analysed.`
       : `No, ${urlShown} is NOT safe to visit: no blocklist lists this URL or its host ${host} in any of the ${states.length} checked (${checkedDesc}) as of ${asOf}, but its structure carries risk signals: ${structureList.join(", ")}. ` +
-        `Structural inference is not blocklist evidence and is not clearance; the host was not contacted, and the page body was not fetched or analysed.`;
+        `Structural inference is not blocklist evidence and is not clearance; the host was not contacted, and the page body was not fetched or analysed.${clause ? ` ${clause.charAt(0).toUpperCase()}${clause.slice(1)}.` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     safe,
     url_check: { verdict },
@@ -159,12 +166,15 @@ export async function handleUrlScan(query: Record<string, string | undefined>): 
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds_checked: states.length,
     unavailable_feeds: view.unavailable,
-    screening_complete: view.unavailable.length === 0,
-    summary: safe
+    screening_complete: !coverage.degraded,
+    feeds_applicable_read: coverage.applicable.length,
+    summary: safe === null
+      ? `Cannot report safe: no listing in the ${coverage.applicable.length} applicable blocklists read and no structural risk signal, but screening was incomplete (${coverage.missingApplicable.join("; ") || "single applicable feed"}); not a clean result, not a clearance.`
+      : safe
       ? `No listing in any of the ${states.length} blocklists checked and no structural risk signal; blocklist screening only, not a guarantee.`
       : matches.length
         ? `Listed by ${matches.length} of ${states.length} blocklists checked.`
         : `No listing in any of the ${states.length} blocklists checked, but a structural risk signal fired: ${structureList.join(", ")}.`,
-  }, receipt, { answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: structureList.length ? 0.7 : view.unavailable.length ? 0.65 : 0.9,
+  }, receipt, { answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: structureList.length ? 0.7 : coverage.degraded ? 0.65 : 0.9,
     source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }), INTENT, { url_structure_signals: structureList });
 }

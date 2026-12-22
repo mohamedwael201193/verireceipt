@@ -21,7 +21,7 @@
 import { ApiError, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
-import { loadFeedView, requireBoundedThreatView, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, normalizeUrlInput, type IndicatorMatch } from "./threatIntel";
+import { loadFeedView, threatCoverage, requireScreeningFeeds, coverageClause, degradedThreatDisclosure, matchIndicator, canonicalScreeningHost, normalizeUrlInput, type IndicatorMatch } from "./threatIntel";
 import { structureReasons } from "./urlStructure";
 import { withAnswerClass } from "../core/answerClass";
 import { missingParamAnswer, param, unmeasuredAnswer } from "../core/params";
@@ -167,7 +167,11 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     if (!matches.some((x) => x.feed === m.feed && x.raw === m.raw)) matches.push(m);
   }
   const detections = new Set(matches.map((m) => m.feed)).size;
-  requireBoundedThreatView(view, raw, detections > 0, true);
+  // DEGRADE WITH DISCLOSURE (22 Dec): this handler already answered Unknown instead of refusing when a feed was
+  // missing. The gate now only refuses when nothing applicable was read at all, and a single applicable feed is
+  // reported in the sentence rather than silently standing in for the whole set.
+  const coverage = threatCoverage(view, raw, "url");
+  requireScreeningFeeds(coverage);
   // The structural tier runs only when no blocklist flags the URL: a listing is
   // Malicious on evidence, and structure can neither create nor downgrade it.
   // Structural suspicion is never Malicious, and the graded host is never
@@ -176,7 +180,7 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     ? await structureReasons(host, parsed.pathname)
     : { reasons: [] as string[], age: { status: "unavailable" as const, ageDays: null }, registrable: null };
   const structureList = structure.reasons;
-  const verdict = detections > 0 ? "Malicious" : structureList.length ? "Suspicious" : view.unavailable.length ? "Unknown" : "Safe";
+  const verdict = detections > 0 ? "Malicious" : structureList.length ? "Suspicious" : coverage.degraded ? "Unknown" : "Safe";
   const asOf = new Date().toISOString();
   const feedMeta = states.map((s) => ({ feed: s.feed.name, url: s.feed.url, entries: s.lines.length, sha256: s.sha256, published: s.published }));
   const evidence = JSON.stringify({
@@ -204,8 +208,8 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     ? `${raw}: Malicious — flagged by ${detections} of ${states.length} blocklists (${matches.map((m) => m.feed).join("; ")}).`
     : structureList.length
     ? `${raw}: Suspicious — structural signals only (${structureList.join(", ")}); zero blocklist detections. Structural inference is not blocklist evidence and is not clearance.`
-    : view.unavailable.length
-    ? `${raw}: Unknown; zero observed detections in available feeds, incomplete screening, not a clearance.`
+    : coverage.degraded
+    ? `${raw}: Unknown; zero observed detections in the ${coverage.applicable.length} applicable feeds read, incomplete screening (${coverage.missingApplicable.join("; ") || "single applicable feed"}), not a clean result and not a clearance.`
     : `${raw}: no flags in any of the ${states.length} blocklists checked as of ${asOf} — verdict Safe in the blocklist sense only; absence is not clearance.`;
   const answer = detections > 0
     ? `Malicious: ${raw} is flagged by ${detections} of ${states.length} blocklists checked: ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. The URL itself was not fetched or analysed.`
@@ -213,8 +217,8 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     ? `Suspicious: ${raw} has zero blocklist detections across ${states.length} blocklists checked, but its structure carries risk signals: ${structureList.join(", ")}` +
       `${structure.age.status === "ok" && structure.age.ageDays !== null ? ` (the domain was registered ${structure.age.ageDays} days ago)` : ""}. ` +
       `Structural inference is not blocklist evidence and is not clearance: no blocklist lists this URL, and no site was visited. The URL itself was not fetched or analysed; only the registrable domain's registry record was read.`
-    : view.unavailable.length
-    ? `Unknown: ${raw}; zero observed detections among available feeds. The unavailable feeds were not screened, so safety cannot be determined. The URL itself was not fetched or analysed.`
+    : coverage.degraded
+    ? `Unknown: ${raw}; zero observed detections among the ${coverage.applicable.length} applicable feeds read. ${coverageClause(coverage).charAt(0).toUpperCase()}${coverageClause(coverage).slice(1)}, so safety cannot be determined and this is not a clean result. The URL itself was not fetched or analysed.`
     : `Safe (blocklist sense): ${raw} has zero flags across ${states.length} blocklists checked (${feedMeta.map((f) => f.feed).join(", ")}) as of ${asOf}. ` +
       `This is a blocklist screening, not a guarantee: blocklists are not safelists, and the URL itself was not fetched or analysed.`;
   // The contract's `verdict` field nests under url_check: the shared
@@ -225,14 +229,15 @@ export async function handleUrlSafe(query: Record<string, string | undefined>): 
     url: raw,
     url_check: { verdict },
     detections,
-    detections_scope: view.unavailable.length ? "observed available feeds only, incomplete count" : "all configured feeds",
+    detections_scope: coverage.degraded ? "observed available feeds only, incomplete count" : "all configured feeds",
     summary: summary + degradedThreatDisclosure(view),
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds_checked: states.length,
     unavailable_feeds: view.unavailable,
-    screening_complete: view.unavailable.length === 0,
+    screening_complete: !coverage.degraded,
+    feeds_applicable_read: coverage.applicable.length,
     structure_signals: structureList,
     domain_age_days: structure.age.ageDays,
-  }, receipt, { omitCheckedAt: true, answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: structureList.length ? 0.7 : view.unavailable.length ? 0.65 : 0.9,
+  }, receipt, { omitCheckedAt: true, answer: answer + degradedThreatDisclosure(view), verdict: "verified", confidence: structureList.length ? 0.7 : coverage.degraded ? 0.65 : 0.9,
     source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }), INTENT, { url_structure_signals: structureList });
 }

@@ -122,9 +122,17 @@ describe("URL_SCAN_VERDICT", () => {
     await expect(handleUrlScan({ url: "not a url" })).rejects.toMatchObject({ status: 400 });
     await expect(handleUrlScan({ url: "ftp://example.com/x" })).rejects.toMatchObject({ status: 400 });
   });
-  it("fails closed with 502 when any feed is down", async () => {
+  // DEGRADE WITH DISCLOSURE (22 Dec, parent ruling): `safe` is a verdict word, so a feed that could not be read makes
+  // it null with the reason in the sentence - never true, and never a 502 either.
+  it("a feed that is down makes the safe field null with the disclosure in the sentence", async () => {
     stub(["openphish"]);
-    await expect(handleUrlScan({ url: "https://example.com/" })).rejects.toMatchObject({ status: 502, code: "THREAT_FEED_DEGRADED" });
+    const body = await handleUrlScan({ url: "https://example.com/" });
+    expect(body.safe).toBeNull();
+    expect(body.url_check).toEqual({ verdict: "Unknown" });
+    expect(body.screening_complete).toBe(false);
+    expect(String(body.answer)).toContain("OpenPhish community feed");
+    expect(String(body.answer)).toContain("Cannot report");
+    expect(String(body.answer)).not.toContain("appears safe to visit");
   });
   it("GET /v1/url-scan is wired and returns the envelope", async () => {
     stub();

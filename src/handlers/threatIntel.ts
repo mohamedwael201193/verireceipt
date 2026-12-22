@@ -155,8 +155,10 @@ export async function loadFeedView(): Promise<FeedView> {
     });
   });
   const view = { states, unavailable: failed };
-  if (failed.length > 1 || states.length < FEEDS.length - 1) {
-    throw upstreamUnavailable("THREAT_FEED_DEGRADED", `${failed.length} of ${FEEDS.length} feeds unavailable: ${failed.join("; ")}; too few feeds for bounded screening`);
+  // DEGRADE WITH DISCLOSURE (22 Dec): a partial view is a reportable state, not a refusal. Only a view with nothing in
+  // it at all has no screening to report, and that is the one case that still answers 5xx.
+  if (!states.length) {
+    throw upstreamUnavailable("THREAT_FEED_DEGRADED", `none of the ${FEEDS.length} feeds could be read: ${failed.join("; ")}; no screening was possible`);
   }
   cache = { at: Date.now(), view };
   return view;
@@ -169,20 +171,77 @@ export async function loadFeeds(): Promise<FeedState[]> {
   return view.states;
 }
 
-export function requireBoundedThreatView(view: FeedView, indicator: string, positive: boolean, unknownAllowed = false): void {
-  if (!view.unavailable.length) return;
+/** Which feeds speak to this indicator's shape. Shared by the coverage check and by each handler's sentence. */
+function applicableFeeds<T>(feeds: T[], kindOf: (t: T) => Feed["kind"], indicator: string, type?: "ip" | "url"): T[] {
   const host = /^https?:\/\//i.test(indicator) ? canonicalScreeningHost(indicator) : indicator;
-  const ip = isIP(host) === 4;
-  const url = /^https?:\/\//i.test(indicator);
-  const applicable = view.states.filter(s => ip
-    ? s.feed.kind === "ip" || s.feed.kind === "cidr" || (url && s.feed.kind === "url")
-    : s.feed.kind === "domain" || s.feed.kind === "wildcard-domain" || (url && s.feed.kind === "url"));
-  if (view.unavailable.length > 1 || applicable.length < 2 || (!positive && !unknownAllowed)) {
-    throw upstreamUnavailable("THREAT_FEED_DEGRADED", `Incomplete threat screening: ${view.unavailable.join("; ")}; no supported definitive verdict`);
+  const ip = type === "ip" || isIP(host) === 4;
+  const url = type === "url" || /^https?:\/\//i.test(indicator);
+  return feeds.filter((f) => { const k = kindOf(f); return ip
+    ? k === "ip" || k === "cidr" || (url && k === "url")
+    : k === "domain" || k === "wildcard-domain" || (url && k === "url"); });
+}
+
+/**
+ * What the screening actually covered. DEGRADE WITH DISCLOSURE (22 Dec): a missing feed, or a shape with fewer than the
+ * usual two applicable feeds, no longer refuses. It is reported, and the caller must say so in the served sentence and
+ * must not serve a clean verdict word. Only a shape with NO applicable feed read at all has nothing to report, and that
+ * is the single remaining 5xx (THREAT_FEED_DEGRADED).
+ */
+export interface ThreatCoverage {
+  applicable: FeedState[]; // applicable feeds that were read
+  configured: Feed[]; // applicable feeds configured for this shape
+  missingApplicable: string[]; // names of applicable feeds that could not be read
+  unavailable: string[]; // every feed that could not be read, with its reason
+  degraded: boolean;
+  single: boolean; // exactly one applicable feed was read: a weaker claim, named in the sentence
+}
+
+export function threatCoverage(view: FeedView, indicator: string, type?: "ip" | "url"): ThreatCoverage {
+  const configured = applicableFeeds(FEEDS, (f) => f.kind, indicator, type);
+  const applicable = applicableFeeds(view.states, (s) => s.feed.kind, indicator, type);
+  const missingApplicable = configured.filter((f) => view.unavailable.some((u) => u.startsWith(`${f.name} (`))).map((f) => f.name);
+  return {
+    applicable, configured, missingApplicable, unavailable: view.unavailable,
+    degraded: view.unavailable.length > 0 || applicable.length < 2,
+    single: applicable.length === 1,
+  };
+}
+
+/** The one remaining refusal: nothing applicable was read, so there is no screening to report. */
+export function requireScreeningFeeds(coverage: ThreatCoverage): void {
+  if (!coverage.applicable.length) {
+    throw upstreamUnavailable("THREAT_FEED_DEGRADED",
+      `no applicable feed could be read (${coverage.missingApplicable.join("; ") || "none configured"}); there is no screening to report`);
   }
 }
+
+/**
+ * The clause that goes INSIDE the served sentence when screening was incomplete. It names what was missing and, when
+ * only one feed was read, says plainly that the claim rests on that one feed - so a miss is never read as safety.
+ */
+export function coverageClause(coverage: ThreatCoverage): string {
+  if (!coverage.degraded) return "";
+  const read = coverage.applicable.map((s) => s.feed.name).join(", ");
+  if (coverage.missingApplicable.length) {
+    const what = coverage.missingApplicable.length === 1 ? "1 applicable feed" : `${coverage.missingApplicable.length} applicable feeds`;
+    return `screening was INCOMPLETE: ${what} could not be read (${coverage.missingApplicable.join("; ")}), so this rests on the ${coverage.applicable.length} applicable ${coverage.applicable.length === 1 ? "feed" : "feeds"} that ${coverage.applicable.length === 1 ? "was" : "were"} read (${read})`;
+  }
+  if (coverage.unavailable.length) {
+    const names = coverage.unavailable.map((u) => u.replace(/\s*\([^)]*\)\s*$/, ""));
+    return `screening was INCOMPLETE: ${names.join("; ")} could not be read, so this rests on the ${coverage.applicable.length} applicable ${coverage.applicable.length === 1 ? "feed" : "feeds"} that ${coverage.applicable.length === 1 ? "was" : "were"} read (${read})`;
+  }
+  if (coverage.single) {
+    return `screening covered only ${read}, the single applicable feed that was read, so this is a weaker claim than a full screening and a miss here is not evidence of safety`;
+  }
+  return `screening was INCOMPLETE: only ${coverage.applicable.length} applicable feeds were read (${read})`;
+}
+
+/** The trailing disclosure sentence. It names EVERY feed that could not be read, including one that would not have
+ *  applied to this indicator's shape - a caller reading the answer cannot tell which kinds were relevant, and a feed
+ *  that was down is down. */
 export function degradedThreatDisclosure(view: FeedView): string {
-  return view.unavailable.length ? ` INCOMPLETE SCREENING: unavailable feeds: ${view.unavailable.join("; ")}. Results cover only ${view.states.length} available feeds; missing data is not a clean result.` : "";
+  if (!view.unavailable.length) return "";
+  return ` INCOMPLETE SCREENING: unavailable feeds: ${view.unavailable.join("; ")}. Results cover only ${view.states.length} available feeds; missing data is not a clean result.`;
 }
 
 function ipToInt(ip: string): number | null {
@@ -346,7 +405,8 @@ export async function handleThreatIndicator(query: Record<string, string | undef
   const fetchedAt = new Date().toISOString();
   const { type, matches } = matchIndicator(indicator, states);
   const malicious = matches.length > 0;
-  requireBoundedThreatView(view, indicator, malicious);
+  const coverage = threatCoverage(view, indicator, type === "url" ? "url" : type === "ip" ? "ip" : undefined);
+  requireScreeningFeeds(coverage);
   const context = await threatContext(indicator);
   const listedBy = [...new Set([...matches.map(m => m.feed), ...((context.context_listed_by as string[]) ?? [])])];
   const asOf = new Date().toISOString();
@@ -367,17 +427,18 @@ export async function handleThreatIndicator(query: Record<string, string | undef
   }
   // Wording only: keep all loaded feeds/evidence and matching unchanged, but
   // name only the feed kinds relevant to this indicator's host and URL scope.
-  const screeningHost = type === "url" ? canonicalScreeningHost(indicator) : indicator.toLowerCase().replace(/\.$/, '');
-  const ipHost = isIP(screeningHost) === 4;
-  const applicable = states.filter(s => ipHost
-    ? s.feed.kind === "ip" || s.feed.kind === "cidr" || (type === "url" && s.feed.kind === "url")
-    : s.feed.kind === "domain" || s.feed.kind === "wildcard-domain" || (type === "url" && s.feed.kind === "url"));
+  const applicable = coverage.applicable;
   const checkedDesc = `${applicable.length} applicable feeds (${applicable.map(s => s.feed.name).join(", ")})`;
+  // The clause goes INSIDE the sentence: a degraded answer never opens with an unqualified "not listed", and the
+  // verdict word it implies is never clean.
+  const clause = coverageClause(coverage);
   const coreAnswer = malicious
     ? `${indicator} IS reported as malicious: listed by ${matches.map((m) => `${m.feed} ("${m.raw}")`).join("; ")}. ` +
-      `Checked against ${checkedDesc}.`
-    : `${indicator} is NOT listed in the ${checkedDesc} as of ${asOf}. ` +
-      `That is NOT a clearance: blocklists are not safelists, and these feeds cover only what they have seen.`;
+      `Checked against ${checkedDesc}${clause ? `, where ${clause}` : ""}.`
+    : coverage.degraded
+      ? `${indicator} is NOT listed in the ${checkedDesc} as of ${asOf}; ${clause}. That is NOT a clean result and NOT a clearance: an unscreened list is not an empty one, blocklists are not safelists, and these feeds cover only what they have seen.`
+      : `${indicator} is NOT listed in the ${checkedDesc} as of ${asOf}. ` +
+        `That is NOT a clearance: blocklists are not safelists, and these feeds cover only what they have seen.`;
   const answer = coreAnswer + degradedThreatDisclosure(view) + ` Supplemental listed_by: ${listedBy.join(", ") || "none"}. ${context.tor_context ?? ""} ${context.context_scope}.`;
   return withAnswerClass(envelope(INTENT, {
     ...context, listed_by: listedBy, indicator_type: type,
@@ -387,10 +448,13 @@ export async function handleThreatIndicator(query: Record<string, string | undef
     matches: matches.map((m) => ({ feed: m.feed, matched_entry: m.raw })),
     feeds_checked: states.length,
     unavailable_feeds: view.unavailable,
-    screening_complete: view.unavailable.length === 0,
+    screening_complete: !coverage.degraded,
+    feeds_applicable_read: applicable.length,
     summary: malicious
-      ? `Listed by ${matches.length} of ${states.length} blocklists checked.`
-      : `Not listed in any of the ${states.length} blocklists checked; not a clearance.`,
+      ? `Listed by ${matches.length} of ${states.length} blocklists checked${coverage.degraded ? "; screening incomplete, missing feeds were not consulted" : ""}.`
+      : coverage.degraded
+        ? `Not listed in the ${applicable.length} applicable feeds that could be read; screening incomplete (${coverage.missingApplicable.join("; ") || "single applicable feed"}), not a clean result and not a clearance.`
+        : `Not listed in any of the ${states.length} blocklists checked; not a clearance.`,
   }, receipt, { answer, verdict: "verified", confidence: view.unavailable.length ? 0.65 : 0.9,
-    source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }),INTENT,{indicator_type:type,verdict:view.unavailable.length?"partial_feeds":malicious?"malicious":"not_listed",feeds_available:applicable.length,feeds_applicable:FEEDS.filter(feed=>ipHost?feed.kind==="ip"||feed.kind==="cidr"||(type==="url"&&feed.kind==="url"):feed.kind==="domain"||feed.kind==="wildcard-domain"||(type==="url"&&feed.kind==="url")).length});
+    source: states.map((s) => `${s.feed.name} ${s.feed.url} (fetched ${s.fetchedAt}, published ${s.published}, sha256 ${s.sha256.slice(0, 12)}…)`).join("; ") }),INTENT,{indicator_type:type,verdict:coverage.degraded?"partial_feeds":malicious?"malicious":"not_listed",feeds_available:applicable.length,feeds_applicable:coverage.configured.length});
 }
