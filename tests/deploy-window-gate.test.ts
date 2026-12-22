@@ -51,9 +51,14 @@ describe("pre-edge class: the last quarter hour before a boundary", () => {
     expect(r.rc).toBe(1);
     expect(r.out).toContain("REFUSING");
   });
-  it("allows the boundary instant itself and refuses a negative clock", () => {
-    expect(gate("pre-edge", 0).rc).toBe(0);
+  // FLIPPED (reviewer F1, 22 Dec). This case used to assert that a 0 margin was the boundary instant and was ALLOWED.
+  // The live endpoint saturates its countdown at 0 instead of going negative, so that assertion made a stopped clock
+  // read as a perfect window. A zero margin is an unusable clock; only a strictly positive one is a real boundary.
+  it("refuses a zero margin and a negative one, and allows a 1 s margin", () => {
+    expect(gate("pre-edge", 0).rc).toBe(1);
+    expect(gate("pre-edge", 0).out).toContain("strictly greater than zero");
     expect(gate("pre-edge", -1).rc).toBe(1);
+    expect(gate("pre-edge", 1).rc).toBe(0);
   });
 });
 
@@ -137,12 +142,15 @@ describe("a boundary in the past is an error, not a margin", () => {
   it("refuses a missing boundary", () => {
     expect(sanity("", "2026-12-22T10:30:00Z").rc).toBe(1);
   });
-  // This is the case the sanity check exists for, kept as a test so the reason is visible: the class rule ALONE says
-  // yes to the saturated clock. If this ever starts refusing, the sanity check is no longer load-bearing and the
-  // reason for it should be re-read rather than the check quietly removed.
-  it("shows why the class rule alone is not enough: a clamped 0 is ALLOWED by pre-edge", () => {
+  // With F1 in place the class rule refuses a clamped 0 on its own, so the sanity check is no longer the only thing
+  // standing between a stopped clock and a green line - it is the thing that names WHY, and it still catches the case
+  // the class rule cannot: a countdown that is positive and wrong, measured against a boundary that has already passed.
+  it("shows the class rule now refuses the saturated clock, and the sanity check names the reason", () => {
     const r = gate("pre-edge", 0);
-    expect(r.rc).toBe(0);
-    expect(r.out).toContain("window ok: pre-edge");
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("strictly greater than zero");
+    const past = sanity("2026-12-22T07:42:25Z", "2026-12-22T08:20:10Z");
+    expect(past.rc).toBe(1);
+    expect(past.out).toContain("already 2265s in the past");
   });
 });

@@ -64,9 +64,18 @@ deploy_window_gate() {
   local class="$1" left="$2" dur="${3:-$EPOCH_DURATION_S}"
   case "$class" in
     pre-edge)
-      if [ "$left" -le "$PRE_EDGE_MAX_S" ] && [ "$left" -ge 0 ]; then
+      # A ZERO margin is not the boundary instant, it is an unusable clock (reviewer F1, 22 Dec). The endpoint saturates
+      # its countdown at 0 instead of going negative, so `-ge 0` let a stopped clock read as a perfect window: the same
+      # defect as a test that goes green on a stub. The margin has to be strictly positive, which means the boundary is
+      # genuinely ahead; deploy_boundary_sanity names the stale-boundary case separately so the two refusals stay
+      # distinguishable in the record.
+      if [ "$left" -le "$PRE_EDGE_MAX_S" ] && [ "$left" -gt 0 ]; then
         echo "== window ok: pre-edge, ${left}s to the boundary (<= ${PRE_EDGE_MAX_S}s)"
         return 0
+      fi
+      if [ "$left" -le 0 ]; then
+        echo "REFUSING: pre-edge needs a margin strictly greater than zero; the clock says ${left}s, which is a saturated or unreadable countdown rather than the boundary instant. Check the boundary itself, not the countdown."
+        return 1
       fi
       echo "REFUSING: pre-edge class fires inside the last quarter hour before a boundary (<= ${PRE_EDGE_MAX_S}s); the clock says ${left}s."
       return 1
