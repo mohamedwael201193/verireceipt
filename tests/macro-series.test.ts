@@ -16,7 +16,7 @@ const table:Array<[string[],string,string,string]>=[
 it.each(table)('aliases %j select exactly %s and recorded id/unit',async(aliases,canonical,id,unit)=>{
  for(const indicator of aliases){resetMacroCachesForTests();const raw=read(id),row=JSON.parse(raw)[1][0];const f=vi.fn(async(url:any)=>new Response(String(url).includes('/indicator/')?raw:catalog));vi.stubGlobal('fetch',f);
   expect(normalizeIndicator(indicator)).toBe(canonical);const out=await handleMacro({indicator,country:id==='FR.INR.RINR'?'BR':'US',year:'2022'});
-  expect(out.indicator_id).toBe(id);expect(out.answer).toContain('World Bank '+id);expect(out.answer).toContain(`${row.value} ${unit}`);expect(f.mock.calls.some(([url])=>String(url).includes('/indicator/'+id+'?'))).toBe(true);
+  expect(out.indicator_id).toBe(id);expect(out.answer).toContain('World Bank Open Data indicator '+id);expect(out.answer).toContain(`${row.value} ${unit}`);expect(f.mock.calls.some(([url])=>String(url).includes('/indicator/'+id+'?'))).toBe(true);
   expect((out.receipt as any).raw_response_sha256).toBe(sha256Hex(raw));expect(vi.mocked(saveReceipt).mock.calls.at(-1)?.[1]).toBe(raw);
   expect(out.rate_pct).toBe(id==='NY.GDP.MKTP.CD'||id==='NY.GDP.MKTP.KD'?null:Math.round(row.value*1e6)/1e6);
  }

@@ -63,7 +63,7 @@ it.each([
   stub(raw);
   const out:any=await handleMacro({indicator,country:'DE',year:'2022'});
   expect(out.indicator_id).toBe(id);
-  expect(String(out.answer)).toContain('World Bank '+id);
+  expect(String(out.answer)).toContain('World Bank Open Data indicator '+id);
   expect(String(out.answer)).not.toContain('Closest series used');
   expect(answerDiagnostics('MACRO_ECONOMIC_INDICATOR_GENERAL',out).answerClass).toEqual({alias_known:true,matched_series:id,indicator_selection:'exact'});
 });
