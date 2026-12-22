@@ -64,6 +64,10 @@ export const MISO_EST_OFFSET_MS = -5 * 3600_000;
 export const ERCOT_CDR_URL = "https://www.ercot.com/content/cdr/html/";
 export const ERCOT_SOURCE = "ERCOT day-ahead SPP (public cdr html)";
 export const NYISO_BASE_URL = "https://mis.nyiso.com/public/csv/realtime/";
+/** Days back from today that MIS still publishes dated realtime_zone CSVs. Measured, not assumed: on 2026-12-21 the
+ *  oldest available file was 2026-12-10 (11 days back) and on 2026-12-22 it was 2026-12-12 (10 days back), so ten is the
+ *  measured minimum. Used only to tell "this date is out of the archive" from "this path has broken". */
+export const MIS_PUBLISHED_WINDOW_DAYS = 10;
 export const CAISO_OASIS_URL = "https://oasis.caiso.com/oasisapi/SingleZip";
 export const FX_EUR_USD_URL = "https://open.er-api.com/v6/latest/EUR";
 
@@ -2121,16 +2125,25 @@ async function fetchNyisoRtLbmpOnce(
   if (!url) {
     throw new Error("fetchNyisoRtLbmp: no MIS URL for node " + node);
   }
-  // A 404 ON A DATED FILE IS A COVERAGE FACT, NOT A HOST FAILURE (reviewer finding, 22 Dec). MIS publishes roughly the
-  // last ten days of dated realtime_zone CSVs; asking for an older day is asking for a file NYISO does not publish, and
-  // the host answers correctly when it says so. Returning null makes that a genuine miss - no retry, and no last_err
-  // stamped on a host that behaved properly. Everything else (5xx, timeout, transport) still throws, because those ARE
-  // failures and belong in the upstream record /health reports.
+  // A 404 IS ONLY A COVERAGE FACT WHEN THE DATE IS OUTSIDE THE PUBLISHED WINDOW (reviewer finding, 22 Dec, second pass).
+  // MIS keeps a rolling window of dated realtime_zone CSVs. Measured 2026-12-21: oldest available 2026-12-10. Measured
+  // again 2026-12-22: oldest available 2026-12-12. So the window is about ten days back from today, and an ask older than
+  // that is asking for a file NYISO does not publish - the host answering correctly when it says so. Returning null makes
+  // that a genuine miss: no retry, and no last_err stamped on a host that behaved properly.
+  //
+  // Classifying by status code ALONE would have traded a false positive for a false negative: if MIS renamed the path or
+  // dropped the file, every ask would 404, the handler would answer a disclosed miss with no price, and /health would say
+  // nothing was wrong - on exactly the surface this exists to keep honest. So a 404 INSIDE the window still throws and
+  // still stamps. The constant is deliberately the measured minimum, so if MIS's window ever shrinks the error comes back
+  // as a false positive (a stamp on a host that was right) rather than as silence.
   let text: string;
   try {
     text = await fetchText(url, timeoutMs);
   } catch (error) {
-    if (error instanceof Error && /^HTTP 404\b/.test(error.message)) return null;
+    // Whole days, floored: the boundary DAY counts as inside the window, so a 404 on it still stamps. Only a date at
+    // least MIS_PUBLISHED_WINDOW_DAYS+1 days back is treated as unpublished.
+    const ageDays = Math.floor((Date.now() - startMs) / 86_400_000);
+    if (error instanceof Error && /^HTTP 404\b/.test(error.message) && ageDays > MIS_PUBLISHED_WINDOW_DAYS) return null;
     throw error;
   }
   return parseNyisoRtLbmpFromCsv(text, node, startMs, url);
