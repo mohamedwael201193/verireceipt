@@ -48,8 +48,18 @@ it('real excerpt blocklist match is suspicious, without fabricated fraud probabi
 it('negative IP is inconclusive, never legitimate',async()=>{
  feeds();const out=await handleFraudDetection({subject:'8.8.8.8'});expect(out.verdict).toBe('INCONCLUSIVE');expect(out.risk_score).toBeNull();
 });
-it('degraded feeds and incomplete OFAC fail closed',async()=>{
- feeds(true);await expect(handleFraudDetection({subject:'8.8.8.8'})).rejects.toMatchObject({code:'THREAT_FEED_DEGRADED'});
+// DEGRADE WITH DISCLOSURE (22 Dec, parent ruling): a dead feed no longer turns FRAUD_DETECTION into a total outage.
+// Its verdict word is INCONCLUSIVE or SUSPICIOUS and is never clean, so it carries the clause rather than a null.
+it('a degraded feed set is disclosed in the sentence, not refused',async()=>{
+ feeds(true);const out=await handleFraudDetection({subject:'8.8.8.8'});
+ expect(out.verdict).toBe('INCONCLUSIVE');expect(out.risk_score).toBeNull();expect(out.screening_complete).toBe(false);
+ expect(String(out.answer)).toContain('OpenPhish community feed');expect(String(out.answer)).toContain('not a clean result');
+ expect(String(out.answer)).not.toContain('Safe');
+});
+it('zero applicable feeds is the one refusal left, and incomplete OFAC still fails closed',async()=>{
+ // Every domain/wildcard/url feed down, then a domain subject: nothing applicable was read, so there is no screening.
+ vi.stubGlobal('fetch',async(url:unknown)=>{const u=String(url);if(/openphish|hagezi|Phishing\.Database/.test(u))throw new Error('outage');for(const[k,v]of Object.entries(fixtures))if(u.includes(k))return new Response(readFileSync(join(__dirname,'fixtures/threat-indicator',v+'.txt'),'utf8'));throw new Error('unexpected');});
+ await expect(handleFraudDetection({subject:'example.com'})).rejects.toMatchObject({code:'THREAT_FEED_DEGRADED'});
  vi.stubGlobal('fetch',async()=>new Response('truncated'));await expect(handleFraudDetection({subject:listed})).rejects.toMatchObject({code:'SANCTIONS_UNAVAILABLE'});expect(saveReceipt).not.toHaveBeenCalled();
 });
 it('storage failure cannot return screening answer',async()=>{

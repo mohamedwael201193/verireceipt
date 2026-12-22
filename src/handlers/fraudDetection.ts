@@ -3,7 +3,7 @@ import {badRequest,upstreamUnavailable} from '../core/errors';
 import {envelope,makeReceipt} from '../core/receipt';
 import {saveReceipt} from '../core/storage';
 import {extractSdnCryptoAddresses,extractSdnEntries,sdnFamilies,familyFromShape,RUBRIC} from './transactionRisk';
-import {loadFeeds,matchIndicator,canonicalScreeningHost} from './threatIntel';
+import {loadFeedView,threatCoverage,requireScreeningFeeds,coverageClause,matchIndicator,canonicalScreeningHost} from './threatIntel';
 const SDN='https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.CSV';
 export async function handleFraudDetection(query:Record<string,string|undefined>):Promise<Record<string,unknown>> {
  const subject=query.subject?.trim();
@@ -43,11 +43,17 @@ export async function handleFraudDetection(query:Record<string,string|undefined>
    try {canonicalScreeningHost(subject);const u=new URL(subject);if(u.username||u.password)throw new Error();}
    catch {throw badRequest('INVALID_SUBJECT','subject URL must be valid and have no credentials');}
   }
-  const states=await loadFeeds();const matched=matchIndicator(subject,states);
-  if(matched.matches.length){verdict='SUSPICIOUS';signals.push(...matched.matches.map(m=>`${m.feed}: ${m.raw}`));}
-  else signals.push('No match in the queried threat feeds; absence is not clearance and does not establish legitimate activity.');
+  // DEGRADE WITH DISCLOSURE (22 Dec, parent ruling): a dead feed no longer turns this intent into a total outage. The
+  // one refusal left is a shape with no applicable feed read at all. The verdict word here is INCONCLUSIVE or
+  // SUSPICIOUS and is never clean, so it needs the clause rather than a null treatment.
+  const view=await loadFeedView();const states=view.states;
+  const coverage=threatCoverage(view,subject);requireScreeningFeeds(coverage);
+  const clause=coverageClause(coverage);
+  const matched=matchIndicator(subject,states);
+  if(matched.matches.length){verdict='SUSPICIOUS';signals.push(...matched.matches.map(m=>`${m.feed}: ${m.raw}`));if(clause)signals.push(`${clause[0].toUpperCase()}${clause.slice(1)}.`);}
+  else signals.push('No match in the queried threat feeds; absence is not clearance and does not establish legitimate activity.'+(clause?` ${clause[0].toUpperCase()}${clause.slice(1)}, so this is not a clean result.`:''));
   fetchedAt=states.map(s=>s.fetchedAt).sort()[0];source=states.map(s=>s.feed.url).join('; ');
-  evidence={mode:'indicator',matches:matched.matches,feeds:states.map(s=>({name:s.feed.name,url:s.feed.url,sha256:s.sha256,fetched_at:s.fetchedAt,published:s.published})),score_notice:'No calibrated fraud probability is available; risk_score is null.'};
+  evidence={mode:'indicator',matches:matched.matches,unavailable_feeds:view.unavailable,screening_complete:!coverage.degraded,feeds_applicable_read:coverage.applicable.length,feeds:states.map(s=>({name:s.feed.name,url:s.feed.url,sha256:s.sha256,fetched_at:s.fetchedAt,published:s.published})),score_notice:'No calibrated fraud probability is available; risk_score is null.'};
  } else {
   signals.push('Unsupported free-text subject: no independent fraud evidence or factual verification; no score assigned.');
   evidence={mode:'unsupported-description',notice:'No external lookup; free-text accusations or claimed sanctions status are not evidence.'};
@@ -56,5 +62,6 @@ export async function handleFraudDetection(query:Record<string,string|undefined>
  const body=JSON.stringify({subject,verdict,risk_score:score,signals,...evidence,fetched_at:fetchedAt,notice:'Blocklist/sanctions membership is not fraud adjudication. Null score means unmeasured, never zero risk.'});
  const receipt=makeReceipt('FRAUD_DETECTION_GENERAL',source,body,'Evidence-bound screening; no fraud adjudication');receipt.fetched_at=fetchedAt;
  try{await saveReceipt(receipt,body);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','receipt evidence could not be stored; answer unavailable');}
- return envelope('FRAUD_DETECTION_GENERAL',{subject,risk_score:score,signals,summary,assessment_status:'unverified'},receipt,{answer:summary,verdict,confidence:0,source});
+ const screened=evidence as {unavailable_feeds?:string[];screening_complete?:boolean};
+ return envelope('FRAUD_DETECTION_GENERAL',{subject,risk_score:score,signals,summary,assessment_status:'unverified',...(screened.screening_complete===undefined?{}:{unavailable_feeds:screened.unavailable_feeds,screening_complete:screened.screening_complete})},receipt,{answer:summary,verdict,confidence:0,source});
 }
