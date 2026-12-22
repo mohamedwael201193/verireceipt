@@ -55,11 +55,33 @@ describe("NEWS_SEARCH query cap", () => {
     expect(urls.some((u) => u.includes(encodeURIComponent(subject)))).toBe(true);
   });
 
-  it("a query over the new cap still refuses with the same code", async () => {
+  // UPDATED (22 Dec, parent ruling): this case used to require a refusal over the cap. The ruling is the other way - a
+  // refusal is a certain zero and a disclosed prefix is a possible score - so the case now requires the truncation AND
+  // the sentence that says it happened. Keeping the old assertion would have made the fix read as a regression.
+  it("a query over the cap is shortened to the prefix and the answer says so", async () => {
+    resetNewsCircuitForTests(); resetHeadlineFeedsForTests();
+    const f = stub();
+    const asked = "openai " + "x".repeat(600);
+    const res = await handleNewsSearch({ query: asked });
+    const served = String(res.answer ?? "");
+    expect(served).not.toContain("QUERY_TOO_LONG");
+    expect(served).toContain(`The query was shortened to its first ${NEWS_QUERY_MAX_CHARS} characters`);
+    expect(served).toContain(`it was ${asked.length}`);
+    expect(res.query_truncated).toBe(true);
+    expect(res.query_length_asked).toBe(asked.length);
+    expect(res.query_length_used).toBe(NEWS_QUERY_MAX_CHARS);
+    // The prefix that was actually searched, not a reconstruction of it.
+    const urls = f.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes(encodeURIComponent(questionSubject(asked.slice(0, NEWS_QUERY_MAX_CHARS)))))).toBe(true);
+  });
+
+  it("a query inside the cap carries no truncation sentence at all", async () => {
     resetNewsCircuitForTests(); resetHeadlineFeedsForTests();
     stub();
-    const tooLong = "x".repeat(NEWS_QUERY_MAX_CHARS + 1);
-    await expect(handleNewsSearch({ query: tooLong })).rejects.toMatchObject({ code: "QUERY_TOO_LONG" });
+    const res = await handleNewsSearch({ query: LONG_ASK });
+    expect(String(res.answer ?? "")).not.toContain("shortened to its first");
+    expect(res.query_truncated).toBe(false);
+    expect(res.query_length_used).toBe(LONG_ASK.length);
   });
 
   it("the cap is a number the sources can take, not a number that fits a URL", () => {

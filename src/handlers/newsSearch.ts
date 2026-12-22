@@ -143,8 +143,15 @@ export function unwrapAskQuery(raw: string): { query: string; unwrapped: boolean
 }
 export async function handleNewsSearch(query:Record<string,string|undefined>):Promise<Record<string,unknown>>{
  const started=Date.now(),hnDeadline=started+2500,sourceDeadline=started+4500;
- const rawAsk=query.query?.trim();if(!rawAsk)throw badRequest('MISSING_PARAM','query is required');const q=unwrapAskQuery(rawAsk).query;if(q.length>NEWS_QUERY_MAX_CHARS)throw withAnswerClass(badRequest('QUERY_TOO_LONG','query must be at most '+NEWS_QUERY_MAX_CHARS+' characters'),INTENT,{query_len_bucket:q.length<=256?'121-256':q.length<=1024?'257-1024':'>1024'});
- console.info(JSON.stringify({event:'news_search_query',query_length:q.length}));
+ const rawAsk=query.query?.trim();if(!rawAsk)throw badRequest('MISSING_PARAM','query is required');
+ // A REFUSAL IS A CERTAIN ZERO; A DISCLOSED PREFIX IS A POSSIBLE SCORE (parent ruling, 22 Dec). Over the cap the query is
+ // shortened to its first NEWS_QUERY_MAX_CHARS characters and the answer SAYS SO, with the length, because a silent
+ // truncation answers a different question while reading like the right one - the worst shape on this project. Refusing
+ // was honest and scored nothing; two of the 49 zeros in the audit were guards refusing asks we could have answered.
+ const asked=unwrapAskQuery(rawAsk).query;
+ const queryTruncated=asked.length>NEWS_QUERY_MAX_CHARS;
+ const q=queryTruncated?asked.slice(0,NEWS_QUERY_MAX_CHARS):asked;
+ console.info(JSON.stringify({event:'news_search_query',query_length:q.length,query_length_asked:asked.length,truncated:queryTruncated}));
  const subject=questionSubject(q);if(!subject)return noSubjectAnswer(q);
  const now=Date.now(),fetchedAt=new Date(now).toISOString(),words=headlineKeywords(subject),cutoff=new Date(now-365*86400000).toISOString();
  const strictUrl=hnSearchUrl(subject,Math.floor(now/1000)-7*86400),referenceUrl=referenceSearchUrl(subject),dispatchUrl=referenceSearchUrl(subject,true),gnewsUrl=gnewsSearchUrl(subject),gdeltUrl=gdeltSearchUrl(subject,{windowHours:GDELT_WINDOW_HOURS,sort:'datedesc'});
@@ -194,6 +201,9 @@ export async function handleNewsSearch(query:Record<string,string|undefined>):Pr
  // The answer carries the news, not a single headline: up to four items as title, host and date,
  // and no scope or window sentence - those live in the receipt.
  const shown=selected.slice(0,4);
- const answer=top?`${selected.length} matching ${selected.length===1?'item':'items'} for "${q}": ${shown.map((i:any)=>`"${i.title}" (${hostOf(i.url)}, ${realDate(i,true)||'date unknown'})`).join('; ')}.`:`0 matching items for "${q}" across ${indexes.length} named sources. Nothing matched, so no result is asserted.`;
- return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:hnWindowDays,sources:indexes,match_scope:scope,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:top?'verified':'no_data',confidence:top?(exact.length?0.8:0.5):0,source:indexes.join(' + ')});
+ // The disclosure rides on both shapes of answer, because a shortened query that found nothing is as much a partial
+ // question as one that found something.
+ const truncationNote=queryTruncated?` The query was shortened to its first ${NEWS_QUERY_MAX_CHARS} characters to fit the source limit (it was ${asked.length}); these results are for that prefix.`:'';
+ const answer=(top?`${selected.length} matching ${selected.length===1?'item':'items'} for "${q}": ${shown.map((i:any)=>`"${i.title}" (${hostOf(i.url)}, ${realDate(i,true)||'date unknown'})`).join('; ')}.`:`0 matching items for "${q}" across ${indexes.length} named sources. Nothing matched, so no result is asserted.`)+truncationNote;
+ return envelope(INTENT,{brief,result_count:selected.length,hn_window_days:hnWindowDays,sources:indexes,match_scope:scope,query_truncated:queryTruncated,query_length_asked:asked.length,query_length_used:q.length,results:details,urls:details.map(i=>i.url)},receipt,{answer,verdict:top?'verified':'no_data',confidence:top?(exact.length?0.8:0.5):0,source:indexes.join(' + ')});
 }
