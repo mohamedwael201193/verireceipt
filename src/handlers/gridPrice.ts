@@ -1531,6 +1531,11 @@ export async function handleGridPrice(
   // Whether an on-demand fetch was actually attempted for this interval. A miss that never contacted a source must
   // not claim one failed; a miss after a real attempt must still reach /health now that the answer is a 200.
   let liveFetchAttempted = false;
+  // Whether an attempted live fetch actually FAILED, as distinct from being attempted and answering "no row for this
+  // interval". Only a failure belongs in the upstream record: an out-of-archive date is the source saying it does not
+  // publish that day, and stamping last_err on that host turns a correct answer into a false health signal that /health
+  // reports and that every later reader inherits (reviewer finding, 22 Dec).
+  let liveFetchFailed = false;
   if (!row && zone.market === "CAISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     liveFetchAttempted = true;
@@ -1539,6 +1544,7 @@ export async function handleGridPrice(
       fetched = await livePromise;
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (!fetched) {
       liveFailureFields = caisoLiveFailureFields(livePromise, normalizedZone, intervalStart, Date.now());
@@ -1570,6 +1576,7 @@ export async function handleGridPrice(
       fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1593,6 +1600,7 @@ export async function handleGridPrice(
       fetched = await fetchErcotDamSpp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1629,6 +1637,7 @@ export async function handleGridPrice(
       fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1662,7 +1671,7 @@ export async function handleGridPrice(
     // fetch that was attempted and failed is still a source failure and still belongs in /health, so it is recorded
     // here rather than lost with the status code. A pure cache miss (no fetch attempted) records nothing: no upstream
     // was contacted, and claiming one failed would be a fact we do not have.
-    if (liveFetchAttempted) recordUpstreamError(primaryUpstreamForGridZone(normalizedZone), "GRID_CACHE_MISS");
+    if (liveFetchFailed) recordUpstreamError(primaryUpstreamForGridZone(normalizedZone), "GRID_CACHE_MISS");
     const answer = gridCacheMissingAnswer(normalizedZone, intervalStart, zone.market, gridCacheMissDetail(normalizedZone, intervalStart, position, oldest, newest));
     withAnswerClass(answer,'GRID_POWER_PRICE_GENERAL',{grid_market:zone.market.startsWith('Elering ')?'Elering':['CAISO','NYISO','MISO','ERCOT'].includes(zone.market)?zone.market:'unknown',grid_interval_position:position});
     return answer;
@@ -1740,6 +1749,7 @@ export async function handleGridPrice(
       fetched = await fetchCaisoDamLmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1768,6 +1778,7 @@ export async function handleGridPrice(
       fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1794,6 +1805,7 @@ export async function handleGridPrice(
       fetched = await fetchErcotDamSpp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1822,6 +1834,7 @@ export async function handleGridPrice(
       fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();

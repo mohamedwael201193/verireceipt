@@ -2121,7 +2121,18 @@ async function fetchNyisoRtLbmpOnce(
   if (!url) {
     throw new Error("fetchNyisoRtLbmp: no MIS URL for node " + node);
   }
-  const text = await fetchText(url, timeoutMs);
+  // A 404 ON A DATED FILE IS A COVERAGE FACT, NOT A HOST FAILURE (reviewer finding, 22 Dec). MIS publishes roughly the
+  // last ten days of dated realtime_zone CSVs; asking for an older day is asking for a file NYISO does not publish, and
+  // the host answers correctly when it says so. Returning null makes that a genuine miss - no retry, and no last_err
+  // stamped on a host that behaved properly. Everything else (5xx, timeout, transport) still throws, because those ARE
+  // failures and belong in the upstream record /health reports.
+  let text: string;
+  try {
+    text = await fetchText(url, timeoutMs);
+  } catch (error) {
+    if (error instanceof Error && /^HTTP 404\b/.test(error.message)) return null;
+    throw error;
+  }
   return parseNyisoRtLbmpFromCsv(text, node, startMs, url);
 }
 

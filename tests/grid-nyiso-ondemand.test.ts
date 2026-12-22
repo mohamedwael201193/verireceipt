@@ -88,10 +88,23 @@ describe('GRID NYISO on-demand fetch: fails closed', () => {
     const body: any = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: '2026-12-05T00:00:00.000Z' });
     expect(body.reason_code).toBe('GRID_CACHE_MISS');
     expect(body.lmp_usd_per_mwh).toBeNull();
-    // Transport failures are retried, bounded by NYISO_LIVE_ATTEMPTS.
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // UPDATED (22 Dec, reviewer finding): a 404 on a dated file is not a transport failure, it is the archive saying it
+    // does not publish that date. Retrying it was three requests against a host that had already answered correctly, and
+    // the retry is what made the handler stamp last_err on mis.nyiso.com for a date NYISO never claimed to hold. One
+    // attempt, no retry, nothing cached - and the retry contract is kept for the failures that deserve it, in the next
+    // case.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(saveGridPrice).not.toHaveBeenCalled();
     expect(saveReceipt).not.toHaveBeenCalled();
+  });
+
+  it('a 5xx from the dated file IS a transport failure: retried to the attempt cap, and the answer stays a disclosed null', async () => {
+    const fetchMock = stubMIS(null, 503);
+    const body: any = await handleGridPrice({ node_or_zone: 'N.Y.C.', interval_start: '2026-12-05T00:00:00.000Z' });
+    expect(body.reason_code).toBe('GRID_CACHE_MISS');
+    expect(body.lmp_usd_per_mwh).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(saveGridPrice).not.toHaveBeenCalled();
   });
 
   it('a file that exists but has no row for the hour answers a disclosed null, not retried, nothing cached', async () => {
