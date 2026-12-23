@@ -96,7 +96,9 @@ describe("early quorum resolution: same-height agreement, never the first two an
     // stopped waiting, so a reader can tell a slow leg from a disagreeing one.
     const votes = String((res.receipt as { quorum_votes?: string }).quorum_votes ?? "");
     expect(votes).toContain("2/3");
-    expect(votes).toContain("were not awaited");
+    // The sentence says how many were dropped in words a reader would use: one source, not "1 of 3 sources were".
+    expect(votes).toContain("one source was not awaited");
+    expect(votes).not.toContain("1 of 3");
   }, 20000);
 
   it("a healthy round still counts all three legs, so the grace does not downgrade a full vote", async () => {
