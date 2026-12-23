@@ -118,3 +118,29 @@ describe("a non-VIES country we cannot read gets a scope statement, not a 422", 
     expect(f).not.toHaveBeenCalled();
   });
 });
+
+describe("the checked time is the register read, not the sentence build", () => {
+  it("the answer's checked time and the receipt's fetched_at are the READ, after a clock that moves during the build", async () => {
+    // The reviewer reverted vendorVerify.ts:522 to new Date() and the whole vendor suite stayed green, so this case exists
+    // to make that regression impossible to ship. The clock moves seven seconds inside the fetch, which is the shape of
+    // the gap: the register answered at T, the sentence is built at T+7.
+    vi.useFakeTimers();
+    const readAt = new Date("2026-12-23T10:00:00.000Z");
+    vi.setSystemTime(readAt);
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      vi.setSystemTime(new Date("2026-12-23T10:00:07.000Z"));
+      return new Response(SKATTEETATEN, { status: 200 });
+    }));
+    const out: any = await handleVendorVerify({ vat_number: "NO974761076" });
+    vi.useRealTimers();
+    const answer = String(out.answer);
+    const m = /\(checked ([0-9T:.Z-]+)\)/.exec(answer);
+    expect(m).not.toBeNull();
+    const checked = m![1];
+    // The read, not the build.
+    expect(checked).toBe(readAt.toISOString());
+    expect(checked).not.toBe("2026-12-23T10:00:07.000Z");
+    // And the two surfaces cannot drift apart: the answer's claim is the receipt's fetched_at.
+    expect(out.receipt.fetched_at).toBe(checked);
+  });
+});
