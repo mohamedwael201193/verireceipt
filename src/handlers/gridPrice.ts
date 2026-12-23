@@ -494,7 +494,9 @@ export function resolveGridMarketOnlyNode(marketRaw: string): GridMarketResoluti
 const GRID_UNSERVED_MARKETS: ReadonlyArray<{ label: string; re: RegExp }> = [
   { label: "PJM", re: /(?<![A-Za-z0-9_])pjm(?![A-Za-z0-9_])/i },
   // PJM's own hubs, named without the ISO: a person asks about the hub, not the RTO.
-  { label: "PJM West Hub", re: /(?<![A-Za-z0-9_])west hub(?![A-Za-z0-9_])/i },
+  // Labelled for what the ask said, not for the market it belongs to: this fires only when no zone resolved, and a
+  // "SPP West Hub" ask would otherwise be told it named PJM. PJM asks are caught by the pjm token.
+  { label: "West Hub", re: /(?<![A-Za-z0-9_])west hub(?![A-Za-z0-9_])/i },
   // "Northern Illinois Hub" is deliberately absent: it is MISO's ILLINOIS.HUB, which this intent reads, and a
   // detector that caught it would refuse an ask we can answer.
   { label: "PJM AEP-Dayton Hub", re: /aep[\s-]*dayton/i },
@@ -1807,7 +1809,9 @@ export async function handleGridPrice(
       : liveFetchOutcome === "no_row_in_file"
         ? withCoverage(`${publisher}'s dated file for that date was read and carries no row for that interval, so no price was published for it`)
         : liveFetchOutcome === "fetch_failed"
-          ? withCoverage(`the dated fetch for that interval failed, so no price could be read and nothing is guessed`)
+          // No coverage clause here: what we hold has nothing to do with why the fetch failed, and appending it would
+          // be the same mistake as blaming the cache for a publisher-side gap.
+          ? `the dated fetch for that interval failed, so no price could be read and nothing is guessed`
           : null;
     const answer = gridCacheMissingAnswer(normalizedZone, intervalStart, zone.market,
       fetchDetail

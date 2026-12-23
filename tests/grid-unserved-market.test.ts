@@ -31,7 +31,8 @@ describe("an ask that names a market this intent does not read", () => {
     expect(out.lmp_usd_per_mwh).toBeNull();
     expect(out.measured).toBe(false);
     expect(out.reason_code).toBe("GRID_MARKET_NOT_SERVED");
-    expect(out.unserved_markets_named).toEqual(["PJM", "PJM West Hub"]);
+    // The ask named PJM and a hub; the sentence must not attribute the hub to a market the ask did not name.
+    expect(out.unserved_markets_named).toEqual(["PJM", "West Hub"]);
     const answer = String(out.answer);
     expect(answer).toContain("which this intent does not read");
     expect(answer).toContain("no other market's price was substituted");
@@ -68,7 +69,7 @@ describe("an ask that names a market this intent does not read", () => {
   }, 20_000);  // the CAISO default path retries its upstream before answering; this control waits it out
 
   it("detects the tokens a person writes, and nothing else", () => {
-    expect(unservedMarketsNamed("PJM West Hub day-ahead")).toEqual(["PJM", "PJM West Hub"]);
+    expect(unservedMarketsNamed("PJM West Hub day-ahead")).toEqual(["PJM", "West Hub"]);
     expect(unservedMarketsNamed("the SPP price")).toEqual(["SPP"]);
     expect(unservedMarketsNamed("ERCOT North Hub day-ahead")).toEqual([]);
     expect(unservedMarketsNamed("CAISO NP15")).toEqual([]);

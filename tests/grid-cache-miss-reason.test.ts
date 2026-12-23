@@ -57,6 +57,8 @@ describe("a cache miss says which of the three things happened", () => {
     const a = String(out.answer);
     expect(a).toContain("the dated fetch for that interval failed");
     expect(a).not.toContain("no longer publishes");
+    // What we hold has nothing to do with why the fetch failed, so the coverage clause stays out of this sentence.
+    expect(a).not.toContain("the cache for");
   });
 
   it("a market with no live re-fetch keeps the cache-range sentence, which is what it was written for", async () => {
