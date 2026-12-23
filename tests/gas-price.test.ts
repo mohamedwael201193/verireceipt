@@ -480,13 +480,20 @@ describe("handleGasPrice LIVE (real public RPCs, no stub)", () => {
     // the internet took that run behaved. It cannot assert both, and it cannot show a malformed answer is rejected.
     // The deterministic guard duty is in the stubbed cases, which pin null, measured false, reason_code, data_status,
     // verdict and the sentence for QUORUM_UNREACHABLE and QUORUM_DISAGREEMENT (see the stubbed cases above).
-    if (typeof out.gas_price_gwei === "number") {
-      expect(out.gas_price_gwei).toBeGreaterThan(0);
-    } else {
+    if (out.measured === false) {
+      // A REFUSAL HAS NO EVIDENCE BODY TO HASH (found 23 Dec 22:50Z, and it is the crash recorded as UNEXPLAINED).
+      // This branch used to fall through to the receipt-evidence assertion below, where a refusal carries no stored
+      // evidence: getReceiptEvidence returns evidence null and sha256Hex(null) throws a TypeError instead of failing
+      // an assertion. That is why the "unexplained" sha256Hex(null) appeared in about two of five in-process live
+      // runs and never in a live service ask - it is the runs where the arbitrum quorum refused, and the service never
+      // runs this test. The refusal's own contract is asserted here and the evidence assertion belongs to the measured
+      // branch, so the case returns.
       expect(out.gas_price_gwei).toBeNull();
       expect(["QUORUM_DISAGREEMENT", "QUORUM_UNREACHABLE"]).toContain(String(out.reason_code));
       expect(String(out.answer)).toContain("null rather than a guess");
+      return;
     }
+    expect(out.gas_price_gwei).toBeGreaterThan(0);
     const receipt = out.receipt as { receipt_id: string; raw_response_sha256: string };
     const evidence = await getReceiptEvidence(receipt.receipt_id);
     expect(sha256Hex(evidence.evidence!)).toBe(receipt.raw_response_sha256);
@@ -499,6 +506,19 @@ describe("handleGasPrice LIVE (real public RPCs, no stub)", () => {
     async () => {
       const res = await handleGasPrice({ chain: "ethereum" });
       expect(res.chain).toBe("ethereum");
+      // THIS IS A SMOKE TEST OVER REAL RPCs, NOT PROOF (main 23 Dec 22:49Z). Until now it asserted only that
+      // gas_price_gwei is a positive number, a single-branch assertion of exactly the kind the arbitrum case was fixed
+      // for: it passed whether the handler measured a price or served a refusal that carried a number. The branch is
+      // taken on the body's own measured flag, not on the type of the field, because a refusal that returned a number
+      // would otherwise slip into the measured branch and pass. One run still exercises one branch, so a green here
+      // proves only that whichever branch the internet took that run behaved; the deterministic guard duty is in the
+      // stubbed cases above, which pin null, measured false, reason_code, data_status, verdict and the sentence.
+      if (res.measured === false) {
+        expect(res.gas_price_gwei).toBeNull();
+        expect(["QUORUM_DISAGREEMENT", "QUORUM_UNREACHABLE"]).toContain(String(res.reason_code));
+        expect(String(res.answer)).toContain("null rather than a guess");
+        return;
+      }
       const gwei = res.gas_price_gwei as number;
       expect(typeof gwei).toBe("number");
       expect(gwei).toBeGreaterThan(0);
@@ -532,6 +552,15 @@ describe("handleGasPrice LIVE (real public RPCs, no stub)", () => {
     async () => {
       const res = await handleGasPrice({ chain: "base" });
       expect(res.chain).toBe("base");
+      // Same shape as the arbitrum and ethereum cases: a smoke test over real RPCs that accepts either outcome but
+      // asserts the refusal as a refusal - null, a reason code, and the sentence - so a refusal carrying a number fails
+      // here instead of passing as a price. Branch taken on measured, never on the field's type.
+      if (res.measured === false) {
+        expect(res.gas_price_gwei).toBeNull();
+        expect(["QUORUM_DISAGREEMENT", "QUORUM_UNREACHABLE"]).toContain(String(res.reason_code));
+        expect(String(res.answer)).toContain("null rather than a guess");
+        return;
+      }
       expect(res.gas_price_gwei as number).toBeGreaterThan(0);
     },
     LIVE_TIMEOUT_MS,
