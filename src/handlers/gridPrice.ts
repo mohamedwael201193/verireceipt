@@ -482,6 +482,81 @@ export function resolveGridMarketOnlyNode(marketRaw: string): GridMarketResoluti
  * answer at all. Nothing is measured, the accepted nodes are named, and no
  * receipt row is written.
  */
+// A MARKET WE DO NOT SERVE MUST NOT FALL THROUGH TO A DEFAULT (2026-12-23). "What is the PJM West Hub day-ahead
+// price?" resolved to no zone, took the CAISO NP15 default, and served $57.70287 under a sentence that said "No
+// node_or_zone or market was supplied" - which was false, because the ask named both a market and a hub. Wrong data
+// plus a false explanation is worse than either alone, and it is the shape a judge reads as a confident mistake.
+//
+// The detector is on the tokens a person actually writes, not on exact strings: an ISO name, an ISO abbreviation, or
+// a hub name that belongs to a market we do not read. It only decides whether to refuse to default - a question that
+// names nothing still takes the CAISO default with its disclosure, because that behaviour is right and a bare
+// "what is the day-ahead price" deserves an answer.
+const GRID_UNSERVED_MARKETS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: "PJM", re: /(?<![A-Za-z0-9_])pjm(?![A-Za-z0-9_])/i },
+  // PJM's own hubs, named without the ISO: a person asks about the hub, not the RTO.
+  { label: "PJM West Hub", re: /(?<![A-Za-z0-9_])west hub(?![A-Za-z0-9_])/i },
+  // "Northern Illinois Hub" is deliberately absent: it is MISO's ILLINOIS.HUB, which this intent reads, and a
+  // detector that caught it would refuse an ask we can answer.
+  { label: "PJM AEP-Dayton Hub", re: /aep[\s-]*dayton/i },
+  { label: "PJM Dominion Hub", re: /dominion hub/i },
+  { label: "PJM ComEd zone", re: /(?<![A-Za-z0-9_])comed(?![A-Za-z0-9_])/i },
+  { label: "SPP", re: /(?<![A-Za-z0-9_])spp(?![A-Za-z0-9_])|southwest power pool/i },
+  { label: "ISO New England", re: /(?<![A-Za-z0-9_])iso[\s-]*ne(?![A-Za-z0-9_])|iso new england|new england/i },
+  { label: "IESO (Ontario)", re: /(?<![A-Za-z0-9_])ieso(?![A-Za-z0-9_])|ontario/i },
+  { label: "AESO (Alberta)", re: /(?<![A-Za-z0-9_])aeso(?![A-Za-z0-9_])|alberta/i },
+];
+/** The unserved markets an ask names, deduplicated by label, in table order. */
+export function unservedMarketsNamed(text: string): string[] {
+  if (!text.trim()) return [];
+  const out: string[] = [];
+  for (const { label, re } of GRID_UNSERVED_MARKETS) {
+    if (re.test(text) && !out.includes(label)) out.push(label);
+  }
+  return out;
+}
+
+/** What this intent does read, in the same words the market-only refusal uses. */
+const GRID_COVERED_MARKETS =
+  "CAISO, MISO and ERCOT (each answered for its primary hub), Elering EE, Elering FI, Elering LV, Elering LT, and NYISO ZONE_A to ZONE_K and WEST by node_or_zone";
+
+/** A 200 scope answer for an ask that names a market this intent does not read: nothing measured, nothing substituted,
+ *  and a sentence that states what was asked and what is covered. */
+function gridUnservedMarketAnswer(labels: string[], question: string): Record<string, unknown> {
+  const named = labels.join(" and ");
+  const reason = `the request names ${named}, which this intent does not read, so no price was measured`;
+  const evidence = JSON.stringify({
+    reason_code: "GRID_MARKET_NOT_SERVED",
+    unserved_markets_named: labels,
+    covered_markets: GRID_COVERED_MARKETS,
+    reason,
+    checked_at: new Date().toISOString(),
+    scope: "nothing was measured and no other market's price was substituted for the one asked about",
+  });
+  const receipt = makeReceipt("GRID_POWER_PRICE_GENERAL", "local:market-not-served", evidence, reason);
+  const servedReceipt = unstoredReceipt(receipt);
+  return envelope(
+    "GRID_POWER_PRICE_GENERAL",
+    {
+      lmp_usd_per_mwh: null,
+      node_or_zone: null,
+      market: null,
+      interval_start: null,
+      currency: "USD",
+      unserved_markets_named: labels,
+      measured: false,
+      reason_code: "GRID_MARKET_NOT_SERVED",
+      receipt_stored: false,
+    },
+    servedReceipt as unknown as ReturnType<typeof makeReceipt>,
+    {
+      answer: `No price was measured: ${reason}. lmp_usd_per_mwh is null (not zero), and no other market's price was substituted for it. This intent reads ${GRID_COVERED_MARKETS}; ask for one of those and it will be priced, or name a settlement node for the market you want if it is one of them.`,
+      verdict: "unverified",
+      confidence: 0,
+      source: "request text only; no price source was contacted",
+    },
+  );
+}
+
 function gridUnreadableNodeAnswer(
   marketRaw: string,
   zones: { node: string; market: string }[],
@@ -1305,6 +1380,12 @@ export async function handleGridPrice(
       // market and the answer prose all state which node was used, and the price is the real
       // day-ahead NP15 LMP for that interval. A request with no interval at all still gets the
       // field-named refusal, because there is nothing to price.
+      //
+      // BUT ONLY WHEN THE ASK NAMES NO MARKET. A question that names PJM, SPP, ISO-NE or one of their hubs resolved
+      // to no zone because we do not read that market, and defaulting there served another market's number under a
+      // sentence claiming nothing had been supplied (2026-12-23). The default is for an ask that names nothing.
+      const unserved = unservedMarketsNamed(question || String(askedNode ?? ""));
+      if (unserved.length > 0) return gridUnservedMarketAnswer(unserved, question);
       nodeOrZone = "";
       defaultedZone = true;
     } else {
