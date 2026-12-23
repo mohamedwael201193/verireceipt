@@ -457,7 +457,17 @@ async function handleGasPriceCore(
   // same-block agreement, the answer says so and says how many sources were not awaited, so a reader can tell a slow
   // leg from a disagreeing one. Without this, "2/3 sources agreed" is true but narrower than what we knew.
   if (pair && round.early) {
-    pair = { ...pair, note: `${pair.note}; the round resolved as soon as two sources agreed at the same block, so ${total - round.successes.length} of ${total} sources were not awaited` };
+    // THE COUNT READS AS A SENTENCE (main 23 Dec 21:50Z). "1 of 3 sources were not awaited" is the third string tonight
+    // whose only defect was its grammar, and these sentences are read by a model on a judged intent. One source is
+    // "one source was not awaited", the same phrasing the height note above uses for a single leg; two or more keep the
+    // count and the field size, because there the number is the information. The plural branch is unreachable on today's
+    // chains - the early trigger needs two legs agreeing, and no chain here has more than three - so it is written for
+    // the four-leg case rather than proven by a test, and this comment is the record of that.
+    const missing = total - round.successes.length;
+    const notAwaited = missing === 1
+      ? "so one source was not awaited"
+      : `so ${missing} of ${total} sources were not awaited`;
+    pair = { ...pair, note: `${pair.note}; the round resolved as soon as two sources agreed at the same block, ${notAwaited}` };
   }
   if (pair === null) {
     // A split round can also be a fee that moved between polls; re-poll every leg ONCE after a short settle and
