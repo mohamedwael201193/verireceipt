@@ -13,7 +13,8 @@ import {withIgnoredKeys} from '../core/exactQuery';
 //
 // Intent contract (https://devnode.telegraphprotocol.com/engine/v1/intents/GAS_PRICE_GENERAL,
 // read 2026-11-22): input `chain` (string, required); scored output
-// `gas_price_gwei` (number, unit gwei, 6 decimals, range 0..100000);
+// `gas_price_gwei` (number, unit gwei, the source's own precision: one wei is 1e-9 gwei, so a mainnet value
+// carries up to 9 decimals; range 0..100000); `gas_price_wei` carries the same value as the integer wei;
 // `transfer_fee_usd` is an optional off_chain estimate; G4 serves it
 // as a computed value only (live gwei x 21,000 gas x live Coinbase
 // gas-token spot, formula disclosed in the answer and receipt) and
@@ -439,10 +440,15 @@ async function handleGasPriceCore(
   const testnet = chain === 'sepolia' || chain === 'base-sepolia';
   const winner = round.successes.find((leg) => leg.weiHex === pair!.weiHex)!;
   const subGwei = !testnet && SUB_GWEI_CHAINS.has(chain);
-  const gasPriceGwei = testnet ? Number(winner.wei) / 1e9
-    : subGwei ? Math.round((Number(winner.wei) / 1e9) * 1e12) / 1e12
-    : Math.round((Number(winner.wei) / 1e9) * 1e6) / 1e6;
-  if (winner.wei === 0n || (!testnet && !subGwei && gasPriceGwei === 0)) {
+  // The value the RPC returns is an integer wei count, and one wei is exactly 1e-9 gwei: dividing by 1e9 IS the
+  // full-precision gwei, with no rounding to lose. Mainnet used to round here to six decimals, which dropped the
+  // digits that distinguish one block's price from the next on cheap chains (base at 6002140 wei read as 0.006002,
+  // and the sentence printed 3 decimals of it).
+  const gasPriceGwei = Number(winner.wei) / 1e9;
+  // The guard keeps its exact old refusal set: a mainnet value too small to print as a non-zero gwei at six decimals is
+  // implausible for a mainnet chain, and the served number's extra precision must not turn that refusal into a value.
+  const printsAsZeroGwei = Math.round(gasPriceGwei * 1e6) / 1e6 === 0;
+  if (winner.wei === 0n || (!testnet && !subGwei && printsAsZeroGwei)) {
     throw upstreamUnavailable(
       "IMPLAUSIBLE_ZERO",
       `implausible eth_gasPrice 0 gwei on ${chain}: ${pair.count} of ${total} sources agreed on ${winner.weiHex === "0x0" ? "exactly zero" : `${winner.wei} wei, which rounds to 0 gwei`}; refusing to serve an implausible fee level`,
@@ -483,8 +489,8 @@ async function handleGasPriceCore(
     ...(context?.fields ?? {fee_context_scope:"fee context unavailable; no agreeing fixed-block hash/base fee quorum, capacity or source unavailable; nothing estimated"}),
     chain,
     gas_price_gwei: gasPriceGwei,
-    ...(testnet ? {gas_price_wei:winner.wei.toString(),transfer_fee_usd_reason:"Testnet gas token has no mainnet USD valuation; no USD fee computed"}:{}),
-    ...(subGwei ? {gas_price_wei:winner.wei.toString()}:{}),
+    gas_price_wei: winner.wei.toString(),
+    ...(testnet ? {transfer_fee_usd_reason:"Testnet gas token has no mainnet USD valuation; no USD fee computed"}:{}),
     ...(!testnet && noUsd ? {transfer_fee_usd_reason:`No verified USD spot for ${tokenSymbol} is used; no USD fee computed, nothing estimated`}:{}),
     transfer_fee_usd: usdFee,
     as_of: asOf,
@@ -539,9 +545,12 @@ async function handleGasPriceCore(
   const subGweiClause = subGwei
     ? ` (${winner.wei} wei; no USD transfer fee is computed because Coinbase publishes no ${tokenSymbol}-USD spot, so none is estimated)`
     : "";
+  // The wei integer rides beside the gwei in the sentence: the precision is what a reader compares block to block, and
+  // it is lost if it only ever appears in a field. The sub-gwei and testnet sentences already lead with wei.
+  const weiClause = testnet || subGwei ? "" : ` (${winner.wei} wei per gas)`;
   const answer = testnet
     ? `${chain === "sepolia" ? "Sepolia" : "Base Sepolia"} testnet gas price is ${winner.wei} wei (${plain(gasPriceGwei)} gwei).`
-    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${subGweiClause}${usdClause}. Read at ${asOf}.`;
+    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${weiClause}${subGweiClause}${usdClause}. Read at ${asOf}.`;
   return envelope(INTENT, { ...fields, limitations }, receiptDoc, {
     answer,
     verdict: "verified",
