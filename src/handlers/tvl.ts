@@ -1619,6 +1619,7 @@ function chainTvlUsdFor(
   // The veto weighs AGE against its own cap, not the cache's expiry (2026-12-19): a 25 h-old split still speaks; a
   // 27 h-old one does not.
   const fromLists = listsAge >= 0 && listsAge < LISTS_SNAPSHOT_CAP_MS ? listsChainSplit.get(slug) : undefined;
+  if (fromLists === undefined && listsChainSplit.get(slug) !== undefined) logSplitWithheld(slug, listsAge, 'chainTvlUsdFor');
   let chosen: number | null = null;
   if (fill !== undefined && fromLists !== undefined) {
     // Both known: the fresher wins; ties go to the fill (/protocol is
@@ -1667,6 +1668,7 @@ function chainTvlOnChainFor(
   const fillSplit = fill?.byChain ?? undefined;
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
   const fromLists = listsAge >= 0 && listsAge < LISTS_SNAPSHOT_CAP_MS ? listsChainSplitFull.get(slug) : undefined;
+  if (fromLists === undefined && listsChainSplitFull.get(slug) !== undefined) logSplitWithheld(slug, listsAge, 'chainTvlOnChainFor');
   let byChain: Record<string, number> | undefined;
   if (fillSplit !== undefined && fromLists !== undefined) {
     byChain =
@@ -1825,6 +1827,11 @@ function restoreListsChainSplit(entry: DiskListsEntry<ProtocolEntry>): void {
   if (candidate === null || typeof candidate !== 'object') return;
   const snapshot = candidate as Partial<CatalogChainSplits>;
   const age = Date.now() - entry.fetchedAt;
+  // The restore gate is one of the two candidate causes for a withheld split, so it says when it refuses (23 Dec).
+  if (age >= LISTS_SNAPSHOT_CAP_MS) {
+    logListsRead("request", "refused_by_age", age, "chain-split snapshot refused by the restore gate");
+    return;
+  }
   if (
     snapshot.version !== 2 || snapshot.source !== PROTOCOLS_URL ||
     !Number.isSafeInteger(entry.fetchedAt) || snapshot.fetched_at !== entry.fetchedAt ||
@@ -2127,6 +2134,12 @@ async function readSeedLists(): Promise<SeedLists | null> {
 async function withParentMetadata(protocols: ProtocolEntry[]): Promise<ProtocolEntry[]> {
   if (protocols.some((p) => validParentId(p.parentProtocol) !== null)) return protocols;
   const seed = await readSeedLists();
+  if (seed) {
+    const seedAge = Date.now() - seed.protocols.fetchedAt;
+    if (seedAge >= LISTS_SNAPSHOT_CAP_MS) {
+      logListsRead("request", "refused_by_age", seedAge, "bundled seed refused by the age cap for parent metadata");
+    }
+  }
   if (!seed || Date.now() - seed.protocols.fetchedAt < 0 ||
       Date.now() - seed.protocols.fetchedAt >= LISTS_SNAPSHOT_CAP_MS) return protocols;
   const parents = new Map(seed.protocols.data.flatMap((p) => {
@@ -2727,6 +2740,14 @@ export function listsAgeBucket(ageMs: number | null): string {
 /** One line per lists read attempt, so "the background read never completes" and "the seed was refused by age" stop
  *  looking the same from outside. Records the STAGE (warm or request), the OUTCOME (skipped_fresh, completed, failed,
  *  no_seed) and the age bucket of whatever seeded memory. Never throws: observability must not change an answer. */
+/** A WITHHELD SPLIT IS THE THING THIS LINE EXISTS FOR (reviewer, 23 Dec). The warm-stage lines say whether the lists
+ *  read completed; they cannot say whether an ANSWER was denied the split, which is the question the restore-gate
+ *  decision waits on. This emits at the moment of withholding, with the same age bucket, and only when there was a split
+ *  to withhold - an absent split is a different fact and the answer already says so. */
+function logSplitWithheld(slug: string, listsAgeMs: number, where: string): void {
+  logListsRead("request", "refused_by_age", listsAgeMs === Infinity ? null : listsAgeMs, `split for ${slug} withheld at ${where}`);
+}
+
 function logListsRead(stage: "warm" | "request", outcome: string, ageMs: number | null, detail?: string): void {
   try {
     console.info(JSON.stringify({
@@ -3036,6 +3057,7 @@ function chainSplitForAnswer(
   const fillSplit = fill?.byChain ?? undefined;
   const listsAge = listsChainSplitFetchedAt === null ? Infinity : Date.now() - listsChainSplitFetchedAt;
   const fromLists = listsAge >= 0 && listsAge < LISTS_SNAPSHOT_CAP_MS ? listsChainSplitFull.get(slug) : undefined;
+  if (fromLists === undefined && listsChainSplitFull.get(slug) !== undefined) logSplitWithheld(slug, listsAge, 'chainSplitFor');
   let byChain: Record<string, number> | undefined;
   let source: 'protocol_fill' | 'lists' | 'lists_children' = 'lists';
   let fetchedAt = 0;

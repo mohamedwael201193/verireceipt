@@ -52,6 +52,18 @@ const okFetch = () => vi.fn(async (url: string) =>
 const badFetch = () => vi.fn(async () => new Response("{}", { status: 500 }));
 
 describe("tvl lists read log line", () => {
+  it("a split withheld by the restore gate says so on the REQUEST stage, with the age bucket", async () => {
+    // The warm-stage lines say whether the read completed. They cannot say whether an ANSWER was denied the split,
+    // which is the question the restore-gate decision waits on. This is the line that makes it answerable.
+    const lines = capture();
+    writeDisk(Date.now() - 30 * 3600_000);   // 30h: past the 26h snapshot cap, so the gate refuses the split
+    await warmLists({ fetchImpl: badFetch(), timeoutMs: 50 });
+    const request = lines().filter((l) => l.stage === "request");
+    expect(request).toHaveLength(1);
+    expect(request[0]).toMatchObject({ outcome: "refused_by_age", age_bucket: ">=24h" });
+    expect(String(request[0].detail)).toContain("restore gate");
+  });
+
   it("buckets an age coarsely, and a null age is 'none'", () => {
     expect(listsAgeBucket(null)).toBe("none");
     expect(listsAgeBucket(-5)).toBe("future");
