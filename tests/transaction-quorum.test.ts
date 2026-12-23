@@ -17,13 +17,37 @@ describe('transaction canonical quorum and one split retry',()=>{
  it('one different blockHash does not outvote agreeing pair',async()=>{expect((await transactionQuorum(urls,capture.tx,async u=>wrap({...tx,blockHash:u===urls[2]?'0x'+'a'.repeat(64):tx.blockHash}))).result).toEqual(tx);});
  it('all different blockHash values refuse',async()=>{await expect(transactionQuorum(urls,capture.tx,async u=>wrap({...tx,blockHash:'0x'+String(urls.indexOf(u)+1).repeat(64)}))).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});});
  it('optional-field differences cannot yield false unanimity',async()=>{const pair=[urls[0],urls[1]];await expect(transactionQuorum(pair,capture.tx,async u=>wrap({...tx,gas:u===urls[0]?'0x1':'0x2'}))).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});});
- it('retries answered legs once at1100ms and retains both attempts',async()=>{vi.useFakeTimers();let n=0;const read=vi.fn(async u=>wrap(++n<=3&&u===urls[2]?null:tx));const p=transactionQuorum(urls,capture.tx,read);await vi.advanceTimersByTimeAsync(1099);expect(read).toHaveBeenCalledTimes(3);await vi.advanceTimersByTimeAsync(1);const out=await p;expect(read).toHaveBeenCalledTimes(6);expect(Object.keys(out.bodies)).toHaveLength(6);});
+ // TWO PRESENT AND ONE NULL IS A GRADE, NOT A SPLIT (2026-12-23). The old shape slept 1,100 ms to re-read the null
+ // leg and then refused if it was still null, which turned an answer that already had its two agreeing legs into no
+ // answer at all. The shape below is the one that must hold: served in the first round, the null leg named on the
+ // result, and no retry spent.
+ it('two present and one null is served in the first round, with the null leg named and no retry',async()=>{
+  vi.useFakeTimers();let n=0;const read=vi.fn(async u=>wrap(++n<=3&&u===urls[2]?null:tx));
+  const out=await transactionQuorum(urls,capture.tx,read);
+  expect(out.result).toEqual(tx);
+  expect(out.nullLegs).toEqual([urls[2]]);
+  expect(out.legs).toBe(3);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(Object.keys(out.bodies)).toHaveLength(3);
+  // The sleep is what the old shape spent: advancing past it must add no call and no body.
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(Object.keys(out.bodies)).toHaveLength(3);
+ });
+ it('one present and one null still spends the single 1100ms retry, because there a second present leg would make the grade',async()=>{
+  vi.useFakeTimers();const read=vi.fn(async u=>wrap(u===urls[0]?tx:null));
+  const p=transactionQuorum(urls,capture.tx,read);
+  const assertion=expect(p).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});
+  await vi.advanceTimersByTimeAsync(1099);expect(read).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);expect(read).toHaveBeenCalledTimes(6);
+  await assertion;
+ });
  it('single found cannot be outvoted by nulls or counted twice',async()=>{vi.useFakeTimers();const p=expect(transactionQuorum(urls,capture.tx,async u=>wrap(u===urls[0]?tx:null))).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});await vi.advanceTimersByTimeAsync(1100);await p;});
  it('uniform absence does not waste a retry',async()=>{const read=vi.fn(async()=>wrap(null));await expect(transactionQuorum(urls,capture.tx,read)).rejects.toMatchObject({code:'TX_NOT_FOUND'});expect(read).toHaveBeenCalledTimes(3);});
  it('failed providers are not retried',async()=>{vi.useFakeTimers();const read=vi.fn(async u=>{if(u===urls[2])throw new Error('429');return wrap(u===urls[0]?tx:null);});const p=expect(transactionQuorum(urls,capture.tx,read)).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});await vi.advanceTimersByTimeAsync(1100);await p;expect(read.mock.calls.filter(c=>c[0]===urls[2])).toHaveLength(1);});
  it('shares rate admission: one/1100ms and30/min',()=>{vi.useFakeTimers();for(let i=0;i<30;i++){expect(admitRetry(urls[0])).toBe(true);expect(admitRetry(urls[0])).toBe(false);vi.advanceTimersByTime(1100);}expect(admitRetry(urls[0])).toBe(false);});
 });
-it('two matching found providers may survive a persistent null minority after retry',async()=>{vi.useFakeTimers();const p=transactionQuorum(urls,capture.tx,async u=>wrap(u===urls[2]?null:tx));await vi.advanceTimersByTimeAsync(1100);expect((await p).result).toEqual(tx);});
+it('two matching found providers survive a persistent null minority without waiting on it',async()=>{vi.useFakeTimers();const out=await transactionQuorum(urls,capture.tx,async u=>wrap(u===urls[2]?null:tx));expect(out.result).toEqual(tx);expect(out.nullLegs).toEqual([urls[2]]);});
 it('fewer than two answering providers remains unreachable',async()=>{await expect(transactionQuorum(urls,capture.tx,async u=>{if(u!==urls[0])throw new Error('down');return wrap(tx);})).rejects.toMatchObject({code:'RPC_QUORUM_UNREACHABLE'});});
 it.each(['hash','blockHash','blockNumber','from','to','value','nonce','input'])('missing required %s refuses',async field=>{const r={...tx};delete r[field];await expect(transactionQuorum(urls,capture.tx,async()=>wrap(r))).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});});
 it('two distinct providers required, not duplicate URLs',async()=>{await expect(transactionQuorum([urls[0],urls[0]],capture.tx,async()=>wrap(tx))).rejects.toMatchObject({code:'RPC_QUORUM_UNREACHABLE'});});
