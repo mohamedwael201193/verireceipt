@@ -1819,7 +1819,12 @@ export async function handleGridPrice(
   if (zone.market === "NYISO" && !stale && (corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
+      // THE REQUEST PATH PASSES THE REQUEST BOUND, NOT THE INGESTER DEFAULT (2026-12-23). This call site was left
+      // out when the 20 s on-demand bound was added at the other one: without the third argument the fetch inherits
+      // fetchNyisoRtLbmp's `timeoutMs = 120_000` default, which the constant's own comment calls an ingester budget
+      // and not a request one. A hung MIS file on a dated ask therefore held the request open for two minutes and
+      // then answered a null - the worst of both, since the answer it fell back to was already decided.
+      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
     } catch {
       fetched = null;
     }
