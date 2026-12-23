@@ -131,13 +131,19 @@ export const NEWS_QUERY_MAX_CHARS = 512;
  *  inner query is read when the wrapper is present and carries one. A wrapper that carries no query is left alone and
  *  handled as the literal string it is, including the length check: guessing an inner query would be worse than the
  *  refusal. The unwrap happens BEFORE the cap, because the wrapper is longer than the ask it carries. */
-export function unwrapAskQuery(raw: string): { query: string; unwrapped: boolean } {
+export function unwrapAskQuery(raw: string, keys: readonly string[] = ["query", "q"]): { query: string; unwrapped: boolean } {
   const m = /^\s*\[intent\]\s*[A-Z_]+\s*->\s*(\{[\s\S]*\})\s*$/.exec(raw);
   if (!m) return { query: raw, unwrapped: false };
   try {
     const body = JSON.parse(m[1]) as Record<string, unknown>;
-    const inner = typeof body.query === "string" ? body.query : typeof body.q === "string" ? body.q : undefined;
-    if (inner && inner.trim()) return { query: inner.trim(), unwrapped: true };
+    // The key list is the caller's: NEWS_SEARCH reads "query"/"q", NEWS_HEADLINES reads "topic" first, and the
+    // wrapper form must not be refused on the length of the envelope it arrived in.
+    let inner: string | undefined;
+    for (const k of keys) {
+      const v = body[k];
+      if (typeof v === "string" && v.trim()) { inner = v; break; }
+    }
+    if (inner) return { query: inner.trim(), unwrapped: true };
   } catch { /* not JSON: the wrapper is text, not a wrapper */ }
   return { query: raw, unwrapped: false };
 }
