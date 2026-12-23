@@ -317,45 +317,65 @@ async function fetchRound(rpcs: string[]): Promise<Round> {
   // they describe the legs in hand.
   const results: (GasLeg | null)[] = rpcs.map(() => null);
   const failed: boolean[] = rpcs.map(() => false);
+  // WHERE EACH LEG SETTLES, NOT WHERE THE LOG IS WRITTEN (main 23 Dec 18:57Z). These offsets used to be stamped after
+  // the race, so every leg that answered carried the ROUND's duration: a pair that settled at 12 ms and 40 ms logged as
+  // 301, 301, and the leg the round dropped logged as null. That is not a missing measurement, it is a plausible wrong
+  // one - a hundred such rounds would have "proved" that legs settle at 301 ms and that a 300 ms grace is generous.
+  const settleMs: (number | null)[] = rpcs.map(() => null);
+  const startedAt = Date.now();
+  // Set the instant the round stops waiting, in the race's own handler, so a leg that settles a microtask later cannot
+  // slip into an answer the round has already closed.
+  let closed = false;
   let pending = rpcs.length;
   let allDone!: () => void;
   const everyLegSettled = new Promise<void>((resolve) => (allDone = resolve));
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   let agreedEarly!: () => void;
   const firstSameHeightPair = new Promise<void>((resolve) => (agreedEarly = resolve));
-  rpcs.forEach((rpcUrl, i) => {
-    fetchGasLeg(rpcUrl).then(
-      (leg) => {
-        results[i] = leg;
-        if (!graceTimer) {
-          const seen = results.filter((l): l is GasLeg => l !== null);
-          const pair = seen.some((a) => seen.some((b) => a !== b && a.weiHex === b.weiHex && a.height !== null && a.height === b.height));
-          if (pair) graceTimer = setTimeout(agreedEarly, EARLY_PAIR_GRACE_MS);
-        }
-      },
-      () => {
-        failed[i] = true;
-      },
-    ).finally(() => {
-      pending--;
-      if (pending === 0) allDone();
-    });
-  });
-  const settleMs: (number | null)[] = rpcs.map(() => null);
-  const startedAt = Date.now();
+  const legs: Promise<GasLeg | null>[] = rpcs.map((rpcUrl, i) =>
+    fetchGasLeg(rpcUrl)
+      .then(
+        (leg) => {
+          settleMs[i] = Math.max(0, Date.now() - startedAt);
+          if (closed) return leg;
+          results[i] = leg;
+          if (!graceTimer) {
+            const seen = results.filter((l): l is GasLeg => l !== null);
+            const pair = seen.some((a) => seen.some((b) => a !== b && a.weiHex === b.weiHex && a.height !== null && a.height === b.height));
+            if (pair) graceTimer = setTimeout(agreedEarly, EARLY_PAIR_GRACE_MS);
+          }
+          return leg;
+        },
+        () => {
+          settleMs[i] = Math.max(0, Date.now() - startedAt);
+          if (!closed) failed[i] = true;
+          return null;
+        },
+      )
+      .finally(() => {
+        pending--;
+        if (pending === 0) allDone();
+      }),
+  );
   const winner = await Promise.race([
-    everyLegSettled.then(() => "all" as const),
-    firstSameHeightPair.then(() => "early" as const),
+    everyLegSettled.then(() => { closed = true; return "all" as const; }),
+    firstSameHeightPair.then(() => { closed = true; return "early" as const; }),
   ]);
   // The grace timer must not outlive the round: when everyLegSettled wins it would fire 300 ms later on a settled
   // promise and hold a live handle for nothing.
   if (graceTimer) clearTimeout(graceTimer);
   const early = winner === "early";
+  const earlyAtMs = early ? Math.max(0, Date.now() - startedAt) : null;
   const successes = results.filter((leg): leg is GasLeg => leg !== null);
-  // INTER-LEG SPREAD, MEASURED (main 23 Dec 18:46Z). 300 ms is a stated bound, not a fitted number; a per-leg settle
-  // offset on every round is what would make it provable after a hundred rounds rather than merely safe.
+  // THE DROPPED LEG'S LATE OFFSET (main 23 Dec 18:57Z). How long after the early resolution the leg we stopped waiting
+  // for would have answered is the only number that makes EARLY_PAIR_GRACE_MS derivable rather than merely safe. It is
+  // observed, never awaited: it cannot reach the answer this round has already given. A leg the round DID count is not
+  // observed here - it is in the answer or in errored, and its offset is already in settle_ms.
   rpcs.forEach((_rpcUrl, i) => {
-    if (results[i] !== null || failed[i]) settleMs[i] = Math.max(0, Date.now() - startedAt);
+    if (results[i] !== null || failed[i]) return;
+    void legs[i].then((leg) => {
+      console.log(JSON.stringify({ event: "gas_leg_late", early_at_ms: earlyAtMs, settled_ms: settleMs[i], answered: leg !== null }));
+    });
   });
   console.log(JSON.stringify({ event: "gas_round", early, total: rpcs.length, answered: successes.length, settle_ms: settleMs, round_ms: Date.now() - startedAt }));
   return { successes, errored: failed.filter(Boolean).length, early };
