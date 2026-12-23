@@ -5486,7 +5486,8 @@ describe('upstream outage: the row carries an answer, not an error', () => {
     expect(out.data_status).toBe('upstream_unavailable');
     expect(out.upstream_failure).toBe('transport_error');
     expect(out.measured).toBe(false);
-expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+    // Pin WHICH fact produced the sentence: a shared regex over all four lets a 503 be reported as unreachable.
+    expect(String(out.answer)).toBe('DeFiLlama could not be reached for "aave-v3", so the total value locked could not be read.');
     expect(String(out.answer)).not.toContain('could not be verified');
     expect(out.receipt).toBeTruthy();
     await __awaitTvlProtocolFillForTests();
@@ -5497,7 +5498,9 @@ expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not a
     expect(out.data_status).toBe('upstream_unavailable');
     expect(out.upstream_failure).toBe('http_503');
     expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_HTTP_503');
-expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+    // The status the sentence names must be the status the fields carry: a 503 reported as unreachable was green
+    // under the shared regex.
+    expect(String(out.answer)).toBe('DeFiLlama answered HTTP 503 for "aave-v3", so the total value locked could not be read.');
     expect(String(out.answer)).not.toContain('could not be verified');
     await __awaitTvlProtocolFillForTests();
   });
@@ -5572,8 +5575,9 @@ describe('the answer never claims liveness it does not have', () => {
     expect(out.upstream_failure).toBe('timeout');
     expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_TIMEOUT');
     expect(out.tvl_usd).toBeNull();
-expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
-    expect(String(out.answer)).not.toContain('could not be verified');
+    // The "in time" sentence, pinned once: the chain path has no retry, so a hanging transport is a per-fetch timeout
+    // and this is the only case that produces that sentence.
+    expect(String(out.answer)).toBe('DeFiLlama did not answer in time for "ethereum", so the total value locked could not be read.');
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((u) => u.startsWith('https://api.llama.fi/'))).toBe(true);
     await __awaitTvlProtocolFillForTests();
@@ -5656,9 +5660,8 @@ describe('every no-record answer names the party and the fact', () => {
     // Not "the total could not be verified": DeFiLlama did not answer, and that is the fact. Which of the two budget
     // sentences it gets depends on which guard fired - a hanging fetch on this path ends as wall_exhausted, so it says
     // "did not answer within the request budget" - and both name the party and the ask, which is the point.
-    expect(answer).toContain('DeFiLlama did not answer');
-    expect(answer).toContain('for "aave"');
-    expect(answer).not.toContain('could not be verified');
+    // The budget sentence, pinned: on this path a hanging fetch ends as wall_exhausted and nothing else produces it.
+    expect(answer).toBe('DeFiLlama did not answer within the request budget for "aave", so the total value locked could not be read.');
   });
 
   it('an ask carrying a double quote does not break the sentence quoting', async () => {
