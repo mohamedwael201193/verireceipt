@@ -53,7 +53,11 @@ export async function transactionQuorum(rpcs:string[],hash:string,read:(url:stri
   // majority.
   if(present.length>=2){
    const best=selectCompatibleTransactions(present);
-   if(best.length>=2){
+   // A SERVED ANSWER NEEDS A STRICT MAJORITY, not merely the largest agreeing group (parent ruling, 23 Dec). With
+   // ">= 2" a four-leg 2-2 split was served and the sentence called it a majority, which it is not, and a five-leg
+   // 2 / 2 / 1-null split did the same on a chain this intent actually serves. A tie is not a majority, so it takes
+   // the path a disagreement already takes: retry while the budget allows, then refuse.
+   if(best.length>=2&&best.length*2>present.length){
     const kept=new Set(best);
     const dissentingLegs=presentUrls.filter((_,i)=>!kept.has(present[i]));
     return {result:best[0],bodies,legs:answered.length,nullLegs,dissentingLegs};

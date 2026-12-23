@@ -59,6 +59,37 @@ describe('transaction canonical quorum and one split retry',()=>{
   await vi.advanceTimersByTimeAsync(1);expect(read).toHaveBeenCalledTimes(6);
   await assertion;
  });
+ // A TIE IS NOT A MAJORITY. Four legs splitting two and two, and five splitting two, two and one null, used to be
+ // served because the serve condition asked only for the largest agreeing group. Both must fall through to the
+ // retry-then-refuse, and this fails if the condition goes back to ">= 2".
+ it('four legs splitting two and two are not served as a majority',async()=>{
+  vi.useFakeTimers();
+  const four=[...urls,'https://rpc.fourth.example'];
+  const a={...tx,blockHash:'0x'+'c'.repeat(64)},b={...tx,blockHash:'0x'+'d'.repeat(64)};
+  const read=vi.fn(async u=>wrap(u===urls[0]||u===urls[1]?tx:u===urls[2]?a:b));
+  const p=transactionQuorum(four,capture.tx,read);
+  const assertion=expect(p).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});
+  await vi.advanceTimersByTimeAsync(1100);
+  await assertion;
+  // The retry is spent before refusing, because a tie is the split a second read can still break.
+  expect(read).toHaveBeenCalledTimes(8);
+ });
+ it('five legs splitting two, two and one null are not served as a majority',async()=>{
+  vi.useFakeTimers();
+  const five=[...urls,'https://rpc.fourth.example','https://rpc.fifth.example'];
+  const a={...tx,blockHash:'0x'+'c'.repeat(64)},b={...tx,blockHash:'0x'+'d'.repeat(64)};
+  const read=vi.fn(async u=>wrap(u==='https://rpc.fifth.example'?null:u===urls[0]||u===urls[1]?tx:u===urls[2]?a:b));
+  const p=transactionQuorum(five,capture.tx,read);
+  const assertion=expect(p).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});
+  await vi.advanceTimersByTimeAsync(1100);
+  await assertion;
+ });
+ it('three legs splitting two and one ARE a majority, and are served',async()=>{
+  const other={...tx,blockHash:'0x'+'b'.repeat(64)};
+  const out=await transactionQuorum(urls,capture.tx,async u=>wrap(u===urls[1]?other:tx));
+  expect(out.result).toEqual(tx);
+  expect(out.dissentingLegs).toEqual([urls[1]]);
+ });
  it('a conflict with no budget for the retry refuses without sleeping past the deadline',async()=>{
   vi.useFakeTimers();const other={...tx,blockHash:'0x'+'b'.repeat(64)};
   const read=vi.fn(async u=>wrap(u===urls[0]?tx:u===urls[1]?other:null));
