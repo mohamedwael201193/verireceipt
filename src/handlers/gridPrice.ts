@@ -1598,7 +1598,11 @@ export async function handleGridPrice(
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     liveFetchAttempted = true;
     try {
-      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
+      // The fetch types its outcome, so a miss is described from the kind rather than by matching an error message: a 404
+      // for a date outside MIS's window is "not published", a file read with no row for this interval is "no row in file",
+      // and anything thrown is a failure. All three still answer the same disclosed miss they always did.
+      const outcome = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
+      if (outcome.kind === "row") fetched = { lmp: outcome.lmp, upstreamUrl: outcome.upstreamUrl };
     } catch {
       fetched = null;
       liveFetchFailed = true;
@@ -1795,7 +1799,8 @@ export async function handleGridPrice(
   if (zone.market === "NYISO" && !stale && (corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
+      const outcome = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
+      if (outcome.kind === "row") fetched = { lmp: outcome.lmp, upstreamUrl: outcome.upstreamUrl };
     } catch {
       fetched = null;
       liveFetchFailed = true;
