@@ -474,10 +474,12 @@ describe("handleGasPrice LIVE (real public RPCs, no stub)", () => {
   it("answers the published Arbitrum One name from real RPC quorum", async () => {
     const out = await handleGasPrice({ chain: "Arbitrum One" });
     expect(out.chain).toBe("arbitrum");
-    // This case's subject is the INTERNET, not our code: public RPCs get rate-limited, slow and disagreeing, and a red
-    // here says nothing about the handler. Both outcomes are asserted instead - a measured value, or the documented
-    // refusal WITH its sentence - so an upstream outage cannot fail it and a malformed answer cannot pass it. That is
-    // the rule for live tests: not three greens on a sha, but both outcomes asserted.
+    // THIS IS A SMOKE TEST OVER REAL RPCs, NOT PROOF. Its subject is the internet: public RPCs get rate-limited, slow
+    // and disagreeing, so a red here says nothing about the handler. It accepts either outcome so an upstream outage
+    // cannot turn the suite red - but ONE RUN EXERCISES ONE BRANCH, so a green here proves only that whichever branch
+    // the internet took that run behaved. It cannot assert both, and it cannot show a malformed answer is rejected.
+    // The deterministic guard duty is in the stubbed cases, which pin null, measured false, reason_code, data_status,
+    // verdict and the sentence for QUORUM_UNREACHABLE and QUORUM_DISAGREEMENT (see the stubbed cases above).
     if (typeof out.gas_price_gwei === "number") {
       expect(out.gas_price_gwei).toBeGreaterThan(0);
     } else {
