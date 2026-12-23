@@ -474,7 +474,17 @@ describe("handleGasPrice LIVE (real public RPCs, no stub)", () => {
   it("answers the published Arbitrum One name from real RPC quorum", async () => {
     const out = await handleGasPrice({ chain: "Arbitrum One" });
     expect(out.chain).toBe("arbitrum");
-    expect(out.gas_price_gwei as number).toBeGreaterThan(0);
+    // This case's subject is the INTERNET, not our code: public RPCs get rate-limited, slow and disagreeing, and a red
+    // here says nothing about the handler. Both outcomes are asserted instead - a measured value, or the documented
+    // refusal WITH its sentence - so an upstream outage cannot fail it and a malformed answer cannot pass it. That is
+    // the rule for live tests: not three greens on a sha, but both outcomes asserted.
+    if (typeof out.gas_price_gwei === "number") {
+      expect(out.gas_price_gwei).toBeGreaterThan(0);
+    } else {
+      expect(out.gas_price_gwei).toBeNull();
+      expect(["QUORUM_DISAGREEMENT", "QUORUM_UNREACHABLE"]).toContain(String(out.reason_code));
+      expect(String(out.answer)).toContain("null rather than a guess");
+    }
     const receipt = out.receipt as { receipt_id: string; raw_response_sha256: string };
     const evidence = await getReceiptEvidence(receipt.receipt_id);
     expect(sha256Hex(evidence.evidence!)).toBe(receipt.raw_response_sha256);
@@ -633,5 +643,37 @@ describe("the sentence states the fee context, the source and a cost in ETH", ()
     expect(answer).not.toContain("priority fee of");
     // The ETH cost does not depend on the context, so it survives its absence.
     expect(answer).toContain("costs about 0.000021 ETH");
+  }, 15000);
+});
+
+// THE COST IS IN THE CHAIN'S OWN TOKEN, AND IT IS EXACT (reviewer 23 Dec 18:44Z). Two defects the suite could not see:
+// the clause said ETH on every chain, so polygon read "0.005775 ETH" beside a dollar figure that only makes sense as POL,
+// and the amount came from a float product that printed sixteen significant digits on avalanche.
+describe("the transfer cost names the chain's gas token and carries no float noise", () => {
+  it("polygon's cost is in POL, not ETH, and the symbol is not merely present as a number", async () => {
+    const POLY = CHAIN_RPCS.polygon;
+    stubGasFetch("polygon", Object.fromEntries(POLY.map((url: string) => [url, { kind: "ok", value: "0x1dcd6500" } as StubOutcome])));
+    const res = (await handleGasPrice({ chain: "polygon" })) as Record<string, unknown>;
+    const answer = String(res.answer);
+    expect(answer).toContain("costs about ");
+    expect(answer).toContain(" POL");
+    expect(answer).not.toContain(" ETH");
+  }, 15000);
+
+  it("avalanche's cost is the exact wei product, not a sixteen-digit float expansion", async () => {
+    const AVAX = CHAIN_RPCS.avalanche;
+    // The input's own shape first: 7,500,000,150 wei per gas is the value that produced the noise.
+    expect(BigInt("0x1bf08eb96")).toBe(7500000150n);
+    // 7,500,000,150 wei x 21,000 = 157,500,003,150,000 wei = 0.00015750000315 AVAX, exactly.
+    expect(7500000150n * 21000n).toBe(157500003150000n);
+    stubGasFetch("avalanche", Object.fromEntries(AVAX.map((url: string) => [url, { kind: "ok", value: "0x1bf08eb96" } as StubOutcome])));
+    const res = (await handleGasPrice({ chain: "avalanche" })) as Record<string, unknown>;
+    const answer = String(res.answer);
+    expect(answer).toContain("costs about 0.00015750000315 AVAX");
+    // The old float path produced 0.0004200000031500001-style values: no cost may carry more than 18 decimals or a
+    // run of digits longer than the exact product has.
+    const cost = /costs about ([0-9.]+) /.exec(answer)?.[1] ?? "";
+    expect(cost).toBe("0.00015750000315");
+    expect(cost.replace(".", "").length).toBeLessThanOrEqual(18);
   }, 15000);
 });
