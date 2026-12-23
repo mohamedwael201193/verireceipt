@@ -373,7 +373,24 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     return triageUnmeasured('CVE_REJECTED', `a matching source marks ${id} rejected, so no score is claimed for it`, id);
   }
   const records = outcomes.flatMap((r) => r?.status === "fulfilled" ? [r.value] : []);
-  if (!records.length) { logCveSourceFailure(outcomes, nvdEnabled, id); return triageUnmeasured('CVE_SOURCES_DOWN', `no source returned a usable record for ${id}, so no score was measured`, id); }
+  if (!records.length) {
+    logCveSourceFailure(outcomes, nvdEnabled, id);
+    // THE REASON CODE IS WHAT EVERY DOWNSTREAM READER USES TO DECIDE WHAT HAPPENED (parent, 23 Dec 14:53). The shape
+    // stays: a scored field gets an answer, not a refusal, and neither case becomes a 5xx. What changes is that the two
+    // facts stop sharing one code. A 404 from the record source is a fact about the world - it holds no record for this
+    // id - and it gets CVE_RECORD_NOT_FOUND, the same code handleCve already uses for it. A timeout, a 5xx, a 429 or a
+    // transport failure is an outage and keeps CVE_SOURCES_DOWN. Flattening them made the answer name the wrong party,
+    // which is the PJM fall-through one level down: a true statement about our state where a fact about the world
+    // belongs - and it poisons every count taken from the codes, including the refusal map's.
+    //
+    // This deliberately reverses the earlier decision recorded in tests/cve-source-failure-class.test.ts ("the triage
+    // path keeps its own unmeasured answer for this code"). The shape it protected is kept; only the code and the
+    // sentence are split.
+    if (everySourceSaidNotFound(askedSources(outcomes, nvdEnabled))) {
+      return triageUnmeasured('CVE_RECORD_NOT_FOUND', `the CVE record source holds no record for ${id}, so no score was claimed; this says nothing about whether the vulnerability exists`, id);
+    }
+    return triageUnmeasured('CVE_SOURCES_DOWN', `the CVE record source did not answer for ${id}, so no score was measured; that is an outage at the source, not a statement that the record does not exist`, id);
+  }
   // CVSS v3, not v3.1 only. v3.0 and v3.1 share the same base metrics and the same 0.0-10.0 scale:
   // v3.1 was a spec revision, not a new metric, so a v3.0 base score IS a v3 base score and refusing
   // one left every older CVE with no readable value at all. v3.1 is preferred when both exist, so a

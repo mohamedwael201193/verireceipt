@@ -61,7 +61,8 @@ describe("VULNERABILITY_TRIAGE answers the shapes callers send", () => {
   it("all sources down answers 200 unmeasured naming the CVE", async () => {
     vi.stubGlobal("fetch", async () => { throw new Error("outage"); });
     const out = await handleVulnTriage({ cve_id: "CVE-2021-44228" });
-    expect(out.answer).toBe(sentence("no source returned a usable record for CVE-2021-44228, so no score was measured"));
+    // An outage says so, and does not borrow the absence claim: the source did not answer.
+    expect(out.answer).toBe(sentence("the CVE record source did not answer for CVE-2021-44228, so no score was measured; that is an outage at the source, not a statement that the record does not exist"));
     expect(out).toMatchObject({ ...NOTHING, cve_id: "CVE-2021-44228", reason_code: "CVE_SOURCES_DOWN" });
   });
   it("a CVE with no v3 score at all answers 200 unmeasured", async () => {
