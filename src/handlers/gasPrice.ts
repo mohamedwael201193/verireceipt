@@ -336,9 +336,24 @@ async function fetchRound(rpcs: string[]): Promise<Round> {
       if (pending === 0) allDone();
     });
   });
-  await Promise.race([everyLegSettled, firstSameHeightPair]);
+  const settleMs: (number | null)[] = rpcs.map(() => null);
+  const startedAt = Date.now();
+  const winner = await Promise.race([
+    everyLegSettled.then(() => "all" as const),
+    firstSameHeightPair.then(() => "early" as const),
+  ]);
+  // The grace timer must not outlive the round: when everyLegSettled wins it would fire 300 ms later on a settled
+  // promise and hold a live handle for nothing.
+  if (graceTimer) clearTimeout(graceTimer);
+  const early = winner === "early";
   const successes = results.filter((leg): leg is GasLeg => leg !== null);
-  return { successes, errored: failed.filter(Boolean).length };
+  // INTER-LEG SPREAD, MEASURED (main 23 Dec 18:46Z). 300 ms is a stated bound, not a fitted number; a per-leg settle
+  // offset on every round is what would make it provable after a hundred rounds rather than merely safe.
+  rpcs.forEach((_rpcUrl, i) => {
+    if (results[i] !== null || failed[i]) settleMs[i] = Math.max(0, Date.now() - startedAt);
+  });
+  console.log(JSON.stringify({ event: "gas_round", early, total: rpcs.length, answered: successes.length, settle_ms: settleMs, round_ms: Date.now() - startedAt }));
+  return { successes, errored: failed.filter(Boolean).length, early };
 }
 
 /** First value with at least two agreeing legs, else null. */
@@ -418,6 +433,12 @@ async function handleGasPriceCore(
 
   let round = await fetchRound(rpcs);
   let pair = resolveQuorum(round.successes, total);
+  // THE DISCLOSURE DOES NOT NARROW WITH THE WAIT (reviewer 23 Dec 18:44Z): when the round resolved on the first
+  // same-block agreement, the answer says so and says how many sources were not awaited, so a reader can tell a slow
+  // leg from a disagreeing one. Without this, "2/3 sources agreed" is true but narrower than what we knew.
+  if (pair && round.early) {
+    pair = { ...pair, note: `${pair.note}; the round resolved as soon as two sources agreed at the same block, so ${total - round.successes.length} of ${total} sources were not awaited` };
+  }
   if (pair === null) {
     // A split round can also be a fee that moved between polls; re-poll every leg ONCE after a short settle and
     // resolve again. Never guess a value, and never serve one the newest block does not hold.
