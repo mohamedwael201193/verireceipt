@@ -59,6 +59,15 @@ describe("NEWS_HEADLINES uses the shared news cap, not a private 120", () => {
     expect(out.topic).toBe("technology");
   });
 
+  it("unwraps an envelope that carries only the subject alias, not the whole wrapper as a topic", async () => {
+    stubEmpty();
+    // "subject" is one of the aliases this handler accepts, so an envelope carrying only it must unwrap too.
+    const envelope = `[intent] NEWS_HEADLINES_GENERAL -> ${JSON.stringify({ subject: "technology", note: "the router forwarded the whole sentence and the wrapper has its own length " + "which is not the topic ".repeat(5) })}`;
+    expect(envelope.length).toBeGreaterThan(120);
+    const out = (await handleNewsHeadlines({ topic: envelope })) as Record<string, unknown>;
+    expect(out.topic).toBe("technology");
+  });
+
   it("keeps deriving the topic out of a long question, so a drawn sentence is still answered", async () => {
     stubEmpty();
     const question = "What are the latest headlines about OpenAI?";
