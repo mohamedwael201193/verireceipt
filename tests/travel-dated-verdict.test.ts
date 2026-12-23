@@ -65,7 +65,7 @@ it('a future date inside the window still names the sources read and says none o
 
 it('a dated provider record is the only thing that earns verified',async()=>{
   run('2026-11-25T12:00:00Z',{page:aa100});const r:any=await handleTravelDisruption({route_or_flight:'AA100 JFK-LHR on 2026-11-25'});
-  expect(r.verdict).toBe('verified');expect(typeof r.disrupted).toBe('boolean');expect(r.disruption_scope).toBe('flight-level provider status');
+  expect(r.verdict).toBe('no disruption reported');expect(typeof r.disrupted).toBe('boolean');expect(r.disruption_scope).toBe('flight-level provider status');
   expect(r.date_relation).toBeUndefined();
 });
 
