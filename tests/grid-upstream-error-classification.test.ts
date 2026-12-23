@@ -111,6 +111,9 @@ describe("a future date is unpublished too", () => {
   it("returns a miss instead of throwing, for a 404 on an interval in the future", async () => {
     stubMIS(404);
     const tomorrow = new Date(Date.now() + DAY).toISOString().replace(/\.\d{3}Z$/, '.000Z');
-    await expect(fetchNyisoRtLbmp('N.Y.C.', tomorrow, 5000)).resolves.toBeNull();
+    // The interval is built here, so assert it is in the future before asserting what the fetch does with it.
+    expect(Date.parse(tomorrow)).toBeGreaterThan(Date.now());
+    // A miss, not a throw - and since the fetch types its outcome, the miss says which kind it is.
+    await expect(fetchNyisoRtLbmp('N.Y.C.', tomorrow, 5000)).resolves.toMatchObject({ kind: 'not_published' });
   });
 });
