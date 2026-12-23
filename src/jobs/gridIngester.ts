@@ -64,6 +64,10 @@ export const MISO_EST_OFFSET_MS = -5 * 3600_000;
 export const ERCOT_CDR_URL = "https://www.ercot.com/content/cdr/html/";
 export const ERCOT_SOURCE = "ERCOT day-ahead SPP (public cdr html)";
 export const NYISO_BASE_URL = "https://mis.nyiso.com/public/csv/realtime/";
+/** Days back from today that MIS still publishes dated realtime_zone CSVs. Measured, not assumed: on 2026-12-21 the
+ *  oldest available file was 2026-12-10 (11 days back) and on 2026-12-22 it was 2026-12-12 (10 days back), so ten is the
+ *  measured minimum. Used only to tell "this date is out of the archive" from "this path has broken". */
+export const MIS_PUBLISHED_WINDOW_DAYS = 10;
 export const CAISO_OASIS_URL = "https://oasis.caiso.com/oasisapi/SingleZip";
 export const FX_EUR_USD_URL = "https://open.er-api.com/v6/latest/EUR";
 
@@ -1739,7 +1743,7 @@ export function resetCaisoLiveInflightForTests(): void {
   caisoLiveInflight.clear();
 }
 
-const nyisoLiveInflight = new Map<string, Promise<NyisoRtLbmp | null>>();
+const nyisoLiveInflight = new Map<string, Promise<NyisoRtLbmpFetch>>();
 
 /** Test seam: drop in-flight NYISO live fetches between cases. */
 export function resetNyisoLiveInflightForTests(): void {
@@ -2046,6 +2050,17 @@ export interface NyisoRtLbmp {
   upstreamUrl: string;
 }
 
+/** WHAT A LIVE DATED-CSV FETCH PRODUCED, TYPED (reviewer, 23 Dec). Three different facts about three different parties -
+ *  the publisher does not publish that date, the file was read and carries no row for that interval, and the fetch
+ *  failed - and a bare null cannot tell them apart. A caller that answers a miss has to say which one it was, so the
+ *  distinction is made where the evidence is, instead of being reconstructed downstream from an error message's text.
+ *  `not_published` is returned only for a 404 outside MIS_PUBLISHED_WINDOW_DAYS; a 404 inside it still throws, because a
+ *  file that should be there and is not is a fault. */
+export type NyisoRtLbmpFetch =
+  | { kind: "row"; lmp: number; upstreamUrl: string }
+  | { kind: "no_row_in_file" }
+  | { kind: "not_published"; url: string };
+
 /** Default attempts for a live NYISO dated-CSV fetch (1 + 2 retries). */
 export const NYISO_LIVE_ATTEMPTS = 3;
 
@@ -2116,13 +2131,40 @@ async function fetchNyisoRtLbmpOnce(
   intervalStartIso: string,
   startMs: number,
   timeoutMs: number,
-): Promise<NyisoRtLbmp | null> {
+): Promise<NyisoRtLbmpFetch> {
   const url = gridFallbackUrl(node, intervalStartIso);
   if (!url) {
     throw new Error("fetchNyisoRtLbmp: no MIS URL for node " + node);
   }
-  const text = await fetchText(url, timeoutMs);
-  return parseNyisoRtLbmpFromCsv(text, node, startMs, url);
+  // A 404 IS ONLY A COVERAGE FACT WHEN THE DATE IS OUTSIDE THE PUBLISHED WINDOW (reviewer finding, 22 Dec, second pass).
+  // MIS keeps a rolling window of dated realtime_zone CSVs. Measured 2026-12-21: oldest available 2026-12-10. Measured
+  // again 2026-12-22: oldest available 2026-12-12. So the window is about ten days back from today, and an ask older than
+  // that is asking for a file NYISO does not publish - the host answering correctly when it says so. Returning null makes
+  // that a genuine miss: no retry, and no last_err stamped on a host that behaved properly.
+  //
+  // Classifying by status code ALONE would have traded a false positive for a false negative: if MIS renamed the path or
+  // dropped the file, every ask would 404, the handler would answer a disclosed miss with no price, and /health would say
+  // nothing was wrong - on exactly the surface this exists to keep honest. So a 404 INSIDE the window still throws and
+  // still stamps. The constant is deliberately the measured minimum, so if MIS's window ever shrinks the error comes back
+  // as a false positive (a stamp on a host that was right) rather than as silence.
+  let text: string;
+  try {
+    text = await fetchText(url, timeoutMs);
+  } catch (error) {
+    // Whole days, floored: the boundary DAY counts as inside the window, so a 404 on it still stamps. Only a date at
+    // least MIS_PUBLISHED_WINDOW_DAYS+1 days back is treated as unpublished.
+    const ageDays = Math.floor((Date.now() - startMs) / 86_400_000);
+    // Typed, not a bare null: this is the one outcome that is about the publisher's archive rather than about the host or
+    // about us, and the caller that writes the miss sentence has to be able to say so. Both edges of the window are the
+    // same fact - a date older than MIS keeps, and a date it cannot have published yet (40137e6).
+    if (error instanceof Error && /^HTTP 404\b/.test(error.message) && (ageDays > MIS_PUBLISHED_WINDOW_DAYS || ageDays < 0)) {
+      return { kind: "not_published", url };
+    }
+    throw error;
+  }
+  const parsed = parseNyisoRtLbmpFromCsv(text, node, startMs, url);
+  // A well-formed file with no matching row is a real miss in a file that exists - a different fact from the 404 above.
+  return parsed ? { kind: "row", ...parsed } : { kind: "no_row_in_file" };
 }
 
 /**
@@ -2137,7 +2179,7 @@ export async function fetchNyisoRtLbmp(
   node: string,
   intervalStartIso: string,
   timeoutMs: number = 120_000,
-): Promise<NyisoRtLbmp | null> {
+): Promise<NyisoRtLbmpFetch> {
   const startMs = Date.parse(intervalStartIso);
   if (Number.isNaN(startMs) || !isStoreableGridIntervalKey(new Date(startMs).toISOString())) {
     throw new Error("fetchNyisoRtLbmp: unparseable interval " + intervalStartIso);
@@ -2146,7 +2188,7 @@ export async function fetchNyisoRtLbmp(
   const existing = nyisoLiveInflight.get(key);
   if (existing) return existing;
   const started = Date.now();
-  const work = (async (): Promise<NyisoRtLbmp | null> => {
+  const work = (async (): Promise<NyisoRtLbmpFetch> => {
     let lastErr: unknown;
     for (let attempt = 1; attempt <= NYISO_LIVE_ATTEMPTS; attempt++) {
       const remaining = timeoutMs - (Date.now() - started);
