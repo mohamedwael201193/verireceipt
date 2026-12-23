@@ -528,9 +528,17 @@ describe("handleGasPrice LIVE (real public RPCs, no stub)", () => {
   it(
     "answers base gas price from the live 2-of-3 quorum",
     async () => {
-      const res = await handleGasPrice({ chain: "base" });
+      const res = (await handleGasPrice({ chain: "base" })) as Record<string, unknown>;
       expect(res.chain).toBe("base");
-      expect(res.gas_price_gwei as number).toBeGreaterThan(0);
+      // Same rule as the arbitrum case: the subject is the internet, so BOTH outcomes are asserted. A live case that
+      // only asserts a number passes on either branch and is therefore not a test.
+      if (typeof res.gas_price_gwei === "number") {
+        expect(res.gas_price_gwei).toBeGreaterThan(0);
+      } else {
+        expect(res.gas_price_gwei).toBeNull();
+        expect(["QUORUM_DISAGREEMENT", "QUORUM_UNREACHABLE"]).toContain(String(res.reason_code));
+        expect(String(res.answer)).toContain("null rather than a guess");
+      }
     },
     LIVE_TIMEOUT_MS,
   );
