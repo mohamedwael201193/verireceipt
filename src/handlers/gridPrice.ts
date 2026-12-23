@@ -694,8 +694,13 @@ export const ERCOT_SYSTEM_MARKET =
  * that zone (node_or_zone, market, answer prose), the same disclosure
  * standard as a CAISO hub short name. Bare "nyiso" is answered for
  * the N.Y.C. load zone, mirroring bare "caiso" -> the NP15 hub.
- * Places run by operators we have no feed for (ERCOT, PJM, SPP,
- * ...) are NOT here: they stay an honest 422 UNSUPPORTED_ZONE.
+ * ERCOT settlement points ARE here (2026-12-23): the handler has answered
+ * HB_NORTH and the other hubs from the keyless cdr day-ahead page since
+ * b502b216, but no natural name resolved to them, so "ERCOT North Hub" was a
+ * 422 UNSUPPORTED_ZONE while HB_NORTH served a real price. Name resolution
+ * only: the served answer names HB_NORTH in node_or_zone, market and the prose.
+ * Places run by operators we have no feed for (PJM, SPP, ...) are NOT here:
+ * they stay an honest 422 UNSUPPORTED_ZONE.
  */
 const GRID_NATURAL_ZONE_ALIASES: Record<string, string> = {
   estonia: "EE",
@@ -724,6 +729,20 @@ const GRID_NATURAL_ZONE_ALIASES: Record<string, string> = {
   "mississippi hub": "MS.HUB",
   "ms hub": "MS.HUB",
   "texas hub": "TEXAS.HUB",
+  // ERCOT hubs by the name a person uses for them (2026-12-23). The 255 field refused "ERCOT North Hub"
+  // with 422 UNSUPPORTED_ZONE while HB_NORTH was serving a real day-ahead price: the alias table above
+  // listed MISO, CAISO and NYISO names and no ERCOT ones, and the comment beside it still said ERCOT had
+  // no feed. These resolve to the hub the person named, and the served answer names that hub.
+  "north hub": "HB_NORTH",
+  "south hub": "HB_SOUTH",
+  "west hub": "HB_WEST",
+  "houston hub": "HB_HOUSTON",
+  "pan hub": "HB_PAN",
+  "ercot north hub": "HB_NORTH",
+  "ercot south hub": "HB_SOUTH",
+  "ercot west hub": "HB_WEST",
+  "ercot houston hub": "HB_HOUSTON",
+  "ercot pan hub": "HB_PAN",
   // CAISO default load aggregation points by the name a person uses for
   // them (2026-12-06). A graded call asked for "SCE default load
   // aggregation point" and we answered 422 UNSUPPORTED_ZONE while
