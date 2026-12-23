@@ -17,7 +17,12 @@ import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../cor
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 import { PublicBodyCache, StartBudget, readPublicBody, publicSourceFailure, publicSourceStatus, retryAfterBucket } from "../core/publicSource";
-export const INTENT = "CVE_LOOKUP_CVSS";
+export // SUPPORTING DETAIL IS CAPPED, NEVER SILENT (2026-12-23). A CVE's reference list is unbounded - the records we
+// serve have carried 25, 103 and 257 entries - and no declared output path names it, so most of the body of a
+// large answer is detail nothing reads. The first 20 are served, the total is published as references_total, and
+// the answer says so. Nothing about the score, the vector or the assessment changes.
+const REFERENCES_SERVED_MAX = 20;
+const INTENT = "CVE_LOOKUP_CVSS";
 interface Assessment { score: number; version: string; vector: string; assessor: string }
 interface SourceRecord { url: string; raw: string; assessment: Assessment | null; description: string; published: string | null; references: string[]; fetchedAt?: string }
 type Obj = Record<string, any>;
@@ -295,12 +300,13 @@ export async function handleCve(query: Record<string, string | undefined>): Prom
   await saveReceipt(receipt, evidence);
   const assessmentText = candidates.map((c) => `${c.assessment.assessor}: CVSS ${c.assessment.version} ${c.assessment.score}`).join("; ");
   return envelope(INTENT, { cve_id: id, cvss_score: chosen.score, severity: cvssSeverity(chosen.score),
-    description: winner.description, published: winner.published, references: winner.references,
+    description: winner.description, published: winner.published, references: winner.references.slice(0, REFERENCES_SERVED_MAX), references_total: winner.references.length,
     cvss_version: chosen.version, vector: chosen.vector, as_of: asOf, ...(disagreement ? { assessment_disagreement: disagreement } : {}) }, receipt, {
     answer: `${id}: ${chosen.score}/10 (${cvssSeverity(chosen.score)}), CVSS ${chosen.version}, ${chosen.assessor}. ` +
       `Vector: ${chosen.vector}. Published assessments: ${assessmentText}. ` +
       (disagreement ? `The publishers disagree by ${disagreement.delta}: ${disagreement.reported_assessor} reports ${disagreement.reported_score} and ${disagreement.other_assessor} reports ${disagreement.other_score}. This answer reports the primary source's score, names both, and never averages them. ` : "") +
       `${winner.description.slice(0, 1800)}${winner.description.length > 1800 ? " [description truncated at 1800 characters; full text in receipt]" : ""} ` +
+      (winner.references.length > REFERENCES_SERVED_MAX ? `The source lists ${winner.references.length} references; the first ${REFERENCES_SERVED_MAX} are served and the total is published as references_total. ` : "") +
       (candidates.length === 1 ? "Only one usable CVSS v3 assessment was available; coverage is degraded. " : "") +
       (!nvdEnabled ? "NVD access is disabled by source policy. " : "") +
       "This is a published base severity score, not a prediction of exploitation or your environment's risk. " +
