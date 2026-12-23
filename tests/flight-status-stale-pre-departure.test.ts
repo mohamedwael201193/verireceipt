@@ -36,3 +36,19 @@ it('flight-level fields match the declared shape: status and reason are strings,
 // The verdict flips with the provider's own classification, and the reason names the evidence it rests on rather
 // than asserting a conclusion with nothing behind it.
 it('a provider-stated disruption states the disrupted verdict and names the evidence in reason',()=>{const body=editPage(f=>{f.status.statusDescription='Delayed';f.status.delayStatus={wording:'Delayed',minutes:45};f.status.delay={departure:{minutes:45},arrival:{minutes:45}};});const r=parseFlightStats(body,'UA','934',now);expect(r.fields.status).toBe('disrupted');expect(r.fields.reason).toContain('Delayed');expect(r.fields.reason).toContain('45 minutes');expect(r.fields.reason).toContain('treated as disrupted');});
+
+// THE DISCLOSURE TRACKS THE ASK (reviewer finding, 23 Dec): date_selection and the sentence asserted "no date was
+// supplied" on a DATED ask, because the string was a constant. Both now take whether a date arrived. Deleting the
+// dateSupplied parameter makes the first case fail.
+it('a dated ask does not claim no date was supplied, and a bare ask does',()=>{
+  const bare=parseFlightStats(page,'UA','934',now);
+  expect(String(bare.fields.date_selection)).toContain('no date was supplied');
+  expect(String(bare.fields.reason)).toContain('selected by the source rather than matched to a requested date');
+  const dated=parseFlightStats(page,'UA','934',now,true);
+  expect(String(dated.fields.date_selection)).not.toContain('no date was supplied');
+  expect(String(dated.fields.date_selection)).toContain('a date was supplied');
+  expect(String(dated.fields.reason)).not.toContain('selected by the source');
+});
+// The unknown path had the same schema violation this branch fixed one path over: reason null where the declared
+// shape requires a string.
+it('a blocked source answers unverified with a reason string and no disruption verdict',async()=>{vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-28T06:50:00Z'));vi.stubGlobal('fetch',async()=>{throw new Error('blocked');});const r=await handleTravelDisruption({route_or_flight:'UA934'});expect(r.verdict).toBe('unverified');expect(r.disrupted).toBeNull();expect(typeof r.reason).toBe('string');expect(String(r.reason).length).toBeGreaterThan(20);});
