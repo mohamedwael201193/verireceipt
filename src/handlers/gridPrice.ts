@@ -1635,6 +1635,11 @@ export async function handleGridPrice(
   // the dated file is gone (the publisher stopped serving that date), the file is there but carries no row for this
   // interval, or the fetch itself failed. Only the last is a source failure, and only the first is about retention.
   let liveFetchOutcome: "row" | "no_row_in_file" | "file_gone" | "fetch_failed" | null = null;
+  // Whether an attempted live fetch actually FAILED, as distinct from being attempted and answering "no row for this
+  // interval". Only a failure belongs in the upstream record: an out-of-archive date is the source saying it does not
+  // publish that day, and stamping last_err on that host turns a correct answer into a false health signal that /health
+  // reports and that every later reader inherits (reviewer finding, 22 Dec).
+  let liveFetchFailed = false;
   if (!row && zone.market === "CAISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     liveFetchAttempted = true;
@@ -1643,6 +1648,7 @@ export async function handleGridPrice(
       fetched = await livePromise;
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (!fetched) {
       liveFailureFields = caisoLiveFailureFields(livePromise, normalizedZone, intervalStart, Date.now());
@@ -1674,6 +1680,7 @@ export async function handleGridPrice(
       fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1697,6 +1704,7 @@ export async function handleGridPrice(
       fetched = await fetchErcotDamSpp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1730,15 +1738,17 @@ export async function handleGridPrice(
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     liveFetchAttempted = true;
     try {
-      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
-      // A well-formed dated file with no matching row is a real miss in a file that exists; null is not a failure.
-      liveFetchOutcome = fetched ? "row" : "no_row_in_file";
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "";
-      // MIS stops serving a date it no longer retains, and that answers 404. It is the one outcome that is about the
-      // publisher's archive rather than about us, so it must not be reported as our cache's edge.
-      liveFetchOutcome = /HTTP\s*404\b/.test(message) ? "file_gone" : "fetch_failed";
+      // The fetch types its outcome, so a miss is described from the kind rather than by matching an error message: a
+      // 404 for a date outside MIS's window is "not published", a file read with no row for this interval is "no row in
+      // file", and anything thrown is a failure. That is what stops an in-window 404 - a fault - from being reported as
+      // the publisher having stopped serving the date.
+      const outcome = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
+      liveFetchOutcome = outcome.kind === "row" ? "row" : outcome.kind === "not_published" ? "file_gone" : "no_row_in_file";
+      if (outcome.kind === "row") fetched = { lmp: outcome.lmp, upstreamUrl: outcome.upstreamUrl };
+    } catch {
+      liveFetchOutcome = "fetch_failed";
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1797,7 +1807,10 @@ export async function handleGridPrice(
     // fetch that was attempted and failed is still a source failure and still belongs in /health, so it is recorded
     // here rather than lost with the status code. A pure cache miss (no fetch attempted) records nothing: no upstream
     // was contacted, and claiming one failed would be a fact we do not have.
-    if (liveFetchAttempted) recordUpstreamError(primaryUpstreamForGridZone(normalizedZone), "GRID_CACHE_MISS");
+    // The stamp follows the TYPED OUTCOME, not merely an attempt: a fetch that was attempted and threw is a source
+    // failure and belongs in /health, while a 404 for a date outside MIS's window is the publisher answering correctly
+    // and must record nothing (reviewer, 22 Dec). A pure cache miss with no fetch records nothing either.
+    if (liveFetchFailed) recordUpstreamError(primaryUpstreamForGridZone(normalizedZone), "GRID_CACHE_MISS");
     // THE SENTENCE NAMES WHAT HAPPENED, NOT WHAT WE HOLD. A live fetch that ran decides the reason: a dated file the
     // publisher no longer serves, a file with no row for this interval, or a fetch that failed. Only when no live fetch
     // ran does the cache's own range explain the miss, which is the case it was written for.
@@ -1894,6 +1907,7 @@ export async function handleGridPrice(
       fetched = await fetchCaisoDamLmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1922,6 +1936,7 @@ export async function handleGridPrice(
       fetched = await fetchMisoDaLmp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1948,6 +1963,7 @@ export async function handleGridPrice(
       fetched = await fetchErcotDamSpp(normalizedZone, intervalStart);
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
@@ -1973,9 +1989,11 @@ export async function handleGridPrice(
   if (zone.market === "NYISO" && !stale && (corruptRow || needsRefresh)) {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     try {
-      fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
+      const outcome = await fetchNyisoRtLbmp(normalizedZone, intervalStart);
+      if (outcome.kind === "row") fetched = { lmp: outcome.lmp, upstreamUrl: outcome.upstreamUrl };
     } catch {
       fetched = null;
+      liveFetchFailed = true;
     }
     if (fetched) {
       const ingestedAt = new Date().toISOString();
