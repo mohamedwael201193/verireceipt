@@ -101,3 +101,41 @@ describe("ERCOT names we do not publish still refuse", () => {
     });
   }
 });
+
+// THE FREE-TEXT PATH, which is the half the first version of this file missed. The alias table is used twice - as
+// an exact key for node_or_zone and as a case-insensitive candidate over the question prose - and only the exact
+// path was covered. The reviewer's two findings live here.
+describe("free-text questions", () => {
+  it("answers 'ERCOT North Hub price' at HB_NORTH instead of refusing it as ambiguous", async () => {
+    await expect(
+      handleGridPrice({ question: "What is the ERCOT North Hub day-ahead price?", interval_start: INTERVAL }),
+    ).rejects.toBe(STOP);
+    expect(getGridPrice).toHaveBeenCalledWith("HB_NORTH", expect.any(String));
+  });
+
+  it("keeps 'ERCOT day-ahead price' answering the hub average, as it did before the aliases", async () => {
+    await expect(
+      handleGridPrice({ question: "What is the ERCOT day-ahead price?", interval_start: INTERVAL }),
+    ).rejects.toBe(STOP);
+    expect(getGridPrice).toHaveBeenCalledWith("HB_HUBAVG", expect.any(String));
+  });
+
+  it("does not resolve an unpublished operator's hub phrase into an ERCOT hub", async () => {
+    // Base answered this for a CAISO default, which was also wrong; what must not happen is HB_WEST, because the
+    // served answer would then name a settlement point the caller never named.
+    try {
+      await handleGridPrice({ question: "What is the PJM West Hub day-ahead price?", interval_start: INTERVAL });
+    } catch {
+      // either a refusal or the storage sentinel; both are fine, the claim below is the one that matters
+    }
+    const served = vi.mocked(getGridPrice).mock.calls.map((c) => c[0]);
+    expect(served).not.toContain("HB_WEST");
+  });
+
+  it("still resolves a bare hub phrase when nothing else claims it", async () => {
+    await expect(
+      handleGridPrice({ question: "What was the West Hub day-ahead price?", interval_start: INTERVAL }),
+    ).rejects.toBe(STOP);
+    expect(getGridPrice).toHaveBeenCalledWith("HB_WEST", expect.any(String));
+  });
+});

@@ -959,12 +959,29 @@ function questionZoneSpellings(question: string): string[] {
  * disclosed wrong-zone answer — reviewer follow-up, 2026-11-23).
  */
 function questionZones(question: string): string[] {
+  // A bare hub phrase ("west hub", "north hub") is only ERCOT's when nothing else in the question claims it: an
+  // unpublished operator's hub phrase must not resolve into an ERCOT settlement point, because the answer would
+  // then name a hub the caller never named. "PJM West Hub day-ahead price" is the case that forced this; base
+  // answered it for a CAISO default, which was also wrong, and neither wrong answer is acceptable.
+  const namesErcot = /\bercot\b/i.test(question);
+  const namesOtherOperator = /\b(pjm|spp|miso|caiso|nyiso|iso-?ne|ieso|aeso|elering|nord ?pool)\b/i.test(question);
+  const blocked = namesOtherOperator && !namesErcot;
   const out: string[] = [];
   for (const spelling of questionZoneSpellings(question)) {
     const zone = resolveZoneSpelling(spelling);
-    if (zone !== undefined && !out.includes(zone)) out.push(zone);
+    if (zone === undefined || out.includes(zone)) continue;
+    if (blocked && SUPPORTED_ZONES[zone]?.market === "ERCOT" && !/ercot/i.test(spelling)) continue;
+    out.push(zone);
   }
-  return out;
+  // A market's system node alongside a specific settlement point of the SAME market is not an ambiguity: the
+  // caller named the market and then narrowed it, so the specific point is the one the sentence asked for.
+  // "ERCOT North Hub price" answered HB_HUBAVG before the hub aliases existed and must now answer HB_NORTH -
+  // refusing it as AMBIGUOUS_ZONE would be the mirror of the harm the aliases remove.
+  const systemNodes = new Set([CAISO_SYSTEM_NODE, MISO_SYSTEM_NODE, ERCOT_SYSTEM_NODE]);
+  const specificMarkets = new Set(
+    out.filter((z) => !systemNodes.has(z)).map((z) => SUPPORTED_ZONES[z]?.market),
+  );
+  return out.filter((z) => !(systemNodes.has(z) && specificMarkets.has(SUPPORTED_ZONES[z]?.market)));
 }
 
 const QUESTION_INTERVAL_ISO_RE =
