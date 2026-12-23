@@ -261,7 +261,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
       ? `the mapped ${feed.label} feed had no item in the window`
       : exactTopic.length > 0
         ? `the mapped ${feed.label} feed had ${topicItems.length} recent items and ${exactTopic.length} mentioned the topic`
-        : `the mapped ${feed.label} feed had ${topicItems.length} recent items and none mentioned the topic, so the lead came from the topic search rather than from the feed`;
+        : `the mapped ${feed.label} feed had ${topicItems.length} recent items and none mentioned the topic${top ? ", so the lead came from the topic search rather than from the feed" : ", and nothing matched anywhere, so no lead came from it"}`;
   const fallbackStates = [
     feedState,
     wide.result ? "the HN 7-day any-keyword widening ran" : "the HN 7-day any-keyword widening did not run",
@@ -299,7 +299,7 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // about something else" are different facts, and a reader comparing this answer with the feed's front page deserves
   // to be told which one happened.
   const feedFallThrough = feedChecked && exactTopic.length === 0
-    ? ` The mapped ${feed.label} feed was checked and none of its ${topicItems.length} recent items mentioned "${topic}", so the lead is not from that feed.`
+    ? ` The mapped ${feed.label} feed was checked and none of its ${topicItems.length} recent items mentioned "${topic}", so ${top ? "the lead is not from that feed" : "no lead came from that feed"}.`
     : "";
   if (!top) {
     const answer =
