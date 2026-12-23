@@ -92,8 +92,11 @@ describe("early quorum resolution: same-height agreement, never the first two an
     const elapsed = Date.now() - t0;
     expect(elapsed).toBeLessThan(1200);
     expect(res.gas_price_gwei).toBe(1);
-    // Two of three answered, and the answer says so rather than claiming a three-way quorum.
-    expect(String((res.receipt as { quorum_votes?: string }).quorum_votes ?? "")).toContain("2/3");
+    // Two of three answered, and the answer says so rather than claiming a three-way quorum - AND it says the round
+    // stopped waiting, so a reader can tell a slow leg from a disagreeing one.
+    const votes = String((res.receipt as { quorum_votes?: string }).quorum_votes ?? "");
+    expect(votes).toContain("2/3");
+    expect(votes).toContain("were not awaited");
   }, 20000);
 
   it("a healthy round still counts all three legs, so the grace does not downgrade a full vote", async () => {
