@@ -581,9 +581,11 @@ async function handleGasPriceCore(
     return text.includes("e") || text.includes("E") ? v.toFixed(12).replace(/0+$/, "").replace(/\.$/, "") : text;
   };
   const defaultNote = !chainRaw ? "no chain given; defaulted to ethereum" : "";
-  // A COST IN THE GAS TOKEN, NOT ONLY IN DOLLARS (main 23 Dec 18:24Z, from what the field's winner states). The ETH
-  // cost follows from the gas price alone (gwei x 21,000 / 1e9), so it is stated even where no verified USD spot exists
-  // and the dollar line cannot be; the dollar figure is added in brackets when it does exist.
+  // A COST IN THE GAS TOKEN, NOT ONLY IN DOLLARS (main 23 Dec 18:24Z, from what the field's winner states). The cost is
+  // exact from the integer wei the source returned - weiPerGas x 21,000 wei - and it is stated in the chain's own gas
+  // token even where no verified USD spot exists and the dollar line cannot be; the dollar figure is added in brackets
+  // when it does exist. (The earlier comment here said "gwei x 21,000 / 1e9", which was two stale facts: it named a
+  // float path the code no longer takes, and it named ETH on chains whose gas is not priced in ETH.)
   // EXACT, IN THE CHAIN'S OWN TOKEN (reviewer 23 Dec 18:44Z). Two defects in one line: it said ETH on every chain, so
   // polygon read "0.005775 ETH" beside a dollar figure that only makes sense as POL (a 27,000x discrepancy in one
   // sentence); and it went through plain(), which only rewrites exponent form, so a float product printed sixteen
