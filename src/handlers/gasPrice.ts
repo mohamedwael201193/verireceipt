@@ -12,9 +12,13 @@ import {withIgnoredKeys} from '../core/exactQuery';
 // guesses a fee level.
 //
 // Intent contract (https://devnode.telegraphprotocol.com/engine/v1/intents/GAS_PRICE_GENERAL,
-// read 2026-11-22): input `chain` (string, required); scored output
-// `gas_price_gwei` (number, unit gwei, the source's own precision: one wei is 1e-9 gwei, so a mainnet value
-// carries up to 9 decimals; range 0..100000); `gas_price_wei` carries the same value as the integer wei;
+// read 2026-11-22): input `chain` (string, required); scored output `gas_price_gwei`
+// (number, unit gwei, DECIMALS 6, range 0..100000). THE CONTRACT DECLARES SIX DECIMALS AND NO WEI FIELD. We serve up to
+// nine decimals plus an extra `gas_price_wei`, deliberately: a six-decimal round loses the digits that distinguish one
+// block from the next on cheap chains (base at 6,002,140 wei read as 0.006002), the peer that tops this field on
+// {"chain":"ethereum"} publishes more than six itself, the value stays a number inside the declared range so the scored
+// field still type-checks, and undeclared extra fields have cost us nothing on any intent. That is a departure from the
+// contract text, stated as one - not a reading of it.
 // `transfer_fee_usd` is an optional off_chain estimate; G4 serves it
 // as a computed value only (live gwei x 21,000 gas x live Coinbase
 // gas-token spot, formula disclosed in the answer and receipt) and
@@ -559,8 +563,20 @@ async function handleGasPriceCore(
   // A COST IN THE GAS TOKEN, NOT ONLY IN DOLLARS (main 23 Dec 18:24Z, from what the field's winner states). The ETH
   // cost follows from the gas price alone (gwei x 21,000 / 1e9), so it is stated even where no verified USD spot exists
   // and the dollar line cannot be; the dollar figure is added in brackets when it does exist.
-  const ethFee = (gasPriceGwei * 21000) / 1e9;
-  const ethClause = testnet || subGwei ? "" : `, so a 21,000-gas transfer costs about ${plain(ethFee)} ETH`;
+  // EXACT, IN THE CHAIN'S OWN TOKEN (reviewer 23 Dec 18:44Z). Two defects in one line: it said ETH on every chain, so
+  // polygon read "0.005775 ETH" beside a dollar figure that only makes sense as POL (a 27,000x discrepancy in one
+  // sentence); and it went through plain(), which only rewrites exponent form, so a float product printed sixteen
+  // significant digits (avalanche: 0.0004200000031500001) claiming precision the read does not have. The cost is exact
+  // from the integer wei the source returned - weiPerGas x 21,000 wei - printed as a decimal with trailing zeros
+  // trimmed, and named with the chain's own gas-token symbol.
+  const exactTokenAmount = (wei: bigint): string => {
+    const unit = 10n ** 18n;
+    const whole = wei / unit;
+    const frac = (wei % unit).toString().padStart(18, "0").replace(/0+$/, "");
+    return frac.length === 0 ? whole.toString() : `${whole}.${frac}`;
+  };
+  const feeInToken = exactTokenAmount(winner.wei * 21000n);
+  const ethClause = testnet || subGwei ? "" : `, so a 21,000-gas transfer costs about ${feeInToken} ${tokenSymbol}`;
   const usdClause = usdFee === null ? "" : ` (~$${plain(usdFee)})`;
   const limitations: string[] = [
     `Gas price: ${votes.replace(/^(\d+)\/(\d+)/, "$1 of $2")}.`,
