@@ -14,8 +14,11 @@ import {queryFallback} from '../core/queryFallback';
 //
 // SOURCE: VIES REST API (ec.europa.eu/taxation_customs/vies/rest-api),
 // keyless, probed live 2026-11-23. VIES covers EU member-state VAT
-// numbers only; parsed nonmember prefixes are REFUSED (422 SCOPE), never
-// guessed against another registry. Malformed identifiers with a vendor trigger
+// numbers only. A member-state prefix is verified there; a country that has a
+// keyless NATIONAL register wired in below (Norway first) is verified from that
+// register and the answer says so in its first sentence; any other country is
+// answered with a scope statement and valid:null, never a 422 and never a guess
+// against a register we cannot read. Malformed identifiers with a vendor trigger
 // disclosed name-only research, never VAT verification.
 //
 // UNPREFIXED NUMBERS (2026-11-28): graded calls supplied a bare national
@@ -47,7 +50,7 @@ import {queryFallback} from '../core/queryFallback';
 // company (VIES name matching is deliberately not queried), and a
 // valid number says nothing about sanctions, solvency or honesty — the
 // answer names all of that. FAIL CLOSED on VIES outage/error (502).
-import { ApiError, badRequest, unprocessable, upstreamUnavailable } from "../core/errors";
+import { ApiError, badRequest, upstreamUnavailable } from "../core/errors";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
 
@@ -418,6 +421,163 @@ async function viesLookup(cc: string, num: string, external?: AbortSignal): Prom
   return { url, body, attempts, vies, fetchedAt };
 }
 
+// ---- NATIONAL VAT REGISTERS OUTSIDE VIES -----------------------------------
+//
+// A COUNTRY THAT WAS NEVER IN VIES IS NOT A SCOPE ERROR (2026-12-23). Norway has never been a VIES member state, so a
+// Norwegian VAT number could only ever leave this intent as a 422 - a guaranteed zero on a field whose registered
+// description is "VAT or tax identifier" with no VIES restriction. The guard was narrower than the contract. Norway's
+// own register is keyless and answers by organisation number, so the ask is answerable without guessing anything: a
+// Norwegian VAT number is the nine-digit organisasjonsnummer with an MVA suffix, which is exactly the key.
+//
+// The map is deliberately small. Adding a country means naming its register, its URL shape and the shape of a valid
+// national number in one place, so an unread register can never be mistaken for an answered one.
+interface NationalVatRegistry {
+  country: string;
+  register: string;
+  /** The register's own name for the identifier, used in the shape refusal. */
+  idName: string;
+  url: (num: string) => string;
+  shape: RegExp;
+  /** Whether the register lists every registered entity, so a 404 is a real negative rather than a partial index. */
+  complete: boolean;
+  vatFlag: (entity: Record<string, unknown>) => boolean;
+  nameOf: (entity: Record<string, unknown>) => string | null;
+  addressOf: (entity: Record<string, unknown>) => string | null;
+}
+const noAddress = (entity: Record<string, unknown>): string | null => {
+  const a = entity.forretningsadresse;
+  if (!a || typeof a !== "object") return null;
+  const r = a as { adresse?: unknown; postnummer?: unknown; poststed?: unknown };
+  const street = Array.isArray(r.adresse) ? r.adresse.filter((x): x is string => typeof x === "string").join(" ") : "";
+  const rest = [r.postnummer, r.poststed].filter((x): x is string => typeof x === "string").join(" ");
+  return [street, rest].filter(Boolean).join(", ").trim() || null;
+};
+export const NATIONAL_VAT_REGISTRIES: Record<string, NationalVatRegistry> = {
+  NO: {
+    country: "Norway",
+    register: "Brønnøysund Register Centre, Enhetsregisteret",
+    idName: "organisasjonsnummer",
+    url: (num) => `https://data.brreg.no/enhetsregisteret/api/enheter/${num}`,
+    shape: /^\d{9}$/,
+    complete: true,
+    vatFlag: (e) => e.registrertIMvaregisteret === true,
+    nameOf: (e) => (typeof e.navn === "string" && e.navn.trim() ? e.navn.trim() : null),
+    addressOf: noAddress,
+  },
+};
+
+interface NationalLookup {
+  url: string; status?: number; body: string; fetchedAt: string;
+  attempts: { status?: number; body: string; error?: string }[];
+  entity: Record<string, unknown> | null; malformed: boolean;
+}
+/** Bounded GET against a national register. A 404 is the register answering, so it is never retried; an abort means
+ *  the register is slower than the whole budget, so retrying only doubles the hang. */
+async function nationalRegistryLookup(reg: NationalVatRegistry, num: string): Promise<NationalLookup> {
+  const url = reg.url(num);
+  const fetchedAt = new Date().toISOString();
+  const attempts: { status?: number; body: string; error?: string }[] = [];
+  let body = "", status: number | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    body = ""; status = undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SOURCE_TIMEOUT_MS);
+    let transportError: string | undefined;
+    try {
+      const res = await fetch(url, { signal: controller.signal, headers: { "User-Agent": UA, Accept: "application/json" } });
+      status = res.status; body = await res.text();
+    } catch (e) { transportError = e instanceof Error ? e.message : "network failure"; }
+    finally { clearTimeout(timer); }
+    attempts.push({ status, body, ...(transportError ? { error: transportError } : {}) });
+    if (!transportError && status !== undefined && status !== 429 && status < 500) break;
+    if (transportError && controller.signal.aborted) break;
+    if (attempt === 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
+  }
+  let entity: Record<string, unknown> | null = null, malformed = false;
+  if (status !== undefined && status >= 200 && status < 300) {
+    try {
+      const parsedBody = JSON.parse(body);
+      if (parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)) entity = parsedBody as Record<string, unknown>;
+      else malformed = true;
+    } catch { malformed = true; }
+  }
+  return { url, status, body, fetchedAt, attempts, entity, malformed };
+}
+
+/** A national-register VAT answer. Every sentence opens by naming the register it came from, because a national
+ *  register's verdict is not a VIES verdict and must never be read as one. */
+async function nationalVatAnswer(
+  reg: NationalVatRegistry, cc: string, num: string, vendor: string | null,
+  inputClass: ReturnType<typeof vendorVatInputClass>,
+): Promise<Record<string, unknown>> {
+  const label = `${cc}${num}`;
+  if (!reg.shape.test(num)) {
+    // A shape refusal is about the number, not about the register: it stays a 400 and never becomes a scope verdict.
+    throw withAnswerClass(badRequest("INVALID_VAT", `vat_number ${label} is not a well-formed ${reg.country} number: the ${reg.idName} is ${reg.idName === "organisasjonsnummer" ? "nine digits" : "a fixed shape"}, optionally with the MVA suffix`), INTENT, inputClass);
+  }
+  const lookup = await nationalRegistryLookup(reg, num);
+  const asOf = new Date().toISOString();
+  const head = `${reg.country} is not a VIES member state: this is ${reg.country}'s national VAT register, ${reg.register}, not VIES.`;
+  const answered = lookup.status !== undefined && lookup.status >= 200 && lookup.status < 300 && lookup.entity !== null;
+  const notFound = lookup.status === 404;
+  if (answered || notFound) {
+    const entity = lookup.entity;
+    const vatRegistered = entity ? reg.vatFlag(entity) : false;
+    const name = entity ? reg.nameOf(entity) : null;
+    const address = entity ? reg.addressOf(entity) : null;
+    const valid = answered ? vatRegistered : false;
+    const who = vendor ?? "unspecified vendor";
+    const answer = answered
+      ? vatRegistered
+        ? `${head} VAT number ${label} is registered in ${reg.country}'s VAT register (checked ${asOf})${name ? `, registered to ${name}${address ? `, ${address}` : ""}` : ""}. The register confirms the number's VAT registration; it does not confirm that "${who}" is that company, and validity says nothing about sanctions, solvency or honesty.`
+        : `${head} No VAT registration is recorded for ${label} (checked ${asOf}): ${reg.register} has ${name ? `the entity ${name}${address ? `, ${address}` : ""}` : "an entity under that number"}, but it is not registered in the ${reg.country} VAT register. That is a registry answer about the number, not a judgment about "${who}" as a business.`
+      : `${head} No entity with ${reg.idName} ${num} is in ${reg.register}, which ${reg.complete ? `lists every registered ${reg.country} entity` : "is the register for that number"}, so ${label} is not a registered ${reg.country} VAT number (checked ${asOf}). That is a real negative from a register that answered, not a timeout and not a guess.`;
+    const evidence = JSON.stringify({
+      vendor_queried: vendor, vat_number: label, register: reg.register, registry_url: lookup.url,
+      valid, registered_name: name, registered_address: address,
+      vat_register_flag: entity ? entity.registrertIMvaregisteret ?? null : null,
+      scope: `${reg.country}'s national VAT register confirms the VAT registration; it is not VIES, it does not confirm the vendor string is that company, and it says nothing about sanctions, solvency or honesty`,
+      upstream: { url: lookup.url, status: lookup.status, body: lookup.body, attempts: lookup.attempts },
+      fetched_at: lookup.fetchedAt,
+    });
+    const receipt = makeReceipt(INTENT, lookup.url, evidence,
+      notFound
+        ? `${reg.register} answered HTTP 404 for ${num}: a real negative from the register; exact upstream body embedded in receipted evidence`
+        : `single keyless ${reg.register} lookup; exact upstream body embedded in receipted evidence`);
+    receipt.fetched_at = lookup.fetchedAt;
+    try { await saveReceipt(receipt, evidence); } catch {
+      throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
+    }
+    return withAnswerClass({
+      intent: INTENT, vendor: vendor ?? null, vat_number: label, valid, receipt,
+      registered_name: name, registered_address: address, vat_register: reg.register,
+      answer, verdict: "verified", confidence: 0.9,
+      source: `${reg.register} ${lookup.url} (fetched ${lookup.fetchedAt}; exact body in receipt); ${reg.country} is not a VIES member state, so no VIES lookup ran`,
+    }, INTENT, { ...inputClass, vies_outcome: valid ? "valid" : "invalid" });
+  }
+  // The register did not answer: a 200 with valid null, the same shape as the VIES outage degradation. Never a 422 for
+  // a country we do read, and never a 5xx for an unreachable register.
+  const attemptsMade = lookup.attempts.length;
+  const attemptPhrase = ` after ${attemptsMade} ${attemptsMade === 1 ? "attempt" : "attempts"}`;
+  const why = lookup.malformed ? `answered with a body this service could not read${attemptPhrase}` : `did not answer${attemptPhrase}`;
+  const limitation = `${head} ${reg.register} ${why}, so no validity verdict is given: ${label} is neither confirmed nor denied as registered.`;
+  if (vendor) {
+    const named = await vendorNameChecks(vendor, undefined, {
+      vatNumber: label,
+      probeNote: `the ${reg.register} lookup for ${label} did not answer${attemptPhrase}, so the VAT number was not checked and no validity verdict is given`,
+    });
+    return withAnswerClass({ ...named, answer: `${limitation} ${String(named.answer ?? "")}`, vat_register: reg.register, vat_number: label },
+      INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
+  }
+  return withAnswerClass({
+    intent: INTENT, vendor: null, vat_number: label, valid: null, receipt: null, vat_register: reg.register,
+    answer: `${limitation} No vendor name was supplied, so no name research was attempted.`,
+    verdict: "unverified", confidence: 0,
+    source: `no registry answer for ${label}; ${reg.register} ${why}; nothing inferred`,
+  }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
+}
+
 /**
  * A bare number whose format fits two to six member states: ask each of them and
  * decide only from the replies. One valid state names the country. Anything else
@@ -564,8 +724,21 @@ export async function handleVendorVerify(query: Record<string, string | undefine
       source: `format and UK modulus-97 checksum only at ${asOfGb}; VIES scope excludes GB since 2021-01-01; no registry lookup ran`,
     };
   }
+  // A country with a keyless national register is verified from that register, before any VIES scope question is asked.
+  const nationalRegistry = NATIONAL_VAT_REGISTRIES[parsed.cc];
+  if (nationalRegistry) return nationalVatAnswer(nationalRegistry, parsed.cc, parsed.num, vendor || null, inputClass);
   if (!VIES_STATES.has(parsed.cc)) {
-    throw unprocessable("VIES_SCOPE", `${parsed.cc} is not a VIES member-state code; only VIES-supported VAT numbers are served; GB HMRC lookup required authentication in the live probe, so no result is guessed`);
+    // THE SCOPE STATEMENT REPLACES THE REFUSAL (2026-12-23). A 422 on a country that was never in VIES is a certain zero
+    // on a field that pays, and the ask shape always allows the honest version: we hold the country and the number, so
+    // we can say what this service can read and what it cannot, with valid null rather than false. GB set this precedent
+    // on 2021-01-01 and it has been the right shape ever since; this extends it to every country we cannot read.
+    const asOfScope = new Date().toISOString();
+    return withAnswerClass({
+      intent: INTENT, vendor: vendor || null, vat_number: `${parsed.cc}${parsed.num}`, valid: null, receipt: null,
+      answer: `${parsed.cc} is not a VIES member state, and no national VAT register for ${parsed.cc} is wired into this service, so no registry lookup ran at ${asOfScope} and no validity verdict exists for ${parsed.cc}${parsed.num}. valid is null, not false: this is a statement about which registers this service can read, not a finding about the number. Closing it needs a keyless national VAT register for ${parsed.cc} that answers by the national number.`,
+      verdict: "unverified", confidence: 0,
+      source: `no registry for ${parsed.cc} is wired in; VIES covers EU member states only; no lookup ran at ${asOfScope}`,
+    }, INTENT, { ...inputClass, vies_outcome: "unavailable", vat_status: "not_established" });
   }
   let lookup: ViesLookup;
   try {
