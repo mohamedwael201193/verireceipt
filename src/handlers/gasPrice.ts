@@ -288,10 +288,10 @@ function resolveQuorum(
   return { ...pair, note };
 }
 
-interface Round {
-  successes: GasLeg[];
-  errored: number;
-}
+// A leg can be absent from BOTH counts: successes holds legs that answered and errored counts rejections, so a leg still
+// in flight when the round resolved early is in neither. That is deliberate - it did not answer and it did not fail - and
+// it is why the answer's vote count can read 2/3 on a three-leg chain.
+interface Round { successes: GasLeg[]; errored: number; early: boolean }
 
 /**
  * One round over every leg of the chain, polled together. Never throws. A leg that hangs costs its own budget
