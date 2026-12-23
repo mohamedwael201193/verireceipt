@@ -2438,7 +2438,8 @@ describe('handleTvl refusal matrix (400 / 422 / 502)', () => {
         expect(out.upstream_failure).toBe(`http_${status}`);
         expect(out.tvl_usd).toBeNull();
         expect(out.measured).toBe(false);
-        expect(String(out.answer)).toMatch(/the total could not be verified for that protocol\.$/);
+expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+        expect(String(out.answer)).not.toContain('could not be verified');
       }
     }
     await __awaitTvlProtocolFillForTests();
@@ -4612,7 +4613,8 @@ describe('handleTvl /tvl primary path (A5-fix)', () => {
       expect(out.data_status).toBe('upstream_unavailable');
       expect(out.upstream_failure).toBe('http_500');
       expect(out.tvl_usd).toBeNull();
-      expect(String(out.answer)).toBe('Aave V3: the total could not be verified for that protocol.');
+expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+      expect(String(out.answer)).not.toContain('could not be verified');
     });
 
     it('a fallback call warms the split cache: the next primary call serves chain_tvl_usd', async () => {
@@ -5484,7 +5486,8 @@ describe('upstream outage: the row carries an answer, not an error', () => {
     expect(out.data_status).toBe('upstream_unavailable');
     expect(out.upstream_failure).toBe('transport_error');
     expect(out.measured).toBe(false);
-    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+    expect(String(out.answer)).not.toContain('could not be verified');
     expect(out.receipt).toBeTruthy();
     await __awaitTvlProtocolFillForTests();
   });
@@ -5494,7 +5497,8 @@ describe('upstream outage: the row carries an answer, not an error', () => {
     expect(out.data_status).toBe('upstream_unavailable');
     expect(out.upstream_failure).toBe('http_503');
     expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_HTTP_503');
-    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+    expect(String(out.answer)).not.toContain('could not be verified');
     await __awaitTvlProtocolFillForTests();
   });
 });
@@ -5568,7 +5572,8 @@ describe('the answer never claims liveness it does not have', () => {
     expect(out.upstream_failure).toBe('timeout');
     expect(out.reason_code).toBe('DEFILLAMA_UNAVAILABLE_TIMEOUT');
     expect(out.tvl_usd).toBeNull();
-    expect(out.answer).toBe('Ethereum: the total could not be verified for that protocol.');
+expect(String(out.answer)).toMatch(/^DeFiLlama (did not answer in time|did not answer within the request budget|could not be reached|answered HTTP \d+) for "[^"]+", so the total value locked could not be read\.$/);
+    expect(String(out.answer)).not.toContain('could not be verified');
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((u) => u.startsWith('https://api.llama.fi/'))).toBe(true);
     await __awaitTvlProtocolFillForTests();
@@ -5589,7 +5594,9 @@ describe('the absence claim is stored, not just asserted', () => {
     // receipt is stored: an absence claim nobody can check afterwards is the thing we stopped doing today.
     expect(out.data_status).toBe('protocol_not_carried_by_provider');
     expect(out.receipt_stored).toBe(true);
-    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    // The provider's own words are in hand on this path, so the answer quotes them and names the ask.
+    expect(String(out.answer)).toMatch(/^DeFiLlama answered ".*Protocol not found.*" for "aave-v3", so there is no total value locked to report for it\.$/);
+    expect(String(out.answer)).not.toContain('could not be verified');
     expect(out.receipt).toBeTruthy();
     await __awaitTvlProtocolFillForTests();
   });
