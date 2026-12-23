@@ -30,9 +30,6 @@ set -u
 # A pipeline's status is its first failing command's (main 23 Dec 17:51Z): `push | tail -2` reported tail's
 # status, so a rejected push stopped nothing.
 set -o pipefail
-# Resolve the script's own directory BEFORE any cd (the deploy cd's into REPO, which would make a relative gate path
-# look missing and refuse every deploy).
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 BRANCH=${1:?branch}
 SHA=${2:?short sha}
 REPO=${REPO:-/tmp/vr/wtAns}
@@ -72,12 +69,17 @@ fi
 # The class is DECLARED, and the gate checks the rule for that class. WINDOW_CLASS defaults to pre-edge because that is
 # the rule every queued window uses; a mid-epoch deploy must say so out loud.
 WINDOW_CLASS=${WINDOW_CLASS:-pre-edge}
-# THE GATE COMES FROM THE LANDED SCRIPT (parent, 22 Dec). The tooling copy drifted once and that drift is how the class
-# gate went two days without being in main. There is no fallback: if the repo does not carry scripts/deploy-gate.sh, this
-# refuses rather than silently using a second copy.
-GATE_LIB="${REPO}/scripts/deploy-gate.sh"
-if [ ! -f "$GATE_LIB" ]; then echo "REFUSING: the window gate $GATE_LIB is missing; a gate that cannot run is not a gate that passed."; exit 1; fi
-. "$GATE_LIB"
+# THE GATE MUST BE THE LANDED COPY, FROM MAIN (main 23 Dec 17:58Z). It used to be sourced from the script's own
+# directory - whatever worktree happened to hold it - so the guard that decides whether a window is legal could be an
+# unreviewed copy sitting in the branch being deployed. It now comes from origin/main, and nothing else may supply it.
+git fetch -q origin || exit 1
+GATE_SHA=$(git rev-parse --short=7 origin/main)
+GATE_FILE="/tmp/vr/gate-${GATE_SHA}.sh"
+mkdir -p /tmp/vr || exit 1
+git show origin/main:scripts/deploy-gate.sh > "$GATE_FILE" || { echo "REFUSING: origin/main does not carry scripts/deploy-gate.sh; a gate that cannot be read is not a gate that passed."; exit 1; }
+if [ ! -s "$GATE_FILE" ]; then echo "REFUSING: the gate written from origin/main is empty."; exit 1; fi
+. "$GATE_FILE"
+echo "== gate sourced from origin/main (${GATE_SHA}) -> ${GATE_FILE}"
 GATE_OUT=$(deploy_window_gate "$WINDOW_CLASS" "$LEFT"); GATE_RC=$?
 echo "$GATE_OUT"
 if [ "$GATE_RC" -ne 0 ]; then
@@ -103,31 +105,33 @@ echo "== serving sha (rollback target): $ROLLBACK_SHA"
 # A verifier that cannot run is not a verifier that passed (parent 07:48Z 18 DEC).
 if [ ! -f "$VERIFY" ]; then echo "REFUSING: the verify table $VERIFY is missing; a verifier that cannot run is not a verifier that passed."; exit 1; fi
 
-git fetch -q origin || exit 1
 git checkout -q "$BRANCH" || exit 1
 HEAD_SHA=$(git rev-parse --short=7 HEAD)
 # Accept either the abbreviated or the full sha: a correct argument must never be refused.
 if [ "$HEAD_SHA" != "$SHA" ] && [ "${SHA#"$HEAD_SHA"}" = "$SHA" ]; then echo "REFUSING: $BRANCH is at $HEAD_SHA, expected $SHA"; exit 1; fi
 FULL=$(git rev-parse HEAD)
+# THE FOUR GATES MUST BE IN THE LANDED COPY (main 23 Dec 17:58Z). The window gate has been in main for days; the
+# containment, contains-live, push and final gates are landing in THIS branch, so for the one window that lands them
+# main cannot carry them yet. That window names the sha it deploys in BOOTSTRAP_GATE_SHA and gets the worktree copy,
+# loudly and only for that sha. Any other window is refused, because a gate sourced from anywhere but main is not a guard.
+if ! command -v deploy_containment_gate >/dev/null || ! command -v deploy_contains_live_gate >/dev/null || ! command -v deploy_push_gate >/dev/null || ! command -v deploy_final_gate >/dev/null; then
+  if [ "${BOOTSTRAP_GATE_SHA:-}" = "$FULL" ]; then
+    echo "== WARNING: BOOTSTRAP GATE. origin/main's deploy-gate.sh does not carry the containment/contains-live/push/final gates. This window deploys $FULL, the sha that lands them, and BOOTSTRAP_GATE_SHA names it. Sourcing the worktree copy at ${REPO}/scripts/deploy-gate.sh for this window only."
+    . "${REPO}/scripts/deploy-gate.sh" || exit 1
+  else
+    echo "REFUSING: origin/main's deploy-gate.sh does not carry the containment/contains-live/push/final gates, and BOOTSTRAP_GATE_SHA does not name this deploy ($FULL). The guard must be the landed copy."
+    exit 1
+  fi
+fi
 # CONTAINMENT AGAINST LIVE MAIN (main 23 Dec 17:51Z), BEFORE the trigger: the deploy posts the BRANCH sha, so a tree
 # that does not contain main is served live while main stays put. Checked against origin/main fetched above.
 LIVE_MAIN=$(git rev-parse origin/main 2>/dev/null)
 deploy_containment_gate "$LIVE_MAIN" "$FULL" || exit 1
-# CONTAINS-LIVE CHECK (parent 12:25Z 20 DEC), standing, alongside the ancestry test: a cleared sha is cleared for the
-# TREE it was cleared on. If live has moved since, deploying the cleared sha silently REVERTS whatever shipped after it.
-# Twice today a cleared branch did not contain live (event-ask-fingerprint, grid-word-problem) and both would have
-# reverted a shipped change. Refuse and print what would be lost.
-if git cat-file -e "${LIVE_SHA}^{commit}" 2>/dev/null; then
-  if ! git merge-base --is-ancestor "$LIVE_SHA" "$FULL"; then
-    echo "REFUSING: the serving sha $LIVE_SHA is NOT an ancestor of $FULL ($BRANCH). Deploying it would revert what shipped after live:"
-    git diff --stat "$FULL" "$LIVE_SHA" | tail -12
-    echo "Rebase onto $LIVE_SHA, re-gate, push to a NEW branch name, and get the reviewer to confirm the new sha."
-    exit 1
-  fi
-  echo "== contains-live ok: serving sha $LIVE_SHA is an ancestor of $FULL"
-else
-  echo "== contains-live check skipped: serving sha $LIVE_SHA is not in this clone (fetch it before trusting a deploy)"
-fi
+# CONTAINS-LIVE CHECK (parent 12:25Z 20 DEC; fail-closed since main 23 Dec 17:58Z). A cleared sha is cleared for the
+# TREE it was cleared on, so if live has moved since, deploying the cleared sha silently REVERTS what shipped after it.
+# An unknown serving sha used to print "check skipped" and continue to the trigger; it now refuses, because a guard that
+# fails open on a read it could not make is not a guard.
+deploy_contains_live_gate "$LIVE_SHA" "$FULL" || exit 1
 
 echo "== trigger deploy of $SHA (main is NOT touched yet)"
 DEPLOY=$(curl -sK "$CURLRC" -X POST "https://api.render.com/v1/services/$SVC/deploys" \

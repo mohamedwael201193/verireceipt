@@ -6,7 +6,7 @@
 // These tests run the REAL gate script and a REAL git repository, not a copy of the logic. Each one asserts the
 // fixture's own shape first, so a gate that passes because the fixture was wrong cannot pass here.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -133,5 +133,66 @@ describe("a window cannot end successfully while claiming a build that is not se
   it("fails when either sha is unreadable", () => {
     expect(run(dir, `. "${GATE}"; deploy_final_gate "" ${live}`).rc).toBe(1);
     expect(run(dir, `. "${GATE}"; deploy_final_gate ${live} ""`).rc).toBe(1);
+  });
+});
+
+describe("contains-live: the serving sha must be an ancestor, and an unknown one is a refusal", () => {
+  const { dir, base, live, descendant } = fixture();
+  it("passes when the serving sha is an ancestor of the candidate", () => {
+    const r = run(dir, `. "${GATE}"; deploy_contains_live_gate ${live} ${descendant}`);
+    expect(r.rc).toBe(0);
+    expect(r.out).toContain("contains-live ok");
+  });
+  it("REFUSES the revert shape: a candidate that is behind the serving sha", () => {
+    const r = run(dir, `. "${GATE}"; deploy_contains_live_gate ${descendant} ${base}`);
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("NOT an ancestor");
+  });
+  it("REFUSES an unknown serving sha instead of skipping the check and continuing", () => {
+    const r = run(dir, `. "${GATE}"; deploy_contains_live_gate 1111111111111111111111111111111111111111 ${descendant}`);
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("not a commit in this clone");
+    expect(r.out).not.toContain("skipped");
+  });
+  it("refuses an empty sha on either side", () => {
+    expect(run(dir, `. "${GATE}"; deploy_contains_live_gate "" ${descendant}`).rc).toBe(1);
+    expect(run(dir, `. "${GATE}"; deploy_contains_live_gate ${live} ""`).rc).toBe(1);
+  });
+});
+
+// THE WIRING, TESTED (main 23 Dec 17:58Z): deleting the call at :133 left the suite 11/11 green, which is the decoration
+// problem in the instrument that enforces every other rule. This cannot prove behaviour; it stops a silent deletion,
+// which is the failure mode that matters.
+describe("the script calls the gates, so a deleted call cannot stay green", () => {
+  const src = readFileSync(join(__dirname, "../scripts/deploy.sh"), "utf8");
+  const lines = src.split("\n");
+  const at = (needle: string) => lines.findIndex((l) => l.includes(needle));
+
+  it("calls all four gates and the contains-live check", () => {
+    for (const call of [
+      'deploy_containment_gate "$LIVE_MAIN" "$FULL"',
+      'deploy_contains_live_gate "$LIVE_SHA" "$FULL"',
+      'deploy_push_gate "$PUSH_RC"',
+      'deploy_final_gate "$MAIN_AFTER" "$FULL"',
+    ]) {
+      expect(at(call), `missing call: ${call}`).toBeGreaterThan(-1);
+    }
+  });
+
+  it("calls containment BEFORE the Render trigger", () => {
+    const containment = at('deploy_containment_gate "$LIVE_MAIN" "$FULL"');
+    const trigger = at("== trigger deploy of");
+    expect(containment).toBeGreaterThan(-1);
+    expect(trigger).toBeGreaterThan(-1);
+    expect(containment).toBeLessThan(trigger);
+  });
+
+  it("sources the gate from origin/main, never from the worktree copy", () => {
+    expect(src).toContain("git show origin/main:scripts/deploy-gate.sh");
+    expect(src).not.toContain('GATE_LIB="${REPO}/scripts/deploy-gate.sh"');
+  });
+
+  it("no longer skips the contains-live check when the serving sha is unknown", () => {
+    expect(src).not.toContain("contains-live check skipped");
   });
 });

@@ -117,3 +117,25 @@ deploy_final_gate() {
   echo "== MAIN HEAD == DEPLOYED SHA"
   return 0
 }
+
+# THE SERVING SHA MUST BE AN ANCESTOR OF THE CANDIDATE, AND AN UNKNOWN SERVING SHA IS A REFUSAL (main 23 Dec 17:58Z).
+# This check used to print "contains-live check skipped" and continue to the trigger when the serving sha was not a
+# commit in the clone - a guard failing open on a read it could not make, which this file's own standard forbids.
+deploy_contains_live_gate() {
+  local serving="$1" candidate="$2"
+  if [ -z "$serving" ] || [ -z "$candidate" ]; then
+    echo "REFUSING: contains-live needs both the serving sha and the candidate sha; one of them was empty."
+    return 1
+  fi
+  if ! git cat-file -e "${serving}^{commit}" 2>/dev/null; then
+    echo "REFUSING: the serving sha ${serving} is not a commit in this clone, so the check that the candidate does not revert it cannot run. Fetch it before trusting a deploy."
+    return 1
+  fi
+  if ! git merge-base --is-ancestor "$serving" "$candidate"; then
+    echo "REFUSING: the serving sha ${serving} is NOT an ancestor of ${candidate}. Deploying it would revert what shipped after live:"
+    git diff --stat "$candidate" "$serving" | tail -12
+    return 1
+  fi
+  echo "== contains-live ok: serving sha ${serving} is an ancestor of ${candidate}"
+  return 0
+}
