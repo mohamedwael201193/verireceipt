@@ -517,7 +517,9 @@ async function nationalVatAnswer(
     throw withAnswerClass(badRequest("INVALID_VAT", `vat_number ${label} is not a well-formed ${reg.country} number: the ${reg.idName} is ${reg.idName === "organisasjonsnummer" ? "nine digits" : "a fixed shape"}, optionally with the MVA suffix`), INTENT, inputClass);
   }
   const lookup = await nationalRegistryLookup(reg, num);
-  const asOf = new Date().toISOString();
+  // "checked" names the moment the register was read, not the moment the sentence was built: the two differ by the
+  // time the evidence and the receipt take, and a timestamp in an answer is a claim about the read.
+  const asOf = lookup.fetchedAt;
   const head = `${reg.country} is not a VIES member state: this is ${reg.country}'s national VAT register, ${reg.register}, not VIES.`;
   const answered = lookup.status !== undefined && lookup.status >= 200 && lookup.status < 300 && lookup.entity !== null;
   const notFound = lookup.status === 404;
