@@ -4,6 +4,7 @@
 // BBC bodies cache60seconds with original acquisition time in evidence.
 // GDELT is omitted from this hot path; NEWS_SEARCH_GENERAL is unchanged.
 import { badRequest, upstreamUnavailable } from "../core/errors";
+import { NEWS_QUERY_MAX_CHARS, unwrapAskQuery } from "./newsSearch";
 import { missingParamAnswer, param } from "../core/params";
 import { envelope, makeReceipt } from "../core/receipt";
 import { saveReceipt } from "../core/storage";
@@ -102,8 +103,8 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // region is asking the same question, and a request with none of them gets the
   // same measured-nothing answer the other intents give rather than a 400: a 4xx
   // on a shape a caller plausibly sends counts as no answer at all.
-  const supplied = param(query, "topic", "query", "q", "subject", "region")?.trim();
-  if (!supplied) {
+  const suppliedRaw = param(query, "topic", "query", "q", "subject", "region")?.trim();
+  if (!suppliedRaw) {
     return missingParamAnswer(INTENT, "topic", ["topic", "query", "q", "subject", "region"],
       "send the topic or region to get headlines for, e.g. technology, business, world, health",
       { topic: null, top_headline: null, headlines: [] as string[], urls: [] as string[], window: null });
@@ -111,10 +112,18 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // The topic the question names is searched instead of the sentence that carries it; the length
   // limit applies to what is actually sent upstream, so a long question with a short topic is
   // answered rather than refused.
+  // The same envelope form NEWS_SEARCH unwraps, with the key this intent actually reads. Until now the wrapper's
+  // own length counted against the cap, so an envelope carrying a short topic could be refused on the length of
+  // the sentence that delivered it.
+  const supplied = unwrapAskQuery(suppliedRaw, ["topic", "query", "q"]).query;
   const derivedTopic = topicFromText(supplied);
   const topic = derivedTopic ?? supplied;
   const topicSource: "parameter" | "question_text" = derivedTopic ? "question_text" : "parameter";
-  if (topic.length > 120) throw badRequest("TOPIC_TOO_LONG", "topic must be at most 120 characters");
+  // The cap is the shared news cap, not a private 120: NEWS_SEARCH was raised to NEWS_QUERY_MAX_CHARS on 22 Dec
+  // because the pool sends topics and queries in that range and the cap turned answerable asks into zeros, and
+  // this intent kept its own 120 while that shipped. The guard is on what is actually sent upstream, after the
+  // envelope is unwrapped and the topic derived, so a long question with a short topic is answered.
+  if (topic.length > NEWS_QUERY_MAX_CHARS) throw badRequest("TOPIC_TOO_LONG", `topic must be at most ${NEWS_QUERY_MAX_CHARS} characters`);
   let windowHours = 24;
   if (query.window_hours !== undefined && query.window_hours.trim() !== "") {
     const w = Number(query.window_hours);
