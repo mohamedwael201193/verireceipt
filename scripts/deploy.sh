@@ -117,6 +117,7 @@ FULL=$(git rev-parse HEAD)
 if ! command -v deploy_containment_gate >/dev/null || ! command -v deploy_contains_live_gate >/dev/null || ! command -v deploy_push_gate >/dev/null || ! command -v deploy_final_gate >/dev/null; then
   if [ "${BOOTSTRAP_GATE_SHA:-}" = "$FULL" ]; then
     echo "== WARNING: BOOTSTRAP GATE. origin/main's deploy-gate.sh does not carry the containment/contains-live/push/final gates. This window deploys $FULL, the sha that lands them, and BOOTSTRAP_GATE_SHA names it. Sourcing the worktree copy at ${REPO}/scripts/deploy-gate.sh for this window only."
+    echo "== BOOTSTRAP GATE FIRED for ${FULL}: the gate is the reviewed worktree copy because main cannot carry the four gates until this window lands them, and BOOTSTRAP_GATE_SHA equals this deploy exactly. Exactly one window is expected to print this line; the commit that follows this one deletes the path."
     . "${REPO}/scripts/deploy-gate.sh" || exit 1
   else
     echo "REFUSING: origin/main's deploy-gate.sh does not carry the containment/contains-live/push/final gates, and BOOTSTRAP_GATE_SHA does not name this deploy ($FULL). The guard must be the landed copy."

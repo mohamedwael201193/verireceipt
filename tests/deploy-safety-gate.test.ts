@@ -195,4 +195,10 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
   it("no longer skips the contains-live check when the serving sha is unknown", () => {
     expect(src).not.toContain("contains-live check skipped");
   });
+
+  it("the bootstrap is CHECKED against the deployed sha, not merely named", () => {
+    // main 23 Dec 18:01Z: a bootstrap that can be pointed at any sha is a permanent override wearing a temporary name.
+    expect(src).toContain('[ "${BOOTSTRAP_GATE_SHA:-}" = "$FULL" ]');
+    expect(src).toContain("BOOTSTRAP GATE FIRED");
+  });
 });
