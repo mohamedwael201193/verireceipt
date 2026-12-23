@@ -27,6 +27,7 @@ import { sha256Hex } from "../src/core/receipt";
 import { getReceiptEvidence } from "../src/core/storage";
 import { CHAIN_RPCS } from "../src/config/chains";
 import { handleGasPrice, INTENT } from "../src/handlers/gasPrice";
+import { resetGasContextBudgetForTests } from "../src/handlers/gasFeeContext";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -79,6 +80,22 @@ function expectUnmeasured(out: Record<string, unknown>, code: string): void {
 // G4: what the Coinbase gas-token spot leg serves. "ok" serves a fixed
 // 3000 USD; "http" a 503; "throw" a network error; "badjson" unparseable.
 let spotOutcome: StubOutcome = { kind: "spot", value: "3000" };
+/** Fee-context base fee. Default "throw": the pre-existing cases were written when no context resolved, and a stub
+ *  that silently starts resolving one would change their receipt hashes for reasons unrelated to what they test. */
+let contextOutcome = "throw";
+
+/** A streaming body, because the fee-context reader consumes response.body.getReader() rather than text(). */
+function bodyOf(text: string): { getReader: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }>; cancel: () => Promise<void>; releaseLock: () => void } } {
+  const bytes = new TextEncoder().encode(text);
+  let sent = false;
+  return {
+    getReader: () => ({
+      read: async () => (sent ? { done: true } : ((sent = true), { done: false, value: bytes })),
+      cancel: async () => {},
+      releaseLock: () => {},
+    }),
+  };
+}
 
 function stubGasFetch(
   chain: string,
@@ -103,11 +120,24 @@ function stubGasFetch(
         text: async () => JSON.stringify({ data: { base: "ETH", currency: "USD", amount: o.value ?? "3000" } }),
       } as Response;
     }
+    // The fee-context read: a fixed block two below DEFAULT_HEIGHT, the same hash and base fee on every leg so the
+    // context resolves, and a suggested priority fee. Tests that want no context set contextOutcome to "throw".
+    if (String(init?.body ?? "").includes("eth_getBlockByNumber")) {
+      if (contextOutcome === "throw") throw new Error("socket hangup");
+      const block = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { number: "0xfffffe", hash: `0x${"ab".repeat(32)}`, baseFeePerGas: contextOutcome } });
+      return { ok: true, status: 200, text: async () => block, body: bodyOf(block) } as unknown as Response;
+    }
+    if (String(init?.body ?? "").includes("eth_maxPriorityFeePerGas")) {
+      if (contextOutcome === "throw") throw new Error("socket hangup");
+      const tip = JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x5f5e100" });
+      return { ok: true, status: 200, text: async () => tip, body: bodyOf(tip) } as unknown as Response;
+    }
     // The height call is per leg and outside the per-round price queue: it answers the same on every round.
     if (String(init?.body ?? "").includes("eth_blockNumber")) {
       const h = heights[String(url)] ?? DEFAULT_HEIGHT;
       if (h === "throw") throw new Error("socket hangup");
-      return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result: h }) } as Response;
+      const head = JSON.stringify({ jsonrpc: "2.0", id: 1, result: h });
+      return { ok: true, status: 200, text: async () => head, body: bodyOf(head) } as unknown as Response;
     }
     const queue = queues.get(String(url));
     const outcome = queue && queue.length > 0 ? (queue.length > 1 ? queue.shift()! : queue[0]) : undefined;
@@ -137,6 +167,7 @@ function stubGasFetch(
 
 afterEach(() => {
   spotOutcome = { kind: "spot", value: "3000" };
+  contextOutcome = "throw";
   vi.unstubAllGlobals();
 });
 
@@ -370,7 +401,8 @@ describe("G3: implausible zero fails closed on every chain (stubbed fetch)", () 
     expect(answer).toContain("0.00600214 gwei");
     expect(answer).toContain("(6002140 wei per gas)");
     // The dollar line, the source and the read timestamp are kept, not replaced by the precision.
-    expect(answer).toContain("21,000-gas transfer costs about $");
+    expect(answer).toContain("21,000-gas transfer costs about ");
+    expect(answer).toContain(" ETH (~$");
     expect(answer).toContain("Read at ");
   });
 
@@ -566,4 +598,40 @@ describe("G4 transfer_fee_usd (stubbed fetch)", () => {
     expect(res.transfer_fee_usd).toBe(0.021);
     expect(String((res.limitations as string[]).join(" "))).toContain("AVAX $40");
   });
+});
+
+// THE EXPANDED GAS SENTENCE (main 23 Dec 18:24Z). The field's winner on {"chain":"ethereum"} carries no wei at all and
+// instead states the base/priority split, the block, the source and a cost in ETH. These cases pin that shape, and pin
+// that the sentence names the block its fee context came from - a separate fixed-block read, never the same block.
+describe("the sentence states the fee context, the source and a cost in ETH", () => {
+  it("states the base/priority split at its own block, the source and an ETH cost", async () => {
+    resetGasContextBudgetForTests();
+    contextOutcome = "0x3b9aca00";
+    stubGasFetch("ethereum", Object.fromEntries(ETH.map((url: string) => [url, { kind: "ok", value: "0x3b9aca00" } as StubOutcome])));
+    const res = (await handleGasPrice({ chain: "ethereum" })) as Record<string, unknown>;
+    const answer = String(res.answer);
+    // The scored value still leads, printed as the field holds it.
+    expect(answer.startsWith("Gas price on ethereum: 1 gwei")).toBe(true);
+    // The cost in the gas token, with the dollar figure in brackets beside it.
+    expect(answer).toContain("costs about 0.000021 ETH (~$");
+    // The split, at the block the context was read at, with the separate-read fact attached.
+    expect(answer).toContain("the fee context at block 16777214");
+    expect(answer).toContain("a separate fixed-block read, not this block");
+    expect(answer).toContain("base fee of 1 gwei");
+    expect(answer).toContain("suggested priority fee of 0.1 gwei");
+    // The source is named in the sentence, not only in the receipt.
+    expect(answer).toContain(`Source: ${ETH[0]}`);
+  }, 15000);
+
+  it("says no context was available and states no base or priority number when none agreed", async () => {
+    contextOutcome = "throw";
+    stubGasFetch("ethereum", Object.fromEntries(ETH.map((url: string) => [url, { kind: "ok", value: "0x3b9aca00" } as StubOutcome])));
+    const res = (await handleGasPrice({ chain: "ethereum" })) as Record<string, unknown>;
+    const answer = String(res.answer);
+    expect(answer).toContain("no agreeing fixed-block fee context was available");
+    expect(answer).not.toContain("base fee of");
+    expect(answer).not.toContain("priority fee of");
+    // The ETH cost does not depend on the context, so it survives its absence.
+    expect(answer).toContain("costs about 0.000021 ETH");
+  }, 15000);
 });
