@@ -64,7 +64,12 @@ describe('GB VAT numbers outside VIES', () => {
     expect(out.verdict).toBe('unverified');
   });
 
-  it('leaves a non-VIES, non-UK number as the existing scope refusal', async () => {
-    await expect(handleVendorVerify({ vat_number: 'US123456789' })).rejects.toMatchObject({ status: 422, code: 'VIES_SCOPE' });
+  // The GB shape became the rule for every country this service cannot read (2026-12-23): the scope statement and
+  // valid:null, not a 422. GB is still the precedent this file was written for.
+  it('answers a non-VIES, non-UK number with the same scoped shape, not a refusal', async () => {
+    const out: any = await handleVendorVerify({ vat_number: 'US123456789' });
+    expect(out).toMatchObject({ valid: null, verdict: 'unverified', vat_number: 'US123456789' });
+    expect(String(out.answer)).toContain('valid is null, not false');
+    expect(String(out.source)).toContain('no registry for US is wired in');
   });
 });

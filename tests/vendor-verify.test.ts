@@ -53,9 +53,17 @@ describe("VENDOR_VERIFY_GENERAL", () => {
     expect(result.valid).toBe(true);
     expect(requested[0]).toContain("/ms/LU/vat/26375245");
   });
-  it("non-EU country codes are refused 422 (no other registry is guessed)", async () => {
-    stub();
-    await expect(handleVendorVerify({ vendor: "X", vat_number: "US123456789" })).rejects.toMatchObject({ status: 422, code: "VIES_SCOPE" });
+  // A 422 here was a certain zero on a field that pays (2026-12-23): the ask shape always allows the honest version,
+  // which says which registers this service can read and leaves valid null rather than false. No other registry is
+  // guessed - the answer states that none is wired in.
+  it("a non-EU country code answers a scope statement with valid null, and guesses no registry", async () => {
+    const f = stub();
+    const out: any = await handleVendorVerify({ vendor: "X", vat_number: "US123456789" });
+    expect(out).toMatchObject({ valid: null, verdict: "unverified" });
+    expect(String(out.answer)).toContain("US is not a VIES member state");
+    expect(String(out.answer)).toContain("no national VAT register for US is wired into this service");
+    // Nothing was requested: a scope statement is built from the input alone.
+    expect(f).toHaveLength(0);
   });
   it("missing and malformed params are 400", async () => {
     stub();
