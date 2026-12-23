@@ -56,3 +56,64 @@ deploy_window_gate() {
       ;;
   esac
 }
+
+# CONTAINMENT AGAINST LIVE MAIN (main 23 Dec 17:51Z). The deploy TRIGGERS on the branch sha before main is touched, so a
+# tree that does not contain what main carries is served live while main stays put - the push then fails, its status is
+# swallowed, and the script exits 0. 684b3bf was that tree: based on 7370b58 while main was bd4f2db, and six of its
+# seven files silently reverted the VENDOR change. The rule is a fact about two shas, not about the base anyone names:
+# LIVE MAIN must be an ANCESTOR of the candidate.
+deploy_containment_gate() {
+  local live="$1" candidate="$2"
+  if [ -z "$live" ] || [ -z "$candidate" ]; then
+    echo "REFUSING: containment needs both the live main sha and the candidate sha; one of them was empty."
+    return 1
+  fi
+  if ! git cat-file -e "${live}^{commit}" 2>/dev/null; then
+    echo "REFUSING: live main ${live} is not a commit in this clone. Fetch it before trusting a deploy."
+    return 1
+  fi
+  if ! git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
+    echo "REFUSING: the candidate ${candidate} is not a commit in this clone."
+    return 1
+  fi
+  if ! git merge-base --is-ancestor "$live" "$candidate"; then
+    echo "REFUSING: live main ${live} is NOT an ancestor of ${candidate}. Deploying it would serve a tree that does not contain what main carries:"
+    git diff --stat "$candidate" "$live" | tail -12
+    return 1
+  fi
+  echo "== containment ok: live main ${live} is an ancestor of ${candidate}"
+  return 0
+}
+
+# THE PUSH STATUS IS NOT SWALLOWED (main 23 Dec 17:51Z). `git push ... 2>&1 | tail -2` reported tail's status, so a
+# rejected push stopped nothing and the script ended 0. A push whose result cannot be read is not a push that worked.
+deploy_push_gate() {
+  local rc="${1:-}"
+  if [ -z "$rc" ] || ! printf '%s' "$rc" | grep -qE '^[0-9]+$'; then
+    echo "REFUSING: the fast-forward push status was not a number ('${rc}'); the result of the push is unknown."
+    return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "REFUSING: the fast-forward push to main FAILED (rc=${rc}). Main was not moved and this deploy is not recorded."
+    return 1
+  fi
+  echo "== push ok: main moved to the verified sha"
+  return 0
+}
+
+# SUCCESS IS A FACT ABOUT TWO SHAS (main 23 Dec 17:51Z). The script used to print a MISMATCH line and then exit 0, so a
+# window could end successfully while claiming a build that was not the one serving. Print both shas, always.
+deploy_final_gate() {
+  local main_sha="$1" deployed_sha="$2"
+  echo "== main is now ${main_sha:-<unreadable>}; deployed and serving ${deployed_sha:-<unreadable>}"
+  if [ -z "$main_sha" ] || [ -z "$deployed_sha" ]; then
+    echo "REFUSING: the final check needs both shas; one of them was unreadable, so success cannot be claimed."
+    return 1
+  fi
+  if [ "$main_sha" != "$deployed_sha" ]; then
+    echo "MISMATCH: main is ${main_sha} and the deployed sha is ${deployed_sha}. THIS WINDOW FAILED: report it, do not claim the build."
+    return 1
+  fi
+  echo "== MAIN HEAD == DEPLOYED SHA"
+  return 0
+}
