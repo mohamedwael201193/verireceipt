@@ -60,9 +60,35 @@ it("the fall-through says the feed was checked and none of its items matched", a
   // The disclosure names the feed, the number of items it had, and the fact that none matched - the three facts a reader
   // needs to tell "the feed had nothing" from "the feed had something else".
   expect(served).toMatch(/The mapped BBC .*business.* feed was checked and none of its \d+ recent items mentioned "markets"/);
+  // The answer's own clause has to be the truthful one too: there is no lead, so nothing can be "not from" the feed.
+  expect(served).toContain("no lead came from that feed");
+  expect(served).not.toContain("the lead is not from that feed");
   const fallbacks = String(out.fallbacks);
   expect(fallbacks).toContain("none mentioned the topic");
-  expect(fallbacks).toContain("the lead came from the topic search rather than from the feed");
+  // Nothing matched anywhere here, so the honest line says no lead came from the feed. Claiming "the lead came from
+  // the topic search" would describe a lead that does not exist - the defect this case was pinning.
+  expect(fallbacks).toContain("nothing matched anywhere, so no lead came from it");
+  expect(fallbacks).not.toContain("the lead came from the topic search");
+});
+
+it("a lead the topic search supplies is attributed to the search, not to the feed", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-11-25T15:35:30Z"));
+  const gnews = `<rss><channel>
+      <item><title>Markets steady as central banks hold rates - Example Wire</title><link>https://news.google.com/rss/articles/m1</link><pubDate>25 Nov 2026 09:00:00 GMT</pubDate><source url="https://example.com">Example Wire</source></item>
+    </channel></rss>`;
+  vi.stubGlobal("fetch", vi.fn(async (u: unknown) => {
+    const url = new URL(String(u));
+    if (url.hostname === "hn.algolia.com") return new Response('{"hits":[]}');
+    if (url.hostname === "news.google.com") return new Response(gnews);
+    return new Response(raw(url.pathname.split("/")[2] + ".xml"));
+  }));
+  const out = await handleNewsHeadlines({ topic: "markets" });
+  // The feed was checked and matched nothing, and the lead really did come from the topic search: that is the shape
+  // where the attribution clause belongs, so the corrected sentence is not just quieter, it is still there when true.
+  expect(String(out.top_headline)).toContain("Markets steady");
+  expect(String(out.fallbacks)).toContain("the lead came from the topic search rather than from the feed");
+  expect(String(out.answer)).not.toContain("no lead came from that feed");
 });
 
 it("a feed item that DOES mention the topic still leads, and the scope says the title matched", async () => {
