@@ -25,7 +25,7 @@ const sdnWithout = sdnRaw.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]{
 const rpcBody = (result: unknown) => JSON.stringify({ jsonrpc: "2.0", id: 1, result });
 const chainOf = (url: string) => Object.keys(CHAIN_RPCS).find((c) => CHAIN_RPCS[c].includes(url)) ?? null;
 
-type Mode = "tx-unreachable" | "tx-disagreement" | "tx-not-found" | "receipt-unreachable" | "receipt-missing" | "block-mismatch";
+type Mode = "tx-unreachable" | "tx-disagreement" | "tx-not-found" | "tx-null-minority" | "receipt-unreachable" | "receipt-missing" | "block-mismatch";
 /** The locator calls eth_getTransactionByHash once per chain, in PROBE_CHAINS order; every later call on the located
  * chain is the 2-of-N quorum. Count per chain so the locator and the quorum can be given different answers. */
 function stub(mode: Mode) {
@@ -47,6 +47,9 @@ function stub(mode: Mode) {
         leg += 1;
         return new Response(rpcBody({ ...TX, blockHash: "0x" + String(leg % 10).repeat(64) }));
       }
+      // One leg of the quorum answers null while the other two return the transaction: the split the quorum must
+      // grade through rather than retry and then refuse.
+      if (mode === "tx-null-minority") return new Response(rpcBody(u === CHAIN_RPCS.base[CHAIN_RPCS.base.length - 1] ? null : TX));
       return new Response(rpcBody(mode === "tx-not-found" ? null : TX));
     }
     if (method === "eth_getTransactionReceipt") {
@@ -100,6 +103,49 @@ describe("the 2-of-N quorum leg answers a limitation instead of a 5xx", () => {
     for (const [m] of cases) out.push(await answer(m));
     expect(new Set(out.map((o) => o.reason_code)).size).toBe(5);
     expect(new Set(out.map((o) => String(o.answer))).size).toBeGreaterThanOrEqual(5);
+  });
+
+  // (ii) TWO PRESENT AND ONE NULL IS SERVED. Before this, the quorum slept 1,100 ms, re-read the null leg and
+  // refused if it was still null - so a transaction with two agreeing legs left the node with no answer. This test
+  // fails if the disclosure is removed from the served sentence (the shape: the null leg is named in the answer and
+  // in quorum_null_legs, and the grade is served).
+  it("a first round of two present and one null is graded with the null leg disclosed", async () => {
+    const out = await answer("tx-null-minority");
+    expect(out.reason_code ?? null).toBeNull();
+    expect(out.measured).not.toBe(false);
+    expect(out.risk_level).toBeTruthy();
+    expect(out.quorum_null_legs).toHaveLength(1);
+    expect(out.quorum_present_legs).toBe(2);
+    const a = String(out.answer);
+    expect(a).toContain("returned null for it");
+    expect(a).toContain(out.quorum_null_legs[0]);
+    expect(a).toContain("no retry was spent on it");
+    // The grade itself is unchanged: this branch changes which shape gets graded, not what a grade says.
+    expect(a).toContain("graded on a 2-of-N quorum");
+  });
+
+  // (iii) A REFUSAL KEEPS WHAT THE LEGS SAID. The quorum already attaches the bodies it read to its own error;
+  // dropping them at the refusal left "which host said what" answerable only by re-running, and the hash is not
+  // re-readable once it ages out of the provider's window. The disagreement is the refusal that has bodies to keep.
+  it("a refusing quorum's leg bodies survive into the receipted evidence", async () => {
+    const out = await answer("tx-disagreement");
+    expect(out.reason_code).toBe("RPC_QUORUM_DISAGREEMENT");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    const bodies = ev.quorum_leg_bodies as Record<string, string>;
+    expect(Object.keys(bodies).length).toBeGreaterThanOrEqual(2);
+    expect(Object.keys(bodies).every((k) => /^attempt\d:https?:\/\//.test(k))).toBe(true);
+    // The bodies are the ones the quorum read: each names its leg, and they do not agree with each other.
+    const results = Object.values(bodies).map((b) => JSON.parse(b).result.blockHash as string);
+    expect(new Set(results).size).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a not-found refusal keeps the null bodies too", async () => {
+    const out = await answer("tx-not-found");
+    expect(out.reason_code).toBe("TX_NOT_FOUND");
+    const ev = JSON.parse(String((await getReceiptEvidence(out.receipt.receipt_id)).evidence));
+    const bodies = (ev.quorum_leg_bodies ?? {}) as Record<string, string>;
+    expect(Object.keys(bodies).length).toBeGreaterThanOrEqual(2);
+    expect(Object.values(bodies).every((b) => JSON.parse(b).result === null)).toBe(true);
   });
 
   it("the limitation is receipted as evidence, and the receipt names the chain and the code", async () => {

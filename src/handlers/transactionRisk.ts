@@ -1015,13 +1015,15 @@ async function budgetLimitationAnswer(txHash: string, chain: string | null, stag
  * limitation of the measurement, not a finding and not a refusal: a non-2xx here counts at the node as no answer at
  * all, and two of them in a row take the intent out. One shape, one place, with a reason code that says which of the
  * causes it was so the four remain distinguishable in the answer and in the logs. */
-async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: ProbeRecord, fetchedAt: string, quorumRan = true): Promise<Record<string, unknown>> {
+async function quorumLimitationAnswer(txHash: string, chain: string | null, code: string, found: boolean | null, reason: string, probe: ProbeRecord, fetchedAt: string, quorumRan = true, quorumBodies?: Record<string, string>): Promise<Record<string, unknown>> {
   const now = new Date().toISOString();
   const where = chain ? ` on ${chain}` : "";
   const answer = `Transaction risk was not assessed: ${reason}. risk_level and risk_score are null, not low: this is a limitation of the measurement${where}, not a finding about this transaction.` +
     (found === false ? ` The sources that answered${where} did not confirm this transaction, so nothing is graded and nothing is called safe.` : "");
   const evidence = JSON.stringify({ transaction: txHash, chain, found, verdict: "unverified", risk_level: null, risk_score: null,
     reason_code: code, reason, probe_errors: probe.errors, probe_bodies: probe.bodies, probe_legs: probe.legs ?? {}, rubric: RUBRIC, checked_at: now, fetched_at: fetchedAt,
+    // The quorum's own leg bodies, kept through the refusal. Absent when no quorum ran, which is a different fact.
+    ...(quorumBodies ? { quorum_leg_bodies: quorumBodies } : {}),
     scope: chain
       ? "the hash was located on this chain and the 2-of-N quorum could not produce a grade; nothing is asserted about this transaction"
       : `no chain was settled and no quorum produced a grade (${reason}); nothing is asserted about this transaction` });
@@ -1093,8 +1095,12 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, p
     // The quorum leg is a measurement, not a refusal: a non-2xx here counts at the node as no answer at all, and
     // "two agreeing sources could not be reached" is not the same fact as "not found".
     const code = String((e as { code?: string })?.code ?? "");
-    if (code === "TX_NOT_FOUND") return quorumLimitationAnswer(txHash, chain, code, false, `the 2-of-N quorum on ${chain} did not confirm this transaction, which the probe had located there`, probe, fetchedAt);
-    return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N transaction quorum on ${chain} could not be read`, probe, fetchedAt);
+    // The quorum attaches the bodies it read to its own error. Carrying them into the refusal's evidence is what
+    // makes "which host said what" answerable after the fact instead of only by re-running while the hash is still
+    // readable - and it is the same evidence a graded answer would have receipted.
+    const quorumBodies = (e as { transactionEvidence?: Record<string, string> })?.transactionEvidence;
+    if (code === "TX_NOT_FOUND") return quorumLimitationAnswer(txHash, chain, code, false, `the 2-of-N quorum on ${chain} did not confirm this transaction, which the probe had located there`, probe, fetchedAt, true, quorumBodies);
+    return quorumLimitationAnswer(txHash, chain, code || "QUORUM_UNMEASURED", null, `the 2-of-N transaction quorum on ${chain} could not be read`, probe, fetchedAt, true, quorumBodies);
   }
   // The pre-Byzantium root-only receipt rule is ethereum's fork at block 4370000; no other probed chain inherits it.
   let receipt: Awaited<ReturnType<typeof receiptQuorum>>;
@@ -1188,8 +1194,13 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, p
       ? "LOW means no listed signal raised this transaction above LOW; it is not a claim that the transaction is safe."
       : `LOW means the listed signal${signals.length === 1 ? "" : "s"} ${signals.map((s) => s.signal).join(", ")} did not raise this transaction above LOW; it is not a claim that the transaction is safe.`
     : `The verdict rests on ${signalText}; ${level} is a rubric grade, not a claim that the transaction is safe.`;
+  // A null leg is disclosed in the sentence, not only in a field: the grade rests on the legs that answered, and a
+  // reader who is told only "2-of-N" cannot tell whether N was reached or cut short.
+  const nullLegClause = tx.nullLegs.length
+    ? ` The quorum was graded on the ${tx.legs - tx.nullLegs.length} legs that returned this transaction; ${tx.nullLegs.length} of the ${tx.legs} legs that answered returned null for it (${tx.nullLegs.join(", ")}), and a null leg is not a disagreement, so no retry was spent on it.`
+    : "";
   const summary = `Transaction ${txHash} on ${chainLabel} is ${level} risk: found on ${chain} ${blockClause}, value ${valueWei.toString()} wei, ${logClause}, and ${sanctionsClause}. ` +
-    `Located by one probe per chain across ${chainList}, then graded on a 2-of-N quorum on ${chain} at ${fetchedAt}. ${verdictClause}`;
+    `Located by one probe per chain across ${chainList}, then graded on a 2-of-N quorum on ${chain} at ${fetchedAt}.${nullLegClause} ${verdictClause}`;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage: "clean", cut: false, chain }));
   return withAnswerClass(envelope(INTENT, {
     risk_level: level,
@@ -1202,6 +1213,8 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, p
     value_wei: valueWei.toString(),
     log_count: logs.length,
     sanctioned_counterparty: sanctionedFrom ? "from" : sanctionedTo ? "to" : null,
+    // Present only when a leg returned null: the graded pair, and the legs that answered with nothing.
+    ...(tx.nullLegs.length ? { quorum_null_legs: tx.nullLegs, quorum_present_legs: tx.legs - tx.nullLegs.length } : {}),
     // K3: the same two fields the other screening sites serve. Reaching here means the corpus held the evm family
     // (gradeHashOnChain abstains before any RPC read otherwise), so screened is true and the match is the finding.
     sanctions_screened: true,
