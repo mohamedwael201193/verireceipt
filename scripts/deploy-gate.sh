@@ -12,6 +12,12 @@
 EPOCH_DURATION_S=10800
 PRE_EDGE_MAX_S=900
 MID_EPOCH_CLEAR_S=1800
+# NO WINDOW IN THE FIRST SIX MINUTES AFTER AN EPOCH OPENS (parent 13:06Z 2026-12-23). The epoch's first asks land at the
+# boundary, and a restart there costs the epoch rather than the tail of one, so the floor applies to EVERY class before the
+# class rule is consulted and cannot be traded away by choosing a class. If a window has to move, it moves later in the
+# epoch, never earlier. Today both classes already imply this floor when the duration is right; the floor exists so that a
+# caller passing a wrong duration, or a class added later, cannot put a restart on the boundary by arithmetic accident.
+POST_OPEN_MIN_S=360
 
 # The override is a refusal to CLASSIFY, not a refusal to check (parent 12:29Z 2026-12-21). Whoever overrides must say
 # which class they think the deploy is and why the gate disagreed, and both go into the record. A bare
@@ -32,6 +38,11 @@ deploy_override_gate() {
 
 deploy_window_gate() {
   local class="$1" left="$2" dur="${3:-$EPOCH_DURATION_S}"
+  local elapsed=$(( dur - left ))
+  if [ "$elapsed" -ge 0 ] && [ "$elapsed" -lt "$POST_OPEN_MIN_S" ]; then
+    echo "REFUSING: no deploy window in the first ${POST_OPEN_MIN_S}s after an epoch opens; the clock says ${elapsed}s after the last edge. Move the window later in the epoch, not earlier."
+    return 1
+  fi
   case "$class" in
     pre-edge)
       if [ "$left" -le "$PRE_EDGE_MAX_S" ] && [ "$left" -ge 0 ]; then
@@ -42,7 +53,6 @@ deploy_window_gate() {
       return 1
       ;;
     mid-epoch)
-      local elapsed=$(( dur - left ))
       if [ "$left" -ge "$MID_EPOCH_CLEAR_S" ] && [ "$elapsed" -ge "$MID_EPOCH_CLEAR_S" ]; then
         echo "== window ok: mid-epoch, ${elapsed}s after the last edge and ${left}s before the next (>= ${MID_EPOCH_CLEAR_S}s each side)"
         return 0

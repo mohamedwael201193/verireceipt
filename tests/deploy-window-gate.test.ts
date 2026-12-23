@@ -98,3 +98,29 @@ describe("an override must name the class it claims and why the gate disagreed",
     expect(r.out).toContain("Operator's reason: a sentence change");
   });
 });
+
+// NO WINDOW IN THE FIRST SIX MINUTES AFTER AN EPOCH OPENS (parent 13:06Z 2026-12-23). Both classes imply this floor when
+// the epoch duration is right, so the cases that prove it are the ones where the arithmetic would otherwise let a restart
+// land on the boundary: a caller passing a wrong duration, which is exactly what a future epoch-length change looks like
+// from inside this function.
+describe("post-open floor: no window in the first six minutes after an epoch opens", () => {
+  it("refuses pre-edge when the clock says the boundary was 200s ago, even though the class rule would allow it", () => {
+    // dur=700 makes a pre-edge window 200s after the open look legal to the class rule (left=500 <= 900).
+    const r = gate("pre-edge", 500, 700);
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("no deploy window in the first 360s after an epoch opens");
+    expect(r.out).toContain("200s after the last edge");
+  });
+
+  it("refuses at the boundary itself", () => {
+    const r = gate("pre-edge", 700, 700);
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("0s after the last edge");
+  });
+
+  it("allows the same shape once the floor is met, so the floor is a floor and not a ban", () => {
+    const r = gate("pre-edge", 340, 700);
+    expect(r.rc).toBe(0);
+    expect(r.out).toContain("window ok: pre-edge");
+  });
+});
