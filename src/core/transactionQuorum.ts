@@ -30,30 +30,38 @@ export function selectCompatibleTransactions(present:Record<string,unknown>[]):R
   return best;
 }
 /** Present votes are distinct providers in the final round, never accumulated retries. */
-export async function transactionQuorum(rpcs:string[],hash:string,read:(url:string)=>Promise<ReceiptRead>,deadline?:number):Promise<{result:Record<string,unknown>;bodies:Record<string,string>;legs:number}>{
+export async function transactionQuorum(rpcs:string[],hash:string,read:(url:string)=>Promise<ReceiptRead>,deadline?:number):Promise<{result:Record<string,unknown>;bodies:Record<string,string>;legs:number;nullLegs:string[]}>{
  const urls=[...new Set(rpcs)],bodies:Record<string,string>={};let eligible=urls,sawFound=false;
  const fail=(code:string,message:string)=>Object.assign(upstreamUnavailable(code,message),{transactionEvidence:{...bodies}});
  for(let round=0;round<2;round++){
   const settled=await Promise.all(eligible.map(async url=>{let timer:ReturnType<typeof setTimeout>;try{return await Promise.race([read(url),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('transaction read deadline')),4200);})]);}catch{return undefined;}finally{clearTimeout(timer!);}}));
-  const present:Record<string,unknown>[]=[],answered:string[]=[];let missing=0;
+  const present:Record<string,unknown>[]=[],answered:string[]=[],nullLegs:string[]=[];let missing=0;
   for(let i=0;i<settled.length;i++){
    const item=settled[i];if(!item)continue;bodies[`attempt${round+1}:${eligible[i]}`]=item.body;
-   if(item.result===null){missing++;answered.push(eligible[i]);continue;}
+   if(item.result===null){missing++;nullLegs.push(eligible[i]);answered.push(eligible[i]);continue;}
    try{present.push(parsed(item.result,hash));answered.push(eligible[i]);}catch{throw fail('RPC_QUORUM_DISAGREEMENT','malformed or wrong-identity transaction; no value guessed');}
   }
   sawFound ||= present.length>0;
-  if(present.length&&missing&&round===0){
-   // The recovery sleep exists to turn null-versus-found into a grade. Once the caller's budget is gone there is
-   // nothing left to spend it on, so stop here instead of sleeping past the deadline; the caller reports the cut.
+  // TWO PRESENT AND ONE NULL IS ALREADY A GRADE (2026-12-23). The retry used to exist to turn null-versus-found into
+  // a grade, but with two present legs that agree the grade exists in the first round: sleeping 1,100 ms to ask a
+  // null leg again can only change the answer by turning it into a refusal when the budget runs out. So the agreeing
+  // pair is served immediately, the null legs travel with the result and are disclosed in the answer, and the sleep
+  // is kept only for the case that still needs it - one present leg, where a second present leg would make a grade.
+  if(present.length>=2){
+   // Pairwise compatibility prevents an optional-field-absent leg from bridging two conflicting observations into a
+   // falsely unanimous group. A present-present conflict is the one disagreement that still refuses.
+   const best=selectCompatibleTransactions(present);
+   if(best.length<2)throw fail('RPC_QUORUM_DISAGREEMENT','transaction providers disagreed with each other; no value guessed');
+   return {result:best[0],bodies,legs:answered.length,nullLegs};
+  }
+  if(present.length===1&&missing&&round===0){
+   // One present leg still needs a second: this is the only case the recovery sleep can improve. Once the caller's
+   // budget is gone there is nothing left to spend it on, so stop here instead of sleeping past the deadline.
    if(deadline!==undefined&&Date.now()>=deadline)break;
    await new Promise(resolve=>setTimeout(resolve,1100));eligible=answered.filter(admitRetry);continue;}
   if(answered.length<2)throw fail('RPC_QUORUM_UNREACHABLE','fewer than two usable transaction providers');
-  if(present.length===0&&!sawFound)throw unprocessable('TX_NOT_FOUND','no ethereum mainnet transaction with that hash (2-of-N quorum agreement); this slice covers ethereum mainnet only');
-  // Pairwise compatibility prevents an optional-field-absent leg from bridging
-  // two conflicting observations into a falsely unanimous group.
-  const best=selectCompatibleTransactions(present);
-  if(best.length<2)throw fail('RPC_QUORUM_DISAGREEMENT','transaction providers did not agree; no value guessed');
-  return {result:best[0],bodies,legs:answered.length};
+  if(present.length===0&&!sawFound)throw Object.assign(unprocessable('TX_NOT_FOUND','no ethereum mainnet transaction with that hash (2-of-N quorum agreement); this slice covers ethereum mainnet only'),{transactionEvidence:{...bodies}});
+  throw fail('RPC_QUORUM_DISAGREEMENT','fewer than two providers returned this transaction; no value guessed');
  }
  throw fail('RPC_QUORUM_DISAGREEMENT','transaction disagreement unresolved');
 }
