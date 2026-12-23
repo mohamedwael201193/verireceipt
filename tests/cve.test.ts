@@ -135,3 +135,19 @@ describe("CVE handler failure and evidence paths", () => {
     expect(answer).not.toContain("7.5");
   });
 });
+
+// SUPPORTING DETAIL IS CAPPED, NEVER SILENT: a CVE's reference list is unbounded (the records we serve have carried
+// 25, 103 and 257 entries) and no declared output path names it. The first 20 are served, the total is published as
+// references_total, and the answer says so. Raising REFERENCES_SERVED_MAX to Infinity makes this fail on the length.
+it('a reference list longer than the served cap is truncated, counted and disclosed', async () => {
+  const withRefs = JSON.parse(nvd);
+  withRefs.vulnerabilities[0].cve.references = Array.from({ length: 25 }, (_, i) => ({ url: `https://example.invalid/ref-${i}` }));
+  sources(JSON.stringify(withRefs), mitre);
+  const out = (await handleCve({ cve_id: 'CVE-2021-44228' })) as Record<string, unknown>;
+  expect((out.references as unknown[]).length).toBe(20);
+  expect(out.references_total).toBe(25);
+  expect(String(out.answer)).toContain('The source lists 25 references; the first 20 are served');
+  // The score, the vector and the assessment are untouched by the cap.
+  expect(out.cvss_score).toBe(10);
+  expect(out.cvss_version).toBe('3.1');
+});
