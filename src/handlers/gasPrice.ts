@@ -523,7 +523,12 @@ async function handleGasPriceCore(
     return text.includes("e") || text.includes("E") ? v.toFixed(12).replace(/0+$/, "").replace(/\.$/, "") : text;
   };
   const defaultNote = !chainRaw ? "no chain given; defaulted to ethereum" : "";
-  const usdClause = usdFee === null ? "" : `, so a 21,000-gas transfer costs about $${plain(usdFee)}`;
+  // A COST IN THE GAS TOKEN, NOT ONLY IN DOLLARS (main 23 Dec 18:24Z, from what the field's winner states). The ETH
+  // cost follows from the gas price alone (gwei x 21,000 / 1e9), so it is stated even where no verified USD spot exists
+  // and the dollar line cannot be; the dollar figure is added in brackets when it does exist.
+  const ethFee = (gasPriceGwei * 21000) / 1e9;
+  const ethClause = testnet || subGwei ? "" : `, so a 21,000-gas transfer costs about ${plain(ethFee)} ETH`;
+  const usdClause = usdFee === null ? "" : ` (~$${plain(usdFee)})`;
   const limitations: string[] = [
     `Gas price: ${votes.replace(/^(\d+)\/(\d+)/, "$1 of $2")}.`,
     "Not a quote for a future transaction; the price moves block to block.",
@@ -548,9 +553,16 @@ async function handleGasPriceCore(
   // The wei integer rides beside the gwei in the sentence: the precision is what a reader compares block to block, and
   // it is lost if it only ever appears in a field. The sub-gwei and testnet sentences already lead with wei.
   const weiClause = testnet || subGwei ? "" : ` (${winner.wei} wei per gas)`;
+  // THE BASE/PRIORITY SPLIT, THE BLOCK AND THE SOURCE IN THE SENTENCE (main 23 Dec 18:24Z). The fee context is a
+  // SEPARATE fixed-block read at block-2, not the block this price came from, so the sentence names its block and says
+  // so in the same breath: a reader gets the split a peer publishes without the sentence ever implying the two numbers
+  // describe one block. When no context agreed, the sentence says that and states no number at all.
+  const contextClause = !context
+    ? "; no agreeing fixed-block fee context was available, so no base fee or priority fee is stated"
+    : `; the fee context at block ${plain(Number(fields.block_number))} - a separate fixed-block read, not this block - shows a base fee of ${plain(Number(fields.base_fee_gwei))} gwei and ${fields.priority_fee_gwei === null ? "no agreed priority-fee suggestion" : `a suggested priority fee of ${plain(Number(fields.priority_fee_gwei))} gwei`}`;
   const answer = testnet
     ? `${chain === "sepolia" ? "Sepolia" : "Base Sepolia"} testnet gas price is ${winner.wei} wei (${plain(gasPriceGwei)} gwei).`
-    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${weiClause}${subGweiClause}${usdClause}. Read at ${asOf}.`;
+    : `Gas price on ${chain}${defaultNote ? ` (${defaultNote})` : ""}: ${plain(gasPriceGwei)} gwei${weiClause}${subGweiClause}${ethClause}${usdClause}${contextClause}. Source: ${winner.rpcUrl}. Read at ${asOf}.`;
   return envelope(INTENT, { ...fields, limitations }, receiptDoc, {
     answer,
     verdict: "verified",
