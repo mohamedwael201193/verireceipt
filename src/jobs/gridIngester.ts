@@ -25,11 +25,11 @@
 //   EUR->USD conversion for Elering: https://open.er-api.com/v6/latest/EUR
 //                            Verified 2026-11-20: result success, USD rate 1.097999.
 //
-// SKIPPED — ERCOT: public API returned 404 without a key
-// (https://api.ercot.com/api/public-reports/np4-183-cd/dam_stlmnt_pnt_prices)
-// and the MIS public download returned an empty reply. Registration-gated;
-// no ERCOT zones are supported. HB_NORTH (an ERCOT hub named in the spec
-// examples) is therefore UNSUPPORTED_ZONE until a keyless ERCOT feed is found.
+// ERCOT: the keyed public API and the MIS download are both registration-gated, but the cdr day-ahead
+// page is keyless and IS read — see the ERCOT block below, which covers HB_* hubs and LZ_* load zones at
+// hourly day-ahead granularity. The older note here said "no ERCOT zones are supported"; that stopped
+// being true when the cdr ingester landed (b502b216), and it is corrected here rather than left to
+// mislead the next reader.
 //
 // Rules: never write a null or guessed price into the cache. A price of
 // exactly 0 is real (Nord Pool can clear at 0) and IS cached; only
