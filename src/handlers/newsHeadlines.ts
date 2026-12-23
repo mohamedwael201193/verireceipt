@@ -115,7 +115,11 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // The same envelope form NEWS_SEARCH unwraps, with the key this intent actually reads. Until now the wrapper's
   // own length counted against the cap, so an envelope carrying a short topic could be refused on the length of
   // the sentence that delivered it.
-  const supplied = unwrapAskQuery(suppliedRaw, ["topic", "query", "q"]).query;
+    // "subject" is one of the aliases this handler accepts for the same input, so an envelope carrying only
+  // "subject" must unwrap too - otherwise the topic becomes the whole wrapper and the search runs on the envelope
+  // text. "region" is deliberately NOT here: it names a category, and unwrapping it would turn a region filter
+  // into a topic search.
+  const supplied = unwrapAskQuery(suppliedRaw, ["topic", "subject", "query", "q"]).query;
   const derivedTopic = topicFromText(supplied);
   const topic = derivedTopic ?? supplied;
   const topicSource: "parameter" | "question_text" = derivedTopic ? "question_text" : "parameter";
