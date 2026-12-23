@@ -493,6 +493,18 @@ async function handleGasPriceCore(
   const defaultDisclosure = !chainRaw ? "No chain given; defaulted to ethereum" : "";
   const evidence = context ? JSON.stringify({gas_price_raw:winner.rawText,fee_context:context.evidence}) : winner.rawText;
   const receiptDoc: Receipt = makeReceipt(INTENT, winner.rpcUrl, evidence, votes + (defaultDisclosure ? `; ${defaultDisclosure}` : ""));
+  // NO BODY TO HASH IS A REFUSAL, NOT A TypeError (main 23 Dec 18:48Z). fetchGasTokenUsd pushes the body before the
+  // !res.ok check and throws on every failure it knows about, so this should be unreachable - but a live run produced
+  // "The data argument must be of type string... Received null" from sha256Hex, which is a 500 where the documented
+  // SPOT_UNAVAILABLE refusal belongs. This keeps that documented refusal and its status exactly as they are and only
+  // removes the crash: same code, same status, no contract change. Converting the refusal into a 200 with
+  // gas_price_gwei null is a separate branch, because it changes what a consumer can be keyed to.
+  if (!noUsd && typeof spotBodies[0] !== "string") {
+    throw upstreamUnavailable(
+      "SPOT_UNAVAILABLE",
+      `gas-token USD spot body missing (Coinbase ${tokenSymbol}-USD returned no body to hash); transfer_fee_usd cannot be computed, refusing`,
+    );
+  }
   if (!noUsd) receiptDoc.gas_token_spot = {
     source: `Coinbase ${tokenSymbol}-USD spot`,
     token_usd: tokenUsd,

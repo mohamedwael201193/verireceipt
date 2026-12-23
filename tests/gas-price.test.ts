@@ -533,3 +533,23 @@ describe("G4 transfer_fee_usd (stubbed fetch)", () => {
     expect(String((res.limitations as string[]).join(" "))).toContain("AVAX $40");
   });
 });
+
+// NO BODY TO HASH IS A REFUSAL, NOT A TypeError (main 23 Dec 18:48Z). A live run produced sha256Hex(null) - a 500 where
+// the documented SPOT_UNAVAILABLE refusal belongs. The guard keeps the documented refusal and its status; this case
+// drives the null body directly.
+describe("a spot body that is not a string refuses with SPOT_UNAVAILABLE rather than throwing a TypeError", () => {
+  it("refuses with the documented code and status when the spot body is null", async () => {
+    const ETHL = CHAIN_RPCS.ethereum;
+    const nullBodyFetch = async (url: unknown, init?: { body?: string }) => {
+      if (String(url).includes("api.coinbase.com")) {
+        return { ok: true, status: 200, text: async () => null } as unknown as Response;
+      }
+      const body = String(init?.body ?? "");
+      const result = body.includes("eth_blockNumber") ? "0x1000000" : "0x3b9aca00";
+      return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result }) } as Response;
+    };
+    vi.stubGlobal("fetch", nullBodyFetch);
+    await expectApiError(handleGasPrice({ chain: "ethereum" }), 502, "SPOT_UNAVAILABLE");
+    expect(ETHL.length).toBe(3);
+  }, 20000);
+});
