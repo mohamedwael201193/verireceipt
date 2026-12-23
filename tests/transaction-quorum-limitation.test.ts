@@ -25,11 +25,13 @@ const sdnWithout = sdnRaw.replace(/Digital Currency Address - ETH 0x[0-9a-fA-F]{
 const rpcBody = (result: unknown) => JSON.stringify({ jsonrpc: "2.0", id: 1, result });
 const chainOf = (url: string) => Object.keys(CHAIN_RPCS).find((c) => CHAIN_RPCS[c].includes(url)) ?? null;
 
-type Mode = "tx-unreachable" | "tx-disagreement" | "tx-not-found" | "tx-null-minority" | "receipt-unreachable" | "receipt-missing" | "block-mismatch";
+type Mode = "tx-unreachable" | "tx-disagreement" | "tx-not-found" | "tx-null-minority" | "tx-conflict-resolved" | "receipt-unreachable" | "receipt-missing" | "block-mismatch";
 /** The locator calls eth_getTransactionByHash once per chain, in PROBE_CHAINS order; every later call on the located
  * chain is the 2-of-N quorum. Count per chain so the locator and the quorum can be given different answers. */
 function stub(mode: Mode) {
   const seen: Record<string, number> = {};
+  // Per-URL call counts, so a leg can answer null on the first read and agree on the retry.
+  const perUrl: Record<string, number> = {};
   // A disagreement needs mutually incompatible bodies, one per leg: same hash, different mined block.
   let leg = 0;
   vi.stubGlobal("fetch", async (url: unknown, init?: { body?: string }) => {
@@ -46,6 +48,13 @@ function stub(mode: Mode) {
       if (mode === "tx-disagreement") {
         leg += 1;
         return new Response(rpcBody({ ...TX, blockHash: "0x" + String(leg % 10).repeat(64) }));
+      }
+      // Two legs conflict and the third answers null, then agrees on the retry: the tie the retry exists to break.
+      if (mode === "tx-conflict-resolved") {
+        const idx = CHAIN_RPCS.base.indexOf(u);
+        if (idx === 1) return new Response(rpcBody({ ...TX, blockHash: "0x" + "b".repeat(64) }));
+        if (idx === 2) { perUrl[u] = (perUrl[u] ?? 0) + 1; return new Response(rpcBody(perUrl[u] === 1 ? null : TX)); }
+        return new Response(rpcBody(TX));
       }
       // One leg of the quorum answers null while the other two return the transaction: the split the quorum must
       // grade through rather than retry and then refuse.
@@ -127,6 +136,21 @@ describe("the 2-of-N quorum leg answers a limitation instead of a 5xx", () => {
   // (iii) A REFUSAL KEEPS WHAT THE LEGS SAID. The quorum already attaches the bodies it read to its own error;
   // dropping them at the refusal left "which host said what" answerable only by re-running, and the hash is not
   // re-readable once it ages out of the provider's window. The disagreement is the refusal that has bodies to keep.
+  // A SERVED MAJORITY NAMES ITS DISSENT. The retry can break a tie, and a tie broken by a third leg is a majority,
+  // not a guess - but only if the answer says that a leg disagreed, how many agreed, and that the answer is the
+  // majority reading. This fails if the dissent clause or quorum_dissenting_legs is removed.
+  it("a conflict the retry resolves to a majority is served with the disagreement disclosed", async () => {
+    const out = await answer("tx-conflict-resolved");
+    expect(out.measured).not.toBe(false);
+    expect(out.risk_level).toBeTruthy();
+    expect(out.quorum_dissenting_legs).toHaveLength(1);
+    const a = String(out.answer);
+    expect(a).toContain("did not all agree");
+    expect(a).toContain("majority reading");
+    expect(a).toContain("disclosed rather than averaged away");
+    expect(a).toContain(out.quorum_dissenting_legs[0]);
+  });
+
   it("a refusing quorum's leg bodies survive into the receipted evidence", async () => {
     const out = await answer("tx-disagreement");
     expect(out.reason_code).toBe("RPC_QUORUM_DISAGREEMENT");

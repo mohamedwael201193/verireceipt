@@ -1196,11 +1196,16 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, p
     : `The verdict rests on ${signalText}; ${level} is a rubric grade, not a claim that the transaction is safe.`;
   // A null leg is disclosed in the sentence, not only in a field: the grade rests on the legs that answered, and a
   // reader who is told only "2-of-N" cannot tell whether N was reached or cut short.
+  // A majority is served, but never silently: a reader told only "graded on a 2-of-N quorum" cannot tell a unanimous
+  // reading from one that outvoted a leg, and the outvoted leg is exactly what a refusal would have pointed at.
+  const dissentClause = tx.dissentingLegs.length
+    ? ` The legs did not all agree: ${tx.legs - tx.nullLegs.length - tx.dissentingLegs.length} of the ${tx.legs - tx.nullLegs.length} legs that returned this transaction agreed on this reading and ${tx.dissentingLegs.length} returned a different one (${tx.dissentingLegs.join(", ")}); the answer is the majority reading, and the disagreement is disclosed rather than averaged away.`
+    : "";
   const nullLegClause = tx.nullLegs.length
     ? ` The quorum was graded on the ${tx.legs - tx.nullLegs.length} legs that returned this transaction; ${tx.nullLegs.length} of the ${tx.legs} legs that answered returned null for it (${tx.nullLegs.join(", ")}), and a null leg is not a disagreement, so no retry was spent on it.`
     : "";
   const summary = `Transaction ${txHash} on ${chainLabel} is ${level} risk: found on ${chain} ${blockClause}, value ${valueWei.toString()} wei, ${logClause}, and ${sanctionsClause}. ` +
-    `Located by one probe per chain across ${chainList}, then graded on a 2-of-N quorum on ${chain} at ${fetchedAt}.${nullLegClause} ${verdictClause}`;
+    `Located by one probe per chain across ${chainList}, then graded on a 2-of-N quorum on ${chain} at ${fetchedAt}.${dissentClause}${nullLegClause} ${verdictClause}`;
   console.log(JSON.stringify({ event: "transaction_risk_budget", budget_ms: REQUEST_BUDGET_MS, elapsed_ms: Date.now() - startedAt, stage: "clean", cut: false, chain }));
   return withAnswerClass(envelope(INTENT, {
     risk_level: level,
@@ -1215,6 +1220,8 @@ async function gradeHashOnChain(chain: string, txHash: string, sdn: SdnCorpus, p
     sanctioned_counterparty: sanctionedFrom ? "from" : sanctionedTo ? "to" : null,
     // Present only when a leg returned null: the graded pair, and the legs that answered with nothing.
     ...(tx.nullLegs.length ? { quorum_null_legs: tx.nullLegs, quorum_present_legs: tx.legs - tx.nullLegs.length } : {}),
+    // Present only when a leg returned a different reading and was outvoted.
+    ...(tx.dissentingLegs.length ? { quorum_dissenting_legs: tx.dissentingLegs } : {}),
     // K3: the same two fields the other screening sites serve. Reaching here means the corpus held the evm family
     // (gradeHashOnChain abstains before any RPC read otherwise), so screened is true and the match is the finding.
     sanctions_screened: true,

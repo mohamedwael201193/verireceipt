@@ -34,6 +34,37 @@ describe('transaction canonical quorum and one split retry',()=>{
   expect(read).toHaveBeenCalledTimes(3);
   expect(Object.keys(out.bodies)).toHaveLength(3);
  });
+ // A CONFLICT WITH A NULL LEG IS NOT THE SAME SHAPE AS A CONFLICT ALONE. At base this case was served: the retry ran,
+ // the null leg came back agreeing with one side, and that broke the tie. Dropping the retry for every present pair
+ // would have turned that grade into a refusal, so the conflict keeps the retry - the one difference the branch must
+ // not lose while it stops retrying pairs that are already unanimous.
+ it('a conflict resolved by the retry is served as the majority, with the outvoted leg named',async()=>{
+  vi.useFakeTimers();let n=0;const other={...tx,blockHash:'0x'+'b'.repeat(64)};
+  const read=vi.fn(async u=>{n++;if(u===urls[1])return wrap(other);if(u===urls[2])return wrap(n<=3?null:tx);return wrap(tx);});
+  const p=transactionQuorum(urls,capture.tx,read);
+  await vi.advanceTimersByTimeAsync(1100);
+  const out=await p;
+  expect(out.result).toEqual(tx);
+  expect(out.dissentingLegs).toEqual([urls[1]]);
+  expect(out.nullLegs).toEqual([]);
+  expect(read).toHaveBeenCalledTimes(6);
+  expect(Object.keys(out.bodies)).toHaveLength(6);
+ });
+ it('a conflict the retry does not resolve refuses rather than guess',async()=>{
+  vi.useFakeTimers();const other={...tx,blockHash:'0x'+'b'.repeat(64)};
+  const read=vi.fn(async u=>wrap(u===urls[0]?tx:u===urls[1]?other:null));
+  const p=transactionQuorum(urls,capture.tx,read);
+  const assertion=expect(p).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});
+  await vi.advanceTimersByTimeAsync(1099);expect(read).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);expect(read).toHaveBeenCalledTimes(6);
+  await assertion;
+ });
+ it('a conflict with no budget for the retry refuses without sleeping past the deadline',async()=>{
+  vi.useFakeTimers();const other={...tx,blockHash:'0x'+'b'.repeat(64)};
+  const read=vi.fn(async u=>wrap(u===urls[0]?tx:u===urls[1]?other:null));
+  await expect(transactionQuorum(urls,capture.tx,read,Date.now()+300)).rejects.toMatchObject({code:'RPC_QUORUM_DISAGREEMENT'});
+  expect(read).toHaveBeenCalledTimes(3);
+ });
  it('one present and one null still spends the single 1100ms retry, because there a second present leg would make the grade',async()=>{
   vi.useFakeTimers();const read=vi.fn(async u=>wrap(u===urls[0]?tx:null));
   const p=transactionQuorum(urls,capture.tx,read);
