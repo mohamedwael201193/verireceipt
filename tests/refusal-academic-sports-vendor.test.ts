@@ -61,10 +61,17 @@ describe("diagnostic error codes reach request_complete unchanged", () => {
 });
 
 describe("refusal_param_class shapes (real handler refusals)", () => {
-  it("news search: 300-char query logs only the closed length bucket in answer_class", async () => {
-    const res = await get("/v1/news-search?query=" + encodeURIComponent("word ".repeat(60)));
+  it("news search: a query past the shared cap logs only the closed length bucket in answer_class", async () => {
+    // BASE-RED CORRECTION (23 Dec): this case drove a 300-character query and expected a refusal, which stopped being
+    // true when the shared news cap went to 512 (d6d4a02, re-cut onto this tree as 62cfa86). A 300-character query is
+    // ANSWERED now, which is the point of the cap change, so the case is driven past the cap instead - and it asserts
+    // the refusal names the shared cap rather than a private 120.
+    const over = "word ".repeat(120);
+    expect(over.length).toBe(600);
+    const res = await get("/v1/news-search?query=" + encodeURIComponent(over));
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("QUERY_TOO_LONG");
+    expect(String(res.json().message)).toContain("at most 512 characters");
     const done = complete()[0];
     expect(done).toMatchObject({ intent: "NEWS_SEARCH_GENERAL", error_code: "QUERY_TOO_LONG", answer_class: { query_len_bucket: "257-1024" } });
   });
