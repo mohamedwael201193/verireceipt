@@ -297,15 +297,48 @@ interface Round {
  * One round over every leg of the chain, polled together. Never throws. A leg that hangs costs its own budget
  * rather than every other leg's: sequentially, one dead host doubled the worst case of the round.
  */
+/** How long the round keeps waiting after the first same-height agreement (see fetchRound). */
+const EARLY_PAIR_GRACE_MS = 300;
+
 async function fetchRound(rpcs: string[]): Promise<Round> {
-  const settled = await Promise.allSettled(rpcs.map((rpcUrl) => fetchGasLeg(rpcUrl)));
-  const successes: GasLeg[] = [];
-  let errored = 0;
-  for (const outcome of settled) {
-    if (outcome.status === "fulfilled") successes.push(outcome.value);
-    else errored++;
-  }
-  return { successes, errored };
+  // EARLY RESOLUTION (main 23 Dec 18:24Z). This used to await EVERY leg before resolveQuorum looked at any, so one
+  // silent host cost the full RPC_TIMEOUT_MS budget even when two legs had already agreed at the same block height: the
+  // 16:18:56Z ask was 12,498 ms, of which 12,000 was a leg that never answered while the other two had.
+  //
+  // The trigger is the STRICTER condition, not the quorum rule: quorum is agreement on the VALUE wherever the legs
+  // stand (resolveQuorum says so), and this fires only when two legs agree at the SAME height - so it can never serve a
+  // value the full round would have refused. The grace is there so a healthy round still reports all three legs: a leg
+  // 40 ms behind must not turn a 3-of-3 vote into 2-of-3. Height selection and the disagreement sentence are unchanged;
+  // they describe the legs in hand.
+  const results: (GasLeg | null)[] = rpcs.map(() => null);
+  const failed: boolean[] = rpcs.map(() => false);
+  let pending = rpcs.length;
+  let allDone!: () => void;
+  const everyLegSettled = new Promise<void>((resolve) => (allDone = resolve));
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let agreedEarly!: () => void;
+  const firstSameHeightPair = new Promise<void>((resolve) => (agreedEarly = resolve));
+  rpcs.forEach((rpcUrl, i) => {
+    fetchGasLeg(rpcUrl).then(
+      (leg) => {
+        results[i] = leg;
+        if (!graceTimer) {
+          const seen = results.filter((l): l is GasLeg => l !== null);
+          const pair = seen.some((a) => seen.some((b) => a !== b && a.weiHex === b.weiHex && a.height !== null && a.height === b.height));
+          if (pair) graceTimer = setTimeout(agreedEarly, EARLY_PAIR_GRACE_MS);
+        }
+      },
+      () => {
+        failed[i] = true;
+      },
+    ).finally(() => {
+      pending--;
+      if (pending === 0) allDone();
+    });
+  });
+  await Promise.race([everyLegSettled, firstSameHeightPair]);
+  const successes = results.filter((leg): leg is GasLeg => leg !== null);
+  return { successes, errored: failed.filter(Boolean).length };
 }
 
 /** First value with at least two agreeing legs, else null. */
