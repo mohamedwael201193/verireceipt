@@ -386,6 +386,9 @@ async function loadVulnTriage(query: Record<string, string | undefined>): Promis
     // This deliberately reverses the earlier decision recorded in tests/cve-source-failure-class.test.ts ("the triage
     // path keeps its own unmeasured answer for this code"). The shape it protected is kept; only the code and the
     // sentence are split.
+    // SERIES STEP (23 Dec): any reader that filters reason_code = CVE_SOURCES_DOWN to find no-record rows stops seeing
+    // them at this commit. That is the fix, but a count of that code taken before this ships is not comparable with one
+    // taken after it, and the difference is this line rather than a change in the world.
     if (everySourceSaidNotFound(askedSources(outcomes, nvdEnabled))) {
       return triageUnmeasured('CVE_RECORD_NOT_FOUND', `the CVE record source holds no record for ${id}, so no score was claimed; this says nothing about whether the vulnerability exists`, id);
     }
