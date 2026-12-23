@@ -690,6 +690,22 @@ function gridCacheMissingAnswer(
   );
 }
 
+/** The last coverage range this process successfully read per node. It exists only so a read that loses the 100 ms
+ *  diagnostic bound still answers the same sentence the previous request did; it is never persisted and never
+ *  outlives the process. */
+const gridRangeMemo = new Map<string, { oldest?: string; newest?: string }>();
+
+/** The coverage fact, phrased as what we hold rather than as the reason: it is appended AFTER the reason, so a
+ *  publisher-side gap is never explained by our cache. Empty when the range could not be read, because then we have
+ *  nothing to state. */
+function gridCoverageFact(nodeOrZone: string, position: string, oldest?: string, newest?: string): string {
+  if (position === "older" && oldest) return `the cache for ${nodeOrZone} covers from ${oldest} onward, and the requested interval is earlier than that`;
+  if (position === "newer" && newest) return `the cache for ${nodeOrZone} ends at ${newest}, and the requested interval is later than that`;
+  if (position === "within") return `the cache for ${nodeOrZone} covers the interval around it but holds no row for that exact interval`;
+  if (position === "empty") return `no cached price has ever been stored for ${nodeOrZone}`;
+  return "";
+}
+
 /** The sentence's factual half: where this node's cache actually starts and ends, stated only from the range read.
  *  An unreadable range says so rather than claiming an empty cache. */
 function gridCacheMissDetail(nodeOrZone: string, intervalStart: string, position: string, oldest?: string, newest?: string): string {
@@ -1612,6 +1628,11 @@ export async function handleGridPrice(
   // Whether an on-demand fetch was actually attempted for this interval. A miss that never contacted a source must
   // not claim one failed; a miss after a real attempt must still reach /health now that the answer is a 200.
   let liveFetchAttempted = false;
+  // WHAT THE LIVE FETCH ACTUALLY DID, so a cache-miss sentence can name the real cause instead of blaming our cache
+  // for a gap that belongs to the publisher (2026-12-23). Three different facts, three different sentences:
+  // the dated file is gone (the publisher stopped serving that date), the file is there but carries no row for this
+  // interval, or the fetch itself failed. Only the last is a source failure, and only the first is about retention.
+  let liveFetchOutcome: "row" | "no_row_in_file" | "file_gone" | "fetch_failed" | null = null;
   if (!row && zone.market === "CAISO") {
     let fetched: { lmp: number; upstreamUrl: string } | null = null;
     liveFetchAttempted = true;
@@ -1708,7 +1729,13 @@ export async function handleGridPrice(
     liveFetchAttempted = true;
     try {
       fetched = await fetchNyisoRtLbmp(normalizedZone, intervalStart, GRID_NYISO_ONDEMAND_TIMEOUT_MS);
-    } catch {
+      // A well-formed dated file with no matching row is a real miss in a file that exists; null is not a failure.
+      liveFetchOutcome = fetched ? "row" : "no_row_in_file";
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "";
+      // MIS stops serving a date it no longer retains, and that answers 404. It is the one outcome that is about the
+      // publisher's archive rather than about us, so it must not be reported as our cache's edge.
+      liveFetchOutcome = /HTTP\s*404\b/.test(message) ? "file_gone" : "fetch_failed";
       fetched = null;
     }
     if (fetched) {
@@ -1730,21 +1757,63 @@ export async function handleGridPrice(
     let position='unknown';
     let oldest:string|undefined;
     let newest:string|undefined;
+    let rangeUnreadable=false;
     try {
       const alias=resolveGridAlias(normalizedZone);
+      // THE 100 ms BOUND STAYS, AND A TIMEOUT NO LONGER SHORTENS THE ANSWER (2026-12-23). The bound exists so a hung
+      // storage read cannot hold a miss answer open (pinned by grid-miss-diagnostics), so removing it would trade a
+      // real latency guarantee for a cosmetic one. What was wrong is what a timeout did: it fell through to a generic
+      // sentence, so the cache-start clause appeared or vanished between identical asks depending on how busy the
+      // process was. A timed-out read now falls back to the last range this process successfully read for the node,
+      // and only a node we have never read answers "the coverage could not be read in time".
       let diagnosticTimer:ReturnType<typeof setTimeout>|undefined;
       const ranges=await Promise.race([Promise.all([getGridRange(normalizedZone),...(alias?[getGridRange(alias)]:[])]),new Promise<never>((_,reject)=>{diagnosticTimer=setTimeout(()=>reject(Error('diagnostic deadline')),100);})]).finally(()=>clearTimeout(diagnosticTimer));
       oldest=ranges.map(r=>r.oldest).filter((v):v is string=>typeof v==='string').sort()[0];
       newest=ranges.map(r=>r.newest).filter((v):v is string=>typeof v==='string').sort().at(-1);
       if(!oldest&&!newest)position='empty';
       else if(oldest&&newest&&Number.isFinite(Date.parse(oldest))&&Number.isFinite(Date.parse(newest)))position=Date.parse(intervalStart)<Date.parse(oldest)?'older':Date.parse(intervalStart)>Date.parse(newest)?'newer':'within';
-    }catch{} // Diagnostics must not replace the answer.
+      gridRangeMemo.set(normalizedZone,{oldest,newest});
+    }catch(e){
+      // A RANGE READ THAT RACED ITS DEADLINE IS A FACT ABOUT THE ANSWER (2026-12-23). This used to fall through to a
+      // generic sentence with no coverage clause at all, so the same ask answered with the cache-start clause or
+      // without it depending on whether one read beat a 100 ms timer - the sentence changed while nothing about the
+      // request had. The read stays bounded, but a miss now says the coverage could not be read in time instead of
+      // silently saying less.
+      // ONLY THE BOUND IS TREATED THIS WAY. A storage error that is not a timeout keeps the behaviour it always had,
+      // because a failed read is a different fact from a read that was still running when the answer had to go out.
+      const timedOut = e instanceof Error && e.message === 'diagnostic deadline';
+      if (timedOut) {
+        const memo = gridRangeMemo.get(normalizedZone) ?? (resolveGridAlias(normalizedZone) ? gridRangeMemo.get(resolveGridAlias(normalizedZone)!) : undefined);
+        if (memo) {
+          oldest = memo.oldest; newest = memo.newest;
+          if (!oldest && !newest) position = 'empty';
+          else if (oldest && newest && Number.isFinite(Date.parse(oldest)) && Number.isFinite(Date.parse(newest))) position = Date.parse(intervalStart) < Date.parse(oldest) ? 'older' : Date.parse(intervalStart) > Date.parse(newest) ? 'newer' : 'within';
+        } else rangeUnreadable = true;
+      }
+    } // Diagnostics must not replace the answer.
     // The answer is a 200 now, so the error hook that maps a thrown refusal to an upstream entry never fires. A live
     // fetch that was attempted and failed is still a source failure and still belongs in /health, so it is recorded
     // here rather than lost with the status code. A pure cache miss (no fetch attempted) records nothing: no upstream
     // was contacted, and claiming one failed would be a fact we do not have.
     if (liveFetchAttempted) recordUpstreamError(primaryUpstreamForGridZone(normalizedZone), "GRID_CACHE_MISS");
-    const answer = gridCacheMissingAnswer(normalizedZone, intervalStart, zone.market, gridCacheMissDetail(normalizedZone, intervalStart, position, oldest, newest));
+    // THE SENTENCE NAMES WHAT HAPPENED, NOT WHAT WE HOLD. A live fetch that ran decides the reason: a dated file the
+    // publisher no longer serves, a file with no row for this interval, or a fetch that failed. Only when no live fetch
+    // ran does the cache's own range explain the miss, which is the case it was written for.
+    const publisher = zone.market === "NYISO" ? "NYISO" : zone.market;
+    const coverage = gridCoverageFact(normalizedZone, position, oldest, newest);
+    const withCoverage = (reason: string) => (coverage ? `${reason}; ${coverage}` : reason);
+    const fetchDetail = liveFetchOutcome === "file_gone"
+      ? withCoverage(`${publisher} no longer publishes the realtime file for that date, so the dated fetch found nothing to read and the interval is older than the publisher's retained archive`)
+      : liveFetchOutcome === "no_row_in_file"
+        ? withCoverage(`${publisher}'s dated file for that date was read and carries no row for that interval, so no price was published for it`)
+        : liveFetchOutcome === "fetch_failed"
+          ? withCoverage(`the dated fetch for that interval failed, so no price could be read and nothing is guessed`)
+          : null;
+    const answer = gridCacheMissingAnswer(normalizedZone, intervalStart, zone.market,
+      fetchDetail
+      ?? (rangeUnreadable
+        ? `the cache's coverage for ${normalizedZone} could not be read in time, so where it starts and ends is not stated here, and no row is stored for that interval`
+        : gridCacheMissDetail(normalizedZone, intervalStart, position, oldest, newest)));
     withAnswerClass(answer,'GRID_POWER_PRICE_GENERAL',{grid_market:zone.market.startsWith('Elering ')?'Elering':['CAISO','NYISO','MISO','ERCOT'].includes(zone.market)?zone.market:'unknown',grid_interval_position:position});
     return answer;
   }
