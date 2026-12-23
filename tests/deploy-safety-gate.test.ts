@@ -196,6 +196,17 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     expect(src).not.toContain("contains-live check skipped");
   });
 
+  it("the bootstrap refuses a dirty gate file, so the copy sourced is the committed copy", () => {
+    // reviewer 23 Dec 18:05Z: prepending `return 0` to deploy_containment_gate as an uncommitted edit made the
+    // bootstrap source a doctored gate that passed a non-ancestor.
+    expect(src).toContain("git diff --quiet HEAD -- scripts/deploy-gate.sh");
+    const check = at("git diff --quiet HEAD -- scripts/deploy-gate.sh");
+    const source = at('. "${REPO}/scripts/deploy-gate.sh" || exit 1');
+    expect(check).toBeGreaterThan(-1);
+    expect(source).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(source);
+  });
+
   it("the bootstrap is CHECKED against the deployed sha, not merely named", () => {
     // main 23 Dec 18:01Z: a bootstrap that can be pointed at any sha is a permanent override wearing a temporary name.
     expect(src).toContain('[ "${BOOTSTRAP_GATE_SHA:-}" = "$FULL" ]');
