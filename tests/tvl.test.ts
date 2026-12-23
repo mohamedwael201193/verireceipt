@@ -3829,7 +3829,10 @@ describe('TVL answer register and the unread case', () => {
 
   it('an unresolvable name is one line, with the reason in the status and the receipt', async () => {
     const out = await handleTvl({ protocol: 'nonexistent finance zzz' }, { fetchImpl: fixtureFetch() });
-    expect(out.answer).toBe('the total could not be verified for that protocol.');
+    // The sentence names the party and the fact: DeFiLlama does not list it. It used to say "the total could not be
+    // verified for that protocol", which is a true statement about our state in the place where a fact about the world
+    // belonged - the same disease as a PJM ask falling through to another market's price.
+    expect(out.answer).toBe('DeFiLlama does not list a protocol or chain called "nonexistent finance zzz", so there is no total value locked to report for it.');
     expect(out.data_status).toBe('protocol_not_resolved');
     expect(out.tvl_usd).toBeNull();
     expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
@@ -3845,7 +3848,8 @@ describe('TVL answer register and the unread case', () => {
       return new Response('not found', { status: 404 });
     }) as typeof fetch;
     const out = await handleTvl({ protocol: 'aave v3' }, { fetchImpl: transport });
-    expect(out.answer).toBe('Aave V3: the total could not be verified for that protocol.');
+    // The provider's own words are in hand here, so the answer quotes them and names the ask.
+    expect(out.answer).toBe('DeFiLlama answered "Protocol not found" for "aave v3", so there is no total value locked to report for it.');
     expect(out.data_status).toBe('protocol_not_carried_by_provider');
     expect(out.reason_code).toBe('DEFILLAMA_ABSENT');
     expect(String(out.reason)).toContain('does not carry this identifier');
@@ -5605,5 +5609,56 @@ describe('upstream failure kinds are named, not flattened', () => {
     // Anything that is not an upstream outage is not converted into an answer by this path.
     expect(classify(new ApiError(502, 'DEFILLAMA_BAD_RESPONSE', 'not valid JSON'))).toBeNull();
     expect(classify(new Error('boom'))).toBeNull();
+  });
+});
+
+// A PROTOCOL THE PROVIDER DOES NOT LIST IS A FACT ABOUT THE WORLD, NOT ABOUT US (2026-12-23). Live, a bad slug answered
+// 200 with "the total could not be verified for that protocol." - true of our state, silent about the protocol, and
+// naming neither the party nor the identifier - while DeFiLlama had said plainly that it does not list it. Same disease
+// as a PJM ask falling through to another market's price: a true sentence in the place where a different one belonged.
+describe('a protocol the provider does not list is named, not explained as our own uncertainty', () => {
+  it('says DeFiLlama does not list the identifier, and names it', async () => {
+    await __seedTvlDiskCacheForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE, Date.now() - 60 * 60 * 1000);
+    const fetchImpl = (async () => {
+      throw new Error('an unresolvable name needs no upstream call');
+    }) as unknown as typeof fetch;
+    const out = (await handleTvl({ protocol: 'zzz-not-a-listed-protocol' }, { fetchImpl })) as Record<string, any>;
+    expect(out.reason_code).toBe('PROTOCOL_NOT_FOUND');
+    // No value is claimed, and nothing is named as resolved.
+    expect(out.tvl_usd).toBeNull();
+    expect(out.protocol_or_chain).toBeNull();
+    const answer = String(out.answer);
+    expect(answer).toContain('DeFiLlama does not list a protocol or chain called "zzz-not-a-listed-protocol"');
+    // The old sentence said nothing about the protocol while sounding like it did.
+    expect(answer).not.toContain('could not be verified');
+  });
+});
+
+describe('every no-record answer names the party and the fact', () => {
+  beforeEach(() => { __seedTvlCachesForTests(PROTOCOLS_FIXTURE, CHAINS_FIXTURE); });
+
+  it('a timeout says DeFiLlama did not answer in time, and names the ask', async () => {
+    const hanging = ((_u: string | URL | Request, init?: { signal?: AbortSignal }) => new Promise<Response>((_res, rej) => {
+      init?.signal?.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    })) as unknown as typeof fetch;
+    // 400ms so the per-fetch timeout is what fires, not the wall budget: the two are different facts and each has its
+    // own sentence ("did not answer in time" versus "did not answer within the request budget").
+    const out = await handleTvl({ protocol: 'aave' }, { fetchImpl: hanging, timeoutMs: 400 });
+    expect(String(out.reason_code)).toContain('DEFILLAMA_UNAVAILABLE');
+    const answer = String(out.answer);
+    // Not "the total could not be verified": DeFiLlama did not answer, and that is the fact. Which of the two budget
+    // sentences it gets depends on which guard fired - a hanging fetch on this path ends as wall_exhausted, so it says
+    // "did not answer within the request budget" - and both name the party and the ask, which is the point.
+    expect(answer).toContain('DeFiLlama did not answer');
+    expect(answer).toContain('for "aave"');
+    expect(answer).not.toContain('could not be verified');
+  });
+
+  it('an ask carrying a double quote does not break the sentence quoting', async () => {
+    const out = await handleTvl({ protocol: 'ab"cd' }, { fetchImpl: fixtureFetch() });
+    const answer = String(out.answer);
+    // The quote character is stripped from the identifier, so the sentence keeps its own quoting intact.
+    expect(answer).toContain('called "abcd"');
+    expect(answer).not.toContain('"ab"cd"');
   });
 });

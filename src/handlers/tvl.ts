@@ -2237,8 +2237,12 @@ async function tvlUnverified(
   // resolved to. A miss that logs only that a miss happened cannot be audited afterwards: the ask is the one fact
   // that makes a wrong resolution visible, and only the handler knows how many names it compared.
   answerClass?: Record<string, unknown>,
+  // The sentence for a reason that is about the WORLD rather than about our state. "The total could not be verified" is
+  // true of us and says nothing about the protocol; when the provider has told us plainly that it does not list the
+  // identifier, the answer has to say that instead, and name what was asked.
+  answerOverride?: string,
 ): Promise<Record<string, unknown>> {
-  const answer = `${displayName ? `${displayName}: ` : ''}the total could not be verified for that protocol.`;
+  const answer = answerOverride ?? `${displayName ? `${displayName}: ` : ''}the total could not be verified for that protocol.`;
   const evidence = JSON.stringify({ reason_code: reasonCode, data_status: dataStatus, reason, checked_at: new Date().toISOString() });
   const receipt = makeReceipt(INTENT, `local:${reasonCode.toLowerCase()}`, evidence, reason);
   // An absence claim rests entirely on the provider's own wording, so that wording is stored with the receipt: a
@@ -2260,6 +2264,14 @@ async function tvlUnverified(
     { answer, verdict: 'unverified', confidence: 0, source: `no verified value; ${dataStatus} at ${new Date().toISOString()}` },
   );
   return answerClass ? withAnswerClass(body, INTENT, answerClass) : body;
+}
+
+/** THE ASK, SAFE TO PUT IN A SENTENCE (2026-12-23). Whitespace collapsed, control characters and quote characters
+ *  removed - an ask containing a double quote used to break the sentence's own quoting (ab"cd rendered as called "ab"cd")
+ *  - and bounded to 64 characters. The logs still carry only a hash: naming it back to the caller who typed it is not the
+ *  same as writing it into our records. */
+function askedIdentifier(raw: string): string {
+  return raw.replace(/\s+/g, ' ').replace(/["'`\u0000-\u001f\u007f]/g, '').trim().slice(0, 64);
 }
 
 async function fetchText(
@@ -3239,6 +3251,19 @@ export async function handleTvl(
     // The resolved slug is a tracked name; when the read failed before resolving, the ask is untracked and only its
     // hash travels. `asked` is the caller's raw string and is never logged.
     const askSlug = typeof carrier.__tvlSlug === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(carrier.__tvlSlug) ? carrier.__tvlSlug : null;
+    // THE SENTENCE NAMES THE PARTY AND THE FACT (2026-12-23). "The total could not be verified" says our verification
+    // failed, which is true of us and silent about what happened: DeFiLlama did not answer in time, could not be
+    // reached, or answered with a server error. Three different facts, three different sentences, and the ask is named
+    // when there is one. This is the same disease as a PJM ask falling through to another market's price.
+    const outageAsk = askedIdentifier(asked ?? '');
+    const about = outageAsk ? ` for "${outageAsk}"` : '';
+    const outageSentence = outage.failure === 'timeout'
+      ? `DeFiLlama did not answer in time${about}, so the total value locked could not be read.`
+      : outage.failure === 'wall_exhausted'
+        ? `DeFiLlama did not answer within the request budget${about}, so the total value locked could not be read.`
+        : outage.failure === 'transport_error'
+          ? `DeFiLlama could not be reached${about}, so the total value locked could not be read.`
+          : `DeFiLlama answered HTTP ${outage.failure.replace(/^http_/, '')}${about}, so the total value locked could not be read.`;
     return await tvlUnverified(
       named,
       `DEFILLAMA_UNAVAILABLE_${outage.failure.toUpperCase()}`,
@@ -3253,6 +3278,7 @@ export async function handleTvl(
       },
       false,
       tvlAskClass(asked, askSlug, { tvl_resolution: askSlug ? 'resolved' : 'ambiguous' }),
+      outageSentence,
     );
   }
 }
@@ -3364,14 +3390,22 @@ async function handleTvlRead(
   if (target === null) {
     // A protocol we cannot resolve is answered, not refused: no TVL is claimed, the fields stay null, and the
     // sentence says the name matched nothing in the lists this deployment holds. The caller's text is not echoed.
+    // The sentence names the party and the identifier. The provider does not list it - that is a fact about the world,
+    // and "the total could not be verified" was a fact about us standing in its place. The ask is sanitised and bounded
+    // before it goes into an answer (control characters stripped, 64 chars), and the logs still carry only its hash:
+    // naming it to the caller who typed it is not the same as writing it into our records.
+    const askedName = askedIdentifier(protocol);
     return await tvlUnverified(
       null,
       'PROTOCOL_NOT_FOUND',
       'protocol_not_resolved',
       'the protocol named does not match any protocol or chain in the DeFiLlama lists this deployment holds, so no TVL was read',
+      // protocol_or_chain stays null: nothing resolved, and naming the ask there would read as a resolution. The ask is
+      // named in the sentence, where it is unambiguous.
       { protocol_or_chain: null, tvl_usd: null, chain_tvl_usd: null, as_of: null },
       false,
       tvlAskClass(protocol, null, { tvl_resolution: 'not_found', candidates_considered: candidateBucket(protocols.length + chains.length) }),
+      `DeFiLlama does not list a protocol or chain called "${askedName}", so there is no total value locked to report for it.`,
     );
   }
 
@@ -3649,6 +3683,11 @@ async function handleTvlRead(
       // The provider said, in its own words, that it carries no such identifier. That is the one absence claim this
       // intent may make, and it is still one line: the wording goes into the reason and the receipt.
       if (!(err instanceof ApiError) || err.code !== 'DEFILLAMA_IDENTIFIER_NOT_CARRIED') throw markTargetDisplay(err, target);
+      // THE SENTENCE NAMES THE PARTY AND THE FACT, on the path where the provider's own words are in hand: DeFiLlama
+      // said it does not carry this identifier, so the answer says that, quotes what it said, and names the ask. It used
+      // to say "the total could not be verified for that protocol" - the same sentence this branch exists to kill.
+      const absentAsk = askedIdentifier(protocol);
+      const providerWords = (err.message.split(': ').slice(1).join(': ') || 'not found').replace(/"/g, "'").slice(0, 120);
       return await tvlUnverified(
         target.displayName,
         'DEFILLAMA_ABSENT',
@@ -3658,6 +3697,8 @@ async function handleTvlRead(
         // The provider's own wording is the entire justification for saying it does not carry this identifier, so it
         // is stored rather than described.
         true,
+        undefined,
+        `DeFiLlama answered "${providerWords}" for "${absentAsk}", so there is no total value locked to report for it.`,
       );
     }
     let payload: ProtocolPayload;
