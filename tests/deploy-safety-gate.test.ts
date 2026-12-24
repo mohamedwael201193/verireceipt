@@ -6,7 +6,7 @@
 // These tests run the REAL gate script and a REAL git repository, not a copy of the logic. Each one asserts the
 // fixture's own shape first, so a gate that passes because the fixture was wrong cannot pass here.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -236,6 +236,9 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     expect(r.out).toContain("REFUSING: this script is running from");
     expect(r.out).toContain(copy);
     expect(r.out).toContain(join(repo, "scripts", "deploy.sh"));
+    // The ordering claim the change makes: the refusal lands BEFORE the epoch clock fetch, so the wrong file cannot
+    // even make a network call, let alone reach the trigger.
+    expect(r.out).not.toContain("== epoch clock");
   });
 
   it("refuses when REPO is not set rather than operating in a scratch worktree", () => {
@@ -247,9 +250,61 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     expect(r.out).toContain("REPO must be set");
   });
 
-  it("prints the repo and the script as the first two lines of the record", () => {
-    const after = src.slice(at('cd "$REPO" || exit 1'));
-    const echoes = [...after.matchAll(/echo "== ([a-z]+):/g)].map((m) => m[1]);
-    expect(echoes.slice(0, 2)).toEqual(["repo", "script"]);
+  it("prints the repo and the script as the first two lines of the record, before any network call", () => {
+    // Behavioural, not a read of the source: a stub curl on PATH means the run can get past the clock without a
+    // network, and the assertions are on what the record actually printed and in what order.
+    const repo = join(__dirname, "..");
+    const bin = mkdtempSync(join(tmpdir(), "deploy-bin-"));
+    const stub = join(bin, "curl");
+    writeFileSync(
+      stub,
+      '#!/usr/bin/env bash\necho \'{"current_epoch":265,"epoch_duration_seconds":10800,"next_epoch_at":"2026-12-24T13:51:15Z","time_until_next_epoch_seconds":5000}\'\n',
+      { mode: 0o755 },
+    );
+    const r = runCapture(repo, `PATH=${JSON.stringify(bin)}:$PATH bash ${JSON.stringify(join(repo, "scripts", "deploy.sh"))} some-branch abc1234`, { REPO: repo });
+    const record = r.out.split("\n").filter((line) => line.startsWith("== "));
+    expect(record.length).toBeGreaterThanOrEqual(3);
+    expect(record[0].startsWith("== repo: ")).toBe(true);
+    expect(record[1].startsWith("== script: ")).toBe(true);
+    expect(record[1].endsWith("/scripts/deploy.sh")).toBe(true);
+    expect(record[2].startsWith("== now ")).toBe(true);
+    expect(record[3]).toBe("== epoch clock");
+  });
+
+  it("refuses a dirty executing script, which a path check alone cannot see", () => {
+    // reviewer 24 Dec: the self-check compares resolved PATHS, so an uncommitted edit to the repo's own
+    // scripts/deploy.sh passed it, and so did a symlink at that path. `git checkout` leaves a modified tracked file
+    // alone when the branch is already checked out, so HEAD == sha does not cover it either.
+    const dir = mkdtempSync(join(tmpdir(), "deploy-repo-"));
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts", "deploy.sh"), readFileSync(join(__dirname, "../scripts/deploy.sh")));
+    writeFileSync(join(dir, "scripts", "deploy-gate.sh"), readFileSync(join(__dirname, "../scripts/deploy-gate.sh")));
+    gitIn(dir, "init", "-q", "-b", "main");
+    gitIn(dir, "add", "-A");
+    gitIn(dir, "commit", "-q", "-m", "init");
+    const full = gitIn(dir, "rev-parse", "HEAD").trim();
+    const sha7 = gitIn(dir, "rev-parse", "--short=7", "HEAD").trim();
+    // The script fetches origin and sources the gate from origin/main, so the fixture is its own origin: a remote
+    // pointing at the same directory fetches cleanly and creates refs/remotes/origin/main.
+    gitIn(dir, "remote", "add", "origin", dir);
+    gitIn(dir, "fetch", "-q", "origin");
+    gitIn(dir, "checkout", "-q", "-b", "b1");
+    // The fixture's own shape first: the branch is checked out and the file is committed clean.
+    expect(gitIn(dir, "status", "--porcelain").trim()).toBe("");
+    writeFileSync(join(dir, "scripts", "deploy.sh"), readFileSync(join(dir, "scripts", "deploy.sh"), "utf8") + "\n# uncommitted edit\n");
+    expect(gitIn(dir, "status", "--porcelain")).toContain("scripts/deploy.sh");
+    const bin = mkdtempSync(join(tmpdir(), "deploy-bin2-"));
+    const stub = join(bin, "curl");
+    writeFileSync(
+      stub,
+      '#!/usr/bin/env bash\nif [[ "$*" == *"/health"* ]]; then echo \'{"git_sha":"' + full + '"}\'; else echo \'{"current_epoch":265,"epoch_duration_seconds":10800,"next_epoch_at":"2026-12-24T13:51:15Z","time_until_next_epoch_seconds":5000}\'; fi\n',
+      { mode: 0o755 },
+    );
+    const r = runCapture(dir, `PATH=${JSON.stringify(bin)}:$PATH WINDOW_CLASS=mid-epoch bash ${JSON.stringify(join(dir, "scripts", "deploy.sh"))} b1 ${sha7} /tmp/vr/verify.sh`, { REPO: dir });
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("has uncommitted changes, so it is not the reviewed copy at");
+    expect(r.out).toContain(full);
+    // And it is refused before the trigger, which is the only place it matters.
+    expect(r.out).not.toContain("== trigger deploy of");
   });
 });

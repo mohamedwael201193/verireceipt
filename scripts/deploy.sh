@@ -126,6 +126,11 @@ HEAD_SHA=$(git rev-parse --short=7 HEAD)
 # Accept either the abbreviated or the full sha: a correct argument must never be refused.
 if [ "$HEAD_SHA" != "$SHA" ] && [ "${SHA#"$HEAD_SHA"}" = "$SHA" ]; then echo "REFUSING: $BRANCH is at $HEAD_SHA, expected $SHA"; exit 1; fi
 FULL=$(git rev-parse HEAD)
+# THE EXECUTING FILE MUST BE THE COMMITTED ONE (reviewer 24 Dec). The path check above proves WHERE the script runs
+# from, not WHAT it contains: an uncommitted edit to the repo's own scripts/deploy.sh passes it, and so does a symlink
+# at that path pointing elsewhere. HEAD == sha does not cover it either, because `git checkout` leaves a modified
+# tracked file alone when the branch is already checked out. A typechange is a diff, so this catches the symlink too.
+git diff --quiet HEAD -- scripts/deploy.sh || { echo "REFUSING: ${SELF} has uncommitted changes, so it is not the reviewed copy at ${FULL}."; exit 1; }
 # CONTAINMENT AGAINST LIVE MAIN (main 23 Dec 17:51Z), BEFORE the trigger: the deploy posts the BRANCH sha, so a tree
 # that does not contain main is served live while main stays put. Checked against origin/main fetched above.
 LIVE_MAIN=$(git rev-parse origin/main 2>/dev/null)
