@@ -5151,7 +5151,14 @@ describe('A1 handler (stubbed upstream): form filter, amendments, residue guard,
       const { n, r, calls } = await count(q);
       expect(n, JSON.stringify(q)).toBe(1);
       expect(r.form_type).toBe('10-K');
-      expect(r.answer).toContain('Form 10-K filing');
+      // The served sentence names the form twice - once as the scope it counted in, once as the latest it
+      // selected - but never contiguously: "Matched SEC legal name: Apple Inc. In calendar 2023, Apple Inc. has 1
+      // matching SEC EDGAR filing for Form 10-K (by type: 10-K: 1); latest is Form 10-K filed 2023-11-03."
+      // The old assertion pinned the contiguous phrase "Form 10-K filing", which this handler has not composed
+      // since f9a52875 introduced it. Both guarantees are asserted instead, and both are stronger than the phrase:
+      // the scope the count was taken in, and the latest the answer names.
+      expect(r.answer).toContain('matching SEC EDGAR filing for Form 10-K');
+      expect(r.answer).toContain('latest is Form 10-K filed');
       expect(calls.fedreg).toBe(0);
       expect(calls.pages).toBe(0); // 2023 lies inside the recent block
     }
