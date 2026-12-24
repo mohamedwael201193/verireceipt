@@ -346,6 +346,9 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     const r = runCapture(dir, `PATH=${JSON.stringify(stubCurl(dir, full))}:$PATH WINDOW_CLASS=mid-epoch bash ${JSON.stringify(join(dir, "scripts", "deploy.sh"))} b1 ${sha7} /tmp/vr/verify.sh`, { REPO: dir });
     expect(r.rc).toBe(1);
     expect(r.out).toContain("is not the committed script at");
+    // It is the hash refusal that stopped it, not some later gate: containment never ran, so the message above is the
+    // reason and not a coincidence of ordering.
+    expect(r.out).not.toContain("== containment ok");
     expect(r.out).not.toContain("== trigger deploy of");
   });
 
@@ -358,6 +361,9 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     const r = runCapture(dir, `PATH=${JSON.stringify(stubCurl(dir, full))}:$PATH WINDOW_CLASS=mid-epoch bash ${JSON.stringify(join(dir, "scripts", "deploy.sh"))} b1 ${sha7} /tmp/vr/verify.sh`, { REPO: dir });
     expect(r.rc).toBe(1);
     expect(r.out).toContain("is not the committed script at");
+    // It is the hash refusal that stopped it, not some later gate: containment never ran, so the message above is the
+    // reason and not a coincidence of ordering.
+    expect(r.out).not.toContain("== containment ok");
     expect(r.out).not.toContain("== trigger deploy of");
   });
 
