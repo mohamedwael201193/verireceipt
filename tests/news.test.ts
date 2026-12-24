@@ -447,21 +447,23 @@ it('mapped technology feed is read and kept as raw proof, and its unmatched item
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-25T07:00:00Z'));
  const raw=readFileSync(join(__dirname,'fixtures/news/bbc-technology-20261125.xml'),'utf8');const seen:string[]=[];
  vi.stubGlobal('fetch',async(u:any)=>{const url=String(u);seen.push(url);if(url.includes('/technology/'))return new Response(raw);throw Error('other source down');});
- // UPDATED (22 Dec, parent ruling). This used to assert that the feed supplied 5-10 dated outlet items as the exact
- // answer to a broad "technology" ask. None of those recorded titles mentions "technology", so under the new rule they
- // are read, disclosed and kept as raw proof, but they do not lead. What the case still proves is unchanged and is the
- // reason it exists: the feed is actually requested, its items are parsed and dated, and the publisher's bytes are in
- // the receipt - it is not a single HN story standing in for a feed.
+ // UPDATED TWICE. 22 Dec: this used to assert that the feed supplied 5-10 dated items as the exact answer to a broad
+ // "technology" ask. 24 Dec: the correction to that ruling put the feed back for the topic that NAMES its category -
+ // "technology" is the FIRST key of the technology category, so the feed IS the topic, while "markets" only guesses
+ // the business one at keys[5] and stays filtered. Filtering this feed for the word "technology" rejected nearly every
+ // item in it, which the reviewer caught by driving the handler. What the case proves is unchanged and is why it
+ // exists: the feed is requested, its items are parsed and dated, and the publisher's bytes are in the receipt - it is
+ // not a single HN story standing in for a feed. What changed is that those items now lead, with the scope saying
+ // category coverage rather than an exact keyword match.
  const out=await handleNewsHeadlines({topic:'technology',window_hours:'720'});
  expect(seen).toContain('https://feeds.bbci.co.uk/news/technology/rss.xml');
- expect(out.top_headline).toBeNull();
+ expect(out.top_headline).not.toBeNull();
+ expect(String(out.match_scope)).toContain('category coverage, not an exact keyword match');
  const st=await getReceiptEvidence((out.receipt as any).receipt_id);
  const evidence=JSON.parse(Buffer.from(st.evidence!).toString());
  expect(evidence.raw_bodies.topic_feed).toBe(raw);
  expect(evidence.topic_feed_items.length).toBeGreaterThanOrEqual(5);
  expect(evidence.topic_feed_items.every((i:any)=>Number.isFinite(Date.parse(i.published)))).toBe(true);
- expect(String(out.answer)).toContain('feed was checked and none of its');
- expect(String(out.fallbacks)).toContain('none mentioned the topic');
 });
 it('topic feeds are closed mapping and ambiguous categories never silently choose one',async()=>{const {topicFeed}=await import('../src/handlers/newsHeadlines');expect(topicFeed('business')?.url).toBe('https://feeds.bbci.co.uk/news/business/rss.xml');expect(topicFeed('health')?.url).toContain('/health/');expect(topicFeed('climate')?.url).toContain('/science_and_environment/');expect(topicFeed('technology business')).toBeNull();expect(topicFeed('../../private')).toBeNull();});
 it('topical feed excludes future and expired items in exact answer and evidence',async()=>{
@@ -485,14 +487,16 @@ it('a niche phrase that maps to a category is not answered by whatever that feed
  expect(niche.top_headline).toBe('Advancing chip design with OpenAI models');
  expect(String(niche.answer)).not.toContain('chip powerhouse');
  resetHeadlineFeedsForTests();
- // UPDATED (22 Dec, parent ruling), not deleted: the broad half used to assert that the mapped feed's newest item led a
- // broad-category ask. That is the behaviour being retired - a feed is a category guess, and its newest item may be about
- // something else entirely. The chip story does not mention "technology", so it must not lead, and the fall-through is
- // disclosed with the count of items the feed had.
+ // CORRECTED 24 Dec, replacing the 22 Dec expectation rather than deleting the case. 22 Dec retired the rule that a
+ // mapped feed's newest item leads a broad ask; 24 Dec corrected it for the topic that NAMES its category. "technology"
+ // is the FIRST key of the technology category, so its feed is the topic rather than a guess at it, and the chip story
+ // leads with the scope saying category coverage. The niche half above is the half that still holds the ruling:
+ // "openai" is a key of technology but not its name, so the feed may not answer it with whatever it published last.
  const broad=await handleNewsHeadlines({topic:'technology',window_hours:'168'});
- expect(broad.top_headline).not.toBe('India wants to be a chip powerhouse');
- expect(String(broad.answer)).not.toContain('chip powerhouse');
- expect(String(broad.answer)).toContain('feed was checked and none of its 1 recent items mentioned "technology"');
+ expect(broad.top_headline).toBe('India wants to be a chip powerhouse');
+ expect(String(broad.match_scope)).toContain('category coverage, not an exact keyword match');
+ expect(String(broad.answer)).toContain('chip powerhouse');
+ expect(String(broad.answer)).toContain('Top headlines for "technology"');
 });
 // UPDATED (22 Dec, parent ruling): a broad mapped word is still answered by its category feed, but only when that feed
 // has an item whose title matches the topic. The two fixtures below now name the topic, because a headline that does not
