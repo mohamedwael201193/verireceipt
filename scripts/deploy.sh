@@ -136,9 +136,9 @@ git diff --quiet HEAD -- scripts/deploy.sh || { echo "REFUSING: ${SELF} has unco
 # while the bytes on disk are edited. Neither is an accident, and a gate whose whole purpose is not lying about which
 # script ran should not have a two-command way around it. hash-object reads the file itself, so no index flag can
 # hide a difference. Both checks stay: the diff gives the better message for the accidental case, this one closes the
+# deliberate one.
 # The --path form applies the same normalization the index does (.gitattributes is `* text=auto`), so a CRLF checkout
 # hashes the way the index does. On this Linux checkout both forms hash the same blob; it is a precaution, not a fix.
-# deliberate one.
 EXPECTED_SCRIPT_SHA=$(git rev-parse "HEAD:scripts/deploy.sh")
 ACTUAL_SCRIPT_SHA=$(git hash-object --path=scripts/deploy.sh -- "$SELF")
 [ "$EXPECTED_SCRIPT_SHA" = "$ACTUAL_SCRIPT_SHA" ] || { echo "REFUSING: ${SELF} is not the committed script at ${FULL}."; exit 1; }
