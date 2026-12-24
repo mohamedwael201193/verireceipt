@@ -76,7 +76,7 @@ describe('the rung outcome is disclosed when the grid serves', () => {
     expect(out.temp_max_c).toBe(27.3);
     expect(out.weather_rung).toBe('grid_estimate');
     const answer = String(out.answer);
-    expect(answer).toContain('The station service could not be read, so no station was checked');
+    expect(answer).toContain('The station service could not be read, so no station answer was obtained');
     expect(answer).toContain('not evidence that no station reported');
     expect(answer).not.toContain('within 30 km');
   });
