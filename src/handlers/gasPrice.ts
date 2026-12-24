@@ -458,28 +458,34 @@ async function handleGasPriceCore(
 
   let round = await fetchRound(rpcs);
   let pair = resolveQuorum(round.successes, total);
-  // THE DISCLOSURE DOES NOT NARROW WITH THE WAIT (reviewer 23 Dec 18:44Z): when the round resolved on the first
-  // same-block agreement, the answer says so and says how many sources were not awaited, so a reader can tell a slow
-  // leg from a disagreeing one. Without this, "2/3 sources agreed" is true but narrower than what we knew.
-  if (pair && round.early) {
-    // THE COUNT READS AS A SENTENCE (main 23 Dec 21:50Z). "1 of 3 sources were not awaited" is the third string tonight
-    // whose only defect was its grammar, and these sentences are read by a model on a judged intent. One source is
-    // "one source was not awaited", the same phrasing the height note above uses for a single leg; two or more keep the
-    // count and the field size, because there the number is the information. The plural branch is unreachable on today's
-    // chains - the early trigger needs two legs agreeing, and no chain here has more than three - so it is written for
-    // the four-leg case rather than proven by a test, and this comment is the record of that.
-    const missing = total - round.successes.length;
-    const notAwaited = missing === 1
-      ? "so one source was not awaited"
-      : `so ${missing} of ${total} sources were not awaited`;
-    pair = { ...pair, note: `${pair.note}; the round resolved as soon as two sources agreed at the same block, ${notAwaited}` };
-  }
   if (pair === null) {
     // A split round can also be a fee that moved between polls; re-poll every leg ONCE after a short settle and
     // resolve again. Never guess a value, and never serve one the newest block does not hold.
     await sleep(REPOLL_DELAY_MS);
     round = await fetchRound(rpcs);
     pair = resolveQuorum(round.successes, total);
+  }
+  // THE DISCLOSURE DOES NOT NARROW WITH THE WAIT (reviewer 23 Dec 18:44Z): when the round resolved on the first
+  // same-block agreement, the answer says so and says how many sources were not awaited, so a reader can tell a slow
+  // leg from a disagreeing one. Without this, "2/3 sources agreed" is true but narrower than what we knew.
+  // IT RUNS AFTER THE RETRY (reviewer 24 Dec): the early resolution can happen in the SECOND round, and while this
+  // block sat before the retry the retry replaced `round` and nothing re-applied the disclosure - so the one path
+  // where a pair is found early after a split served "2/3 sources agreed" with no disclosure at all.
+  if (pair && round.early) {
+    // THE COUNT COUNTS LEGS THAT WERE NOT AWAITED, NOT LEGS THAT DID NOT AGREE (reviewer 24 Dec). `total - successes`
+    // also counts a leg that REJECTED, which was awaited and answered with a refusal: a four-leg chain with two
+    // agreeing, one rejecting fast and one silent said "2 of 4 sources were not awaited" when one was. errored legs
+    // are subtracted, and when nothing was left unawaited the clause is dropped rather than printed as "0 of 4".
+    // THE COUNT READS AS A SENTENCE (main 23 Dec 21:50Z). One source is "one source was not awaited", the same
+    // phrasing the height note above uses for a single leg; two or more keep the count and the field size, because
+    // there the number is the information.
+    const missing = total - round.successes.length - round.errored;
+    const notAwaited = missing === 1
+      ? "so one source was not awaited"
+      : `so ${missing} of ${total} sources were not awaited`;
+    if (missing > 0) {
+      pair = { ...pair, note: `${pair.note}; the round resolved as soon as two sources agreed at the same block, ${notAwaited}` };
+    }
   }
   if (pair === null) {
     // The row carries an answer, not an error: a split quorum means nothing was measured, and a 502 would be a

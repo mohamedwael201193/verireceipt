@@ -182,3 +182,90 @@ describe("early quorum resolution: same-height agreement, never the first two an
     }
   }, 20000);
 });
+
+// THE RETRY ROUND AND THE REJECTED LEG (reviewer 24 Dec). Two paths the tests above do not cover, both proved by
+// running the handler rather than reading it. A stub that answers the same way every call cannot see either: the
+// first case needs a round that SPLITS and a second that agrees early, and the second needs a fourth leg.
+describe("the disclosure survives the retry, and a rejected leg is not a source that was not awaited", () => {
+  function stubRounds(rounds: Record<string, Leg>[]): void {
+    const calls = new Map<string, number>();
+    const fetchStub = async (url: unknown, init?: { body?: string; signal?: AbortSignal }) => {
+      if (String(url).includes("api.coinbase.com")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ data: { base: "ETH", currency: "USD", amount: "3000" } }) } as Response;
+      }
+      const key = String(url);
+      const body = String(init?.body ?? "");
+      const index = Math.min(calls.get(key) ?? 0, rounds.length - 1);
+      const legs = rounds[index];
+      calls.set(key, (calls.get(key) ?? 0) + 1);
+      const leg = legs[key];
+      if (body.includes("eth_blockNumber")) {
+        const height = leg && leg.kind === "ok" ? (leg.height ?? "0x1000000") : "0x1000000";
+        return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result: height }) } as Response;
+      }
+      if (body.includes("eth_getBlockByNumber") || body.includes("eth_maxPriorityFeePerGas")) throw new Error("no context in this test");
+      if (!leg) throw new Error(`unexpected fetch to ${key}`);
+      if (leg.kind === "hang") {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        });
+      }
+      if (leg.kind === "err") throw new Error("socket hangup");
+      if (leg.kind === "slow") {
+        await new Promise((r) => setTimeout(r, leg.ms));
+        throw new Error("slow leg never answered");
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ jsonrpc: "2.0", id: 1, result: leg.value }) } as Response;
+    };
+    vi.stubGlobal("fetch", fetchStub);
+  }
+
+  it("discloses the early resolution when it happens in the RETRY round, not only the first", async () => {
+    // Round 1 splits: two legs answer at DIFFERENT heights, so no pair and the round retries. Round 2 agrees early at
+    // one height with the third leg silent. The disclosure used to run before the retry, and the retry replaced
+    // `round`, so this path served "2/3 sources agreed" with no disclosure at all - the exact narrowing the change
+    // exists to prevent, on the one path the earlier tests did not reach.
+    stubRounds([
+      {
+        [ETH[0]]: { kind: "ok", value: "0x3b9aca00", height: "0x1000000" },
+        [ETH[1]]: { kind: "ok", value: "0x1dcd6500", height: "0x1000001" },
+        [ETH[2]]: { kind: "hang" },
+      },
+      {
+        [ETH[0]]: { kind: "ok", value: "0x3b9aca00", height: "0x1000000" },
+        [ETH[1]]: { kind: "ok", value: "0x3b9aca00", height: "0x1000000" },
+        [ETH[2]]: { kind: "hang" },
+      },
+    ]);
+    const res = (await handleGasPrice({ chain: "ethereum" })) as Record<string, unknown>;
+    expect(res.gas_price_gwei).toBe(1);
+    const votes = String((res.receipt as { quorum_votes?: string }).quorum_votes ?? "");
+    expect(votes).toContain("2/3");
+    expect(votes).toContain("one source was not awaited");
+  }, 30000);
+
+  it("does not count a leg that REJECTED as a source that was not awaited", async () => {
+    // Four legs: two agree at one height, one rejects at once, one is silent. `total - successes` is 2 and printed
+    // "2 of 4 sources were not awaited" when exactly one leg was never awaited - the other was awaited and refused.
+    const fourth = "https://rpc.fourth-leg.invalid";
+    CHAIN_RPCS.ethereum = [...ETH, fourth];
+    try {
+      stubRounds([
+        {
+          [ETH[0]]: { kind: "ok", value: "0x3b9aca00", height: "0x1000000" },
+          [ETH[1]]: { kind: "ok", value: "0x3b9aca00", height: "0x1000000" },
+          [ETH[2]]: { kind: "err" },
+          [fourth]: { kind: "hang" },
+        },
+      ]);
+      const res = (await handleGasPrice({ chain: "ethereum" })) as Record<string, unknown>;
+      expect(res.gas_price_gwei).toBe(1);
+      const votes = String((res.receipt as { quorum_votes?: string }).quorum_votes ?? "");
+      expect(votes).toContain("2/4");
+      expect(votes).toContain("one source was not awaited");
+      expect(votes).not.toContain("2 of 4");
+    } finally {
+      CHAIN_RPCS.ethereum = ETH;
+    }
+  }, 30000);
+});
