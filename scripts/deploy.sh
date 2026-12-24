@@ -131,6 +131,15 @@ FULL=$(git rev-parse HEAD)
 # at that path pointing elsewhere. HEAD == sha does not cover it either, because `git checkout` leaves a modified
 # tracked file alone when the branch is already checked out. A typechange is a diff, so this catches the symlink too.
 git diff --quiet HEAD -- scripts/deploy.sh || { echo "REFUSING: ${SELF} has uncommitted changes, so it is not the reviewed copy at ${FULL}."; exit 1; }
+# AND THE BYTES ON DISK MUST BE THE COMMITTED BYTES (reviewer 24 Dec). The diff above can be silenced without
+# touching the file: `git update-index --assume-unchanged` and `--skip-worktree` both make git report no difference
+# while the bytes on disk are edited. Neither is an accident, and a gate whose whole purpose is not lying about which
+# script ran should not have a two-command way around it. hash-object reads the file itself, so no index flag can
+# hide a difference. Both checks stay: the diff gives the better message for the accidental case, this one closes the
+# deliberate one.
+EXPECTED_SCRIPT_SHA=$(git rev-parse "HEAD:scripts/deploy.sh")
+ACTUAL_SCRIPT_SHA=$(git hash-object -- "$SELF")
+[ "$EXPECTED_SCRIPT_SHA" = "$ACTUAL_SCRIPT_SHA" ] || { echo "REFUSING: ${SELF} is not the committed script at ${FULL}."; exit 1; }
 # CONTAINMENT AGAINST LIVE MAIN (main 23 Dec 17:51Z), BEFORE the trigger: the deploy posts the BRANCH sha, so a tree
 # that does not contain main is served live while main stays put. Checked against origin/main fetched above.
 LIVE_MAIN=$(git rev-parse origin/main 2>/dev/null)

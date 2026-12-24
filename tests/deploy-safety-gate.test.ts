@@ -271,6 +271,33 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     expect(record[3]).toBe("== epoch clock");
   });
 
+  function fixtureRepo(): { dir: string; full: string; sha7: string } {
+    const dir = mkdtempSync(join(tmpdir(), "deploy-repo-"));
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts", "deploy.sh"), readFileSync(join(__dirname, "../scripts/deploy.sh")));
+    writeFileSync(join(dir, "scripts", "deploy-gate.sh"), readFileSync(join(__dirname, "../scripts/deploy-gate.sh")));
+    gitIn(dir, "init", "-q", "-b", "main");
+    gitIn(dir, "add", "-A");
+    gitIn(dir, "commit", "-q", "-m", "init");
+    const full = gitIn(dir, "rev-parse", "HEAD").trim();
+    const sha7 = gitIn(dir, "rev-parse", "--short=7", "HEAD").trim();
+    gitIn(dir, "remote", "add", "origin", dir);
+    gitIn(dir, "fetch", "-q", "origin");
+    gitIn(dir, "checkout", "-q", "-b", "b1");
+    return { dir, full, sha7 };
+  }
+
+  function stubCurl(dir: string, full: string): string {
+    const bin = mkdtempSync(join(tmpdir(), "deploy-bin-"));
+    const stub = join(bin, "curl");
+    writeFileSync(
+      stub,
+      '#!/usr/bin/env bash\nif [[ "$*" == *"/health"* ]]; then echo \'{"git_sha":"' + full + '"}\'; else echo \'{"current_epoch":265,"epoch_duration_seconds":10800,"next_epoch_at":"2026-12-24T13:51:15Z","time_until_next_epoch_seconds":5000}\'; fi\n',
+      { mode: 0o755 },
+    );
+    return bin;
+  }
+
   it("refuses a dirty executing script, which a path check alone cannot see", () => {
     // reviewer 24 Dec: the self-check compares resolved PATHS, so an uncommitted edit to the repo's own
     // scripts/deploy.sh passed it, and so did a symlink at that path. `git checkout` leaves a modified tracked file
@@ -307,4 +334,31 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     // And it is refused before the trigger, which is the only place it matters.
     expect(r.out).not.toContain("== trigger deploy of");
   });
+  it("refuses an edit hidden from git by --assume-unchanged, which the diff check alone cannot see", () => {
+    // The reviewer's second bypass: the index flag makes git report no difference while the bytes on disk are edited.
+    // hash-object reads the file itself, so the flag cannot hide it.
+    const { dir, full, sha7 } = fixtureRepo();
+    gitIn(dir, "update-index", "--assume-unchanged", "scripts/deploy.sh");
+    writeFileSync(join(dir, "scripts", "deploy.sh"), readFileSync(join(dir, "scripts", "deploy.sh"), "utf8") + "\n# hidden edit\n");
+    // The fixture's own shape first: git really does report nothing, which is the whole reason this needs a second check.
+    expect(run(dir, "git status --porcelain").out.trim()).toBe("");
+    expect(run(dir, "git diff --quiet HEAD -- scripts/deploy.sh").rc).toBe(0);
+    const r = runCapture(dir, `PATH=${JSON.stringify(stubCurl(dir, full))}:$PATH WINDOW_CLASS=mid-epoch bash ${JSON.stringify(join(dir, "scripts", "deploy.sh"))} b1 ${sha7} /tmp/vr/verify.sh`, { REPO: dir });
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("is not the committed script at");
+    expect(r.out).not.toContain("== trigger deploy of");
+  });
+
+  it("refuses an edit hidden from git by --skip-worktree, the same bypass by another name", () => {
+    const { dir, full, sha7 } = fixtureRepo();
+    gitIn(dir, "update-index", "--skip-worktree", "scripts/deploy.sh");
+    writeFileSync(join(dir, "scripts", "deploy.sh"), readFileSync(join(dir, "scripts", "deploy.sh"), "utf8") + "\n# hidden edit\n");
+    expect(run(dir, "git status --porcelain").out.trim()).toBe("");
+    expect(run(dir, "git diff --quiet HEAD -- scripts/deploy.sh").rc).toBe(0);
+    const r = runCapture(dir, `PATH=${JSON.stringify(stubCurl(dir, full))}:$PATH WINDOW_CLASS=mid-epoch bash ${JSON.stringify(join(dir, "scripts", "deploy.sh"))} b1 ${sha7} /tmp/vr/verify.sh`, { REPO: dir });
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("is not the committed script at");
+    expect(r.out).not.toContain("== trigger deploy of");
+  });
+
 });
