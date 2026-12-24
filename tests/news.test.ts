@@ -464,6 +464,14 @@ it('mapped technology feed is read and kept as raw proof, and its unmatched item
  expect(evidence.raw_bodies.topic_feed).toBe(raw);
  expect(evidence.topic_feed_items.length).toBeGreaterThanOrEqual(5);
  expect(evidence.topic_feed_items.every((i:any)=>Number.isFinite(Date.parse(i.published)))).toBe(true);
+ // THE SERVED LIST, NOT ONLY WHAT WAS FETCHED (reviewer 24 Dec). Amending this case to the new expectation dropped
+ // the tie between top_headline and the list we hand back; nothing else proves it for a category-own topic -
+ // news.test.ts proves it for "openai", which is a different path.
+ const details = out.headline_details as any[];
+ expect(details[0].title).toBe(out.top_headline);
+ expect(details.every((i: any) => i.outlet === 'BBC technology current RSS')).toBe(true);
+ expect(details.length).toBeGreaterThanOrEqual(5);
+ expect(details.length).toBeLessThanOrEqual(10);
 });
 it('topic feeds are closed mapping and ambiguous categories never silently choose one',async()=>{const {topicFeed}=await import('../src/handlers/newsHeadlines');expect(topicFeed('business')?.url).toBe('https://feeds.bbci.co.uk/news/business/rss.xml');expect(topicFeed('health')?.url).toContain('/health/');expect(topicFeed('climate')?.url).toContain('/science_and_environment/');expect(topicFeed('technology business')).toBeNull();expect(topicFeed('../../private')).toBeNull();});
 it('topical feed excludes future and expired items in exact answer and evidence',async()=>{
@@ -495,8 +503,10 @@ it('a niche phrase that maps to a category is not answered by whatever that feed
  const broad=await handleNewsHeadlines({topic:'technology',window_hours:'168'});
  expect(broad.top_headline).toBe('India wants to be a chip powerhouse');
  expect(String(broad.match_scope)).toContain('category coverage, not an exact keyword match');
- expect(String(broad.answer)).toContain('chip powerhouse');
- expect(String(broad.answer)).toContain('Top headlines for "technology"');
+ // THE WHOLE SERVED ANSWER, restored (reviewer 24 Dec): the loosening was a leftover from the intermediate sha, where
+ // the behaviour really had changed. It buys nothing now and it gave up the pin on the numbering, the outlet label and
+ // the single window restatement.
+ expect(String(broad.answer)).toBe('Top headlines for "technology", last 168h:\n1. India wants to be a chip powerhouse (BBC News)');
 });
 // UPDATED (22 Dec, parent ruling): a broad mapped word is still answered by its category feed, but only when that feed
 // has an item whose title matches the topic. The two fixtures below now name the topic, because a headline that does not
