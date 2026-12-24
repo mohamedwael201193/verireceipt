@@ -32,7 +32,14 @@ set -u
 set -o pipefail
 BRANCH=${1:?branch}
 SHA=${2:?short sha}
-REPO=${REPO:-/tmp/vr/wtAns}
+# THE RUNNING FILE MUST BE THE REPO'S SCRIPT (reviewer 24 Dec). Content is pinned already - HEAD must equal the
+# sha, and the gate file is checked clean against HEAD - but nothing verified the version of the SCRIPT doing the
+# verifying. An 18 December deploy.sh runs its own checks, and a check missing from that older file simply does not
+# run: the stale-clone case, an 18 December script carrying none of the four gates, would pass everything it checks.
+SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
+# REPO HAS NO DEFAULT (reviewer 24 Dec). It used to fall back to /tmp/vr/wtAns, a scratch worktree, and `cd "$REPO"`
+# ran before anything was checked, so a window launched without REPO silently operated in whatever worktree sat there.
+REPO=${REPO:?REPO must be set; a deploy must name the repo it runs from}
 SVC=srv-dbvu6tqjnfac738f20k0
 CURLRC=/tmp/.curlrc
 VERIFY=${3:-/tmp/vr/verify.sh}
@@ -40,6 +47,15 @@ VERIFY=${3:-/tmp/vr/verify.sh}
 ROLLBACK_SHA=""
 
 cd "$REPO" || exit 1
+# THE SELF-CHECK (reviewer 24 Dec): refuse when the running file is not ${REPO}/scripts/deploy.sh, naming the path
+# that actually ran. Both sides resolved with pwd -P so a symlinked repo path is not a false refusal.
+REPO_REAL=$(pwd -P)
+if [ "$SELF" != "${REPO_REAL}/scripts/deploy.sh" ]; then
+  echo "REFUSING: this script is running from ${SELF}, which is not ${REPO_REAL}/scripts/deploy.sh. A deploy must run the repo's own reviewed script: an older copy elsewhere runs older checks and silently skips the ones it does not carry."
+  exit 1
+fi
+echo "== repo: $REPO_REAL"
+echo "== script: $SELF"
 echo "== now $(date -u +%H:%M:%SZ)"
 echo "== epoch clock"
 EPOCH_JSON=$(curl -s -m 20 https://devnode.telegraphprotocol.com/api/epoch)
@@ -110,25 +126,6 @@ HEAD_SHA=$(git rev-parse --short=7 HEAD)
 # Accept either the abbreviated or the full sha: a correct argument must never be refused.
 if [ "$HEAD_SHA" != "$SHA" ] && [ "${SHA#"$HEAD_SHA"}" = "$SHA" ]; then echo "REFUSING: $BRANCH is at $HEAD_SHA, expected $SHA"; exit 1; fi
 FULL=$(git rev-parse HEAD)
-# THE FOUR GATES MUST BE IN THE LANDED COPY (main 23 Dec 17:58Z). The window gate has been in main for days; the
-# containment, contains-live, push and final gates are landing in THIS branch, so for the one window that lands them
-# main cannot carry them yet. That window names the sha it deploys in BOOTSTRAP_GATE_SHA and gets the worktree copy,
-# loudly and only for that sha. Any other window is refused, because a gate sourced from anywhere but main is not a guard.
-if ! command -v deploy_containment_gate >/dev/null || ! command -v deploy_contains_live_gate >/dev/null || ! command -v deploy_push_gate >/dev/null || ! command -v deploy_final_gate >/dev/null; then
-  if [ "${BOOTSTRAP_GATE_SHA:-}" = "$FULL" ]; then
-    echo "== WARNING: BOOTSTRAP GATE. origin/main's deploy-gate.sh does not carry the containment/contains-live/push/final gates. This window deploys $FULL, the sha that lands them, and BOOTSTRAP_GATE_SHA names it. Sourcing the worktree copy at ${REPO}/scripts/deploy-gate.sh for this window only."
-    echo "== BOOTSTRAP GATE FIRED for ${FULL}: the gate is the reviewed worktree copy because main cannot carry the four gates until this window lands them, and BOOTSTRAP_GATE_SHA equals this deploy exactly. Exactly one window is expected to print this line; the commit that follows this one deletes the path."
-    # THE BOOTSTRAP COPY MUST BE THE REVIEWED COPY, CHECKED (reviewer 23 Dec 18:05Z): a dirty worktree is reachable by
-    # accident, because `git checkout` leaves a modified file alone when the branch is already checked out, and the
-    # reviewer proved it by prepending `return 0` to deploy_containment_gate as an uncommitted edit. This is the only
-    # path in the change where the gate comes from outside main, so it is the most checked path, not the least.
-    git diff --quiet HEAD -- scripts/deploy-gate.sh || { echo "REFUSING: the bootstrap gate at ${REPO}/scripts/deploy-gate.sh has uncommitted changes, so it is not the reviewed copy at ${FULL}."; exit 1; }
-    . "${REPO}/scripts/deploy-gate.sh" || exit 1
-  else
-    echo "REFUSING: origin/main's deploy-gate.sh does not carry the containment/contains-live/push/final gates, and BOOTSTRAP_GATE_SHA does not name this deploy ($FULL). The guard must be the landed copy."
-    exit 1
-  fi
-fi
 # CONTAINMENT AGAINST LIVE MAIN (main 23 Dec 17:51Z), BEFORE the trigger: the deploy posts the BRANCH sha, so a tree
 # that does not contain main is served live while main stays put. Checked against origin/main fetched above.
 LIVE_MAIN=$(git rev-parse origin/main 2>/dev/null)

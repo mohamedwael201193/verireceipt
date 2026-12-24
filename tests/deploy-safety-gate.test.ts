@@ -21,6 +21,25 @@ function run(cwd: string, script: string): { rc: number; out: string } {
   }
 }
 
+// Captures stdout AND stderr, and can unset a variable, because the refusals this branch adds are bash parameter
+// errors that write to stderr - a runner that only reads stdout would score a refusal as a silent nothing.
+function runCapture(
+  cwd: string,
+  script: string,
+  extraEnv: Record<string, string> = {},
+  unset: string[] = [],
+): { rc: number; out: string } {
+  const env: Record<string, string | undefined> = { ...process.env, ...extraEnv };
+  for (const key of unset) delete env[key];
+  try {
+    const out = execFileSync("bash", ["-c", script], { cwd, encoding: "utf8", env: env as NodeJS.ProcessEnv });
+    return { rc: 0, out };
+  } catch (error: any) {
+    const rc = typeof error.status === "number" ? error.status : 1;
+    return { rc, out: String(error.stdout ?? "") + String(error.stderr ?? "") };
+  }
+}
+
 function gitIn(dir: string, ...args: string[]): string {
   return execFileSync("git", args, {
     cwd: dir,
@@ -196,20 +215,41 @@ describe("the script calls the gates, so a deleted call cannot stay green", () =
     expect(src).not.toContain("contains-live check skipped");
   });
 
-  it("the bootstrap refuses a dirty gate file, so the copy sourced is the committed copy", () => {
-    // reviewer 23 Dec 18:05Z: prepending `return 0` to deploy_containment_gate as an uncommitted edit made the
-    // bootstrap source a doctored gate that passed a non-ancestor.
-    expect(src).toContain("git diff --quiet HEAD -- scripts/deploy-gate.sh");
-    const check = at("git diff --quiet HEAD -- scripts/deploy-gate.sh");
-    const source = at('. "${REPO}/scripts/deploy-gate.sh" || exit 1');
-    expect(check).toBeGreaterThan(-1);
-    expect(source).toBeGreaterThan(-1);
-    expect(check).toBeLessThan(source);
+  it("the bootstrap path is GONE, so the gate can only come from main", () => {
+    // 24 Dec: main carries all four gates now, so the bootstrap could not fire again and its line promised a deletion
+    // that no commit made. Deleted outright rather than left as dead code a later reader would trust.
+    expect(src).not.toContain("BOOTSTRAP_GATE_SHA");
+    expect(src).not.toContain("BOOTSTRAP GATE FIRED");
+    expect(src).not.toContain("command -v deploy_containment_gate");
   });
 
-  it("the bootstrap is CHECKED against the deployed sha, not merely named", () => {
-    // main 23 Dec 18:01Z: a bootstrap that can be pointed at any sha is a permanent override wearing a temporary name.
-    expect(src).toContain('[ "${BOOTSTRAP_GATE_SHA:-}" = "$FULL" ]');
-    expect(src).toContain("BOOTSTRAP GATE FIRED");
+  it("refuses when the running script is not the repo's own script, naming the path that ran", () => {
+    // reviewer 24 Dec: content is pinned (HEAD must equal the sha, the gate file is checked clean), but nothing
+    // verified the version of the SCRIPT doing the verifying. An 18 December copy runs its own checks and silently
+    // skips the ones it does not carry. This is the refusal that makes the wrong file unable to run at all.
+    const dir = mkdtempSync(join(tmpdir(), "deploy-self-"));
+    const copy = join(dir, "deploy.sh");
+    writeFileSync(copy, src);
+    const repo = join(__dirname, "..");
+    const r = runCapture(repo, `bash ${JSON.stringify(copy)} some-branch abc1234`, { REPO: repo });
+    expect(r.rc).toBe(1);
+    expect(r.out).toContain("REFUSING: this script is running from");
+    expect(r.out).toContain(copy);
+    expect(r.out).toContain(join(repo, "scripts", "deploy.sh"));
+  });
+
+  it("refuses when REPO is not set rather than operating in a scratch worktree", () => {
+    // It used to default to /tmp/vr/wtAns and `cd` there before anything was checked, so a window launched without
+    // REPO silently operated in whatever worktree happened to sit at that path.
+    const repo = join(__dirname, "..");
+    const r = runCapture(repo, `bash ${JSON.stringify(join(repo, "scripts", "deploy.sh"))} some-branch abc1234`, {}, ["REPO"]);
+    expect(r.rc).not.toBe(0);
+    expect(r.out).toContain("REPO must be set");
+  });
+
+  it("prints the repo and the script as the first two lines of the record", () => {
+    const after = src.slice(at('cd "$REPO" || exit 1'));
+    const echoes = [...after.matchAll(/echo "== ([a-z]+):/g)].map((m) => m[1]);
+    expect(echoes.slice(0, 2)).toEqual(["repo", "script"]);
   });
 });
