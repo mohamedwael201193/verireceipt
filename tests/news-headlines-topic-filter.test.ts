@@ -18,6 +18,8 @@ import { resetHeadlineFeedsForTests } from "../src/handlers/newsHeadlineFeeds";
 const raw = (file: string) => readFileSync("tests/fixtures/news-relax/" + file, "utf8");
 /** The newest recorded BBC business item. It is about stocks and AI, and it does not mention "markets". */
 const OFF_TOPIC_LEAD = "US stocks fall further as fears over AI intensify";
+/** The newest recorded technology item, and it does not contain the word "technology". */
+const NEWEST_TECHNOLOGY_ITEM = "Huawei found guilty of stealing US trade secrets";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); resetNewsCircuitForTests(); resetHeadlineFeedsForTests(); });
 
@@ -108,4 +110,37 @@ it("the top_rule states what the code now does, including the fall-through", asy
   expect(evidence).toContain("never used unfiltered");
   expect(evidence).toContain("matched none is disclosed as checked-and-unmatched");
   expect(evidence).not.toContain("most recent item from explicitly mapped topical outlet feed, else highest-points");
+});
+
+// THE TOPIC THAT NAMES ITS OWN CATEGORY KEEPS ITS FEED (reviewer 24 Dec, caught by driving "technology" rather than by
+// reading the diff). CATEGORY_KEYS' first entry for a category is the category's own name, so "technology" NAMES the
+// technology feed while "markets" only GUESSES the business one at keys[5]. Filtering the feed that IS the topic
+// rejected nearly every item in it: technology-feed headlines rarely say the word "technology".
+it("a topic that NAMES its category still leads with that feed's newest item, and says the scope is category coverage", async () => {
+  replay();
+  // The premise, asserted first: "technology" is the FIRST key of the technology category, and the feed's newest
+  // recorded item does not contain the word.
+  expect(topicFeed("technology")?.label).toContain("technology");
+  const technology = raw("technology.xml");
+  expect(technology).toContain(NEWEST_TECHNOLOGY_ITEM);
+  expect(NEWEST_TECHNOLOGY_ITEM.toLowerCase()).not.toContain("technology");
+
+  const out = await handleNewsHeadlines({ topic: "technology" });
+  expect(String(out.top_headline)).toContain(NEWEST_TECHNOLOGY_ITEM);
+  expect(String(out.match_scope)).toContain("category coverage, not an exact keyword match");
+  expect(String(out.answer)).not.toContain("was checked and none of its");
+});
+
+it("a topic that only GUESSES a category stays filtered, even though the same feed serves it", async () => {
+  replay();
+  // "finance" is a business key at index 3, not the category's own name, and no recorded business title mentions it.
+  // So the feed must not lead: the answer is the disclosed fall-through, which is the ruling still doing its job.
+  expect(topicFeed("finance")?.label).toContain("business");
+  const business = raw("business.xml");
+  expect(business.toLowerCase()).not.toContain("finance");
+
+  const out = await handleNewsHeadlines({ topic: "finance" });
+  expect(out.top_headline).toBeNull();
+  expect(String(out.answer)).toContain('No headline matching "finance" found in the last 24h.');
+  expect(String(out.answer)).toContain("was checked and none of its");
 });

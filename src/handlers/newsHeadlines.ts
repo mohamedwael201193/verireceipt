@@ -199,7 +199,15 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   // source. What replaces the preference is the topic search: a Google News query for "markets" IS a topic search, and
   // when the two disagree the search is more likely right about the topic because it was asked about the topic.
   const broadCategoryTopic=feed!==null&&BROAD_CATEGORY_TOPICS.has(topic.trim().toLowerCase());
-  const exactTopic=topicItems.filter(i=>topicMatches(topic,i.title));
+  // THE TOPIC THAT NAMES ITS OWN CATEGORY IS NOT A GUESS (reviewer 24 Dec, driving the handler rather than reading the
+  // diff). CATEGORY_KEYS maps each category to a key list whose FIRST entry is the category's own name, so "technology"
+  // NAMES the technology feed while "markets" only GUESSES the business one at keys[5]. Filtering the feed that IS the
+  // topic rejects nearly every item in it - technology-feed headlines rarely say the word "technology" - and the driven
+  // result was "technology" returning NO lead where live returns the feed's newest technology story. So the old
+  // categoryOnly shape comes back, keyed on keys[0] rather than on BROAD_CATEGORY_TOPICS membership: for that topic the
+  // mapped feed leads unfiltered, and the scope says category coverage rather than an exact keyword match.
+  const categoryOwnTopic=feed!==null&&CATEGORY_KEYS.some(([category,keys])=>keys[0]===topic.trim().toLowerCase()&&feed.url.includes('/'+category+'/'));
+  const exactTopic=categoryOwnTopic?topicItems:topicItems.filter(i=>topicMatches(topic,i.title));
   // Whether the mapped feed was checked and had items is disclosed below, so a fall-through is visible rather than
   // silent: a feed that published nothing and a feed that published things about something else are different facts.
   const feedChecked=feed!==null&&topicItems.length>0;
@@ -212,11 +220,14 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
   let relaxedPool: NewsItem[] = [];
   if(!top){const widened=rankHn((wide.result?parsedSource(wide.result,parseHn)??[]:[]).filter(i=>anyHeadlineKeyword(keywords,i.title)&&inWindow(i,wideCutoff)&&Date.parse(i.published)<=now));relaxedPool=widened;top=widened[0]??null;if(top)relaxed='HN Algolia any-keyword match in the widened 7 days window';}
   if(!top){const overlap=rankRecent(feedItems.filter(i=>anyHeadlineKeyword(keywords,i.title)));relaxedPool=overlap;top=overlap[0]??null;if(top)relaxed='BBC title keyword overlap across the science, technology, world, business and health feeds, last 7 days';}
-  // THE MAPPED-CATEGORY LAST RESORT IS TOPIC-FILTERED TOO (same ruling). Leaving this one path unfiltered would have moved
-  // the defect rather than fixed it: the lead would still be the feed's newest item, only labelled as a fallback. A
-  // category feed may contribute an item here only if its title matches the topic; otherwise the answer falls through to
-  // the disclosed no-match, which is the honest outcome for a topic nobody published about in the window.
-  if(!top&&feed){const categoryRanked=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')&&(broadCategoryTopic?topicMatches(topic,i.title):true)));relaxedPool=categoryRanked;top=categoryRanked[0]??null;if(top)relaxed=`${broadCategoryTopic?'topic-matching item in':'most recent item in'} closest mapped category feed ${feed.label}, last 7 days`;}
+  // THE MAPPED-CATEGORY LAST RESORT IS FILTERED ONLY WHEN THE TOPIC IS A GUESS (ruling 22 Dec, corrected 24 Dec). For a
+  // topic that only guesses the category ("markets" at keys[5] of business) a category feed may contribute here only if
+  // its title matches the topic; otherwise the answer falls through to the disclosed no-match, which is the honest
+  // outcome for a topic nobody published about in the window. For a topic that NAMES its category ("technology"), and
+  // for a niche topic that maps to none of its keys ("openai"), this path stays unfiltered and the sentence below says
+  // "most recent item in" rather than claiming a topic match. That was the behaviour before this correction too; the
+  // comment overstated it, and now it says what the code does.
+  if(!top&&feed){const filterHere=broadCategoryTopic&&!categoryOwnTopic;const categoryRanked=rankRecent(feedItems.filter(i=>feed.url.includes('/'+i.category+'/')&&(filterHere?topicMatches(topic,i.title):true)));relaxedPool=categoryRanked;top=categoryRanked[0]??null;if(top)relaxed=`${filterHere?'topic-matching item in':'most recent item in'} closest mapped category feed ${feed.label}, last 7 days`;}
   // Last widening before a zero is declared: Google News searched on the single most distinctive keyword instead of the
   // whole phrase. Best-effort and budget-gated, and the answer says which of these actually happened rather than
   // claiming a fallback that never ran.
@@ -348,9 +359,11 @@ export async function handleNewsHeadlines(query: Record<string, string | undefin
     topic, top_headline: topHeadlineField,topic_feed:feed,
     // A broad word answered by its category feed is not an exact keyword match, and the
     // field has to say so: the sentence stays short, the scope is not disguised.
-    match_scope: relaxed ?? (feed !== null && exactTopic.length > 0 && top === exactTopic[0]
-      ? `mapped category feed ${feed!.label}, title matched the topic`
-      : "requested window"),
+    match_scope: relaxed ?? (categoryOwnTopic
+      ? `mapped category feed ${feed!.label} (category coverage, not an exact keyword match)`
+      : feed !== null && exactTopic.length > 0 && top === exactTopic[0]
+        ? `mapped category feed ${feed!.label}, title matched the topic`
+        : "requested window"),
     sources_searched: searched, sources_unavailable: failed, fallbacks: fallbackStates,
     coverage_note: "named sources only, never comprehensive news coverage",
     headlines: orderedHeadlines.map((h, i) => (i === 0 ? topHeadlineField : h.title)),
