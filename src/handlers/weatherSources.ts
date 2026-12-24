@@ -194,7 +194,7 @@ function stationGapSentence(query: PastWeatherQuery, stationInPlay: boolean, v: 
         case 'index_unavailable':
             return ' No station index was available, so no station was checked; the figures are the grid, not evidence that no station reported.';
         case 'failed':
-            return ' The station service could not be read, so no station was checked; the figures are the grid, not evidence that no station reported.';
+            return ' The station service could not be read, so no station answer was obtained; the figures are the grid, not evidence that no station reported.';
         default:
             return '';
     }
