@@ -79,11 +79,25 @@ elif ! printf '%s' "$LEFT" | grep -qE '^[0-9]+$'; then
     *) echo "REFUSING: the epoch clock returned a non-numeric time_until_next_epoch_seconds ('$LEFT'). A guard that fails open on a malformed read is not a guard. Set ALLOW_OUTSIDE_WINDOW=1 to override."; exit 1 ;;
   esac
 fi
-# WINDOW CLASS (parent 12:19Z 20 DEC). Two validations, not one validation and an exception:
-#   pre-edge   the last quarter hour before a boundary, for changes that must be live for the next epoch's first ask
-#   mid-epoch  at least 30 minutes clear of BOTH edges, for changes that cannot affect scoring (a sentence, a test)
-# The class is DECLARED, and the gate checks the rule for that class. WINDOW_CLASS defaults to pre-edge because that is
-# the rule every queued window uses; a mid-epoch deploy must say so out loud.
+# WINDOW CLASS (parent 12:19Z 20 DEC; comment corrected 24 Dec 19:26Z, prose only - the numbers are unchanged).
+# The class is DECLARED by the operator and the gate VALIDATES the claim. It does not move the restart; it decides which
+# rule is enforced, and a declaration the clock contradicts is refused:
+#   pre-edge   a launch inside the last 900s before a boundary. It protects two things, neither of them proximity for
+#              its own sake: the epoch being left is not split (its ask was spent in its first ~80s), and the new
+#              process is serving when the NEXT epoch's asks arrive within ~80s of the opening, so that epoch is served
+#              whole by one build and stays attributable to it.
+#   mid-epoch  at least 1800s clear of BOTH edges. The floor is distance from the boundaries, where a restart can catch
+#              the edge 502 that zeroes a scored row. 1800s is 22 times the ~80s ask-arrival window, so a mid-epoch
+#              launch at +30 minutes does not meaningfully risk cutting an ask still owed to the current epoch.
+# "Cannot affect scoring" was this comment's earlier gloss on mid-epoch and it was the wrong way round: what the class
+# governs is WHEN the restart happens relative to the boundaries and to the next epoch's opening ask, not whether the
+# change is scored. A change that must be live for a specific epoch belongs in pre-edge; a change that only has to be
+# live eventually is safer mid-epoch, further from the one band where the edge 502 is known to bite.
+# RESIDUAL, recorded rather than fixed: mid-epoch leaves an unusually late ask for the current epoch exposed, and
+# "within 80s" is an observation from WCT 191, not a guarantee. That is why pre-edge exists, and it is not a reason to
+# call mid-epoch unsafe.
+# WINDOW_CLASS defaults to pre-edge because that is the rule every queued window uses; a mid-epoch deploy must say so
+# out loud.
 WINDOW_CLASS=${WINDOW_CLASS:-pre-edge}
 # THE GATE MUST BE THE LANDED COPY, FROM MAIN (main 23 Dec 17:58Z). It used to be sourced from the script's own
 # directory - whatever worktree happened to hold it - so the guard that decides whether a window is legal could be an
