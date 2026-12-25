@@ -5,7 +5,7 @@ const scratch = mkdtempSync("/tmp/triage-tests-");
 process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetCveTransportForTests(); });
-import { handleVulnTriage, resetCveTransportForTests } from "../src/handlers/cveLookup";
+import { handleVulnTriage, resetCveTransportForTests, CVE_CACHE_TTL_MS } from "../src/handlers/cveLookup";
 import { buildServer } from "../src/server";
 import { getReceiptEvidence } from "../src/core/storage";
 import { sha256Hex } from "../src/core/receipt";
@@ -113,4 +113,53 @@ const stamp=(r:Record<string,unknown>,k:'fetched'|'checked')=>String(r.source).m
 // must EQUAL the fetch stamp on ask 1 - the same record, not a fresh one - and it must NOT equal ask 3's own check
 // stamp, which is what a relabel would produce. The check stamp must meanwhile move.
 expect(stamp(a,'fetched')).toBeTruthy();expect(stamp(c,'fetched')).toBeTruthy();expect(stamp(c,'fetched')).toBe(stamp(a,'fetched'));expect(stamp(c,'fetched')).not.toBe(stamp(c,'checked'));expect(stamp(c,'checked')).not.toBe(stamp(a,'checked'));expect(Date.parse(String(stamp(c,'checked')))).toBeGreaterThan(Date.parse(String(stamp(c,'fetched'))));vi.stubEnv('CVE_NVD_ENABLED','true');await handleVulnTriage({cve_id:'CVE-2021-44228'});expect(f.mock.calls.length).toBeGreaterThan(5);}finally{vi.useRealTimers();}});
+// THE SIX-HOUR CACHE HAS A CONTRACT AT BOTH ENDS. It exists because a short TTL made a burst of asks on one id re-read
+// every source, and every re-read was another chance to land on the NVD gate - the cache was built to absorb that
+// failure. A cache that absorbs it by never re-reading is a different failure: the record would be pinned for the life
+// of the process, and the same id has already been seen to change (8.8 from CISA-ADP, then 9.8 once NVD answered). So
+// this asserts both halves against a CHANGED upstream: inside the TTL the old record is what is served, and past it the
+// record IS re-read and the new value is what is served. The upstream changes in the middle, so old and new are
+// distinguishable in the answer itself rather than only in a fetch count.
+it('re-reads the record once the six-hour cache expires, and serves the changed upstream', async () => {
+  const SIX_HOURS_MS = 6 * 60 * 60_000;
+  vi.useFakeTimers(); resetCveTransportForTests();
+  try {
+    vi.stubEnv('CVE_NVD_ENABLED', 'true');
+    let nvdBody = nvd, mitreBody = mitre;
+    const f = vi.fn(async (url: string) => new Response(String(url).includes('nist.gov') ? nvdBody : mitreBody));
+    vi.stubGlobal('fetch', f);
+    const recordReads = () => f.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('nist.gov') || u.includes('cveawg.mitre.org')).length;
+
+    const a = await handleVulnTriage({ cve_id: 'CVE-2021-44228' });
+    expect(a.cvss_base_score).toBe(10);
+    const readsAtFirstAsk = recordReads();
+    expect(readsAtFirstAsk).toBeGreaterThan(0);
+
+    const revisedNvd = JSON.parse(nvd);
+    revisedNvd.vulnerabilities[0].cve.metrics.cvssMetricV31[0].cvssData.baseScore = 9.8;
+    const revisedMitre = JSON.parse(mitre);
+    revisedMitre.containers.adp[1].metrics[0].cvssV3_1.baseScore = 9.8;
+    expect(revisedNvd.vulnerabilities[0].cve.metrics.cvssMetricV31[0].cvssData.baseScore).toBe(9.8);
+    expect(revisedMitre.containers.adp[1].metrics[0].cvssV3_1.baseScore).toBe(9.8);
+    nvdBody = JSON.stringify(revisedNvd); mitreBody = JSON.stringify(revisedMitre);
+
+    // Inside the TTL the cache holds. The TEN-MINUTE observation window has expired by here, so this is a recomputed
+    // answer rather than a replayed one - which is the point: the record is still not re-read.
+    // SIX HOURS IS THE CONTRACT, NOT A NUMBER THE TEST INHERITS. Advancing by the exported constant would make this
+    // test agree with whatever the constant became - a tautology that passes when the cache is pinned for a year. So
+    // the declared TTL is asserted against the literal, and the clock below moves by that literal.
+    expect(CVE_CACHE_TTL_MS).toBe(SIX_HOURS_MS);
+    await vi.advanceTimersByTimeAsync(SIX_HOURS_MS - 60_000);
+    const b = await handleVulnTriage({ cve_id: 'CVE-2021-44228' });
+    expect(b.observation_cached).toBe(false);
+    expect(b.cvss_base_score).toBe(10);
+    expect(recordReads()).toBe(readsAtFirstAsk);
+
+    // Past the TTL, and past the ten-minute observation window again, so this ask reaches the record cache itself.
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    const c = await handleVulnTriage({ cve_id: 'CVE-2021-44228' });
+    expect(recordReads()).toBeGreaterThan(readsAtFirstAsk);
+    expect(c.cvss_base_score).toBe(9.8);
+  } finally { vi.useRealTimers(); }
+});
 it('triage cache recomputes after stored receipt evidence is pruned',async()=>{sources(nvd,mitre);const a=await handleVulnTriage({cve_id:'CVE-2021-44228'});const {getDb}=await import('../src/core/db');getDb().prepare('UPDATE miner_receipts SET evidence_gzip=NULL,evidence_bytes=0 WHERE receipt_id=?').run((a.receipt as any).receipt_id);expect((await getReceiptEvidence((a.receipt as any).receipt_id)).evidence).toBeNull();const b=await handleVulnTriage({cve_id:'CVE-2021-44228'});expect(b.observation_cached).toBe(false);expect((b.receipt as any).receipt_id).not.toBe((a.receipt as any).receipt_id);expect((await getReceiptEvidence((b.receipt as any).receipt_id)).evidence?.length).toBeGreaterThan(0);});
