@@ -96,7 +96,7 @@ export function parseMitreCve(id: string, url: string, raw: string): SourceRecor
 // immutable - the same id has returned 8.8 from CISA-ADP and then 9.8 once NVD answered - which is why the age is
 // disclosed rather than the staleness denied: record_age_seconds per source says how old the record being served is,
 // so a cached record is never presented as a fresh read.
-const CVE_CACHE_TTL_MS = 6 * 60 * 60_000;
+export const CVE_CACHE_TTL_MS = 6 * 60 * 60_000;
 const CVE_CACHE_ENTRIES = 128;
 /** How old the record we are serving is, in seconds. `fetchedAt` is the transport's own stamp (an ISO string), so it
  * is parsed rather than assumed to be a number; an unparseable stamp yields null rather than a made-up age. */
