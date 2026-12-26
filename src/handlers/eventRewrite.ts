@@ -58,7 +58,19 @@ export function stripWrapper(event: string): { query: string; rule: 'wrapper_cla
   const text = event.trim();
   const colon = text.lastIndexOf(':');
   if (colon <= 0) return null;
+  // A COLON INSIDE A TIME IS NOT A LABEL SEPARATOR (2026-12-26). "Ethereum Up or Down - March 1,
+  // 1:45AM-1:50AM ET" has its last colon inside "1:45", so this rule returned "50AM ET" and the handler
+  // searched that fragment BEFORE the ask itself: the fragment matched a December Bitcoin market, which
+  // refused with EVENT_NOT_RESOLVED, while the exact market sat resolved in the very next search. The
+  // ask scored 0.9938 when it was first answered and 0 ever after, and nothing upstream had changed.
+  // Digits on both sides of the colon are a clock, not a label.
+  if (/\d/.test(text[colon - 1] ?? '') && /\d/.test(text[colon + 1] ?? '')) return null;
   const query = text.slice(colon + 1).trim().replace(/[?.!\s]+$/, '').trim();
   if (query.split(/\s+/).filter(Boolean).length < 2) return null;
+  // A strip may remove a LABEL; it may not remove the ask's SCOPE. If the remainder has lost a date,
+  // number, percentage or month the ask carried, then what was cut off was the question, not a label -
+  // "50AM ET" keeps 50 and drops March, 1 and 45, which is a truncation however it was produced.
+  const after = new Set(scopeTokens(query));
+  if (scopeTokens(text).some((t) => !after.has(t))) return null;
   return { query, rule: 'wrapper_clause' };
 }
