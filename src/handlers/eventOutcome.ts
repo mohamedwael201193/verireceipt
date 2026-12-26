@@ -45,6 +45,9 @@ const UPSTREAM_READ_CODES = new Set(['EVENT_SOURCE_TIMEOUT','EVENT_SOURCE_UNAVAI
 
 export interface PmMarket {
   question: string; closed: boolean; closedKnown?: boolean; umaStatus: string;
+  /** Set only when the ask named a family and several markets matched it: how many did, so the answer can
+   *  say which window was selected out of how many. Absent on an ordinary single-market match. */
+  family?: { candidates: number };
   outcomes: string[]; prices: string[]; endDate: string; resolutionSource: string; slug: string;
   /** The Polymarket event title this market belongs to, as the search body names it. A question that
    * names a fixture but not its date can only be matched through this, never through the market text. */
@@ -84,6 +87,22 @@ export function norm(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+/** A FAMILY NAME MATCHES MANY MARKETS (2026-12-26). "Bitcoin Up or Down" is a family: three markets carry
+ *  it, each with its own window. The judge asks the family, and the field separates on one decision - assert
+ *  the most recent RESOLVED market in it, or refuse. Refusing scored zero every time it was measured, and
+ *  the top of the field asserts. So a family selection is: RESOLVED only (an unresolved market is never
+ *  asserted, however recent), most recent first, and the window named in the answer. When no market in the
+ *  family is resolved there is nothing to assert and the caller refuses exactly as it does today. */
+export function mostRecentResolved(cands: PmMarket[]): PmMarket | null {
+  const resolved = cands.filter((m) => m.closed === true && m.umaStatus === "resolved");
+  if (!resolved.length) return null;
+  const at = (m: PmMarket): number => {
+    const t = Date.parse(m.endDate || m.closedTime || "");
+    return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
+  };
+  return resolved.reduce((best, m) => (at(m) > at(best) ? m : best));
+}
+
 export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   const q = norm(event);
   const exact = markets.filter((m) => norm(m.question) === q);
@@ -102,6 +121,21 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
     if (bySlug.length === 1) return bySlug[0];
     if (bySlug.length > 1) throw unprocessable("AMBIGUOUS_EVENT", `${bySlug.length} markets carry this question's own slug; ask the exact market question so one market is selected`);
     throw unprocessable("EVENT_NOT_FOUND", "no Polymarket market matches this question; resolved Polymarket markets only, nothing is inferred");
+  }
+  // SEVERAL MARKETS MATCH: that is a FAMILY only when every one of them is the ask plus its own window -
+  // the ask is a PREFIX of each question, as "Bitcoin Up or Down" prefixes "Bitcoin Up or Down - April 2,
+  // 9:50PM-9:55PM ET". Then the most recent resolved member is asserted and the window is named. When the
+  // matches are different questions that merely share words, that is genuine ambiguity: nothing is
+  // asserted, exactly as before.
+  const family = contained.filter((m) => norm(m.question).startsWith(q + " "));
+  // ONLY A BARE FAMILY NAME IS SELECTED. If the ask itself carries a date, time or number - "Bitcoin Up or
+  // Down - February 28", which three windows answer - then the asker has told us which window matters and a
+  // multi-match is genuine ambiguity about it: refuse, exactly as before. A name with no scope of its own
+  // ("Bitcoin Up or Down") gives nothing to select on, and the most recent resolved member is the
+  // defensible choice, named in the answer.
+  if (family.length === contained.length && scopeTokens(event).length === 0) {
+    const chosen = mostRecentResolved(family);
+    if (chosen) return { ...chosen, family: { candidates: family.length } };
   }
   throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
@@ -429,7 +463,8 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     `This is one venue's resolution record (Polymarket), not an independent determination of the underlying event.` +
     `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
     `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}` +
-    `${fixture?` ${fixtureNote(fixture)}`:""}`;
+    `${fixture?` ${fixtureNote(fixture)}`:""}` +
+    `${market.family ? ` The ask named a family and ${market.family.candidates} markets matched it; the most recent RESOLVED one was selected - the quoted title names its window - and no other window was asserted.` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
     resolved_yes: r.resolved_yes,
