@@ -121,19 +121,33 @@ export function norm(s: string): string {
  *  row that resolved 0.6/0.4 is skipped rather than failing the whole family), and the window named in the
  *  answer. When nothing in the family is assertable there is nothing to assert and the caller refuses
  *  exactly as it does today. */
-export function mostRecentResolved(cands: PmMarket[]): PmMarket | null {
-  // THE NEWEST ASSERTABLE WINDOW, NOT THE NEWEST CLOSED ONE. A market can be closed and UMA-resolved and
-  // still not carry an assertable result (a 0.6/0.4 pair, a non-binary label set). Ordering first and
-  // validating afterwards let a newer unassertable row turn a family that HAS a good answer into an
-  // UNCLEAN_RESOLUTION failure. The validator that decides is resolveMarket itself, so there is one rule
-  // and not two: anything it would throw on is not a candidate here.
+export type FamilyPick = { market: PmMarket } | { reason: string };
+
+export function selectMostRecent(cands: PmMarket[]): FamilyPick {
+  // THE NEWEST ASSERTABLE WINDOW, AND ONLY WHEN THAT CAN BE ESTABLISHED. Two separate mistakes are fixed
+  // here. First, a market can be closed and UMA-resolved and still not carry an assertable result (a
+  // 0.6/0.4 pair, a non-binary label set); ordering first and validating afterwards let a newer
+  // unassertable row turn a family that HAS a good answer into an UNCLEAN_RESOLUTION failure, so the
+  // validator decides membership of the candidate set. Second, "most recent" used to be claimed from
+  // whatever order came back: an unreadable timestamp mapped to negative infinity, so an undated row lost
+  // silently, and the first row won every tie by array position. Neither is a fact about the venue. The
+  // order key is the window's own end date (falling back to the close time), every candidate must carry a
+  // readable one, and a tie at the top is refused rather than broken by response order.
   const assertable = cands.filter(assertableResolved);
-  if (!assertable.length) return null;
-  const at = (m: PmMarket): number => {
+  if (!assertable.length) return { reason: "no market in this family is resolved with an assertable result" };
+  const key = (m: PmMarket): number | null => {
     const t = Date.parse(m.endDate || m.closedTime || "");
-    return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
+    return Number.isFinite(t) ? t : null;
   };
-  return assertable.reduce((best, m) => (at(m) > at(best) ? m : best));
+  const undated = assertable.filter((m) => key(m) === null);
+  if (undated.length) {
+    return { reason: `${undated.length} of ${assertable.length} assertable markets carry no readable end date or close time, so the most recent cannot be determined` };
+  }
+  const sorted = [...assertable].sort((a, b) => (key(b) as number) - (key(a) as number));
+  if (sorted.length > 1 && key(sorted[0]) === key(sorted[1])) {
+    return { reason: `the two most recent assertable markets share one end date (${sorted[0].endDate || sorted[0].closedTime}), so the latest cannot be determined` };
+  }
+  return { market: sorted[0] };
 }
 
 /** Resolved in the way this contract can assert, decided by the same validator the answer path uses. */
@@ -149,15 +163,38 @@ export function assertableResolved(m: PmMarket): boolean {
 const WINDOW_MONTHS = new Set(["january","february","march","april","may","june","july","august","september","october","november","december","jan","feb","mar","apr","jun","jul","aug","sep","sept","oct","nov","dec"]);
 const WINDOW_ZONES = new Set(["et","est","edt","pt","pst","pdt","ct","cst","cdt","mt","mst","mdt","utc","gmt"]);
 
-/** A window is date and time material and nothing else: a month name, a number, an am/pm form or a zone.
- *  A word like "before", "for" or "by" is a different question, not a window - "Bitcoin Up or Down for the
- *  Year" is a different family whose title happens to start with the same words. */
-export function isWindowToken(t: string): boolean {
-  if (WINDOW_MONTHS.has(t) || WINDOW_ZONES.has(t)) return true;
-  if (/^\d{1,4}$/.test(t)) return true;
-  if (/^\d{1,2}(am|pm)$/.test(t)) return true;
-  if (/^(am|pm)$/.test(t)) return true;
-  return false;
+/** THE WINDOW GRAMMAR, IN ORDER. A whitelist of allowed tokens is not a dated window: a lone year, a lone
+ *  month or a lone zone passes a token test and is not a window, so a same-series market titled
+ *  "Bitcoin Up or Down - 9999" would have been admitted and asserted with a sentence claiming its title
+ *  named a dated window. The supported shape is a date, a start, an optional end and a zone, in that order
+ *  and nothing else: [month, day, (year), start, (end), zone]. "April 2, 9:50PM-9:55PM ET" is
+ *  [april, 2, 9, 50pm, 9, 55pm, et]; "October 5, 11PM ET" is [october, 5, 11pm, et] with no end. A word
+ *  like "before", "for" or "by" is a different question, not a window. */
+export function isStructuredWindow(tokens: string[]): boolean {
+  const isMonth = (t: string | undefined) => t !== undefined && WINDOW_MONTHS.has(t);
+  const isZone = (t: string | undefined) => t !== undefined && WINDOW_ZONES.has(t);
+  // A time is "11pm" or "9 50pm": a bare hour followed by minutes-and-meridiem, which is how normalization
+  // renders 9:50PM once the colon is gone. Returns the index just past the time, or null.
+  const timeAt = (j: number): number | null => {
+    const t = tokens[j];
+    if (t === undefined) return null;
+    if (/^\d{1,2}(am|pm)$/.test(t)) return j + 1;
+    if (/^\d{1,2}$/.test(t) && /^\d{1,2}(am|pm)$/.test(tokens[j + 1] ?? "")) return j + 2;
+    return null;
+  };
+  if (!isMonth(tokens[0])) return false;
+  let i = 1;
+  if (!/^\d{1,2}$/.test(tokens[i] ?? "")) return false;
+  i += 1;
+  if (/^\d{4}$/.test(tokens[i] ?? "")) i += 1;
+  const start = timeAt(i);
+  if (start === null) return false;
+  i = start;
+  const end = timeAt(i);
+  if (end !== null) i = end;
+  if (!isZone(tokens[i])) return false;
+  i += 1;
+  return i === tokens.length;
 }
 
 /** What follows the ask's own words in a candidate question, when the question begins with the ask as a
@@ -208,7 +245,7 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   // is the same one we served before this change.
   const family = contained.filter((m) => {
     const rest = familyWindowTokens(m.question, q);
-    return rest !== null && rest.every(isWindowToken);
+    return rest !== null && isStructuredWindow(rest);
   });
   // ONLY A BARE FAMILY NAME IS SELECTED. If the ask itself carries a date, time or number - "Bitcoin Up or
   // Down - February 28", which three windows answer - then the asker has told us which window matters and a
@@ -217,8 +254,9 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   // series is the defensible choice, named in the answer.
   const series = singleSeries(family);
   if (family.length > 1 && series && scopeTokens(event).length === 0) {
-    const chosen = mostRecentResolved(family);
-    if (chosen) return { ...chosen, family: { candidates: family.length, series: family[0].seriesSlug || series } };
+    const pick = selectMostRecent(family);
+    if ("market" in pick) return { ...pick.market, family: { candidates: family.length, series: family[0].seriesSlug || series } };
+    throw unprocessable("AMBIGUOUS_EVENT", `${family.length} markets in series ${family[0].seriesSlug || series} match this question, but ${pick.reason}; ask the exact market question so one market is selected`);
   }
   throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
@@ -547,7 +585,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
     `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}` +
     `${fixture?` ${fixtureNote(fixture)}`:""}` +
-    `${market.family ? ` The ask named a family: ${market.family.candidates} of the markets this search returned are in series ${market.family.series} with a dated window, and the most recent of them that resolved cleanly was selected - the quoted title names its window - and no other window was asserted. The search returned one page of results, not the whole catalogue.` : ""}`;
+    `${market.family ? ` The ask named a family: ${market.family.candidates} of the markets this search returned are in series ${market.family.series} with a dated window, and the most recent of them by its own end date that resolved cleanly was selected - the quoted title names its window - and no other window was asserted. The search returned one page of results, not the whole catalogue.` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
     resolved_yes: r.resolved_yes,

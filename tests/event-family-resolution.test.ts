@@ -55,7 +55,7 @@ describe("a family name asserts the most recent assertable window of one series"
     expect(answer).toContain("April 2, 9:50PM-9:55PM ET");
     expect(answer).toContain("in series btc-up-or-down-5m");
     expect(answer).toContain("3 of the markets this search returned");
-    expect(answer).toContain("most recent of them that resolved cleanly");
+    expect(answer).toContain("most recent of them by its own end date");
     // The sentence bounds its own claim: one search page is not the catalogue, and it must say so.
     expect(answer).toContain("not the whole catalogue");
     expect(answer).not.toContain("the most recent RESOLVED one was selected");
@@ -180,5 +180,59 @@ describe("membership is series identity, not a shared word prefix", () => {
     expect(r.outcome).not.toBeNull();
     expect(r.resolved_yes).not.toBeNull();
     expect(String(r.answer)).toContain("March 19, 11:10PM-11:15PM ET");
+  });
+});
+
+describe("a window has a shape, and order has a key", () => {
+  it("a same-series newer token-only collision is not a window and does not get asserted", async () => {
+    // "9999" passes a bag-of-allowed-tokens test (it is a number) and is not a dated window. Same series, closed,
+    // UMA-resolved, clean pair, newer than everything real.
+    const b = body("bitcoin-family.json");
+    b.events.push({
+      id: "999002",
+      title: "Bitcoin Up or Down - 9999",
+      series: [{ id: "10684", slug: "btc-up-or-down-5m", ticker: "btc-up-or-down-5m" }],
+      markets: [{
+        question: "Bitcoin Up or Down - 9999", slug: "btc-up-or-down-9999", closed: true,
+        umaResolutionStatus: "resolved", outcomes: ["Up", "Down"], outcomePrices: ["1", "0"],
+        endDate: "2027-01-01T00:00:00Z", closedTime: "2027-01-01T00:05:00Z",
+        resolutionSource: "https://data.chain.link/streams/btc-usd",
+      }],
+    });
+    expect(b.events.length).toBe(4);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.event).toBe("Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
+    expect(String(r.answer)).not.toContain("9999");
+  });
+
+  it("all-undated candidates refuse rather than calling the first row most recent", async () => {
+    const b = body("bitcoin-family.json");
+    const markets = b.events.flatMap((e) => e.markets);
+    for (const m of markets) { delete m.endDate; delete m.closedTime; }
+    expect(markets.length).toBe(3);
+    expect(markets.every((m) => m.endDate === undefined && m.closedTime === undefined)).toBe(true);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.outcome).toBeNull();
+    expect(r.resolved_yes).toBeNull();
+    expect(r.measured).toBe(false);
+  });
+
+  it("two distinct assertable rows tied at the top refuse rather than taking response order", async () => {
+    const b = body("bitcoin-family.json");
+    const top = market(b, "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
+    const second = market(b, "Bitcoin Up or Down - March 19, 11:10PM-11:15PM ET");
+    second.endDate = top.endDate;
+    expect(second.endDate).toBe(top.endDate);
+    expect(second.question).not.toBe(top.question);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.outcome).toBeNull();
+    expect(r.resolved_yes).toBeNull();
+    expect(r.measured).toBe(false);
   });
 });
