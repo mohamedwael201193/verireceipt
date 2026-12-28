@@ -58,7 +58,17 @@ export function stripWrapper(event: string): { query: string; rule: 'wrapper_cla
   const text = event.trim();
   const colon = text.lastIndexOf(':');
   if (colon <= 0) return null;
+  // A COLON INSIDE A CLOCK TIME IS NOT A LABEL SEPARATOR (2026-12-28). "Bitcoin Up or Down - April 2,
+  // 9:50PM-9:55PM ET" has its last colon inside "9:50", so this rule returned "50PM-9:55PM ET" and the
+  // handler searched that fragment BEFORE the ask itself; the fragment matched a February window and the
+  // answer asserted a different market's outcome for a windowed ask. A label separator is followed by
+  // whitespace ("Question 3: Will ..."); a clock colon never is.
+  if (!/\s/.test(text[colon + 1] ?? '')) return null;
   const query = text.slice(colon + 1).trim().replace(/[?.!\s]+$/, '').trim();
   if (query.split(/\s+/).filter(Boolean).length < 2) return null;
+  // A strip may remove a LABEL; it may not remove the ask's SCOPE. If the remainder has lost a date,
+  // number, percentage or month the ask carried, then what was cut off was the question, not a label.
+  const after = new Set(scopeTokens(query));
+  if (scopeTokens(text).some((t) => !after.has(t))) return null;
   return { query, rule: 'wrapper_clause' };
 }

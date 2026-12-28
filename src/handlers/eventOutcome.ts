@@ -247,14 +247,26 @@ export function singleSeries(cands: PmMarket[]): string | null {
   return only && only.trim() ? only : null;
 }
 
+/** The words a question is ABOUT: normalized tokens long enough to be content rather than glue. Used to
+ *  check that a market found through a stripped query still carries the question's subject. */
+export function subjectWords(s: string): string[] {
+  return norm(s).split(" ").filter((t) => t.length >= 4);
+}
+
 export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   const q = norm(event);
   const exact = markets.filter((m) => norm(m.question) === q);
   if (exact.length === 1) return exact[0];
   if (exact.length > 1) throw unprocessable("AMBIGUOUS_EVENT", "several markets carry this exact question; ask the market by its own id or a longer title so one market is selected");
   const contained = markets.filter((m) => { const n = norm(m.question); return q && (n.includes(q) || q.includes(n)); });
-  if (contained.length === 1) return contained[0];
-  if (contained.length === 0) {
+  // A TWO-TOKEN FRAGMENT IS NOT A QUESTION (2026-12-28). Containment used to accept any market whose text
+  // merely contained the query, so a truncated search such as "50PM ET" verified a February window for an
+  // April ask. A question needs more than two words before containment may select on it; anything shorter
+  // has to match exactly, by slug, or not at all.
+  const qWords = q.split(" ").filter(Boolean);
+  const containmentUsable = qWords.length > 2;
+  if (contained.length === 1 && containmentUsable) return contained[0];
+  if (contained.length === 0 || !containmentUsable) {
     // The venue's own slug is the canonical spelling of its market question, and it is the one place where a season
     // written 202526 and a question printed 2025-26 are the same market: the payload "Will Crystal Palace win the
     // 202526 English Premier League?" kebab-cases to exactly the slug the venue itself publishes. Exact string
@@ -497,8 +509,12 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
       // The body is kept even when no market question matches: the event titles in it are what the
       // fixture rule below works from.
       titleBody=sBody;titleUrl=sUrl;
-      market=matchMarket(parseSearch(sBody),stripped.query);
-      url=sUrl;body=sBody;
+      const strippedMatch=matchMarket(parseSearch(sBody),stripped.query);
+      // A STRIPPED MATCH MUST CARRY THE QUESTION'S SUBJECT WORDS (2026-12-28). The strip is a retrieval aid,
+      // so a market it finds is only usable when its question actually contains the words the stripped
+      // question is about; otherwise the raw ask is searched next and decides. This is the guard that holds
+      // even if some future strip rule truncates again.
+      if(subjectWords(stripped.query).every((w)=>norm(strippedMatch.question).includes(w))){market=strippedMatch;url=sUrl;body=sBody;}
     }catch(error){
       // Finding nothing with the question is not an error: the raw sentence is searched next. A source
       // that cannot be reached is also not fatal for the same reason. An ambiguity is held rather than
