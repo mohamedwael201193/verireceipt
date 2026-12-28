@@ -77,7 +77,7 @@ describe("a fragment is not a question", () => {
     const body = JSON.parse(readFileSync(join(__dirname, "fixtures/event", "fragment-50am-et.json"), "utf8")) as unknown;
     const markets = parseSearch(JSON.stringify(body));
     expect(markets.length).toBeGreaterThan(0);
-    expect(() => matchMarket(markets, "50PM ET")).toThrow(/EVENT_NOT_FOUND|no Polymarket market/);
+    expect(() => matchMarket(markets, "50AM ET")).toThrow(/EVENT_NOT_FOUND|no Polymarket market/);
   });
 
   it("answers a windowed ask with its own window, not a fragment match", async () => {
