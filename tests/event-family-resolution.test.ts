@@ -221,6 +221,26 @@ describe("a window has a shape, and order has a key", () => {
     expect(r.measured).toBe(false);
   });
 
+  it("a mixed dated/undated set refuses rather than letting response order decide", async () => {
+    // One assertable market carries no order timestamp and comes FIRST in response order, the other is dated.
+    // Comparing a number with null yields NaN, so a sort keeps response order and the undated row would be
+    // called most recent. The undated candidate must stop the selection instead.
+    const b = body("bitcoin-family.json");
+    const first = b.events[0].markets[0];
+    delete first.endDate;
+    delete first.closedTime;
+    const other = market(b, "Bitcoin Up or Down - March 19, 11:10PM-11:15PM ET");
+    expect(first.endDate).toBeUndefined();
+    expect(typeof other.endDate).toBe("string");
+    expect(b.events[0].markets[0]).toBe(first);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.outcome).toBeNull();
+    expect(r.resolved_yes).toBeNull();
+    expect(r.measured).toBe(false);
+  });
+
   it("two distinct assertable rows tied at the top refuse rather than taking response order", async () => {
     const b = body("bitcoin-family.json");
     const top = market(b, "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
