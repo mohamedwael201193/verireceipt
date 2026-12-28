@@ -277,21 +277,28 @@ if [ -z "$HARD" ]; then
   fi
 fi
 
-if [ -n "$HARD" ]; then
-  echo "== HARD FAILURE: $HARD"
+# ONE ROLLBACK ARM, CALLED FROM TWO PLACES (2026-12-28). It used to live only inside the hard-gate branch, so a
+# failed fast-forward push after a successful swap stopped the script with the service already on the new sha -
+# serving ahead of main, which is the one state this script exists to prevent. The arm is now a function so a push
+# failure can use it too, and the reason is passed in so the report says which failure caused it.
+rollback_and_stop() {
+  local reason="$1"
+  echo "== $reason"
   echo "== one automatic rollback to $ROLLBACK_SHA (the only automatic action this window takes)"
   curl -sK "$CURLRC" -X POST "https://api.render.com/v1/services/$SVC/deploys" \
     -H 'Content-Type: application/json' -d "{\"commitId\":\"$ROLLBACK_SHA\",\"clearCache\":\"do_not_clear\"}" | jq -r '.id // "no rollback id"'
   sleep 20
-  # The old arm tested against a hardcoded f1d68fa, so every successful rollback was reported as a failure and the
-  # message invited a human to take the second action the script exists to prevent (reviewer, 07:48Z 18 DEC). The
-  # read is cache-busted for the same reason the gate's is: a cached body has already fooled two of us tonight.
+  local RS
   RS=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // empty' 2>/dev/null)
   case "$RS" in
     "$ROLLBACK_SHA"*) echo "== ROLLED BACK to $ROLLBACK_SHA and serving it (health reads ${RS}). MAIN WAS NOT MOVED. STOP AND REPORT." ;;
-    *) echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}', target was $ROLLBACK_SHA). STOPPING: no second automatic action. REPORT IMMEDIATELY." ;;
+    *) echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}', target was $ROLLBACK_SHA). SERVING MAY BE AHEAD OF MAIN: a human must reconcile. STOP AND REPORT IMMEDIATELY." ;;
   esac
   exit 1
+}
+
+if [ -n "$HARD" ]; then
+  rollback_and_stop "HARD FAILURE: $HARD"
 fi
 
 echo "== hard gate passed: live, /health serves the deployed sha, scored smoke 200 with a value"
@@ -306,11 +313,33 @@ fi
 
 echo "== fast-forward main to the verified sha $SHA"
 PUSH_LOG=/tmp/vr/deploy-push.log
-GH_TOKEN=$(cat /home/sandbox/.vault/verireceipt-github-token-941663/password) \
-  git -c credential.helper='!f() { echo "username=x-access-token"; echo "password=$GH_TOKEN"; }; f' push origin HEAD:main > "$PUSH_LOG" 2>&1
-PUSH_RC=$?
+# A FAST-FORWARD PUSH CAN BE REJECTED BY THE SERVER (2026-12-28). On 28 Dec the push after a successful swap failed
+# with "remote: fatal error in commit_refs_rules" - a GitHub-side internal error in ref-rules evaluation, not a
+# policy rejection (this repo has no ruleset and no branch protection: /rulesets is empty and
+# /branches/main/protection returns 404) and not a non-fast-forward. A plain retry 55 seconds later succeeded. So the
+# push is retried on that signature only, and a real rejection is not retried at all.
+PUSH_RC=1
+PUSH_TRIES=0
+while [ "$PUSH_TRIES" -lt 3 ]; do
+  PUSH_TRIES=$((PUSH_TRIES + 1))
+  GH_TOKEN=$(cat /home/sandbox/.vault/verireceipt-github-token-941663/password) \
+    git -c credential.helper='!f() { echo "username=x-access-token"; echo "password=$GH_TOKEN"; }; f' push origin HEAD:main > "$PUSH_LOG" 2>&1
+  PUSH_RC=$?
+  [ "$PUSH_RC" -eq 0 ] && break
+  if grep -qiE 'commit_refs_rules|fatal error in commit_refs' "$PUSH_LOG"; then
+    echo "== push attempt ${PUSH_TRIES} hit the server-side ref-rules error; retrying after a pause"
+    sleep 5
+    continue
+  fi
+  break
+done
 tail -2 "$PUSH_LOG"
-deploy_push_gate "$PUSH_RC" || exit 1
+if ! deploy_push_gate "$PUSH_RC"; then
+  # SERVING AHEAD OF MAIN IS NOT A STATE TO LEAVE BEHIND. The swap already happened, so the only way back to a state
+  # we can defend is to serve the old sha again; the rollback arm does that and says so. It is the same arm the hard
+  # gate uses, and it is still ONE automatic action per window.
+  rollback_and_stop "PUSH FAILED after ${PUSH_TRIES} attempt(s) with rc=${PUSH_RC}: $(tail -1 "$PUSH_LOG" | tr -d '\n')"
+fi
 git fetch -q origin
 MAIN_AFTER=$(git rev-parse origin/main 2>/dev/null)
 echo "== deployed and serving $(date -u +%H:%M:%SZ)"
