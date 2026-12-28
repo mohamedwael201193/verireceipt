@@ -1,0 +1,82 @@
+{
+  "events": [
+    {
+      "id": "224116",
+      "title": "Bitcoin Up or Down - February 23, 12:45PM-1:00PM ET",
+      "series": [
+        {
+          "id": "10192",
+          "slug": "btc-up-or-down-15m",
+          "ticker": "btc-up-or-down-15m",
+          "title": "BTC Up or Down 15m",
+          "recurrence": "15m"
+        }
+      ],
+      "markets": [
+        {
+          "question": "Bitcoin Up or Down - February 23, 12:45PM-1:00PM ET",
+          "slug": "btc-updown-15m-1771868700",
+          "closed": true,
+          "umaResolutionStatus": "resolved",
+          "outcomes": "[\"Up\", \"Down\"]",
+          "outcomePrices": "[\"1\", \"0\"]",
+          "endDate": "2026-02-23T18:00:00Z",
+          "closedTime": "2026-02-23 18:00:24+00",
+          "resolutionSource": "https://data.chain.link/streams/btc-usd"
+        }
+      ]
+    },
+    {
+      "id": "224094",
+      "title": "Bitcoin Up or Down - February 23, 12:30PM-12:45PM ET",
+      "series": [
+        {
+          "id": "10192",
+          "slug": "btc-up-or-down-15m",
+          "ticker": "btc-up-or-down-15m",
+          "title": "BTC Up or Down 15m",
+          "recurrence": "15m"
+        }
+      ],
+      "markets": [
+        {
+          "question": "Bitcoin Up or Down - February 23, 12:30PM-12:45PM ET",
+          "slug": "btc-updown-15m-1771867800",
+          "closed": true,
+          "umaResolutionStatus": "resolved",
+          "outcomes": "[\"Up\", \"Down\"]",
+          "outcomePrices": "[\"0\", \"1\"]",
+          "endDate": "2026-02-23T17:45:00Z",
+          "closedTime": "2026-02-23 17:45:26+00",
+          "resolutionSource": "https://data.chain.link/streams/btc-usd"
+        }
+      ]
+    },
+    {
+      "id": "224574",
+      "title": "Bitcoin Up or Down - February 23, 6:30PM-6:45PM ET",
+      "series": [
+        {
+          "id": "10192",
+          "slug": "btc-up-or-down-15m",
+          "ticker": "btc-up-or-down-15m",
+          "title": "BTC Up or Down 15m",
+          "recurrence": "15m"
+        }
+      ],
+      "markets": [
+        {
+          "question": "Bitcoin Up or Down - February 23, 6:30PM-6:45PM ET",
+          "slug": "btc-updown-15m-1771889400",
+          "closed": true,
+          "umaResolutionStatus": "resolved",
+          "outcomes": "[\"Up\", \"Down\"]",
+          "outcomePrices": "[\"0\", \"1\"]",
+          "endDate": "2026-02-23T23:45:00Z",
+          "closedTime": "2026-02-23 23:45:54+00",
+          "resolutionSource": "https://data.chain.link/streams/btc-usd"
+        }
+      ]
+    }
+  ]
+}

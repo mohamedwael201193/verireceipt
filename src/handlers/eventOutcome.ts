@@ -45,10 +45,18 @@ const UPSTREAM_READ_CODES = new Set(['EVENT_SOURCE_TIMEOUT','EVENT_SOURCE_UNAVAI
 
 export interface PmMarket {
   question: string; closed: boolean; closedKnown?: boolean; umaStatus: string;
-  /** Set only when the ask named a family and several markets matched it: how many did, so the answer can
-   *  say which window was selected out of how many. Absent on an ordinary single-market match. */
-  family?: { candidates: number };
+  /** Set only when the ask named a family and several markets matched it: how many did, and which venue
+   *  series they all belong to, so the answer can say what it selected from. Absent on an ordinary
+   *  single-market match. */
+  family?: { candidates: number; series: string };
   outcomes: string[]; prices: string[]; endDate: string; resolutionSource: string; slug: string;
+  /** THE VENUE SERIES THIS MARKET BELONGS TO, and the only field that proves two windows are the same family.
+   *  Every window is its own event, so the event id is NOT shared across windows - the series is. "Bitcoin Up
+   *  or Down" is the stem of at least four distinct series (5m, 15m, hourly, daily); selecting across them is
+   *  selecting from a different family. Read from the search body's events[].series[0]. The resolution source
+   *  is NOT a substitute: one series can name different sources market by market (the daily series carries
+   *  both a Binance pair and a chain.link TWAP stream). */
+  seriesId: string; seriesSlug: string;
   /** The Polymarket event title this market belongs to, as the search body names it. A question that
    * names a fixture but not its date can only be matched through this, never through the market text. */
   event?: string;
@@ -69,8 +77,11 @@ export function parseSearch(raw: string): PmMarket[] {
         if (typeof v === "string") { try { return (JSON.parse(v) as unknown[]).map(String); } catch { return []; } }
         return [];
       };
+      const seriesArr = (Array.isArray(e.series) ? e.series : []) as Record<string, unknown>[];
+      const s0 = (seriesArr[0] ?? {}) as Record<string, unknown>;
       out.push({
         question: String(m.question ?? ""), closed: m.closed === true, closedKnown: typeof m.closed === "boolean",
+        seriesId: String(s0.id ?? ""), seriesSlug: String(s0.slug ?? s0.ticker ?? ""),
         umaStatus: String(m.umaResolutionStatus ?? ""), outcomes: parseArr(m.outcomes),
         prices: parseArr(m.outcomePrices), endDate: String(m.endDate ?? ""),
         resolutionSource: String(m.resolutionSource ?? ""), slug: String(m.slug ?? ""),
@@ -96,17 +107,77 @@ export function norm(s: string): string {
  *  between them and an empty failure_reason on both rows. So the handler is right when the ask names a window;
  *  what it did not do is extend that right answer to the shape it refuses. The change widens a correct path.
  *
- *  A family selection is: RESOLVED only (an unresolved market is never asserted, however recent), most recent
- *  first, and the window named in the answer. When no market in the family is resolved there is nothing to
- *  assert and the caller refuses exactly as it does today. */
+ *  MEMBERSHIP IS SERIES IDENTITY, NOT A SHARED WORD PREFIX (2026-12-28). The first cut of this fix treated
+ *  "the question starts with the ask's words" as proof of family membership, and that was wrong: the bare
+ *  stem "Bitcoin Up or Down" is the stem of at least four distinct venue series (btc-up-or-down-5m, -15m,
+ *  -hourly, -daily), and "Ethereum Up or Down" returns a chain.link 5m series and a Binance hourly series
+ *  side by side. Ranking across those asserts a window from a family the asker may not have meant, with a
+ *  confident sentence attached. So a family now requires BOTH: one present series identifier across every
+ *  qualifying market, and a question that is the ask plus nothing but its own date and time. Two series, no
+ *  series, or a suffix carrying other words ("for the Year", "before Kevin Warsh is confirmed") all refuse
+ *  exactly as this handler refused before the change.
+ *
+ *  A family selection is: the most recent ASSERTABLE member (the resolution validator decides, so a newer
+ *  row that resolved 0.6/0.4 is skipped rather than failing the whole family), and the window named in the
+ *  answer. When nothing in the family is assertable there is nothing to assert and the caller refuses
+ *  exactly as it does today. */
 export function mostRecentResolved(cands: PmMarket[]): PmMarket | null {
-  const resolved = cands.filter((m) => m.closed === true && m.umaStatus === "resolved");
-  if (!resolved.length) return null;
+  // THE NEWEST ASSERTABLE WINDOW, NOT THE NEWEST CLOSED ONE. A market can be closed and UMA-resolved and
+  // still not carry an assertable result (a 0.6/0.4 pair, a non-binary label set). Ordering first and
+  // validating afterwards let a newer unassertable row turn a family that HAS a good answer into an
+  // UNCLEAN_RESOLUTION failure. The validator that decides is resolveMarket itself, so there is one rule
+  // and not two: anything it would throw on is not a candidate here.
+  const assertable = cands.filter(assertableResolved);
+  if (!assertable.length) return null;
   const at = (m: PmMarket): number => {
     const t = Date.parse(m.endDate || m.closedTime || "");
     return Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY;
   };
-  return resolved.reduce((best, m) => (at(m) > at(best) ? m : best));
+  return assertable.reduce((best, m) => (at(m) > at(best) ? m : best));
+}
+
+/** Resolved in the way this contract can assert, decided by the same validator the answer path uses. */
+export function assertableResolved(m: PmMarket): boolean {
+  if (m.closed !== true || m.umaStatus !== "resolved") return false;
+  try {
+    return resolveMarket(m).outcome !== "unresolved";
+  } catch {
+    return false;
+  }
+}
+
+const WINDOW_MONTHS = new Set(["january","february","march","april","may","june","july","august","september","october","november","december","jan","feb","mar","apr","jun","jul","aug","sep","sept","oct","nov","dec"]);
+const WINDOW_ZONES = new Set(["et","est","edt","pt","pst","pdt","ct","cst","cdt","mt","mst","mdt","utc","gmt"]);
+
+/** A window is date and time material and nothing else: a month name, a number, an am/pm form or a zone.
+ *  A word like "before", "for" or "by" is a different question, not a window - "Bitcoin Up or Down for the
+ *  Year" is a different family whose title happens to start with the same words. */
+export function isWindowToken(t: string): boolean {
+  if (WINDOW_MONTHS.has(t) || WINDOW_ZONES.has(t)) return true;
+  if (/^\d{1,4}$/.test(t)) return true;
+  if (/^\d{1,2}(am|pm)$/.test(t)) return true;
+  if (/^(am|pm)$/.test(t)) return true;
+  return false;
+}
+
+/** What follows the ask's own words in a candidate question, when the question begins with the ask as a
+ *  whole-word stem; null when it does not. "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET" against the ask
+ *  "Bitcoin Up or Down" gives [april, 2, 9, 50pm, 9, 55pm, et]. */
+export function familyWindowTokens(question: string, askNorm: string): string[] | null {
+  const nq = norm(question);
+  if (!askNorm || !nq.startsWith(askNorm + " ")) return null;
+  const rest = nq.slice(askNorm.length + 1).split(" ").filter(Boolean);
+  return rest.length ? rest : null;
+}
+
+/** THE SERIES IDENTITY, OR NOTHING. Membership is one venue series with a present identifier; a set that
+ *  spans two series is two families, and a set that names none has not proved anything. */
+export function singleSeries(cands: PmMarket[]): string | null {
+  if (!cands.length) return null;
+  const keys = new Set(cands.map((m) => m.seriesId || (m.seriesSlug ? `slug:${m.seriesSlug}` : "")));
+  if (keys.size !== 1) return null;
+  const only = [...keys][0];
+  return only && only.trim() ? only : null;
 }
 
 export function matchMarket(markets: PmMarket[], event: string): PmMarket {
@@ -128,20 +199,26 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
     if (bySlug.length > 1) throw unprocessable("AMBIGUOUS_EVENT", `${bySlug.length} markets carry this question's own slug; ask the exact market question so one market is selected`);
     throw unprocessable("EVENT_NOT_FOUND", "no Polymarket market matches this question; resolved Polymarket markets only, nothing is inferred");
   }
-  // SEVERAL MARKETS MATCH: that is a FAMILY only when every one of them is the ask plus its own window -
-  // the ask is a PREFIX of each question, as "Bitcoin Up or Down" prefixes "Bitcoin Up or Down - April 2,
-  // 9:50PM-9:55PM ET". Then the most recent resolved member is asserted and the window is named. When the
-  // matches are different questions that merely share words, that is genuine ambiguity: nothing is
-  // asserted, exactly as before.
-  const family = contained.filter((m) => norm(m.question).startsWith(q + " "));
+  // SEVERAL MARKETS MATCH: that is a FAMILY only when they are one venue series, each question being the
+  // ask plus nothing but its own date and time. Both halves are load-bearing. A shared word prefix alone is
+  // not membership - "Bitcoin Up or Down" stems four different series (5m, 15m, hourly, daily) and a market
+  // in another series asserts a different window with confidence. The series identifier is the proof; the
+  // window-only suffix is what keeps a same-stem question with different words ("for the Year", "before
+  // Kevin Warsh is confirmed") out of the set. When either half fails, nothing is asserted and the refusal
+  // is the same one we served before this change.
+  const family = contained.filter((m) => {
+    const rest = familyWindowTokens(m.question, q);
+    return rest !== null && rest.every(isWindowToken);
+  });
   // ONLY A BARE FAMILY NAME IS SELECTED. If the ask itself carries a date, time or number - "Bitcoin Up or
   // Down - February 28", which three windows answer - then the asker has told us which window matters and a
   // multi-match is genuine ambiguity about it: refuse, exactly as before. A name with no scope of its own
-  // ("Bitcoin Up or Down") gives nothing to select on, and the most recent resolved member is the
-  // defensible choice, named in the answer.
-  if (family.length === contained.length && scopeTokens(event).length === 0) {
+  // ("Bitcoin Up or Down") gives nothing to select on, and the most recent assertable member of its one
+  // series is the defensible choice, named in the answer.
+  const series = singleSeries(family);
+  if (family.length > 1 && series && scopeTokens(event).length === 0) {
     const chosen = mostRecentResolved(family);
-    if (chosen) return { ...chosen, family: { candidates: family.length } };
+    if (chosen) return { ...chosen, family: { candidates: family.length, series: family[0].seriesSlug || series } };
   }
   throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
 }
@@ -470,7 +547,7 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
     `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
     `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}` +
     `${fixture?` ${fixtureNote(fixture)}`:""}` +
-    `${market.family ? ` The ask named a family and ${market.family.candidates} markets matched it; the most recent RESOLVED one was selected - the quoted title names its window - and no other window was asserted.` : ""}`;
+    `${market.family ? ` The ask named a family: ${market.family.candidates} of the markets this search returned are in series ${market.family.series} with a dated window, and the most recent of them that resolved cleanly was selected - the quoted title names its window - and no other window was asserted. The search returned one page of results, not the whole catalogue.` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
     resolved_yes: r.resolved_yes,

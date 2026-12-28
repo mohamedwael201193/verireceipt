@@ -7,6 +7,15 @@ process.env.SQLITE_PATH = join(scratch, "receipts.sqlite");
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const fixture = (n: string) => readFileSync(join(__dirname, "fixtures/event", n), "utf8");
 
+type Body = { events: { id?: string; title?: string; series?: Record<string, unknown>[]; markets: Record<string, unknown>[] }[] };
+const body = (n: string) => JSON.parse(fixture(n)) as Body;
+const setBody = (b: Body) => { (globalThis as { __familyBody?: string }).__familyBody = JSON.stringify(b); };
+const market = (b: Body, question: string) => {
+  const m = b.events.flatMap((e) => e.markets).find((x) => x.question === question);
+  if (!m) throw new Error(`fixture lost its market: ${question}`);
+  return m;
+};
+
 vi.mock("../src/handlers/eventSource", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");
@@ -36,26 +45,32 @@ afterEach(() => {
   delete g.__familyBody;
 });
 
-describe("a family name asserts the most recent resolved market", () => {
-  it("asserts the most recent resolved market and names the window in the answer", async () => {
+describe("a family name asserts the most recent assertable window of one series", () => {
+  it("asserts the most recent resolved market and names the series and the window in the answer", async () => {
     const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
     expect(r.event).toBe("Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
     expect(r.outcome).toBe("no");
     expect(r.resolved_yes).toBe(false);
-    expect(String(r.answer)).toContain("April 2, 9:50PM-9:55PM ET");
-    expect(String(r.answer)).toContain("3 markets matched it");
-    expect(String(r.answer)).toContain("most recent RESOLVED");
+    const answer = String(r.answer);
+    expect(answer).toContain("April 2, 9:50PM-9:55PM ET");
+    expect(answer).toContain("in series btc-up-or-down-5m");
+    expect(answer).toContain("3 of the markets this search returned");
+    expect(answer).toContain("most recent of them that resolved cleanly");
+    // The sentence bounds its own claim: one search page is not the catalogue, and it must say so.
+    expect(answer).toContain("not the whole catalogue");
+    expect(answer).not.toContain("the most recent RESOLVED one was selected");
   });
 
   it("never asserts an unresolved market, even when it is the most recent", async () => {
-    const body = JSON.parse(fixture("bitcoin-family.json")) as { events: { markets: Record<string, unknown>[] }[] };
-    const markets = body.events.flatMap((e) => e.markets);
-    const newest = markets.reduce((a, b) => (Date.parse(String(a.endDate)) > Date.parse(String(b.endDate)) ? a : b));
+    const b = body("bitcoin-family.json");
+    const newest = market(b, "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
     delete newest.umaResolutionStatus;
     newest.endDate = "2027-01-01T00:00:00Z";
+    // Assert the input's own shape before asserting the behaviour.
     expect(newest.umaResolutionStatus).toBeUndefined();
-    expect(Date.parse(String(newest.endDate))).toBeGreaterThan(Math.max(...markets.filter((m) => m !== newest).map((m) => Date.parse(String(m.endDate)))));
-    (globalThis as { __familyBody?: string }).__familyBody = JSON.stringify(body);
+    const others = b.events.flatMap((e) => e.markets).filter((m) => m !== newest);
+    expect(Date.parse(String(newest.endDate))).toBeGreaterThan(Math.max(...others.map((m) => Date.parse(String(m.endDate)))));
+    setBody(b);
 
     const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
     expect(r.event).toBe("Bitcoin Up or Down - March 19, 11:10PM-11:15PM ET");
@@ -63,12 +78,12 @@ describe("a family name asserts the most recent resolved market", () => {
   });
 
   it("a family with no resolved market still refuses with the same null body", async () => {
-    const body = JSON.parse(fixture("bitcoin-family.json")) as { events: { markets: Record<string, unknown>[] }[] };
-    const markets = body.events.flatMap((e) => e.markets);
+    const b = body("bitcoin-family.json");
+    const markets = b.events.flatMap((e) => e.markets);
     for (const m of markets) delete m.umaResolutionStatus;
     expect(markets.length).toBeGreaterThan(1);
     expect(markets.every((m) => m.umaResolutionStatus === undefined)).toBe(true);
-    (globalThis as { __familyBody?: string }).__familyBody = JSON.stringify(body);
+    setBody(b);
 
     const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
     expect(r.outcome).toBeNull();
@@ -82,5 +97,88 @@ describe("a family name asserts the most recent resolved market", () => {
     expect(r.event).toBe("Ethereum Up or Down - March 1, 1:45AM-1:50AM ET");
     expect(r.outcome).toBe("no");
     expect(String(r.answer)).not.toContain("family");
+  });
+});
+
+describe("membership is series identity, not a shared word prefix", () => {
+  it("a newer window-titled market in a different series refuses instead of being ranked across series", async () => {
+    // BOTH PAGES ARE REAL CAPTURES: the bare stem returns btc-up-or-down-5m and btc-up-or-down-15m side by
+    // side, and they are different families. The 15m window is moved to the newest position so that a
+    // rank-across-series bug would select it; the input is asserted before the behaviour is.
+    const b = body("bitcoin-family.json");
+    const other = body("bitcoin-15m-series.json");
+    const fifteen = other.events[0];
+    expect(fifteen.series?.[0]?.slug).toBe("btc-up-or-down-15m");
+    expect(b.events[0].series?.[0]?.slug).toBe("btc-up-or-down-5m");
+    const moved = fifteen.markets[0];
+    moved.endDate = "2027-01-01T00:00:00Z";
+    expect(moved.closed).toBe(true);
+    expect(moved.umaResolutionStatus).toBe("resolved");
+    expect(String(moved.question)).toContain("Bitcoin Up or Down - ");
+    b.events.push(fifteen);
+    expect(b.events.length).toBe(4);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.outcome).toBeNull();
+    expect(r.resolved_yes).toBeNull();
+    expect(r.event).toBeNull();
+    expect(r.measured).toBe(false);
+    expect(r.receipt_stored).toBe(false);
+  });
+
+  it("a newer same-stem question with different words in another series does not contaminate selection", async () => {
+    // "Bitcoin Up or Down for the Year" shares the stem and is newer and resolved cleanly. It is not a window
+    // of this family: the words after the stem are not date or time material.
+    const b = body("bitcoin-family.json");
+    b.events.push({
+      id: "999001",
+      title: "Bitcoin Up or Down for the Year",
+      series: [{ id: "9001", slug: "btc-up-or-down-yearly", ticker: "btc-up-or-down-yearly" }],
+      markets: [{
+        question: "Bitcoin Up or Down for the Year", slug: "btc-up-or-down-for-the-year", closed: true,
+        umaResolutionStatus: "resolved", outcomes: ["Up", "Down"], outcomePrices: ["1", "0"],
+        endDate: "2027-01-01T00:00:00Z", closedTime: "2027-01-01T00:05:00Z",
+        resolutionSource: "https://data.chain.link/streams/btc-usd",
+      }],
+    });
+    expect(b.events.length).toBe(4);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.event).toBe("Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
+    expect(String(r.answer)).toContain("in series btc-up-or-down-5m");
+    expect(String(r.answer)).not.toContain("for the Year");
+  });
+
+  it("a family whose markets carry no series identity is refused rather than guessed", async () => {
+    const b = body("bitcoin-family.json");
+    for (const e of b.events) delete e.series;
+    expect(b.events.every((e) => e.series === undefined)).toBe(true);
+    expect(b.events.flatMap((e) => e.markets).length).toBe(3);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.outcome).toBeNull();
+    expect(r.resolved_yes).toBeNull();
+    expect(r.measured).toBe(false);
+  });
+
+  it("a newer unassertable resolved market does not turn a family with a good answer into a failure", async () => {
+    // Closed, UMA-resolved, and carrying a 0.6/0.4 pair: resolveMarket rejects it, so it is not a candidate
+    // and the older clean window is asserted instead of the whole family failing.
+    const b = body("bitcoin-family.json");
+    const newest = market(b, "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
+    newest.outcomePrices = ["0.6", "0.4"];
+    expect(newest.closed).toBe(true);
+    expect(newest.umaResolutionStatus).toBe("resolved");
+    expect(newest.outcomePrices).toEqual(["0.6", "0.4"]);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    expect(r.event).toBe("Bitcoin Up or Down - March 19, 11:10PM-11:15PM ET");
+    expect(r.outcome).not.toBeNull();
+    expect(r.resolved_yes).not.toBeNull();
+    expect(String(r.answer)).toContain("March 19, 11:10PM-11:15PM ET");
   });
 });
