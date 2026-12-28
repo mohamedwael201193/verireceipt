@@ -25,7 +25,7 @@ vi.mock("../src/handlers/eventSource", async () => {
       const g = globalThis as { __eventUrls?: string[]; __familyBody?: string };
       (g.__eventUrls ??= []).push(url);
       if (url.includes("Bitcoin%20Up%20or%20Down")) return { raw: g.__familyBody ?? read("bitcoin-family.json"), url };
-      if (url.includes("March%201")) return { raw: read("ethereum-march1-window.json"), url };
+      if (url.includes("March%201")) return { raw: (globalThis as { __windowBody?: string }).__windowBody ?? read("ethereum-march1-window.json"), url };
       throw new Error(`unexpected url ${url}`);
     }),
   };
@@ -40,9 +40,10 @@ import { handleEventOutcome } from "../src/handlers/eventOutcome";
 
 afterEach(() => {
   vi.clearAllMocks();
-  const g = globalThis as { __eventUrls?: string[]; __familyBody?: string };
+  const g = globalThis as { __eventUrls?: string[]; __familyBody?: string; __windowBody?: string };
   g.__eventUrls = [];
   delete g.__familyBody;
+  delete g.__windowBody;
 });
 
 describe("a family name asserts the most recent assertable window of one series", () => {
@@ -254,5 +255,41 @@ describe("a window has a shape, and order has a key", () => {
     expect(r.outcome).toBeNull();
     expect(r.resolved_yes).toBeNull();
     expect(r.measured).toBe(false);
+  });
+});
+
+describe("the sentence names the key it used, and never prints an empty date", () => {
+  it("a winner ordered by its close time says close time, not end date", async () => {
+    const b = body("bitcoin-family.json");
+    const winner = market(b, "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
+    delete winner.endDate;
+    winner.closedTime = "2026-04-03 01:55:23+00";
+    const others = b.events.flatMap((e) => e.markets).filter((m) => m !== winner);
+    expect(winner.endDate).toBeUndefined();
+    expect(Date.parse(String(winner.closedTime))).toBeGreaterThan(Math.max(...others.map((m) => Date.parse(String(m.endDate)))));
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
+    const answer = String(r.answer);
+    expect(r.event).toBe("Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
+    expect(answer).toContain("by its own close time");
+    expect(answer).not.toContain("by its own end date");
+    expect(answer).toContain("no end date reported");
+    expect(answer).not.toMatch(/end date\s*[),;.]/);
+  });
+
+  it("a single-market answer with no end date shows the close time and no empty field", async () => {
+    const b = body("ethereum-march1-window.json");
+    const m = b.events[0].markets[0];
+    delete m.endDate;
+    m.closedTime = "2026-03-01 06:50:25+00";
+    expect(m.endDate).toBeUndefined();
+    (globalThis as { __windowBody?: string }).__windowBody = JSON.stringify(b);
+
+    const r = await handleEventOutcome({ event: "Ethereum Up or Down - March 1, 1:45AM-1:50AM ET" });
+    const answer = String(r.answer);
+    expect(r.event).toBe("Ethereum Up or Down - March 1, 1:45AM-1:50AM ET");
+    expect(answer).toContain("closed 2026-03-01 06:50:25+00");
+    expect(answer).not.toMatch(/end date\s*[),;.]/);
   });
 });

@@ -48,7 +48,7 @@ export interface PmMarket {
   /** Set only when the ask named a family and several markets matched it: how many did, and which venue
    *  series they all belong to, so the answer can say what it selected from. Absent on an ordinary
    *  single-market match. */
-  family?: { candidates: number; series: string };
+  family?: { candidates: number; series: string; orderKey: "end date" | "close time" };
   outcomes: string[]; prices: string[]; endDate: string; resolutionSource: string; slug: string;
   /** THE VENUE SERIES THIS MARKET BELONGS TO, and the only field that proves two windows are the same family.
    *  Every window is its own event, so the event id is NOT shared across windows - the series is. "Bitcoin Up
@@ -121,7 +121,7 @@ export function norm(s: string): string {
  *  row that resolved 0.6/0.4 is skipped rather than failing the whole family), and the window named in the
  *  answer. When nothing in the family is assertable there is nothing to assert and the caller refuses
  *  exactly as it does today. */
-export type FamilyPick = { market: PmMarket } | { reason: string };
+export type FamilyPick = { market: PmMarket; orderKey: "end date" | "close time" } | { reason: string };
 
 export function selectMostRecent(cands: PmMarket[]): FamilyPick {
   // THE NEWEST ASSERTABLE WINDOW, AND ONLY WHEN THAT CAN BE ESTABLISHED. Two separate mistakes are fixed
@@ -135,19 +135,26 @@ export function selectMostRecent(cands: PmMarket[]): FamilyPick {
   // readable one, and a tie at the top is refused rather than broken by response order.
   const assertable = cands.filter(assertableResolved);
   if (!assertable.length) return { reason: "no market in this family is resolved with an assertable result" };
-  const key = (m: PmMarket): number | null => {
-    const t = Date.parse(m.endDate || m.closedTime || "");
-    return Number.isFinite(t) ? t : null;
+  // THE KEY IS NAMED, NOT ASSUMED. The order key is the window's own end date, falling back to the close
+  // time, and whichever one was used is carried into the answer: a sentence that says "by its own end date"
+  // when the row had none is naming a key it did not use.
+  const key = (m: PmMarket): { t: number; k: "end date" | "close time" } | null => {
+    const e = Date.parse(m.endDate || "");
+    if (Number.isFinite(e)) return { t: e, k: "end date" };
+    const c = Date.parse(m.closedTime || "");
+    if (Number.isFinite(c)) return { t: c, k: "close time" };
+    return null;
   };
   const undated = assertable.filter((m) => key(m) === null);
   if (undated.length) {
     return { reason: `${undated.length} of ${assertable.length} assertable markets carry no readable end date or close time, so the most recent cannot be determined` };
   }
-  const sorted = [...assertable].sort((a, b) => (key(b) as number) - (key(a) as number));
-  if (sorted.length > 1 && key(sorted[0]) === key(sorted[1])) {
-    return { reason: `the two most recent assertable markets share one end date (${sorted[0].endDate || sorted[0].closedTime}), so the latest cannot be determined` };
+  const sorted = [...assertable].sort((a, b) => (key(b) as { t: number }).t - (key(a) as { t: number }).t);
+  if (sorted.length > 1 && (key(sorted[0]) as { t: number }).t === (key(sorted[1]) as { t: number }).t) {
+    return { reason: `the two most recent assertable markets share one order timestamp (${sorted[0].endDate || sorted[0].closedTime}), so the latest cannot be determined` };
   }
-  return { market: sorted[0] };
+  const top = key(sorted[0]) as { t: number; k: "end date" | "close time" };
+  return { market: sorted[0], orderKey: top.k };
 }
 
 /** Resolved in the way this contract can assert, decided by the same validator the answer path uses. */
@@ -255,7 +262,7 @@ export function matchMarket(markets: PmMarket[], event: string): PmMarket {
   const series = singleSeries(family);
   if (family.length > 1 && series && scopeTokens(event).length === 0) {
     const pick = selectMostRecent(family);
-    if ("market" in pick) return { ...pick.market, family: { candidates: family.length, series: family[0].seriesSlug || series } };
+    if ("market" in pick) return { ...pick.market, family: { candidates: family.length, series: family[0].seriesSlug || series, orderKey: pick.orderKey } };
     throw unprocessable("AMBIGUOUS_EVENT", `${family.length} markets in series ${family[0].seriesSlug || series} match this question, but ${pick.reason}; ask the exact market question so one market is selected`);
   }
   throw unprocessable("AMBIGUOUS_EVENT", `${contained.length} markets match this question; ask the exact market question so one market is selected`);
@@ -578,14 +585,22 @@ async function handleEvent(query: Record<string, string | undefined>,deadlineAt:
   } catch {
     throw upstreamUnavailable("RECEIPT_PERSIST_FAILED", "receipt evidence could not be stored; answer unavailable");
   }
+  // NO EMPTY DATE IN THE OPENING TEXT. A market can carry a close time and no end date; printing "end date "
+  // with nothing after it, or a bare ") ", reads as a hole where a fact should be. The window is described by
+  // whichever fact we actually hold.
+  const closedClause = market.endDate
+    ? `end date ${market.endDate}`
+    : market.closedTime
+      ? `closed ${market.closedTime}, no end date reported`
+      : `no end date or close time reported`;
   const answer =
-    `"${market.question}" resolved ${r.winner.toUpperCase()} on Polymarket (UMA resolution status: resolved; market closed, end date ${market.endDate})` +
+    `"${market.question}" resolved ${r.winner.toUpperCase()} on Polymarket (UMA resolution status: resolved; market closed, ${closedClause})` +
     `${market.resolutionSource ? `; named resolution source: ${market.resolutionSource}` : ""}. ` +
     `This is one venue's resolution record (Polymarket), not an independent determination of the underlying event.` +
     `${r.mapping ? ` Mapped to the yes/no contract: ${r.mapping}.` : ""}` +
     `${rewritten?` The question was matched by rewriting the past-tense form to Polymarket's "Will" wording (${rewritten.query}); year, date and numbers are identical.`:""}` +
     `${fixture?` ${fixtureNote(fixture)}`:""}` +
-    `${market.family ? ` The ask named a family: ${market.family.candidates} of the markets this search returned are in series ${market.family.series} with a dated window, and the most recent of them by its own end date that resolved cleanly was selected - the quoted title names its window - and no other window was asserted. The search returned one page of results, not the whole catalogue.` : ""}`;
+    `${market.family ? ` The ask named a family: ${market.family.candidates} of the markets this search returned are in series ${market.family.series} with a dated window, and the most recent of them by its own ${market.family.orderKey} that resolved cleanly was selected - the quoted title names its window - and no other window was asserted. The search returned one page of results, not the whole catalogue.` : ""}`;
   return withAnswerClass(envelope(INTENT, {
     outcome: r.outcome,
     resolved_yes: r.resolved_yes,
