@@ -1,17 +1,19 @@
 #!/bin/bash
-# PROOF FOR THE PUSH-RETRY AND MAIN-READ LOGIC, kept in the tree so the claim travels with the commit.
-#
-# The block is extracted VERBATIM from scripts/deploy.sh - never a copy - and cmp proves the extraction equals
-# the same lines taken by number. It then runs against a stubbed git in four modes:
+# PROOF FOR THE PUSH-RETRY, MAIN-READ AND UNREADABLE-MAIN LOGIC, kept in the tree so the claim travels with the
+# commit. The block is extracted VERBATIM from scripts/deploy.sh - never a copy - and the extraction is proved to be
+# the same lines by number. It then runs against a stubbed git in five modes:
 #   transient-twice-then-ok         3 attempts, rc 0, no rollback, deploy continues
-#   policy-rejection                1 attempt,  rc 1, no retry, rollback once
-#   transient-always                3 attempts, rc 1, rollback once (the push-failure trigger)
+#   policy-rejection                1 attempt,  rc 1, rollback once, reason says main was read and does not carry it
+#   transient-always                3 attempts, rc 1, rollback once, same reason
 #   reported-failure-but-main-moved rc forced to 0 because origin/main already carries the sha, no rollback
+#   push-failed-and-fetch-failed    fetch exits non-zero and the ref is stale: rollback once and the reason says
+#                                   whether main moved is UNKNOWN, never that it did not move
 # Exit 0 only when every mode behaves as stated.
 set -u
 cd "$(dirname "$0")/.." || exit 9
 SHA=deadbee
 FULL=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+STALE=1111111111111111111111111111111111111111
 fail=0
 
 start=$(grep -n '^PUSH_RC=1$' scripts/deploy.sh | head -1 | cut -d: -f1)
@@ -20,48 +22,60 @@ end=$(awk -v s="$start" 'NR>=s { if (/rollback_and_stop "PUSH FAILED/) seen=1; i
 [ -n "$end" ] || { echo "FAIL: end of retry block not found"; exit 9; }
 sed -n "${start},${end}p" scripts/deploy.sh > /tmp/push-block-a.txt
 block=$(cat /tmp/push-block-a.txt)
-printf '%s\n' "$block" | grep -q 'PUSH_TRIES' || { echo "FAIL: retry loop missing"; exit 9; }
-printf '%s\n' "$block" | grep -q 'MAIN_NOW'   || { echo "FAIL: main-read block missing"; exit 9; }
+for needle in 'PUSH_TRIES' 'MAIN_NOW' 'FETCH_RC' 'PUSH_FAIL_WHY'; do
+  printf '%s\n' "$block" | grep -q "$needle" || { echo "FAIL: $needle missing from the extracted block"; exit 9; }
+done
 echo "PASS: block extracted from scripts/deploy.sh lines ${start}-${end} ($(printf '%s\n' "$block" | wc -l) lines)"
 
-deploy_push_gate () { [ "${1:-1}" -eq 0 ]; }          # same contract as the real gate: 0 means ok
-ROLLED=0
-rollback_and_stop () { ROLLED=$((ROLLED+1)); return 1; }
-MAIN_SHA=""
-MODE=""
-N=0
+deploy_push_gate () { [ "${1:-1}" -eq 0 ]; }
+ROLLED=0; ROLLED_REASON=""
+rollback_and_stop () { ROLLED=$((ROLLED+1)); ROLLED_REASON="$1"; return 1; }
+MAIN_SHA=""; FETCH_FAIL=0; MODE=""; N=0
 
 git () {
   case "$1" in
-    fetch) return 0 ;;
+    fetch) [ "$FETCH_FAIL" -eq 0 ] && return 0 || return 1 ;;
     rev-parse) [ -n "$MAIN_SHA" ] && { echo "$MAIN_SHA"; return 0; }; return 1 ;;
     -c) N=$((N+1))
         case "$MODE" in
           transient) if [ "$N" -lt 3 ]; then echo "remote: fatal error in commit_refs_rules" > "$PUSH_LOG"; return 1; fi
                      echo "ok on attempt $N" > "$PUSH_LOG"; return 0 ;;
-          policy)    echo " ! [remote rejected] HEAD -> main (protected branch hook declined)" > "$PUSH_LOG"; return 1 ;;
+          policy)    echo " ! [remote rejected] HEAD -> main (protected branch hook declined GH006)" > "$PUSH_LOG"; return 1 ;;
           always)    echo "remote: fatal error in commit_refs_rules" > "$PUSH_LOG"; return 1 ;;
           moved)     echo "error: failed to push some refs" > "$PUSH_LOG"; return 1 ;;
+          unreadable) echo " ! [remote rejected] HEAD -> main (GH006)" > "$PUSH_LOG"; return 1 ;;
         esac ;;
   esac
   return 1
 }
 
 run_case () {
-  local mode="$1" want_tries="$2" want_rc="$3" want_rolled="$4"
-  MODE="$mode"; N=0; ROLLED=0; PUSH_RC=1; PUSH_TRIES=0; PUSH_LOG=/tmp/push-retry-check.log
-  MAIN_SHA=""
-  [ "$mode" = moved ] && MAIN_SHA="$FULL"
+  local mode="$1" want_tries="$2" want_rc="$3" want_rolled="$4" want_reason="$5"
+  MODE="$mode"; N=0; ROLLED=0; ROLLED_REASON=""; PUSH_RC=1; PUSH_TRIES=0; PUSH_LOG=/tmp/push-retry-check.log
+  MAIN_SHA="$STALE"; FETCH_FAIL=0
+  case "$mode" in
+    moved) MAIN_SHA="$FULL" ;;
+    unreadable) FETCH_FAIL=1 ;;
+  esac
   eval "$block"
-  if [ "$PUSH_TRIES" != "$want_tries" ] || [ "$PUSH_RC" != "$want_rc" ] || [ "$ROLLED" != "$want_rolled" ]; then
-    echo "FAIL: mode=$mode attempts=$PUSH_TRIES rc=$PUSH_RC rolled=$ROLLED (wanted $want_tries / $want_rc / $want_rolled)"; fail=1
+  local bad=0
+  [ "$PUSH_TRIES" = "$want_tries" ] || bad=1
+  [ "$PUSH_RC" = "$want_rc" ] || bad=1
+  [ "$ROLLED" = "$want_rolled" ] || bad=1
+  if [ -n "$want_reason" ]; then
+    printf '%s' "$ROLLED_REASON" | grep -q "$want_reason" || bad=1
+  fi
+  if [ "$bad" -eq 1 ]; then
+    echo "FAIL: mode=$mode attempts=$PUSH_TRIES rc=$PUSH_RC rolled=$ROLLED reason='${ROLLED_REASON}'"
+    echo "      wanted $want_tries / $want_rc / $want_rolled / '${want_reason}'"; fail=1
   else
     echo "PASS: mode=$mode attempts=$PUSH_TRIES rc=$PUSH_RC rolled=$ROLLED"
   fi
 }
 
-run_case transient 3 0 0
-run_case policy    1 1 1
-run_case always    3 1 1
-run_case moved     1 0 0
+run_case transient  3 0 0 ''
+run_case policy     1 1 1 'main was read and does not carry'
+run_case always     3 1 1 'main was read and does not carry'
+run_case moved      1 0 0 ''
+run_case unreadable 1 1 1 'UNKNOWN'
 exit "$fail"

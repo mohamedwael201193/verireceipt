@@ -339,17 +339,31 @@ tail -2 "$PUSH_LOG"
 # main records, leave main ahead of serving, and print "MAIN WAS NOT MOVED" over a main that did move. So main is read
 # rather than assumed: if origin/main already carries this sha the push landed whatever the client said, and the
 # deploy falls through to the final gate that compares the two.
-git fetch -q origin 2>/dev/null || true
+# A FAILED FETCH IS NOT "MAIN DID NOT MOVE" (2026-12-28). The fetch's status is captured and required before the
+# comparison may conclude anything: with the error discarded, a stale tracking ref reads as a non-empty sha, the
+# equality test simply fails, and the script rolls back and prints "MAIN WAS NOT MOVED" over a main that did move.
+# That is precisely the case this block exists for - a connection dropped after the server applied the ref is when
+# the follow-up fetch also fails - so an unreadable main is treated as UNKNOWN, rolled back for the same reason an
+# unreadable health is rolled back, and reported as unknown rather than as a fact.
+FETCH_RC=0
+git fetch -q origin 2>/dev/null || FETCH_RC=$?
 MAIN_NOW=$(git rev-parse origin/main 2>/dev/null || true)
-if [ -n "$MAIN_NOW" ] && [ "$MAIN_NOW" = "$FULL" ]; then
+if [ "$FETCH_RC" -eq 0 ] && [ -n "$MAIN_NOW" ] && [ "$MAIN_NOW" = "$FULL" ]; then
   echo "== push reported rc=${PUSH_RC} but main already carries ${SHA} (${MAIN_NOW}); the push landed"
   PUSH_RC=0
 fi
 if ! deploy_push_gate "$PUSH_RC"; then
   # SERVING AHEAD OF MAIN IS NOT A STATE TO LEAVE BEHIND. The swap already happened, so the only way back to a state
   # we can defend is to serve the old sha again; the rollback arm does that and says so. It is the same arm the hard
-  # gate uses, and it is still ONE automatic action per window.
-  rollback_and_stop "PUSH FAILED after ${PUSH_TRIES} attempt(s) with rc=${PUSH_RC}: $(tail -1 "$PUSH_LOG" | tr -d '\n')"
+  # gate uses, and it is still ONE automatic action per window. The reason says which of the three states we are in:
+  # main was read and does not carry this sha, main could not be read at all, or main could not be resolved.
+  PUSH_FAIL_WHY="main was read and does not carry ${FULL} (it reads ${MAIN_NOW:-<empty>})"
+  if [ "$FETCH_RC" -ne 0 ]; then
+    PUSH_FAIL_WHY="main could not be read: git fetch exited ${FETCH_RC}, so whether main moved is UNKNOWN and a human must reconcile main against ${FULL}"
+  elif [ -z "$MAIN_NOW" ]; then
+    PUSH_FAIL_WHY="origin/main could not be resolved after a successful fetch, so whether main moved is UNKNOWN and a human must reconcile main against ${FULL}"
+  fi
+  rollback_and_stop "PUSH FAILED after ${PUSH_TRIES} attempt(s) with rc=${PUSH_RC}: $(tail -1 "$PUSH_LOG" | tr -d '\n'). ${PUSH_FAIL_WHY}"
 fi
 git fetch -q origin
 MAIN_AFTER=$(git rev-parse origin/main 2>/dev/null)
