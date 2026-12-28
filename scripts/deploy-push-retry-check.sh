@@ -73,6 +73,42 @@ run_case () {
   fi
 }
 
+# ---- the closing sentence is EXECUTED, not stubbed ------------------------------------------------
+# A stubbed rollback_and_stop cannot prove what it prints, which is how "MAIN WAS NOT MOVED" survived three passes
+# while the line above it said the state was unknown. The function is extracted and run here with a stubbed curl.
+RB=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+fn_start=$(grep -n '^rollback_and_stop() {' scripts/deploy.sh | cut -d: -f1)
+[ -n "$fn_start" ] || { echo "FAIL: rollback_and_stop not found"; exit 9; }
+fn_end=$(awk -v s="$fn_start" 'NR>=s && /^}$/ {print NR; exit}' scripts/deploy.sh)
+[ -n "$fn_end" ] || { echo "FAIL: end of rollback_and_stop not found"; exit 9; }
+rollback_fn=$(sed -n "${fn_start},${fn_end}p" scripts/deploy.sh)
+printf '%s\n' "$rollback_fn" | grep -q 'main_state' || { echo "FAIL: rollback_and_stop does not take a main state"; exit 9; }
+echo "PASS: rollback_and_stop extracted from scripts/deploy.sh lines ${fn_start}-${fn_end}"
+
+run_rollback_case () {
+  local label="$1" want="$2" forbid="$3" health="$4"; shift 4
+  local out
+  out=$(
+    ROLLBACK_SHA="$RB"; SVC=stub; CURLRC=/dev/null
+    curl () { if printf '%s' "$*" | grep -q '/deploys'; then echo '{"id":"dep-stub"}'; else printf '{"git_sha":"%s"}' "$health"; fi; }
+    sleep () { :; }
+    eval "$rollback_fn"
+    rollback_and_stop "$@"
+  ) 2>&1
+  local ok=1
+  printf '%s' "$out" | grep -q "$want" || ok=0
+  if [ -n "$forbid" ] && printf '%s' "$out" | grep -q "$forbid"; then ok=0; fi
+  if [ "$ok" -eq 1 ]; then
+    echo "PASS: rollback closing line [$label]"
+  else
+    echo "FAIL: rollback closing line [$label] -> $out"; fail=1
+  fi
+}
+
+run_rollback_case hard-gate-default "MAIN WAS NOT MOVED" "" "$RB" "HARD FAILURE: test"
+run_rollback_case push-unknown "MAIN STATE UNKNOWN" "MAIN WAS NOT MOVED" "$RB" "push failed" "MAIN STATE UNKNOWN: a human must reconcile main against $FULL"
+run_rollback_case rollback-unverified "ROLLBACK DID NOT VERIFY" "" "ffffffffffffffffffffffffffffffffffffffff" "push failed" "MAIN WAS NOT MOVED"
+
 run_case transient  3 0 0 ''
 run_case policy     1 1 1 'main was read and does not carry'
 run_case always     3 1 1 'main was read and does not carry'

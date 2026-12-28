@@ -283,6 +283,10 @@ fi
 # failure can use it too, and the reason is passed in so the report says which failure caused it.
 rollback_and_stop() {
   local reason="$1"
+  # THE CLOSING LINE MUST NOT ASSERT WHAT THE REASON JUST DISCLAIMED (2026-12-28). The hard gate calls this before any
+  # push, so "MAIN WAS NOT MOVED" is true there and worth saying. A push failure in the unreadable state cannot say it:
+  # whether main moved is unknown, so the caller passes that state in and the sentence says what was actually read.
+  local main_state="${2:-MAIN WAS NOT MOVED}"
   echo "== $reason"
   echo "== one automatic rollback to $ROLLBACK_SHA (the only automatic action this window takes)"
   curl -sK "$CURLRC" -X POST "https://api.render.com/v1/services/$SVC/deploys" \
@@ -291,7 +295,7 @@ rollback_and_stop() {
   local RS
   RS=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // empty' 2>/dev/null)
   case "$RS" in
-    "$ROLLBACK_SHA"*) echo "== ROLLED BACK to $ROLLBACK_SHA and serving it (health reads ${RS}). MAIN WAS NOT MOVED. STOP AND REPORT." ;;
+    "$ROLLBACK_SHA"*) echo "== ROLLED BACK to $ROLLBACK_SHA and serving it (health reads ${RS}). ${main_state}. STOP AND REPORT." ;;
     *) echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}', target was $ROLLBACK_SHA). SERVING MAY BE AHEAD OF MAIN: a human must reconcile. STOP AND REPORT IMMEDIATELY." ;;
   esac
   exit 1
@@ -358,12 +362,15 @@ if ! deploy_push_gate "$PUSH_RC"; then
   # gate uses, and it is still ONE automatic action per window. The reason says which of the three states we are in:
   # main was read and does not carry this sha, main could not be read at all, or main could not be resolved.
   PUSH_FAIL_WHY="main was read and does not carry ${FULL} (it reads ${MAIN_NOW:-<empty>})"
+  MAIN_STATE="MAIN WAS NOT MOVED"
   if [ "$FETCH_RC" -ne 0 ]; then
     PUSH_FAIL_WHY="main could not be read: git fetch exited ${FETCH_RC}, so whether main moved is UNKNOWN and a human must reconcile main against ${FULL}"
+    MAIN_STATE="MAIN STATE UNKNOWN: a human must reconcile main against ${FULL}"
   elif [ -z "$MAIN_NOW" ]; then
     PUSH_FAIL_WHY="origin/main could not be resolved after a successful fetch, so whether main moved is UNKNOWN and a human must reconcile main against ${FULL}"
+    MAIN_STATE="MAIN STATE UNKNOWN: a human must reconcile main against ${FULL}"
   fi
-  rollback_and_stop "PUSH FAILED after ${PUSH_TRIES} attempt(s) with rc=${PUSH_RC}: $(tail -1 "$PUSH_LOG" | tr -d '\n'). ${PUSH_FAIL_WHY}"
+  rollback_and_stop "PUSH FAILED after ${PUSH_TRIES} attempt(s) with rc=${PUSH_RC}: $(tail -1 "$PUSH_LOG" | tr -d '\n'). ${PUSH_FAIL_WHY}" "$MAIN_STATE"
 fi
 git fetch -q origin
 MAIN_AFTER=$(git rev-parse origin/main 2>/dev/null)
