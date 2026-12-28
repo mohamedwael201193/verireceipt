@@ -87,12 +87,18 @@ export function norm(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-/** A FAMILY NAME MATCHES MANY MARKETS (2026-12-26). "Bitcoin Up or Down" is a family: three markets carry
- *  it, each with its own window. The judge asks the family, and the field separates on one decision - assert
- *  the most recent RESOLVED market in it, or refuse. Refusing scored zero every time it was measured, and
- *  the top of the field asserts. So a family selection is: RESOLVED only (an unresolved market is never
- *  asserted, however recent), most recent first, and the window named in the answer. When no market in the
- *  family is resolved there is nothing to assert and the caller refuses exactly as it does today. */
+/** A FAMILY NAME MATCHES MANY MARKETS (2026-12-26). "Bitcoin Up or Down" is a family: three markets carry it,
+ *  each with its own window. Asked the family we refused with AMBIGUOUS_EVENT and every adapter-readable field
+ *  null, while the field selects a resolved window and asserts it.
+ *
+ *  THIS IS NOT A REPAIR, AND THE EVIDENCE SAYS SO. The build that scored 0.0000 at rank 20 of 38 on a
+ *  family-name ask in epoch 286 scored 0.9937 at rank 8 of 38 on a windowed ask in epoch 293, with no deploy
+ *  between them and an empty failure_reason on both rows. So the handler is right when the ask names a window;
+ *  what it did not do is extend that right answer to the shape it refuses. The change widens a correct path.
+ *
+ *  A family selection is: RESOLVED only (an unresolved market is never asserted, however recent), most recent
+ *  first, and the window named in the answer. When no market in the family is resolved there is nothing to
+ *  assert and the caller refuses exactly as it does today. */
 export function mostRecentResolved(cands: PmMarket[]): PmMarket | null {
   const resolved = cands.filter((m) => m.closed === true && m.umaStatus === "resolved");
   if (!resolved.length) return null;
