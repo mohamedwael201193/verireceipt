@@ -334,6 +334,17 @@ while [ "$PUSH_TRIES" -lt 3 ]; do
   break
 done
 tail -2 "$PUSH_LOG"
+# THE PUSH'S RETURN CODE IS NOT THE FACT (2026-12-28). A push can report failure after the ref was already updated -
+# a client error, or a connection dropped after the server applied it - and rolling back then would undo a deploy that
+# main records, leave main ahead of serving, and print "MAIN WAS NOT MOVED" over a main that did move. So main is read
+# rather than assumed: if origin/main already carries this sha the push landed whatever the client said, and the
+# deploy falls through to the final gate that compares the two.
+git fetch -q origin 2>/dev/null || true
+MAIN_NOW=$(git rev-parse origin/main 2>/dev/null || true)
+if [ -n "$MAIN_NOW" ] && [ "$MAIN_NOW" = "$FULL" ]; then
+  echo "== push reported rc=${PUSH_RC} but main already carries ${SHA} (${MAIN_NOW}); the push landed"
+  PUSH_RC=0
+fi
 if ! deploy_push_gate "$PUSH_RC"; then
   # SERVING AHEAD OF MAIN IS NOT A STATE TO LEAVE BEHIND. The swap already happened, so the only way back to a state
   # we can defend is to serve the old sha again; the rollback arm does that and says so. It is the same arm the hard
