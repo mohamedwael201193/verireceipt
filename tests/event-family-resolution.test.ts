@@ -259,23 +259,42 @@ describe("a window has a shape, and order has a key", () => {
 });
 
 describe("the sentence names the key it used, and never prints an empty date", () => {
-  it("a winner ordered by its close time says close time, not end date", async () => {
+  it("a candidate with no end date refuses instead of ordering by close time", async () => {
+    // Close time is not an order key: the answer would have to name a key the reader cannot see in the title.
+    // A candidate with no readable end date therefore leaves the family unordered and the handler refuses.
     const b = body("bitcoin-family.json");
     const winner = market(b, "Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
     delete winner.endDate;
     winner.closedTime = "2026-04-03 01:55:23+00";
-    const others = b.events.flatMap((e) => e.markets).filter((m) => m !== winner);
     expect(winner.endDate).toBeUndefined();
-    expect(Date.parse(String(winner.closedTime))).toBeGreaterThan(Math.max(...others.map((m) => Date.parse(String(m.endDate)))));
     setBody(b);
 
     const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
-    const answer = String(r.answer);
+    expect(r.outcome).toBeNull();
+    expect(r.resolved_yes).toBeNull();
+    expect(r.measured).toBe(false);
+  });
+
+  it("a same-series market carrying an impossible date is not a window", async () => {
+    // Shape-valid, moment-invalid: April has 30 days and no 99th hour. It must not displace the real window.
+    const b = body("bitcoin-family.json");
+    b.events.push({
+      id: "999003",
+      title: "Bitcoin Up or Down - April 99, 99:99PM ET",
+      series: [{ id: "10684", slug: "btc-up-or-down-5m", ticker: "btc-up-or-down-5m" }],
+      markets: [{
+        question: "Bitcoin Up or Down - April 99, 99:99PM ET", slug: "btc-up-or-down-april-99", closed: true,
+        umaResolutionStatus: "resolved", outcomes: ["Up", "Down"], outcomePrices: ["1", "0"],
+        endDate: "2027-01-01T00:00:00Z", closedTime: "2027-01-01T00:05:00Z",
+        resolutionSource: "https://data.chain.link/streams/btc-usd",
+      }],
+    });
+    expect(b.events.length).toBe(4);
+    setBody(b);
+
+    const r = await handleEventOutcome({ event: "Bitcoin Up or Down" });
     expect(r.event).toBe("Bitcoin Up or Down - April 2, 9:50PM-9:55PM ET");
-    expect(answer).toContain("by its own close time");
-    expect(answer).not.toContain("by its own end date");
-    expect(answer).toContain("no end date reported");
-    expect(answer).not.toMatch(/end date\s*[),;.]/);
+    expect(String(r.answer)).not.toContain("April 99");
   });
 
   it("a single-market answer with no end date shows the close time and no empty field", async () => {
