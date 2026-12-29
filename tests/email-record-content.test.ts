@@ -89,6 +89,28 @@ describe("EMAIL_SECURITY_GENERAL reports the records it read", () => {
     expect(a).toContain("RFC 7505");
     expect(a).toContain("accepts no mail");
   });
+  // A NULL MX BESIDE A REAL EXCHANGER IS CONTRADICTORY AND GETS NO CLAUSE. RFC 7505 requires the null MX to be the only
+  // MX, so firing on "any record is a null MX" printed "the domain publishes that it accepts no mail" in the same
+  // sentence as a listed mail exchanger. An ordinary preference-0 record is not a null MX either.
+  it("does not call a mixed MX set a null MX, and leaves an ordinary preference 0 alone", async () => {
+    const base = JSON.parse(fixture("dns-google-mx-example.json"));
+    base.Answer = [
+      { name: "example.com.", type: 15, TTL: 60, data: "0 ." },
+      { name: "example.com.", type: 15, TTL: 60, data: "10 mail.example.com." },
+    ];
+    const mixed = JSON.stringify(base);
+    twoBodies(mixed, mixed);
+    const r: any = await handleEmailSecurity({ domain: "example.com", record_type: "MX" });
+    const a = String(r.answer);
+    expect(a).toContain("[0 . | 10 mail.example.com.]");
+    expect(a).not.toContain("accepts no mail");
+    expect(a).not.toContain("RFC 7505");
+    base.Answer = [{ name: "example.com.", type: 15, TTL: 60, data: "0 mail.example.com." }];
+    const pref0 = JSON.stringify(base);
+    twoBodies(pref0, pref0);
+    const r2: any = await handleEmailSecurity({ domain: "example.com", record_type: "MX" });
+    expect(String(r2.answer)).not.toContain("RFC 7505");
+  });
   // A CNAME WITH NO RECORD OF THE QUERIED TYPE IS NOT AN EMPTY SECTION. The section carries a record; it is of another
   // type, and the record of the queried type would belong to the target. This used to print "Both resolvers returned an
   // empty answer section" beside "the answer section also carries 1 record of another type".

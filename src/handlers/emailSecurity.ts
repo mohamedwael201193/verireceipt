@@ -182,7 +182,12 @@ function recordSentence(subject: string, type: string, records: DnsRecord[], tru
   }
   const noun = `${records.length} ${type} record${records.length === 1 ? "" : "s"}`;
   const shape = type === "MX" ? " (each entry is the preference then the exchange, as returned)" : "";
-  const nullMx = type === "MX" && records.some((record) => /^0\s+\.$/.test(record.data.trim()))
+  // A NULL MX IS ONLY A NULL MX WHEN IT IS THE WHOLE SET. RFC 7505 requires the null MX to be the only MX, so a
+  // section carrying "0 ." beside a real exchanger is contradictory and gets no clause: saying the domain accepts no
+  // mail in the same breath as listing a mail exchanger is the same contradiction in one sentence that this window
+  // exists to remove. An ordinary preference-0 record ("0 mail.example.com.") is not a null MX either.
+  const isNullMx = (record: DnsRecord) => /^0\s+\.$/.test(record.data.trim());
+  const nullMx = type === "MX" && records.length > 0 && records.every(isNullMx)
     ? ' A preference of 0 with an exchange of "." is RFC 7505\'s null MX: the domain publishes that it accepts no mail.'
     : "";
   const omitClause = omitted ? ` ${omitted} more of the ${records.length} did not fit here; all ${records.length} are in the records field and in the receipt.` : "";
