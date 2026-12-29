@@ -9,6 +9,7 @@ export const PAYMENT_RUBRIC = [
   'Chargeback history: 2 or more prior = 0.30; 1 prior = 0.20; none = 0; mentioned without a count = 0.',
   'Merchant category (closed lists): high-risk goods (electronics, jewelry, gift or prepaid cards, crypto, digital goods, video games, gaming credits, money or wire transfer, gambling, casino, luxury, watches) = 0.15; medium (travel, airline, flights, hotel, tickets, apparel, clothing, sneakers, furniture, online marketplace) = 0.05; low (grocery, utilities, pharmacy, restaurant, fuel, subscription, insurance, tuition, donation) = 0.00.',
   'Flags, each only when asserted and not negated: card not present, online or e-commerce = 0.05; first-time or new customer, new account, first purchase = 0.05; cross-border, international or foreign = 0.05; billing and shipping mismatch = 0.10; high-risk country = 0.10; 3-D Secure or AVS match = 0.00 (recorded as mitigating context, nothing subtracted).',
+  'Named behaviours (each only when asserted and not negated): account opened or aged under 24 hours = 0.15; conversion to a privacy coin = 0.20; conversion completed within 10 minutes = 0.15; withdrawal or transfer to an unhosted or self-custodied wallet = 0.20; AVS mismatch = 0.10; CVV failure or mismatch = 0.10; shipping to a freight forwarder = 0.10; minAmountOut set to zero = 0.15; submission directly to the public mempool = 0.10.',
   'Levels: under 0.25 LOW, under 0.50 MEDIUM, under 0.75 HIGH, otherwise CRITICAL. Inputs without a dollar amount and at least one other payment signal are not scored by this rubric.',
 ].join('\n');
 
@@ -48,6 +49,25 @@ const FLAGS: Flag[] = [
   { name: 'HIGH_RISK_COUNTRY', h: 10, re: /\bhigh-?risk countr(?:y|ies)\b/i },
   { name: 'THREE_DS_OR_AVS_PASSED', h: 0, re: /\b(?:3-?d secure passed|3ds passed|avs match(?:ed)?)\b/i, mitigating: true },
 ];
+
+/** BEHAVIOURS NAMED IN THE ASK (2026-12-29). The pool's TRANSACTION_RISK asks are prose scenarios, and the signals
+ *  that decide them are behaviours - a four-minute-old account, a privacy coin, an unhosted wallet, an AVS mismatch -
+ *  none of which the chargeback rubric priced. Each is a disclosed heuristic with a published weight, asserted only
+ *  when the text states it, and negated wording is excluded by the same rule the flags use. Nothing here is a
+ *  probability: the points are the rubric, and the answer names which ones fired. */
+interface Behaviour { name: string; h: number; re: RegExp }
+const BEHAVIOURS: Behaviour[] = [
+  { name: 'ACCOUNT_AGE_UNDER_24H', h: 15, re: /\b(?:account\s+(?:age|aged|opened|created)\s+(?:of\s+)?(?:\d+\s*(?:minutes?|mins?|hours?|hrs?)|under\s+24\s*hours?|less\s+than\s+24\s*hours?)|newly\s+opened\s+account|(?:\d+)\s*(?:minutes?|mins?)\s+old)\b/i },
+  { name: 'PRIVACY_COIN_CONVERSION', h: 20, re: /\b(?:privacy\s+coins?|monero|xmr|zcash|zec)\b/i },
+  { name: 'CONVERSION_UNDER_10_MIN', h: 15, re: /\b(?:converts?|converted|conversion|swaps?|swapped)\b[^.]{0,40}\bwithin\s+(?:\d+|a\s+few|several)\s*(?:minutes?|mins?)\b/i },
+  { name: 'UNHOSTED_WALLET_WITHDRAWAL', h: 20, re: /\b(?:unhosted|self-?custod(?:y|ial)|non-?custodial|external\s+wallet)\b/i },
+  { name: 'AVS_MISMATCH', h: 10, re: /\bavs\s+(?:mismatch|fail(?:ed|ure)?|not\s+match(?:ed)?)\b/i },
+  { name: 'CVV_FAILURE', h: 10, re: /\bcvv\s+(?:fail(?:ed|ure)?|mismatch|invalid)\b/i },
+  { name: 'FREIGHT_FORWARDER', h: 10, re: /\bfreight\s+forward(?:er|ing)\b/i },
+  { name: 'MIN_AMOUNT_OUT_ZERO', h: 15, re: /\bmin(?:imum)?\s*amount\s*out\s*(?:is\s*)?(?:set\s+to\s+)?0\b|\bminamountout\s*(?:=|:)?\s*0\b/i },
+  { name: 'PUBLIC_MEMPOOL_SUBMIT', h: 10, re: /\bpublic\s+mempool\b/i },
+];
+export const BEHAVIOUR_NAMES: ReadonlySet<string> = new Set(BEHAVIOURS.map((b) => b.name));
 
 function amountHundredths(text: string): { usd: number; display: string } | null {
   const m = AMOUNT_SYMBOL.exec(text) ?? AMOUNT_WORD.exec(text);
@@ -163,5 +183,14 @@ export function assessPayment(text: string): PaymentAssessment | null {
     if (!touched && notAssessed.length < 5) notAssessed.push(clause.length > 80 ? clause.slice(0, 80) : clause);
   }
   const total = Math.min(100, signals.reduce((n, s) => n + s.hundredths, 0));
-  return { score: total / 100, signals, notAssessed, parsed };
+  // behaviours named in the ask, scanned the same way the flags are
+  for (const b of BEHAVIOURS) {
+    const m = b.re.exec(text);
+    if (!m) continue;
+    if (NEGATION.test(text.slice(Math.max(0, m.index - 12), m.index))) continue;
+    signals.push({ signal: b.name, hundredths: b.h, value: m[0].replace(/\s+/g, ' ').trim() });
+    parsed[b.name.toLowerCase()] = m[0];
+    other = true;
+  }
+  return { score: Math.min(100, signals.reduce((n, s) => n + s.hundredths, 0)) / 100, signals, notAssessed, parsed };
 }

@@ -32,7 +32,9 @@ describe("contract example", () => {
     expect(out.verdict).toBe("unverified");
     expect(out.confidence).toBe(0);
     expect(out.sanctions_screened).toBe(false);
-    expect(out.answer.startsWith("Chargeback risk score 0.65 of 1.00 (HIGH): amount 2,400 USD +0.20; ")).toBe(true);
+    // THE VERDICT LEADS (2026-12-29). The score is still served and still labelled as the rubric sum, but the
+    // sentence starts with the judgement and says whether any named behaviour is behind it.
+    expect(out.answer.startsWith("HIGH: no named behavioural signal in the description. Rule-based rubric score 0.65 of 1.00 from amount 2,400 USD +0.20; ")).toBe(true);
     expect(out.answer).toContain("merchant category electronics +0.15");
     expect(out.answer).toContain("6 attempts in 10 minutes +0.30");
     expect(out.answer).toContain("NOT a calibrated chargeback probability");
@@ -116,5 +118,27 @@ describe("fall-through keeps today's behaviour", () => {
   });
   it("hash and address inputs are unaffected", async () => {
     expect((await run("1234")).assessment_mode).toBe("incomplete_hash");
+  });
+});
+
+// FIXTURE FROM A CAPTURE ROW (2026-12-29). TRANSACTION_RISK_GENERAL, the $45,000 wire scenario, verbatim from
+// /diagnostics/answers: "A newly opened crypto-exchange account deposits $45,000 via wire from a high-risk
+// jurisdiction, converts to a privacy coin within 4 minutes, and attempts immediate withdrawal to an unhosted
+// wallet." We answered 0.45 MEDIUM from amount plus merchant category and said everything else was not assessed.
+describe("a described scenario is judged on the behaviours it names", () => {
+  const ROW = "A newly opened crypto-exchange account deposits $45,000 via wire from a high-risk jurisdiction, converts to a privacy coin within 4 minutes, and attempts immediate withdrawal to an unhosted wallet.";
+  it("names the behaviours, leads with the verdict, and keeps the score labelled as the rubric's", async () => {
+    const out = await run(ROW);
+    expect(out.answer.startsWith("CRITICAL: ")).toBe(true);
+    expect(out.answer).toContain("privacy coin conversion");
+    expect(out.answer).toContain("unhosted wallet withdrawal");
+    expect(out.answer).toContain("Rule-based rubric score");
+    expect(out.answer).toContain("NOT a calibrated chargeback probability");
+    expect(out.signals.join(" ")).toContain("PRIVACY_COIN_CONVERSION");
+  });
+  it("does not price a behaviour the text negates", async () => {
+    const out = await run("$500 electronics order, no prior chargebacks, shipping to a verified address, account not new.");
+    expect(out.signals.join(" ")).not.toContain("PRIVACY_COIN_CONVERSION");
+    expect(out.answer).not.toContain("privacy coin conversion");
   });
 });
