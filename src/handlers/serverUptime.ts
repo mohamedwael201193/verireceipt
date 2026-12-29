@@ -309,7 +309,9 @@ export async function handleServerUptime(query: Record<string, string | undefine
     const dnsFailure=dnsProbeFailure(error);
     const negative=code==='DNS_UNRESOLVABLE'&&dnsFailure&&dnsFailure.kind!=='resolution_timeout'&&!dnsFailure.temporary_failure?await confirmNxDomain(dnsFailure.hostname):null;
     if(negative){
-     const answer='The host does not resolve (NXDOMAIN), so it is not reachable.';
+     // THE VERDICT WORD COMES FIRST (2026-12-29). The ask is whether the host is up, so the first word answers it: a
+     // host that does not exist is DOWN, and "so it is not reachable" left the reader to infer that from DNS wording.
+     const answer=`${dnsFailure!.hostname} is DOWN: the host does not resolve (NXDOMAIN), so it cannot be reached.`;
      const evidence=JSON.stringify({requested_target_sha256:targetHash,checked_at:checkedAt,reachable_now:false,status:'unreachable',dns_result:'NXDOMAIN',http_attempted:false,resolvers:negative});
      const receipt=makeReceipt(INTENT,negative[0].source,evidence,'two independent DNS resolvers agree NXDOMAIN; no HTTP measurement');
      try{await saveReceipt(receipt,evidence);}catch{throw upstreamUnavailable('RECEIPT_PERSIST_FAILED','DNS evidence could not be stored');}
@@ -365,7 +367,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const answer=(successful.length===0
     ? `${target.hostname} (port ${target.port}) is DOWN: no probe answered within ${TIMEOUT_MS/1000}s. Checked ${sample.sample_ended_at}.`
     : badStatus
-      ? `${target.hostname} (port ${target.port}) answered HTTP ${badStatus.http_status} in ${badStatus.latency_ms} ms, ${successful.length} of 3 probes answered; reachable, not healthy. Checked ${sample.sample_ended_at}.`
+      ? `${target.hostname} (port ${target.port}) is NOT UP: HTTP ${badStatus.http_status} in ${badStatus.latency_ms} ms, ${successful.length} of 3 probes answered (reachable, not healthy). Checked ${sample.sample_ended_at}.`
       : `${target.hostname} (port ${target.port}) is ${allAnswered?'UP':'PARTIALLY UP'}: HTTP ${lastOk!.http_status} in ${lastOk!.latency_ms} ms${allAnswered?'':', on the last probe that answered'}, ${successful.length} of 3 probes answered. Checked ${sample.sample_ended_at}.`)+historySentence;
   rememberReading(readingKey,{at:Date.parse(sample.sample_ended_at),url:target.url,hostname:target.hostname,port:target.port,
     reachable_now:reachableNow,http_status:status??null,latency_ms:latency??null,probe_successes:successful.length,probe_count:probes.length,
@@ -374,7 +376,7 @@ export async function handleServerUptime(query: Record<string, string | undefine
   const probeAnswer = successful.length === 0
     ? `${target.hostname} is DOWN: no probe answered within ${TIMEOUT_MS/1000} s`
     : badStatus
-      ? `${target.hostname} answered HTTP ${badStatus.http_status} in ${badStatus.latency_ms} ms: reachable, not healthy`
+      ? `${target.hostname} is NOT UP: HTTP ${badStatus.http_status} in ${badStatus.latency_ms} ms (reachable, not healthy)`
       : `${target.hostname} is ${allAnswered ? 'UP' : 'PARTIALLY UP'}: HTTP ${lastOk!.http_status} in ${lastOk!.latency_ms} ms`;
   return withPlainShape(envelope(INTENT, {
     host: target.hostname, port: target.port,
