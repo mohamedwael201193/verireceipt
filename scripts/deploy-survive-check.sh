@@ -10,8 +10,20 @@
 #   5. the script detaches, and the detached child writes the record;
 #   6. the SHIPPED trap line records the script's own exit status, not the test's (finding 5);
 #   7. the lock refuses a second window on the same sha while the first is alive (finding 2);
-#   8. COMPLETE is written after the final gate, so a failed final gate cannot read COMPLETE (finding 1);
+#   8. the SHIPPED final-gate lines, run in a subshell with the gate stubbed to fail, do not reach window_complete and
+#      leave no COMPLETE in the record (finding 1). The line-order check that used to stand here asserted only that
+#      COMPLETE came after the gate in the file: with the gate's `|| exit 1` mutated to `|| true` all 23 checks still
+#      passed while the record said COMPLETE for a failed window. Order is not fatality, and the assertion now runs the
+#      shipped lines rather than reading their positions;
 #   9. deploy.sh is wired to the library, and opens its record before the trigger.
+#
+# WHAT THIS DOES NOT DO: it runs the shipped trap line and the shipped final-gate lines, not the whole deploy tail. The
+# swap, the hard gate, the warm-up, the scored smoke, the verify table and the push are only exercised by a real window.
+#
+# AND THERE IS NO CI. The repo has no .github/workflows and nothing in the tree schedules anything, so test:live and
+# test:window-record are the only triggers that exist in the repository. The one schedule that runs it is this agent's
+# own nightly wake, which runs `npm run test:live` from a fresh detached worktree at origin/main; if that wake is
+# deleted, nothing runs this and the header would be a claim rather than a fact.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 TMP=$(mktemp -d); export DEPLOY_STATUS_DIR="$TMP/windows"; mkdir -p "$DEPLOY_STATUS_DIR"
@@ -80,10 +92,22 @@ window_lock lock0000 >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "the lock is released when its holder unlocks" || no "unlock rc=$rc"
 window_unlock lock0000
 
-# 8. COMPLETE after the final gate
-g=$(grep -n 'deploy_final_gate "\$MAIN_AFTER"' scripts/deploy.sh | cut -d: -f1)
-c=$(grep -n 'window_complete "\$SHA"' scripts/deploy.sh | cut -d: -f1)
-if [ -n "$g" ] && [ -n "$c" ] && [ "$c" -gt "$g" ]; then ok "COMPLETE is written after the final gate, so a failed gate cannot read COMPLETE (finding 1)"; else no "complete at $c is not after final gate at $g"; fi
+# 8. THE SHIPPED GATE LINES, RUN. A failed final gate must not reach window_complete and must leave no COMPLETE.
+SNIP=$(grep -A1 -m1 '^deploy_final_gate "\$MAIN_AFTER"' scripts/deploy.sh)
+if [ -z "$SNIP" ]; then no "could not find the shipped final-gate lines"; else
+  mkdir -p "$DEPLOY_STATUS_DIR"
+  OUT=$(DEPLOY_STATUS_DIR="$DEPLOY_STATUS_DIR" bash -c '
+    . scripts/window-status.sh
+    SHA=gate0001
+    window_open "$SHA" b mid-epoch >/dev/null
+    deploy_final_gate(){ echo "STUBBED GATE FAILED"; return 1; }
+    '"$SNIP"'
+    echo "REACHED-END"
+  ' 2>&1); rc=$?
+  case "$OUT" in *REACHED-END*) no "a failed final gate ran on past its own exit (finding 1): $OUT" ;;
+               *) [ "$rc" = 1 ] && ok "the shipped gate line stops the script when the final gate fails" || no "gate failure exit was $rc (want 1)" ;; esac
+  if grep -q '^COMPLETE' "$(window_status_path gate0001)"; then no "a failed final gate still wrote COMPLETE into the record (finding 1)"; else ok "a failed final gate leaves no COMPLETE in the record (finding 1)"; fi
+fi
 
 # 5. the detach
 R=$(DEPLOY_STATUS_DIR="$DEPLOY_STATUS_DIR" DEPLOY_LOG="$TMP/detach.log" REPO=/tmp/no-such-repo-for-this-check \

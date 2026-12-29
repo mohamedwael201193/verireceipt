@@ -17,7 +17,8 @@
 # A recycled pid can lie, so RUNNING is best-effort and says so; the robust version is a heartbeat file, which is
 # named here rather than pretended. NO RECORD means no file at all.
 #
-# ONE FILE PER SHA, READ BY RUN. A sha can be deployed twice - a rolled-back window is re-run on the same tree - so the
+# ONE FILE PER SHA, READ BY RUN. The run id carries nanoseconds and the writer pid, so two opens in the same second do not
+# share one. A sha can be deployed twice - a rolled-back window is re-run on the same tree - so the
 # reader looks only at the block after the LAST OPEN line. Reading the last COMPLETE or FAILED anywhere in the file
 # reported a fresh run with the previous run's outcome.
 #
@@ -35,7 +36,7 @@ window_open() { # window_open <sha> <branch> <class>  -> prints the run id
   local f run
   f=$(window_status_path "$1")
   mkdir -p "$(dirname "$f")" || return 1
-  run="r$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  run="r$(date -u +%Y%m%dT%H%M%S%NZ)-$$"  # %N: two opens in one second must not share a run id
   printf 'OPEN %s run=%s pid=%s sha=%s branch=%s class=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$run" "$$" "$1" "$2" "$3" >> "$f"
   printf '%s' "$run"
 }
