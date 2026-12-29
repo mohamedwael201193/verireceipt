@@ -179,8 +179,31 @@ it("an apex NXDOMAIN says the DOMAIN does not exist and cannot receive mail", as
 });
 
 // NODATA IS NOT NXDOMAIN: the name exists and publishes no record. It must never take the absence branch.
-it("a NODATA answer does not claim the domain does not exist", async () => {
+// THE QUERY MUST BE THE NAME THE FIXTURE CARRIES. dns-google-nodata.json is an archived reply with Question name
+// www.iana.org. type 15; querying example.com with it fails the question-binding check, observations is empty, and the
+// answer inspected is the sources-down sentence - which passes a "does not exist" assertion for a reason that has
+// nothing to do with NODATA. The positive assertion below is what stops that: an unmeasured answer cannot satisfy it.
+it("a NODATA answer is measured, resolves, and does not claim the domain does not exist", async () => {
   const raw = fixture("dns-google-nodata.json"); twoBodies(raw, raw);
-  const r: any = await handleEmailSecurity({ domain: "example.com", record_type: "MX" });
-  expect(String(r.answer)).not.toContain("does not exist");
+  const r: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
+  expect(r.lookup_ok).toBe(true);
+  const a = String(r.answer);
+  expect(a).toContain("resolved (DNS Status 0, NOERROR)");
+  expect(a).not.toContain("does not exist");
+});
+
+// THE SINGLE-RESOLVER SENTENCE NAMES THE RESOLVER. When only one resolver answers, the strong absence sentence rests
+// on that one source, so the answer has to say whose word it is. Replacing the label with a generic phrase left every
+// test green before this one.
+it("a single-resolver NXDOMAIN names the resolver the claim rests on", async () => {
+  const raw = fixture("dns-google-reserved-invalid.json");
+  const mock = vi.fn<typeof fetch>(async (input) => {
+    if (String(input).includes("dns.google")) return new Response(raw);
+    throw new Error("cloudflare unreachable");
+  });
+  vi.stubGlobal("fetch", mock);
+  const r: any = await handleEmailSecurity({ domain: "verireceipt-probe.invalid", record_type: "MX" });
+  const a = String(r.answer);
+  expect(a).toContain("Google Public DNS reports it and was the only resolver that answered");
+  expect(a).not.toContain("both resolvers agree");
 });
