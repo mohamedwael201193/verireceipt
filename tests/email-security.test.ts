@@ -54,7 +54,14 @@ describe("EMAIL_SECURITY_GENERAL normalization and exact query validation", () =
 describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
   it("does not mistake real NOERROR/CNAME-only bodies for missing MX records", async () => {
     const mock = twoBodies(); const result = await handleEmailSecurity({ domain: "www.iana.org.", record_type: "mx" });
-    expect(result.lookup_ok).toBe(true); expect(result.answer).toContain("not record presence");
+    // THE CNAME-ONLY CASE IS ANSWERED WITH THE CHAIN, not with a disclaimer. www.iana.org has no MX of its own: the
+    // answer section carries a CNAME to www.iana.org.cdn.cloudflare.net, so the absence of an MX is explained rather
+    // than asserted bare. This replaces an assertion on the old "not record presence" sentence, which said nothing
+    // about the chain the resolver had already returned.
+    expect(result.lookup_ok).toBe(true);
+    expect(String(result.answer)).toContain("publishes no MX record");
+    expect(String(result.answer)).toContain("record of another type (5)");
+    expect(String(result.answer)).toContain("www.iana.org.cdn.cloudflare.net");
     // The answer leads with the resolved outcome; the query method comes after it, never instead of it.
     expect(String(result.answer)).toMatch(/^The MX query for www\.iana\.org resolved \(DNS Status 0, NOERROR\)/);
     expect(mock).toHaveBeenCalledTimes(2); expect(String(mock.mock.calls[0][0])).toContain("type=15");
@@ -101,7 +108,7 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
   });
   it("keeps DNS status separate from a valid truncated response", () => {
     const data = JSON.parse(google()); data.TC = true;
-    expect(parseEmailDnsStatus(JSON.stringify(data), "www.iana.org", "MX")).toEqual({ status: 0, truncated: true });
+    expect(parseEmailDnsStatus(JSON.stringify(data), "www.iana.org", "MX")).toMatchObject({ status: 0, truncated: true });
   });
   it("never converts a total HTTP failure into lookup_ok=false, and answers instead of a 502", async () => {
     vi.stubGlobal("fetch", async () => new Response("failure", { status: 503 }));
