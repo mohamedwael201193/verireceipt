@@ -52,14 +52,25 @@ if [ "${DEPLOY_SESSION:-}" != "1" ]; then
   DEPLOY_LOG=${DEPLOY_LOG:-/tmp/deploy-$(date -u +%Y%m%dT%H%M%SZ)-${SHA}.log}
   echo "== detaching: this window continues under its own session, log ${DEPLOY_LOG}"
   echo "== status: $(window_status_path "$SHA")"
+  # A MISFIRED DETACH MUST NOT LOOK LIKE A SUCCESSFUL ONE (finding 2): the child is checked alive before the pid is
+  # announced, and the caller's exit code says whether the window actually started.
   DEPLOY_SESSION=1 setsid nohup "$SELF" "$@" >> "$DEPLOY_LOG" 2>&1 < /dev/null &
-  echo "== window pid $! - follow it with scripts/window-status.sh ${SHA}"
-  exit 0
+  WPID=$!
+  sleep 1
+  if kill -0 "$WPID" 2>/dev/null; then
+    echo "== window pid ${WPID} is running - follow it with scripts/window-status.sh ${SHA}"
+    exit 0
+  fi
+  echo "REFUSING: the detached window exited within a second of starting; its log is ${DEPLOY_LOG} and it deployed nothing further."
+  exit 1
 fi
-window_open "$SHA" "$BRANCH" "${WINDOW_CLASS:-pre-edge}"
+window_lock "$SHA" || exit 1
+window_open "$SHA" "$BRANCH" "${WINDOW_CLASS:-pre-edge}" >/dev/null
 # A window that exits without reaching COMPLETE leaves the last stage as its epitaph; window_read calls that HALF-RUN.
 WINDOW_DONE=0
-trap 'if [ "$WINDOW_DONE" = "0" ]; then window_stage "$SHA" "exited-without-complete rc=$?"; fi' EXIT
+# THE EPITAPH'S rc IS THE SCRIPT'S, NOT THE TEST'S (reviewer 11:27Z 2026-12-29). `if ...; then ... $?` reads the
+# status of the test, which is always 0, so a script exiting 3 recorded "rc=0". Captured first, then tested.
+trap 'rc=$?; window_unlock "$SHA"; if [ "$WINDOW_DONE" = "0" ]; then window_stage "$SHA" "exited-without-complete rc=$rc"; fi' EXIT
 SVC=srv-dbvu6tqjnfac738f20k0
 CURLRC=/tmp/.curlrc
 VERIFY=${3:-/tmp/vr/verify.sh}
@@ -397,8 +408,10 @@ if ! deploy_push_gate "$PUSH_RC"; then
 fi
 git fetch -q origin
 MAIN_AFTER=$(git rev-parse origin/main 2>/dev/null)
+echo "== deployed and serving $(date -u +%H:%M:%SZ)"
+# COMPLETE IS THE LAST THING WRITTEN (finding 1). It used to be written before deploy_final_gate, so a window whose
+# final gate failed printed "THIS WINDOW FAILED", exited 1, and still read COMPLETE to anyone reading the record.
+deploy_final_gate "$MAIN_AFTER" "$FULL" || exit 1
 window_complete "$SHA" "$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // "unknown"' 2>/dev/null)"
 WINDOW_DONE=1
-echo "== deployed and serving $(date -u +%H:%M:%SZ)"
-deploy_final_gate "$MAIN_AFTER" "$FULL" || exit 1
 exit 0
