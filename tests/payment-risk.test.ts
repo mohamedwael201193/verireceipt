@@ -160,4 +160,19 @@ describe("a described scenario is judged on the behaviours it names", () => {
     const out = await run("$900 electronics order. " + text + ".");
     expect(out.signals.join(" ")).not.toContain(signal);
   });
+  // THE FIELD AND THE ANSWER MUST NOT CONTRADICT EACH OTHER. Until 29 Dec this text priced AVS mismatch, CVV failure,
+  // freight forwarder and a four-minute-old account in the answer and still carried all four in not_assessed, beside a
+  // notice saying uncovered details were not assessed. The text is the real epoch-301 capture row, not an invented one.
+  it("a behaviour the answer priced is not also listed as not assessed", async () => {
+    const out = await run("$950 electronics order, shipping to freight forwarder, AVS mismatch, CVV fail, account age 4 minutes");
+    const priced = out.signals.join(" ");
+    for (const s of ["AVS_MISMATCH", "CVV_FAILURE", "FREIGHT_FORWARDER", "ACCOUNT_AGE_UNDER_24H"]) expect(priced).toContain(s);
+    expect(out.not_assessed).toEqual([]);
+  });
+  // ...AND THE LIST STILL HOLDS WHAT NO RULE READ, so the fix cannot pass by emptying it.
+  it("a clause no rule read stays in not assessed beside a priced behaviour", async () => {
+    const out = await run("$950 electronics order, the customer likes cats, AVS mismatch");
+    expect(out.signals.join(" ")).toContain("AVS_MISMATCH");
+    expect(out.not_assessed).toEqual(["the customer likes cats"]);
+  });
 });
