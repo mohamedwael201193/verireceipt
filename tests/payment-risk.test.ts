@@ -154,7 +154,10 @@ describe("a described scenario is judged on the behaviours it names", () => {
     ["paid to a custodial account instead of an unhosted wallet", "UNHOSTED_WALLET_WITHDRAWAL"],
     ["the privacy coin was not used", "PRIVACY_COIN_CONVERSION"],
   ])("does not price a denied behaviour: %s", async (text, signal) => {
-    const out = await run("$900 order. " + text + ".");
+    // "electronics" keeps the answer payment_context, so the assertion reads REAL signals rather than an empty
+    // assessment. With "$900 order." alone there was no second signal, assessPayment returned null, the handler
+    // answered as a scenario with nothing priced, and not.toContain(signal) was true because nothing was measured.
+    const out = await run("$900 electronics order. " + text + ".");
     expect(out.signals.join(" ")).not.toContain(signal);
   });
 });
