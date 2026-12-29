@@ -79,6 +79,91 @@ describe("EMAIL_SECURITY_GENERAL reports the records it read", () => {
     expect(a).toContain("cannot receive mail");
     expect(a).not.toContain("quoted from the response");
   });
+  // A NULL MX IS RFC 7505 AND MUST BE READ AS ONE. example.com publishes "0 ." and a reader given only the rdata has
+  // no way to know the domain is saying it accepts no mail.
+  it("reads a null MX as the no-mail statement it is", async () => {
+    twoBodies(fixture("dns-google-mx-example.json"), fixture("dns-cloudflare-mx-example.json"));
+    const r: any = await handleEmailSecurity({ domain: "example.com", record_type: "MX" });
+    const a = String(r.answer);
+    expect(a).toContain("[0 .]");
+    expect(a).toContain("RFC 7505");
+    expect(a).toContain("accepts no mail");
+  });
+  // A CNAME WITH NO RECORD OF THE QUERIED TYPE IS NOT AN EMPTY SECTION. The section carries a record; it is of another
+  // type, and the record of the queried type would belong to the target. This used to print "Both resolvers returned an
+  // empty answer section" beside "the answer section also carries 1 record of another type".
+  it("answers a CNAME-only section as an alias, not as an empty section", async () => {
+    const raw = fixture("dns-google-nodata.json");
+    twoBodies(raw, raw);
+    const r: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "MX" });
+    const a = String(r.answer);
+    expect(a).toContain("carries no MX record for www.iana.org");
+    expect(a).toContain("CNAME to [www.iana.org.cdn.cloudflare.net.]");
+    expect(a).toContain("would belong to that target");
+    expect(a).not.toContain("empty answer section");
+    expect(r.nodata).toBe(false);
+    expect(r.record_count).toBe(0);
+    expect(r.chained.length).toBe(1);
+  });
+  // A RECORD OF THE QUERIED TYPE AT ANOTHER OWNER IS NAMED AS SUCH. A CNAME plus the target's A record used to print
+  // "[93.184.216.34]", attributing the address to the name that was asked about.
+  it("names the owner of a record that is not at the queried name", async () => {
+    const base = JSON.parse(fixture("dns-google-nodata.json"));
+    base.Question[0].type = 1;
+    base.Answer = [...base.Answer, { name: "www.iana.org.cdn.cloudflare.net.", type: 1, TTL: 60, data: "93.184.216.34" }];
+    const raw = JSON.stringify(base);
+    twoBodies(raw, raw);
+    const r: any = await handleEmailSecurity({ domain: "www.iana.org", record_type: "A" });
+    const a = String(r.answer);
+    expect(a).toContain("[93.184.216.34 (owner www.iana.org.cdn.cloudflare.net)]");
+    expect(a).not.toContain("[93.184.216.34]");
+  });
+  // THE COMPARISON STRIPS TRANSPORT QUOTES; THE DISPLAY DOES NOT. A TXT record whose rdata genuinely begins and ends
+  // with a quote character keeps them, so the value a caller reads is the value the resolver returned.
+  it("displays a genuinely quoted TXT record with its own quotes intact", async () => {
+    const base = JSON.parse(fixture("dns-google-txt-uwaterloo.json"));
+    base.Answer = [{ name: "uwaterloo.ca.", type: 16, TTL: 60, data: '"a genuinely quoted record"' }];
+    const raw = JSON.stringify(base);
+    twoBodies(raw, raw);
+    const r: any = await handleEmailSecurity({ domain: "uwaterloo.ca", record_type: "TXT" });
+    expect(r.records[0].data).toBe('"a genuinely quoted record"');
+    expect(String(r.answer)).toContain('["a genuinely quoted record"]');
+  });
+  // THE PREAMBLE MUST NOT CLAIM AGREEMENT BESIDE TWO DIFFERENT SETS. A genuine mismatch reports each set under its own
+  // name, and the sentence says the agreement is on the status only.
+  it("says the resolvers agree on the status but returned different records", async () => {
+    const a = JSON.parse(fixture("dns-google-txt-uwaterloo.json"));
+    a.Answer = [{ name: "uwaterloo.ca.", type: 16, TTL: 60, data: "aaa" }];
+    const b = JSON.parse(JSON.stringify(a));
+    b.Answer[0].data = "bbb";
+    twoBodies(JSON.stringify(a), JSON.stringify(b));
+    const r: any = await handleEmailSecurity({ domain: "uwaterloo.ca", record_type: "TXT" });
+    const s = String(r.answer);
+    expect(s).toContain("both resolvers agree on the status but returned different records");
+    expect(s).toContain("[aaa]");
+    expect(s).toContain("[bbb]");
+    expect(r.records_by_resolver.map((x: any) => x.resolver)).toEqual(["Google Public DNS", "Cloudflare"]);
+  });
+  // THE EMPTY-SECTION SENTENCE IS PINNED. Nothing asserted it before: the reviewer rewrote it and all 101 tests stayed
+  // green, because the NODATA test asserts the absence clause that follows it and not the clause that introduces it.
+  it("pins the empty-answer-section sentence exactly", async () => {
+    const raw = fixture("dns-google-txt-nodata-bimi.json");
+    twoBodies(raw, raw);
+    const r: any = await handleEmailSecurity({ domain: "_bimi.example.com", record_type: "TXT" });
+    expect(String(r.answer)).toContain(
+      "Both resolvers returned an empty answer section: the name _bimi.example.com exists (DNS Status 0, NOERROR) and publishes no TXT record, which is an absence of records at that name rather than a failed lookup.",
+    );
+  });
+  // THE NXDOMAIN SENTENCE IS BYTE-IDENTICAL TO LIVE MAIN c0485e39. The string below was produced by that tree, not
+  // written by hand, so any drift in the sentence this window must not touch fails here.
+  it("leaves the apex NXDOMAIN answer byte-identical to c0485e39", async () => {
+    const raw = fixture("dns-google-reserved-invalid.json");
+    twoBodies(raw, raw);
+    const r: any = await handleEmailSecurity({ domain: "verireceipt-probe.invalid", record_type: "MX" });
+    expect(String(r.answer)).toBe(
+      "The domain verireceipt-probe.invalid does not exist (DNS Status 3, NXDOMAIN; both resolvers agree), so it cannot receive mail: no MX record exists at verireceipt-probe.invalid. Google Public DNS: DNS Status 3; Cloudflare: DNS Status 3.",
+    );
+  });
   // A LONG SET STATES ITS COUNT AND WHAT DID NOT FIT. The list is capped at MAX_RECORD_CHARS, so a set larger than that
   // must say how many were left out and where the whole set is; a truncation that hides one is the defect this guards.
   it("states the count and the number left out, and keeps the whole set in the fields", async () => {
