@@ -194,12 +194,18 @@ export function assessPayment(text: string): PaymentAssessment | null {
   signals.unshift({ signal: 'AMOUNT', hundredths: amountPoints(amount.usd), value: amount.display + ' USD' });
   parsed.flags = [...flagsHit];
   // clauses no rule touched
+  // A CLAUSE A BEHAVIOUR RULE READ IS NOT UNASSESSED (2026-12-29). This predicate checked the amount, velocity,
+  // chargeback, category and flag rules but not BEHAVIOURS, so a text that priced "AVS mismatch" in the answer still
+  // carried "AVS mismatch" in not_assessed beside a notice saying uncovered details were not assessed. The answer and
+  // the field contradicted each other in one body. A behaviour clause is read whether it fires or is denied, the same
+  // way a flag clause is, so the whole rule set is consulted here.
   const notAssessed: string[] = [];
   // Clause-level not-assessed notes are a prose device; a structured blob is not split into clauses.
   for (const clause of (json ? [] : clauses)) {
     const c = clause.replace(/\bcard[- ]not[- ]present\b/gi, 'cnp');
     const touched = AMOUNT_SYMBOL.test(c) || AMOUNT_WORD.test(c) || VELOCITY_BARE.test(c) || CB_COUNT.test(c) || CB_ZERO.test(c) || CB_HISTORY.test(c)
-      || CATS.some(x => x.re.test(c)) || FLAGS.some(f => f.re.test(c.replace(/\b(?:do|does) not match\b/gi, 'mismatch')));
+      || CATS.some(x => x.re.test(c)) || FLAGS.some(f => f.re.test(c.replace(/\b(?:do|does) not match\b/gi, 'mismatch')))
+      || BEHAVIOURS.some(b => b.re.test(c));
     if (!touched && notAssessed.length < 5) notAssessed.push(clause.length > 80 ? clause.slice(0, 80) : clause);
   }
   const total = Math.min(100, signals.reduce((n, s) => n + s.hundredths, 0));
