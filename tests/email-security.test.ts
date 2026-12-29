@@ -59,9 +59,9 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     // than asserted bare. This replaces an assertion on the old "not record presence" sentence, which said nothing
     // about the chain the resolver had already returned.
     expect(result.lookup_ok).toBe(true);
-    expect(String(result.answer)).toContain("publishes no MX record");
-    expect(String(result.answer)).toContain("record of another type (5)");
-    expect(String(result.answer)).toContain("www.iana.org.cdn.cloudflare.net");
+    expect(String(result.answer)).toContain("carries no MX record for www.iana.org");
+    expect(String(result.answer)).toContain("CNAME to [www.iana.org.cdn.cloudflare.net.]");
+    expect(String(result.answer)).toContain("would belong to that target");
     // The answer leads with the resolved outcome; the query method comes after it, never instead of it.
     expect(String(result.answer)).toMatch(/^The MX query for www\.iana\.org resolved \(DNS Status 0, NOERROR\)/);
     expect(mock).toHaveBeenCalledTimes(2); expect(String(mock.mock.calls[0][0])).toContain("type=15");
