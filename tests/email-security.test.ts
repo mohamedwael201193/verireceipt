@@ -161,3 +161,26 @@ describe("HTTP route and privacy-safe observability", () => {
     } finally { await app.close(); }
   });
 });
+
+// APEX NXDOMAIN IS A DIFFERENT SENTENCE FROM A PREFIXED ONE, and this is the row that proves the apex half exists
+// (2026-12-29, reviewer). The body is the archived Google DoH reply in fixtures/email-security/dns-google-reserved-
+// invalid.json: Status 3, Question name verireceipt-probe.invalid., type 15 (MX) - an apex query, the queried name IS
+// the domain. Nothing else in the suite asserts that "The domain X does not exist" can ever appear; every other
+// occurrence of that phrase is a negative assertion for a prefix, which is why reducing the branch to the prefix
+// sentence passed the whole suite.
+it("an apex NXDOMAIN says the DOMAIN does not exist and cannot receive mail", async () => {
+  const raw = fixture("dns-google-reserved-invalid.json"); twoBodies(raw, raw);
+  const r: any = await handleEmailSecurity({ domain: "verireceipt-probe.invalid", record_type: "MX" });
+  expect(r.lookup_ok).toBe(false);
+  const a = String(r.answer);
+  expect(a).toContain("The domain verireceipt-probe.invalid does not exist");
+  expect(a).toContain("cannot receive mail");
+  expect(a).not.toContain("The name verireceipt-probe.invalid does not exist");
+});
+
+// NODATA IS NOT NXDOMAIN: the name exists and publishes no record. It must never take the absence branch.
+it("a NODATA answer does not claim the domain does not exist", async () => {
+  const raw = fixture("dns-google-nodata.json"); twoBodies(raw, raw);
+  const r: any = await handleEmailSecurity({ domain: "example.com", record_type: "MX" });
+  expect(String(r.answer)).not.toContain("does not exist");
+});

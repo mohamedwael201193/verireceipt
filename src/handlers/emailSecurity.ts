@@ -291,16 +291,21 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   // A DOMAIN THAT DOES NOT EXIST IS THE ANSWER, NOT A FAILED LOOKUP (2026-12-29). DNS Status 3 from every resolver
   // that answered, with agreement, is a definitive negative: the name does not exist, so no MX record can exist and
   // the domain cannot receive mail. The old sentence led with "did not resolve" and closed by disclaiming what the
-  // answer was not, which answers a question nobody asked. The caveat stays only where it is true - a non-NXDOMAIN
-  // failure (SERVFAIL, a refused or truncated response) says nothing about whether the name exists.
+  // answer was not, which answers a question nobody asked.
+  //
+  // TRUNCATION DOES NOT WEAKEN THE EXISTENCE CLAIM, and an earlier version of this comment said it did. RCODE 3 sits in
+  // the DNS header, which survives a truncated reply; what a truncated reply may not carry is the ANSWER SECTION. So a
+  // status 3 remains a statement about the name whether or not the response was cut short - and no record content is
+  // claimed here in any case, only the status. The caveat still covers a non-NXDOMAIN failure: SERVFAIL or a refused
+  // response says nothing about whether the name exists, and those rows keep the old sentence.
   // NXDOMAIN IS STATUS 3, NOT "NO RECORD" (2026-12-29). A name that exists and simply publishes no MX record is
   // NODATA: status 0 with an empty answer, which is a different fact and never takes this branch. And a status 3 for a
   // PREFIXED name (a DMARC or BIMI query at _dmarc.<domain>) says that name does not exist; it does not say the domain
   // does, so the domain-absence sentence is used only when the queried name IS the domain.
   const nxdomain = !lookupOk && observations.every((row) => row.status === 3);
   const nxdomainAnswer = nxdomain && name !== domain
-    ? `The name ${name} does not exist (DNS Status 3, NXDOMAIN; ${unavailable.length ? "the resolver that answered reports it" : "both resolvers agree"}), so ${domain} publishes no ${type} record there. ${details}.`
-    : `The domain ${domain} does not exist (DNS Status 3, NXDOMAIN; ${unavailable.length ? "the resolver that answered reports it" : "both resolvers agree"}), so it cannot receive mail: no ${type} record exists at ${name}. ${details}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""}`;
+    ? `The name ${name} does not exist (DNS Status 3, NXDOMAIN; ${unavailable.length ? `${observations[0].resolver} reports it and was the only resolver that answered` : "both resolvers agree"}), so ${domain} publishes no ${type} record there. ${details}.`
+    : `The domain ${domain} does not exist (DNS Status 3, NXDOMAIN; ${unavailable.length ? `${observations[0].resolver} reports it and was the only resolver that answered` : "both resolvers agree"}), so it cannot receive mail: no ${type} record exists at ${name}. ${details}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""}`;
   return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
     answer: `${nxdomain ? nxdomainAnswer : `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""} Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
