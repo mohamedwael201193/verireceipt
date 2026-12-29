@@ -465,16 +465,23 @@ export async function handleEventOutcome(query: Record<string, string | undefine
 }
 /** THE CAP ON THE ASK, AND IT IS OUR CAP RATHER THAN THE VENUE'S (2026-12-29). No upstream URL builder here has a
  *  length constraint, and the ask is passed through unchanged - never truncated, because a truncated ask answers a
- *  different question. The previous value of 200 refused asks the pool actually sends: four of the 42 EVENT requests
- *  in the 27-29 Dec log window returned 400 EVENT_TOO_LONG before any work was done, which is a guaranteed zero where
- *  an answer may have been available.
+ *  different question. The previous value of 200 refused asks the pool actually sends: five EVENT requests in the
+ *  27-29 Dec log window returned 400 EVENT_TOO_LONG before any work was done (two on the 27th, two on the 28th, one
+ *  on the 29th), which is a guaranteed zero where an answer may have been available.
  *
  *  256 IS TAKEN FROM THE DISTRIBUTION, NOT PICKED ROUND. Across every EVENT ask we have captured the lengths are
- *  p50 47, p90 85, p95 103, p99 169, longest 182; the four rejected asks fall in the (200, 256] range, which is what
- *  the diagnostics bucket "65-256" says about them; and no ask has ever been logged in the ">256" bucket. So 256
- *  covers every ask ever observed, with 74 characters of headroom over the longest captured one, and the bucket
- *  counter will show a >256 ask the first time one arrives, so the bound can be revisited with evidence rather than
- *  by guessing again. A cap stays: an unbounded ask is pasted into an upstream URL and into the receipt. */
+ *  p50 47, p90 85, p95 103, p99 169, longest 182, so 256 leaves 74 characters of headroom over the longest ask ever
+ *  seen, and it is the ceiling of the widest bucket the venue's own diagnostics use, so a longer ask lands in the
+ *  >256 counter the first time one arrives and the bound can move on evidence rather than by guessing again.
+ *
+ *  WHAT THE BUCKET DOES NOT PROVE, so no reader takes it for more than it is. A refused request writes no capture
+ *  row, so the refused ask's text and its raw trimmed length are recorded nowhere. The bucket is computed on the
+ *  NORMALISED ask (trimmed, lowercased, whitespace collapsed) while this check measures the trimmed raw string, so
+ *  all five refusals reading "65-256" proves each normalised to at most 256 characters - it does not prove any raw
+ *  length. No EVENT ask has been logged in the >256 bucket across 16-29 Dec, which is the strongest statement the
+ *  logs support. The residual is named rather than hidden: an ask whose raw length exceeds 256 while its normalised
+ *  length does not would still be refused here, and that stays invisible until the bucket measures the same string
+ *  this cap measures. A cap stays: an unbounded ask is pasted into an upstream URL and into the receipt. */
 export const EVENT_MAX_CHARS = 256;
 async function handleEvent(query: Record<string, string | undefined>,deadlineAt:number): Promise<Record<string, unknown>> {
   const event = query.event?.trim();
