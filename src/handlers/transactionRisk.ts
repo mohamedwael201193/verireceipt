@@ -46,7 +46,7 @@ import { transactionQuorum } from "../core/transactionQuorum";
 import { receiptQuorum } from "../core/receiptQuorum";
 import { CHAIN_RPCS } from "../config/chains";
 import { budgetMsFor, startBudget } from "../core/requestBudget";
-import { assessPayment, formatPoints, PAYMENT_RUBRIC } from './paymentRisk';
+import { assessPayment, formatPoints, PAYMENT_RUBRIC, BEHAVIOUR_NAMES } from './paymentRisk';
 import { withAnswerClass } from '../core/answerClass';
 
 const RPC_TIMEOUT_MS = 12000;
@@ -521,7 +521,16 @@ export async function paymentRisk(input: string, screen?: () => Promise<ChainScr
     return `${label ? label + ' ' : ''}${s.value} ${formatPoints(s.hundredths)}`;
   });
   const notice = 'This is a rule-based heuristic score on a 0 to 1 scale, NOT a calibrated chargeback probability: no issuer, network or historical data was consulted, and the weights are a disclosed rubric. Details not covered by the rubric were not assessed.';
-  const rubricAnswer = `Chargeback risk score ${rubricScore.toFixed(2)} of 1.00 (${rubricLevel}): ${parts.join('; ')}. ${notice}`;
+  // THE VERDICT LEADS AND THE BEHAVIOURS ARE NAMED (2026-12-29). The ask is a described scenario and the answer is a
+  // judgement on it, so the judgement comes first and says which of the described behaviours it rests on. The score
+  // stays - it is a scored field - but it is labelled for what it is: the rubric's sum, not a calibrated probability.
+  // A scenario whose behaviours the rubric did not price used to read as an ordinary chargeback score, which is the
+  // confident-and-wrong shape: 0.45 of 1.00 from amount plus category, with every behavioural signal dropped.
+  const fired = a.signals.filter((s) => BEHAVIOUR_NAMES.has(s.signal));
+  const behaviourSentence = fired.length
+    ? `${rubricLevel}: ${fired.length} named behaviour${fired.length === 1 ? '' : 's'} in the description - ${fired.map((s) => `${s.signal.toLowerCase().replace(/_/g, ' ')} (${s.value})`).join('; ')}.`
+    : `${rubricLevel}: no named behavioural signal in the description.`;
+  const rubricAnswer = `${behaviourSentence} Rule-based rubric score ${rubricScore.toFixed(2)} of 1.00 from ${parts.join('; ')}. ${notice}`;
   const matchClause = groundTruth
     ? `Sanctions match, ground truth: ${String(chainScreen!.evidence.address)} appears verbatim in the OFAC SDN Digital Currency Address entries. That exact list match sets this assessment to ${level} at score 1.00 of 1.00, above the heuristic scale below, and it supersedes the chargeback score. `
     : '';
