@@ -117,8 +117,34 @@ export function resolveEmailDnsQuery(domain: string, requested: string): { name:
   try { const type = normalizeEmailDnsType(caller); return { name: domain, type, mapping: `${label}${readAs} queried as DNS type ${type} at ${domain}` }; }
   catch { return { name: domain, type: "TXT", mapping: `Unrecognized record_type defaulted to TXT at ${domain}; no requested security mechanism inferred` }; }
 }
-interface DnsObservation { resolver: string; url: string; raw_body: string; fetched_at: string; status: number; truncated: boolean }
-export function parseEmailDnsStatus(raw: string, domain: string, type: string): { status: number; truncated: boolean } {
+export interface DnsRecord { name: string; type: number; ttl: number | null; data: string }
+interface DnsObservation { resolver: string; url: string; raw_body: string; fetched_at: string; status: number; truncated: boolean; records: DnsRecord[]; chained: DnsRecord[] }
+/** THE ANSWER SECTION IS THE ANSWER (2026-12-29). This parser kept only the RCODE, so a query that resolved was
+ *  answered with "lookup status is not record content" while the records the resolver had already returned were
+ *  thrown away - the caller asked what the record said and was told the lookup succeeded. Records are kept verbatim:
+ *  `data` is the resolver's rdata string unmodified, and `ttl` is null when the response omits or mistypes it rather
+ *  than being invented. `records` holds the queried type; `chained` holds any other type in the section (a CNAME hop),
+ *  reported separately so a chain is never presented as a record of the type that was asked for. */
+function readAnswerSection(object: Record<string, unknown>, expectedType: number | undefined): { records: DnsRecord[]; chained: DnsRecord[] } {
+  const answer = object.Answer;
+  if (answer === undefined) return { records: [], chained: [] };
+  if (!Array.isArray(answer)) throw new Error("invalid DNS answer section");
+  const records: DnsRecord[] = [];
+  const chained: DnsRecord[] = [];
+  for (const entry of answer) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("malformed DNS answer record");
+    const row = entry as Record<string, unknown>;
+    if (typeof row.name !== "string" || typeof row.type !== "number" || !Number.isInteger(row.type) || typeof row.data !== "string") {
+      throw new Error("malformed DNS answer record");
+    }
+    const ttl = typeof row.TTL === "number" && Number.isInteger(row.TTL) ? row.TTL : typeof row.ttl === "number" && Number.isInteger(row.ttl) ? row.ttl : null;
+    const record: DnsRecord = { name: row.name === "." ? "." : row.name.replace(/\.$/, "").toLowerCase(), type: row.type, ttl, data: row.data };
+    if (expectedType === undefined || row.type === expectedType) records.push(record);
+    else chained.push(record);
+  }
+  return { records, chained };
+}
+export function parseEmailDnsStatus(raw: string, domain: string, type: string): { status: number; truncated: boolean; records: DnsRecord[]; chained: DnsRecord[] } {
   const data: unknown = JSON.parse(raw);
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid DNS object");
   const object = data as Record<string, unknown>;
@@ -133,7 +159,42 @@ export function parseEmailDnsStatus(raw: string, domain: string, type: string): 
   if (observedName !== domain) throw new Error("DNS question name does not match");
   const expectedType = /^\d+$/.test(type) ? Number(type) : DNS_TYPES[type];
   if (question.type < 1 || question.type > 65535 || (expectedType !== undefined && question.type !== expectedType)) throw new Error("DNS question type does not match");
-  return { status, truncated: object.TC === true };
+  const { records, chained } = readAnswerSection(object, expectedType);
+  return { status, truncated: object.TC === true, records, chained };
+}
+/** Every record is quoted, and nothing is dropped without saying so. The list is separated by " | " because a TXT
+ *  rdata can itself carry commas and semicolons. When the rendered list would pass MAX_RECORD_CHARS the omitted
+ *  records are COUNTED in the sentence and their content is in the receipt, so a reader is never shown a list that
+ *  looks complete and is not. */
+const MAX_RECORD_CHARS = 2000;
+/** THE TWO RESOLVERS ENCODE TXT DIFFERENTLY AND MEAN THE SAME THING. Cloudflare returns a TXT string wrapped in double
+ *  quotes ("84cc41ef..."), Google returns the same string bare. Comparing or printing the raw rdata therefore calls
+ *  every TXT query a disagreement, and the archived uwaterloo.ca pair proves it: 15 records each, zero overlap until
+ *  the transport quotes come off. One layer of surrounding quotes is removed for display and for comparison; the raw
+ *  body and the raw rdata stay in the receipt, so the unmodified response is still checkable. */
+function shownData(type: string, data: string): string {
+  return type === "TXT" && data.length >= 2 && data.startsWith('"') && data.endsWith('"') ? data.slice(1, -1) : data;
+}
+function recordSentence(subject: string, type: string, records: DnsRecord[], truncated: boolean): string {
+  if (!records.length) return "";
+  const quoted: string[] = [];
+  let used = 0;
+  let omitted = 0;
+  for (const record of records) {
+    const shown = shownData(type, record.data);
+    if (used + shown.length + 3 > MAX_RECORD_CHARS) { omitted += 1; continue; }
+    used += shown.length + 3;
+    quoted.push(shown);
+  }
+  const noun = `${records.length} ${type} record${records.length === 1 ? "" : "s"}`;
+  // The list is bracketed so a record that itself ends in a dot ("0 .", an MX null route) cannot swallow the sentence's
+  // full stop, and each type says how its rdata reads.
+  const shape = type === "TXT"
+    ? " (the transport quotes a resolver wraps around a TXT string are removed)"
+    : type === "MX" ? " (each entry is the preference then the exchange, as returned)" : "";
+  const omitClause = omitted ? ` ${omitted} more of the ${records.length} did not fit here; all ${records.length} are in the records field and in the receipt.` : "";
+  const truncClause = truncated ? " The response carried the DNS truncated flag, so this list may be incomplete." : "";
+  return `${subject} returned ${noun}, quoted from the response${shape}, separated by " | ": [${quoted.join(" | ")}].${omitClause}${truncClause}`;
 }
 /** How many undeclared parameter names are listed before the rest are only counted. */
 const MAX_IGNORED_REPORTED = 5;
@@ -312,8 +373,37 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   const nxdomainAnswer = nxdomain && name !== domain
     ? `The name ${name} does not exist (DNS Status 3, NXDOMAIN; ${sourceClause}), so ${domain} publishes no ${type} record there. ${details}.`
     : `The domain ${domain} does not exist (DNS Status 3, NXDOMAIN; ${sourceClause}), so it cannot receive mail: no ${type} record exists at ${name}. ${details}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""}`;
-  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
-    answer: `${nxdomain ? nxdomainAnswer : `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""} Lookup status is not record content. This reports DNS lookup status only, not record presence, mailbox delivery, message authenticity or email safety.${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`}`,
+  // THE RECORDS, QUOTED, OR THE ABSENCE STATED (2026-12-29). A status 0 with an empty answer section is NODATA: the
+  // name exists and publishes no record of this type, which is a real answer and not a disclaimer. Where the two
+  // resolvers return different record sets the sentence reports each one under its own name rather than picking one.
+  // AGREEMENT IS ON THE RECORDS, NOT ON THE TTL. A cached answer carries a different TTL at each resolver while saying
+  // exactly the same thing, so comparing the whole record objects would call every pair a disagreement.
+  const recordSignature = (records: DnsRecord[]) => JSON.stringify(records.map((row) => [row.name, row.type, shownData(type, row.data)]).sort());
+  const sameRecords = observations.length > 1 && recordSignature(observations[0].records) === recordSignature(observations[1].records);
+  const queriedRecords = observations[0].records;
+  const agreedRecords = observations.length === 1 || sameRecords;
+  // An empty answer section on a status 0 is NODATA and is answered as one sentence: the name exists and publishes no
+  // record of that type. Saying "returned no record" and then "both returned the same records" contradicted itself.
+  const emptySubject = observations.length > 1 ? "Both resolvers returned an empty answer section" : `${observations[0].resolver} returned an empty answer section`;
+  const recordClause = !lookupOk
+    ? "No record content is claimed: the lookup did not return a positive answer."
+    : agreedRecords
+      ? (queriedRecords.length
+          ? `${recordSentence("It", type, queriedRecords, observations[0].truncated)}${observations.length > 1 ? " Both resolvers returned the same records." : ""}`
+          : `${emptySubject}: the name ${name} exists (DNS Status 0, NOERROR) and publishes no ${type} record, which is an absence of records at that name rather than a failed lookup.`)
+      : observations.map((row) => (row.records.length
+          ? recordSentence(row.resolver, type, row.records, row.truncated)
+          : `${row.resolver} returned an empty answer section`)).join(" ");
+  const chainClause = agreedRecords && observations[0].chained.length
+    ? ` The answer section also carries ${observations[0].chained.length} record${observations[0].chained.length === 1 ? "" : "s"} of another type (${[...new Set(observations[0].chained.map((row) => row.type))].join(", ")}): [${observations[0].chained.map((row) => row.data).join(" | ")}].`
+    : "";
+  // THE DISCLAIMER DISCLAIMS WHAT WAS NOT MEASURED, not what was not read. The old sentence said lookup status was
+  // "not record presence" while the answer section sat in the response unread.
+  const contentNotice = lookupOk
+    ? `The records above are quoted from the resolver responses without modification. This reports DNS lookup status and the record content returned for the queried type only: it does not check whether mail is delivered, whether a message is authentic, whether an SPF, DKIM or DMARC policy passes, or whether the domain is safe to deal with.`
+    : `This reports DNS lookup status only: no positive answer was returned, so no record content is claimed.`;
+  return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(agreedRecords ? { records: queriedRecords.map((row) => ({ ...row, data: shownData(type, row.data) })), record_count: queriedRecords.length, nodata: lookupOk && queriedRecords.length === 0 } : { records_by_resolver: observations.map((row) => ({ resolver: row.resolver, records: row.records.map((r) => ({ ...r, data: shownData(type, r.data) })) })) }), ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
+    answer: `${nxdomain ? nxdomainAnswer : `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : "both resolvers agree"}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""} ${recordClause}${chainClause} ${contentNotice}${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
     confidence: unavailable.length ? 0.9 : 1,
     source: `Public DNS-over-HTTPS; exact source responses and query binding are in the receipt. No model or threat-safety inference.`,
