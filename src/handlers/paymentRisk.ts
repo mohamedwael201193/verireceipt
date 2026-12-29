@@ -9,7 +9,7 @@ export const PAYMENT_RUBRIC = [
   'Chargeback history: 2 or more prior = 0.30; 1 prior = 0.20; none = 0; mentioned without a count = 0.',
   'Merchant category (closed lists): high-risk goods (electronics, jewelry, gift or prepaid cards, crypto, digital goods, video games, gaming credits, money or wire transfer, gambling, casino, luxury, watches) = 0.15; medium (travel, airline, flights, hotel, tickets, apparel, clothing, sneakers, furniture, online marketplace) = 0.05; low (grocery, utilities, pharmacy, restaurant, fuel, subscription, insurance, tuition, donation) = 0.00.',
   'Flags, each only when asserted and not negated: card not present, online or e-commerce = 0.05; first-time or new customer, new account, first purchase = 0.05; cross-border, international or foreign = 0.05; billing and shipping mismatch = 0.10; high-risk country = 0.10; 3-D Secure or AVS match = 0.00 (recorded as mitigating context, nothing subtracted).',
-  'Named behaviours (each only when asserted and not negated): account opened or aged under 24 hours = 0.15; conversion to a privacy coin = 0.20; conversion completed within 10 minutes = 0.15; withdrawal or transfer to an unhosted or self-custodied wallet = 0.20; AVS mismatch = 0.10; CVV failure or mismatch = 0.10; shipping to a freight forwarder = 0.10; minAmountOut set to zero = 0.15; submission directly to the public mempool = 0.10.',
+  'Named behaviours, read clause by clause and dropped when the clause denies them (not, no, without, never, unless, rather than, instead of): account opened or aged under 24 hours = 0.15; conversion to a privacy coin = 0.20; conversion completed within 10 minutes = 0.15; withdrawal or transfer to an unhosted or self-custodied wallet = 0.20; AVS mismatch = 0.10; CVV failure or mismatch = 0.10; shipping to a freight forwarder = 0.10; minAmountOut set to zero = 0.15; submission directly to the public mempool = 0.10.',
   'Levels: under 0.25 LOW, under 0.50 MEDIUM, under 0.75 HIGH, otherwise CRITICAL. Inputs without a dollar amount and at least one other payment signal are not scored by this rubric.',
 ].join('\n');
 
@@ -56,6 +56,9 @@ const FLAGS: Flag[] = [
  *  when the text states it, and negated wording is excluded by the same rule the flags use. Nothing here is a
  *  probability: the points are the rubric, and the answer names which ones fired. */
 interface Behaviour { name: string; h: number; re: RegExp }
+/** Negation for a behaviour, wider than NEGATION: a phrase can deny a behaviour without a negative word - "withdrawal
+ *  to a KYC'd exchange RATHER THAN an unhosted wallet", "paid to a custodial account INSTEAD OF an unhosted wallet". */
+const BEHAVIOUR_NEGATION = /\b(?:not|no|without|never|unless|rather than|instead of)\b/i;
 const BEHAVIOURS: Behaviour[] = [
   { name: 'ACCOUNT_AGE_UNDER_24H', h: 15, re: /\b(?:account\s+(?:age|aged|opened|created)\s+(?:of\s+)?(?:\d+\s*(?:minutes?|mins?|hours?|hrs?)|under\s+24\s*hours?|less\s+than\s+24\s*hours?)|newly\s+opened\s+account|(?:\d+)\s*(?:minutes?|mins?)\s+old)\b/i },
   { name: 'PRIVACY_COIN_CONVERSION', h: 20, re: /\b(?:privacy\s+coins?|monero|xmr|zcash|zec)\b/i },
@@ -160,6 +163,13 @@ export function assessPayment(text: string): PaymentAssessment | null {
   // flags, clause by clause
   const clauses = text.split(/(?:[;!\n]+|\.(?=\s|$)|,\s+|\s+(?:and|but)\s+)/i).map(x => x.trim()).filter(Boolean);
   const flagsHit = new Set<string>();
+  const behavioursHit = new Set<string>();
+  // FLAGS AND BEHAVIOURS TAKE THE SAME RULE: a clause carrying a negation is dropped before any signal in it is read.
+  // The behaviour scan used to sit BELOW the `if (!other) return null;` guard, so its own `other = true` was dead code
+  // and a text whose only signals were behaviours still fell through to the scenario path - the shape this change
+  // exists for. It also used a 12-character lookback that caught "no privacy coin" and missed "rather than",
+  // "instead of" and every other way English negates. BEHAVIOUR_NEGATION adds those forms, and the caller-facing
+  // promise is narrowed to what the rule actually does.
   for (const clause of clauses) {
     let c = clause.replace(/\bcard[- ]not[- ]present\b/gi, 'cnp').replace(/\b(?:do|does) not match\b/gi, 'mismatch');
     if (NEGATION.test(c)) continue;
@@ -167,6 +177,16 @@ export function assessPayment(text: string): PaymentAssessment | null {
       if (flagsHit.has(f.name) || !f.re.test(c)) continue;
       flagsHit.add(f.name);
       signals.push({ signal: f.name, hundredths: f.h, value: f.mitigating ? 'mitigating context, no subtraction' : 'asserted' });
+      other = true;
+    }
+    if (BEHAVIOUR_NEGATION.test(c)) continue;
+    for (const b of BEHAVIOURS) {
+      if (behavioursHit.has(b.name)) continue;
+      const m = b.re.exec(c);
+      if (!m) continue;
+      behavioursHit.add(b.name);
+      signals.push({ signal: b.name, hundredths: b.h, value: m[0].replace(/\s+/g, ' ').trim() });
+      parsed[b.name.toLowerCase()] = m[0];
       other = true;
     }
   }
@@ -183,14 +203,5 @@ export function assessPayment(text: string): PaymentAssessment | null {
     if (!touched && notAssessed.length < 5) notAssessed.push(clause.length > 80 ? clause.slice(0, 80) : clause);
   }
   const total = Math.min(100, signals.reduce((n, s) => n + s.hundredths, 0));
-  // behaviours named in the ask, scanned the same way the flags are
-  for (const b of BEHAVIOURS) {
-    const m = b.re.exec(text);
-    if (!m) continue;
-    if (NEGATION.test(text.slice(Math.max(0, m.index - 12), m.index))) continue;
-    signals.push({ signal: b.name, hundredths: b.h, value: m[0].replace(/\s+/g, ' ').trim() });
-    parsed[b.name.toLowerCase()] = m[0];
-    other = true;
-  }
-  return { score: Math.min(100, signals.reduce((n, s) => n + s.hundredths, 0)) / 100, signals, notAssessed, parsed };
+  return { score: total / 100, signals, notAssessed, parsed };
 }
