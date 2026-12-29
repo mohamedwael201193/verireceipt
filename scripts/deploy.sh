@@ -37,9 +37,29 @@ SHA=${2:?short sha}
 # verifying. An 18 December deploy.sh runs its own checks, and a check missing from that older file simply does not
 # run: the stale-clone case, an 18 December script carrying none of the four gates, would pass everything it checks.
 SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
+# THE WINDOW'S OWN RECORD (parent 11:17Z 2026-12-29). A window that half-runs must be identifiable as half-run from a
+# file rather than from a person remembering. Sourced from the repo so the reader and the writer are one file.
+. "$(cd "$(dirname "$0")" && pwd -P)/window-status.sh" || { echo "REFUSING: scripts/window-status.sh is missing, so this window could leave no record of whether its checks ran."; exit 1; }
 # REPO HAS NO DEFAULT (reviewer 24 Dec). It used to fall back to /tmp/vr/wtAns, a scratch worktree, and `cd "$REPO"`
 # ran before anything was checked, so a window launched without REPO silently operated in whatever worktree sat there.
 REPO=${REPO:?REPO must be set; a deploy must name the repo it runs from}
+# OUTLIVE THE CALLING SHELL (parent 11:17Z 2026-12-29). This script was terminated by the sandbox at its wait-for-live
+# step on 29 Dec, immediately after it had triggered the deploy: the build went live and every check after the trigger
+# - warm-up, hard gate, scored smoke, verify table, main fast-forward - simply did not run, and only a human noticing
+# made the window sound. The fix is to own a session, so the swap and the checks are one unit that either finishes or
+# leaves a HALF-RUN record. The caller gets its prompt back immediately and polls the status file.
+if [ "${DEPLOY_SESSION:-}" != "1" ]; then
+  DEPLOY_LOG=${DEPLOY_LOG:-/tmp/deploy-$(date -u +%Y%m%dT%H%M%SZ)-${SHA}.log}
+  echo "== detaching: this window continues under its own session, log ${DEPLOY_LOG}"
+  echo "== status: $(window_status_path "$SHA")"
+  DEPLOY_SESSION=1 setsid nohup "$SELF" "$@" >> "$DEPLOY_LOG" 2>&1 < /dev/null &
+  echo "== window pid $! - follow it with scripts/window-status.sh ${SHA}"
+  exit 0
+fi
+window_open "$SHA" "$BRANCH" "${WINDOW_CLASS:-pre-edge}"
+# A window that exits without reaching COMPLETE leaves the last stage as its epitaph; window_read calls that HALF-RUN.
+WINDOW_DONE=0
+trap 'if [ "$WINDOW_DONE" = "0" ]; then window_stage "$SHA" "exited-without-complete rc=$?"; fi' EXIT
 SVC=srv-dbvu6tqjnfac738f20k0
 CURLRC=/tmp/.curlrc
 VERIFY=${3:-/tmp/vr/verify.sh}
@@ -167,6 +187,7 @@ deploy_containment_gate "$LIVE_MAIN" "$FULL" || exit 1
 deploy_contains_live_gate "$LIVE_SHA" "$FULL" || exit 1
 
 echo "== trigger deploy of $SHA (main is NOT touched yet)"
+window_stage "$SHA" "trigger"
 DEPLOY=$(curl -sK "$CURLRC" -X POST "https://api.render.com/v1/services/$SVC/deploys" \
   -H 'Content-Type: application/json' -d "{\"commitId\":\"$FULL\",\"clearCache\":\"do_not_clear\"}")
 echo "$DEPLOY" | head -c 300; echo
@@ -295,8 +316,8 @@ rollback_and_stop() {
   local RS
   RS=$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // empty' 2>/dev/null)
   case "$RS" in
-    "$ROLLBACK_SHA"*) echo "== ROLLED BACK to $ROLLBACK_SHA and serving it (health reads ${RS}). ${main_state}. STOP AND REPORT." ;;
-    *) echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}', target was $ROLLBACK_SHA). SERVING MAY BE AHEAD OF MAIN: a human must reconcile. STOP AND REPORT IMMEDIATELY." ;;
+    "$ROLLBACK_SHA"*) window_failed "$SHA" "rolled back to $ROLLBACK_SHA: $reason"; WINDOW_DONE=1; echo "== ROLLED BACK to $ROLLBACK_SHA and serving it (health reads ${RS}). ${main_state}. STOP AND REPORT." ;;
+    *) window_failed "$SHA" "rollback did not verify (health reads ${RS:-no body}, target $ROLLBACK_SHA)"; WINDOW_DONE=1; echo "== ROLLBACK DID NOT VERIFY (health reads '${RS:-no body}', target was $ROLLBACK_SHA). SERVING MAY BE AHEAD OF MAIN: a human must reconcile. STOP AND REPORT IMMEDIATELY." ;;
   esac
   exit 1
 }
@@ -306,6 +327,7 @@ if [ -n "$HARD" ]; then
 fi
 
 echo "== hard gate passed: live, /health serves the deployed sha, scored smoke 200 with a value"
+window_stage "$SHA" "hard-gate-passed"
 echo "== running the full verify table; its failures are SOFT signals and do not roll back"
 bash "$VERIFY" "${4:-}" > /tmp/vr/verify-last.log 2>&1
 RC=$?
@@ -316,6 +338,7 @@ if [ "$RC" != "0" ]; then
 fi
 
 echo "== fast-forward main to the verified sha $SHA"
+window_stage "$SHA" "main-fast-forward"
 PUSH_LOG=/tmp/vr/deploy-push.log
 # A FAST-FORWARD PUSH CAN BE REJECTED BY THE SERVER (2026-12-28). On 28 Dec the push after a successful swap failed
 # with "remote: fatal error in commit_refs_rules" - a GitHub-side internal error in ref-rules evaluation, not a
@@ -374,6 +397,8 @@ if ! deploy_push_gate "$PUSH_RC"; then
 fi
 git fetch -q origin
 MAIN_AFTER=$(git rev-parse origin/main 2>/dev/null)
+window_complete "$SHA" "$(curl -s -m 15 "https://verireceipt.onrender.com/health?cb=$(date +%s%N)" | jq -r '.git_sha // "unknown"' 2>/dev/null)"
+WINDOW_DONE=1
 echo "== deployed and serving $(date -u +%H:%M:%SZ)"
 deploy_final_gate "$MAIN_AFTER" "$FULL" || exit 1
 exit 0
