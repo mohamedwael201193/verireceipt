@@ -136,9 +136,25 @@ describe("a described scenario is judged on the behaviours it names", () => {
     expect(out.answer).toContain("NOT a calibrated chargeback probability");
     expect(out.signals.join(" ")).toContain("PRIVACY_COIN_CONVERSION");
   });
-  it("does not price a behaviour the text negates", async () => {
-    const out = await run("$500 electronics order, no prior chargebacks, shipping to a verified address, account not new.");
-    expect(out.signals.join(" ")).not.toContain("PRIVACY_COIN_CONVERSION");
-    expect(out.answer).not.toContain("privacy coin conversion");
+  // THE FIXTURE MUST BE THE SHAPE THAT FAILS, NOT THE ONE THAT PASSES. The capture row above carries
+  // "crypto-exchange", which is a MERCHANT_CATEGORY and sets `other` on its own - so it answered payment_context
+  // before the behaviour scan could matter. This row has a dollar amount and behaviours and no merchant-category word,
+  // which is the shape that fell through to the scenario path until the scan moved above the null check.
+  it("a dollar amount plus behaviours and no merchant category is payment context, not a scenario", async () => {
+    const out = await run("$900 was sent by an account opened 4 minutes ago to an unhosted wallet.");
+    expect(out.assessment_mode).toBe("payment_context");
+    expect(out.signals.join(" ")).toContain("ACCOUNT_AGE_UNDER_24H");
+    expect(out.signals.join(" ")).toContain("UNHOSTED_WALLET_WITHDRAWAL");
+    expect(out.answer.startsWith("MEDIUM: 2 named behaviours in the description")).toBe(true);
+  });
+  // NEGATION IS READ CLAUSE BY CLAUSE, and these are the forms a lookback misses.
+  it.each([
+    ["withdrawal to a KYC'd exchange rather than an unhosted wallet", "UNHOSTED_WALLET_WITHDRAWAL"],
+    ["a transfer with no evidence of an unhosted wallet", "UNHOSTED_WALLET_WITHDRAWAL"],
+    ["paid to a custodial account instead of an unhosted wallet", "UNHOSTED_WALLET_WITHDRAWAL"],
+    ["the privacy coin was not used", "PRIVACY_COIN_CONVERSION"],
+  ])("does not price a denied behaviour: %s", async (text, signal) => {
+    const out = await run("$900 order. " + text + ".");
+    expect(out.signals.join(" ")).not.toContain(signal);
   });
 });
