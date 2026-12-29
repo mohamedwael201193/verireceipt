@@ -73,6 +73,10 @@ describe("EMAIL_SECURITY_GENERAL evidence and failure policy", () => {
     const raw = fixture("dns-google-dnssec.json"); twoBodies(raw, raw);
     const result = await handleEmailSecurity({ domain: "dnssec-failed.org", record_type: "A" });
     expect(result.lookup_ok).toBe(false); expect(result.answer).toContain("DNS Status 2");
+    // SERVFAIL IS NOT NXDOMAIN (2026-12-29). A resolver failing says nothing about whether the name exists, so the
+    // domain-absence sentence must not appear. Keying the new branch on "the lookup failed" instead of on status 3
+    // passed every other test in this suite, which is what this line exists to stop.
+    expect(String(result.answer)).not.toContain("does not exist");
   });
   it("answers a positive/negative split with the limitation instead of averaging it", async () => {
     const negative = JSON.parse(cloudflare()); negative.Status = 3; twoBodies(google(), JSON.stringify(negative));

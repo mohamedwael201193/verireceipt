@@ -28,3 +28,17 @@ describe('email DNS mechanism aliases backed by actual resolver bodies',()=>{
  });
  it('logs the requested value bounded and JSON escaped',async()=>{stub('SPF');const spy=vi.spyOn(console,'info').mockImplementation(()=>{});const value='junk\n'+ 'x'.repeat(200);await handleEmailSecurity({domain:'google.com',record_type:value});const entry=JSON.parse(String(spy.mock.calls.find(c=>String(c[0]).includes('email_record_type'))![0]));expect(entry.value).toBe(value.slice(0,80));expect(entry.truncated).toBe(true);expect(String(spy.mock.calls[0][0]).split('\n')).toHaveLength(1);});
 });
+
+// THE BRANCH KEYS ON DNS STATUS 3, AND ONLY CLAIMS THE DOMAIN WHEN THE NAME IS THE DOMAIN (2026-12-29, reviewer
+// question). Two ways this could have been wrong and is not: NODATA - a name that exists and publishes no record - is
+// status 0 with an empty answer, so it keeps the ordinary sentence; and a status 3 for a PREFIXED name
+// (_dmarc.<domain>) says that name does not exist, not that the domain does.
+it('a prefixed name that does not exist does not claim the domain does not exist',async()=>{
+  stub('BIMI');
+  const r:any=await handleEmailSecurity({domain:'verireceipt-probe.invalid',record_type:'BIMI'});
+  const a=String(r.answer);
+  expect(r.lookup_ok).toBe(false);
+  expect(a).toContain('default._bimi.verireceipt-probe.invalid does not exist');
+  expect(a).not.toContain('The domain verireceipt-probe.invalid does not exist');
+  expect(a).not.toContain('cannot receive mail');
+});
