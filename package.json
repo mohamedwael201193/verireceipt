@@ -1,39 +1,39 @@
 {
-  "dependencies": {
-    "better-sqlite3": "^11.10.0",
-    "fastify": "^5.3.0",
-    "pg": "^8.23.1",
-    "zod": "^4.6.7"
-  },
-  "description": "Zero-LLM, cryptographically receipted deterministic Telegraph miner.",
-  "devDependencies": {
-    "@types/better-sqlite3": "^7.6.12",
-    "@types/js-yaml": "^4.0.9",
-    "@types/node": "^22.10.0",
-    "@types/pg": "^8.23.1",
-    "esbuild": "0.28.2",
-    "js-yaml": "^5.5.0",
-    "tsx": "^4.19.0",
-    "typescript": "^5.7.0",
-    "vitest": "^5.1.1"
-  },
-  "engines": {
-    "node": ">=20.18.0"
-  },
-  "license": "MIT",
-  "name": "verireceipt",
-  "scripts": {
-    "build": "tsc -p tsconfig.json && npm ci --prefix desk --omit=dev --ignore-scripts && node scripts/build-visitor.cjs",
-    "start": "node dist/server.js",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test:parse": "node scripts/parse-tests.mjs",
-    "pretest": "node scripts/parse-tests.mjs",
-    "prebuild": "node scripts/check-policy-review.mjs",
-    "test:live": "vitest run --config vitest.live.config.ts && bash scripts/deploy-survive-check.sh",
-    "test:window-record": "bash scripts/deploy-survive-check.sh",
-    "test:yield": "vitest run tests/aave-yield-isolated.test.ts tests/finance-wired-isolated.test.ts tests/yield-alias-pins.test.ts tests/yield-answer-shapes.test.ts tests/yield-health.test.ts tests/yield-mapping.test.ts tests/sanctions-yield.test.ts tests/finance-observations-isolated.test.ts tests/yield-sparklend-isolated.test.ts"
-  },
-  "type": "commonjs",
-  "version": "2.0.0"
+ "dependencies": {
+  "better-sqlite3": "^11.10.0",
+  "fastify": "^5.3.0",
+  "pg": "^8.23.1",
+  "zod": "^4.6.7"
+ },
+ "description": "Zero-LLM, cryptographically receipted deterministic Telegraph miner.",
+ "devDependencies": {
+  "@types/better-sqlite3": "^7.6.12",
+  "@types/js-yaml": "^4.0.9",
+  "@types/node": "^22.10.0",
+  "@types/pg": "^8.23.1",
+  "esbuild": "0.28.2",
+  "js-yaml": "^5.5.0",
+  "tsx": "^4.19.0",
+  "typescript": "^5.7.0",
+  "vitest": "^5.1.1"
+ },
+ "engines": {
+  "node": ">=20.18.0"
+ },
+ "license": "MIT",
+ "name": "verireceipt",
+ "scripts": {
+  "build": "tsc -p tsconfig.json && npm ci --prefix desk --omit=dev --ignore-scripts && node scripts/build-visitor.cjs",
+  "start": "node dist/server.js",
+  "test": "vitest run",
+  "typecheck": "tsc --noEmit -p tsconfig.json",
+  "test:parse": "node scripts/parse-tests.mjs",
+  "pretest": "node scripts/parse-tests.mjs",
+  "prebuild": "node scripts/check-policy-review.mjs",
+  "test:live": "vitest run --config vitest.live.config.ts && bash scripts/deploy-survive-check.sh",
+ "test:yield": "vitest run tests/aave-yield-isolated.test.ts tests/finance-wired-isolated.test.ts tests/yield-alias-pins.test.ts tests/yield-answer-shapes.test.ts tests/yield-health.test.ts tests/yield-mapping.test.ts tests/sanctions-yield.test.ts tests/finance-observations-isolated.test.ts tests/yield-sparklend-isolated.test.ts",
+  "test:window-record": "bash scripts/deploy-survive-check.sh"
+ },
+ "type": "commonjs",
+ "version": "2.0.0"
 }
