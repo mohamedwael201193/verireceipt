@@ -46,7 +46,7 @@ it('a protocol we do not read answers with the limitation, no value, no source c
     expect(out.reason_code).toBe('UNREVIEWED_POOL');
     expect(out.receipt_stored).toBe(false);
     expect((out.receipt as Record<string, unknown>).audit_url).toBeUndefined();
-    expect(String(out.answer)).toBe('No yield was measured: no reviewed reading covers compound-v3 USDC on ethereum. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer. Reviewed readings: aave-v3 USDC on ethereum, aave-v3 WETH on ethereum, aave-v3 USDT on ethereum, aave-v3 DAI on ethereum.');
+    expect(String(out.answer)).toBe('No yield was measured: the missing part is the protocol: no reviewed reading covers compound-v3, and the reviewed protocols are aave-v3, sparklend. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer.');
     expect(out.reviewed_readings).toContain('aave-v3 USDC on ethereum');
     expect(f).not.toHaveBeenCalled();
     expect(saveReceipt).not.toHaveBeenCalled();
@@ -81,7 +81,7 @@ it('an absent chain with no reviewed deployment answers the limitation and asks 
     expect(out.reason_code).toBe('CHAIN_REQUIRED');
     expect(out.supply_apy).toBeNull();
     expect(out.chain).toBeNull();
-    expect(String(out.answer)).toContain('No yield was measured: no reviewed reading covers marinade MSOL.');
+    expect(String(out.answer)).toContain('No yield was measured: the missing part is the protocol: no reviewed reading covers marinade, and the reviewed protocols are aave-v3, sparklend.');
 });
 it('a reviewed pool whose own source fails answers the limitation instead of refusing', async () => {
     const failing: ObservationSource<any, any> = {

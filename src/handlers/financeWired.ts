@@ -97,6 +97,26 @@ export const AAVE_V3_RESERVES: readonly AaveReserveBinding[] = [
     { project: 'aave-v3', symbol: 'USDT', chain: 'ethereum', chainId: '1', underlying: '0xdAC17F958D2ee523a2206206994597C13D831ec7', dataProvider: '0x0a16f2FCC0D44FaE41cc54e079281D84A363bECD', registryUrl: 'https://assets.aave.com/address-book/releases/latest/modules/AaveV3Ethereum.json' },
     { project: 'aave-v3', symbol: 'DAI', chain: 'ethereum', chainId: '1', underlying: '0x6B175474E89094C44Da98b954EedeAC495271d0F', dataProvider: '0x0a16f2FCC0D44FaE41cc54e079281D84A363bECD', registryUrl: 'https://assets.aave.com/address-book/releases/latest/modules/AaveV3Ethereum.json' },
 ];
+/** SPARKLEND ON ETHEREUM, an Aave v3 fork read through the same getReserveData tuple. Provenance read
+ *  2026-12-30 from https://raw.githubusercontent.com/sparkdotfi/spark-address-registry/master/src/SparkLend.sol
+ *  PROTOCOL_DATA_PROVIDER = 0xFc21d6d146E6086B8359705C8b28512a983db0cb (POOL = 0xC13e21B648A5Ee794902342038FF3aDAB66BE987).
+ *  The underlyings are the canonical mainnet tokens the ethereum bindings above already carry, and each of
+ *  the four answered getReserveData with a plausible rate in a live eth_call before this binding was written.
+ *  ARBITRUM IS NOT READ HERE, and this tree does not pretend otherwise: an arbitrum read needs the same two-leg
+ *  pinned quorum, and on 2026-12-30 the only keyless arbitrum endpoint that served archive state was
+ *  arb1.arbitrum.io/rpc (drpc answered "Unknown state", publicnode demanded a token, ankr and blockpi demanded a
+ *  key, tenderly public access was limited). One leg is not a quorum, so aave-v3 and sparklend on arbitrum stay
+ *  unread until a second archive-capable leg exists; the refusal names the missing chain instead of quoting an
+ *  unpinnable number. */
+export const SPARKLEND_ETHEREUM_RESERVES: readonly AaveReserveBinding[] = [
+    { project: 'sparklend', symbol: 'USDC', chain: 'ethereum', chainId: '1', underlying: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', dataProvider: '0xFc21d6d146E6086B8359705C8b28512a983db0cb', registryUrl: 'https://raw.githubusercontent.com/sparkdotfi/spark-address-registry/master/src/SparkLend.sol' },
+    { project: 'sparklend', symbol: 'USDT', chain: 'ethereum', chainId: '1', underlying: '0xdAC17F958D2ee523a2206206994597C13D831ec7', dataProvider: '0xFc21d6d146E6086B8359705C8b28512a983db0cb', registryUrl: 'https://raw.githubusercontent.com/sparkdotfi/spark-address-registry/master/src/SparkLend.sol' },
+    { project: 'sparklend', symbol: 'DAI', chain: 'ethereum', chainId: '1', underlying: '0x6B175474E89094C44Da98b954EedeAC495271d0F', dataProvider: '0xFc21d6d146E6086B8359705C8b28512a983db0cb', registryUrl: 'https://raw.githubusercontent.com/sparkdotfi/spark-address-registry/master/src/SparkLend.sol' },
+    { project: 'sparklend', symbol: 'WETH', chain: 'ethereum', chainId: '1', underlying: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', dataProvider: '0xFc21d6d146E6086B8359705C8b28512a983db0cb', registryUrl: 'https://raw.githubusercontent.com/sparkdotfi/spark-address-registry/master/src/SparkLend.sol' },
+];
+/** Every reserve this intent can read. The order is the order a chainless ask resolves in, so a pair
+ *  deployed on two reviewed chains still needs the caller to say which. */
+export const YIELD_RESERVES: readonly AaveReserveBinding[] = [...AAVE_V3_RESERVES, ...SPARKLEND_ETHEREUM_RESERVES];
 
 /** All three MAINNET_RPCS legs are keyless public endpoints, so the
  * evidence URL equals the RPC URL and no credential can leak into a
@@ -105,7 +125,6 @@ export const AAVE_V3_RESERVES: readonly AaveReserveBinding[] = [
 export function ethereumPinnedLegs(): readonly PinnedRpcLeg[] {
     return MAINNET_RPCS.map(u => ({ rpcUrl: u, evidenceUrl: u }));
 }
-
 export interface WiredFinanceHandlers {
     price: (q: Record<string, string | undefined>) => Promise<Record<string, unknown>>;
     liquidity: (q: Record<string, string | undefined>) => Promise<Record<string, unknown>>;
@@ -140,14 +159,38 @@ export function yieldProjectName(raw: string | undefined): string {
 }
 /** A pool we hold no reviewed on-chain reading for. Answered, not refused: a refusal on a legitimate ask scores
  * nothing, and the answer says exactly what we can and cannot read. No receipt, no value, nothing inferred. */
+export type YieldGap = 'protocol' | 'chain' | 'symbol';
+/** Which part of an ask we cannot read, named instead of enumerated: a caller asking for a protocol, an asset
+ *  or a chain we hold no reviewed binding for is told which of the three is missing and what we do read there,
+ *  so the refusal is actionable rather than a list of everything else in the file. */
+export function yieldRefusalGap(
+  reserves: readonly AaveReserveBinding[],
+  project: string,
+  symbol: string,
+  chain: string | null,
+): { missing: YieldGap; reason: string } {
+  const projects = [...new Set(reserves.map(b => b.project))];
+  if (!projects.includes(project))
+    return { missing: 'protocol', reason: `the missing part is the protocol: no reviewed reading covers ${project}, and the reviewed protocols are ${projects.join(', ')}` };
+  const rows = reserves.filter(b => b.project === project);
+  const chains = [...new Set(rows.map(b => b.chain))];
+  if (chain !== null && !chains.includes(chain))
+    return { missing: 'chain', reason: `the missing part is the chain: ${project} is reviewed on ${chains.join(', ')} and not on ${chain}` };
+  if (chain === null) {
+    const anySymbols = [...new Set(rows.map(b => b.symbol))];
+    return { missing: 'symbol', reason: `the missing part is the asset: ${project} has no reviewed ${symbol} reading on any reviewed chain, and the reviewed assets are ${anySymbols.join(', ')}` };
+  }
+  const symbols = [...new Set(rows.filter(b => b.chain === chain).map(b => b.symbol))];
+  return { missing: 'symbol', reason: `the missing part is the asset: ${project} on ${chain} has no reviewed ${symbol} reading, and the reviewed assets there are ${symbols.join(', ')}` };
+}
 export function yieldUnreadableAnswer(
-  fields: { project: string | null; symbol: string | null; chain: string | null },
+  fields: { project: string | null; symbol: string | null; chain: string | null; missing?: YieldGap | null },
   reasonCode: string,
   reason: string,
   reviewed: string,
 ): Record<string, unknown> {
   const evidence = JSON.stringify({
-    reason_code: reasonCode, reason, reviewed_readings: reviewed,
+    reason_code: reasonCode, reason, missing: fields.missing ?? null, reviewed_readings: reviewed,
     checked_at: new Date().toISOString(),
     scope: 'nothing was measured: no reviewed reading covers the protocol, asset or chain the caller named',
   });
@@ -155,10 +198,10 @@ export function yieldUnreadableAnswer(
   const servedReceipt = unstoredReceipt(receipt);
   return envelope(
     YIELD_INTENT,
-    { ...fields, supply_apy: null, yield_components: null, measured: false, reason_code: reasonCode, reason, reviewed_readings: reviewed, receipt_stored: false },
+    { ...fields, missing: fields.missing ?? null, supply_apy: null, yield_components: null, measured: false, reason_code: reasonCode, reason, reviewed_readings: reviewed, receipt_stored: false },
     servedReceipt as unknown as Receipt,
     {
-      answer: `No yield was measured: ${reason}. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer. Reviewed readings: ${reviewed}.`,
+      answer: `No yield was measured: ${reason}. supply_apy is null (not zero), nothing was inferred from another protocol, and no receipt was written for this answer.`,
       verdict: 'unverified',
       confidence: 0,
       source: 'reviewed binding list only; no source was contacted',
@@ -181,7 +224,7 @@ export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env)
         geckoPoolLiquiditySource(DEXSCREENER_POOLS,GECKOTERMINAL_APPROVAL),
     ];
     const yieldSources: ObservationSource<YieldQuery, YieldValue>[] = [
-        aaveYieldSource(AAVE_V3_RESERVES, ethereumPinnedLegs(), AAVE_V3_APPROVAL, { blockTag: 'safe' }),
+        aaveYieldSource(YIELD_RESERVES, ethereumPinnedLegs(), AAVE_V3_APPROVAL, { blockTag: 'safe' }),
     ];
     const lists: FinanceSourceLists = { price, liquidity, yield: yieldSources };
     const handlers = createFinanceObservationHandlers(lists);
@@ -193,7 +236,7 @@ export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env)
             const requestedSymbol = q.symbol ?? q.asset;
             const project = yieldProjectName(requestedProject);
             const symbol = (requestedSymbol ?? '').trim().toUpperCase();
-            const reviewed = AAVE_V3_RESERVES.map(b => `${b.project} ${b.symbol} on ${b.chain}`).join(', ');
+            const reviewed = YIELD_RESERVES.map(b => `${b.project} ${b.symbol} on ${b.chain}`).join(', ');
             if (!project || !symbol) {
                 const field = project ? 'symbol' : 'project';
                 return missingParamAnswer(YIELD_INTENT, field, field === 'project' ? ['project', 'protocol'] : ['symbol', 'asset'],
@@ -202,13 +245,20 @@ export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env)
             }
             let chain = (q.chain ?? '').trim().toLowerCase();
             if (!chain) {
-                const resolved = resolveYieldChain(AAVE_V3_RESERVES, project, symbol);
+                const resolved = resolveYieldChain(YIELD_RESERVES, project, symbol);
                 if ('chain' in resolved) chain = resolved.chain;
-                else return yieldUnreadableAnswer({ project, symbol, chain: null }, 'CHAIN_REQUIRED', resolved.reason, reviewed);
+                else {
+                    const pair = YIELD_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol);
+                    const gap = yieldRefusalGap(YIELD_RESERVES, project, symbol, null);
+                    if (pair.length > 1) return yieldUnreadableAnswer({ project, symbol, chain: null, missing: 'chain' }, 'CHAIN_REQUIRED', resolved.reason, reviewed);
+                    return yieldUnreadableAnswer({ project, symbol, chain: null, missing: gap.missing }, 'CHAIN_REQUIRED', gap.reason, reviewed);
+                }
             }
-            const bound = AAVE_V3_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol && b.chain.toLowerCase() === chain);
-            if (bound.length !== 1) return yieldUnreadableAnswer({ project, symbol, chain }, 'UNREVIEWED_POOL',
-                `no reviewed reading covers ${project} ${symbol} on ${chain}`, reviewed);
+            const bound = YIELD_RESERVES.filter(b => b.project.toLowerCase() === project && b.symbol.toUpperCase() === symbol && b.chain.toLowerCase() === chain);
+            if (bound.length !== 1) {
+                const gap = yieldRefusalGap(YIELD_RESERVES, project, symbol, chain);
+                return yieldUnreadableAnswer({ project, symbol, chain, missing: gap.missing }, 'UNREVIEWED_POOL', gap.reason, reviewed);
+            }
             const out = await handlers.yield({ ...q, project, symbol, chain });
             const asked = (requestedProject ?? '').trim();
             if (asked && asked.toLowerCase() !== project)
@@ -224,5 +274,5 @@ export function createWiredFinanceHandlers(env: NodeJS.ProcessEnv = process.env)
 /** Health attribution only: same reviewed exact binding and normalization as source.
  * Unsupported input is a local refusal, not evidence that any RPC service failed. */
 export function isBoundYieldQuery(q:Record<string,string|undefined>):boolean{
- return AAVE_V3_RESERVES.filter(b=>b.project.toLowerCase()===q.project?.trim().toLowerCase()&&b.symbol.toUpperCase()===q.symbol?.trim().toUpperCase()&&b.chain.toLowerCase()===q.chain?.trim().toLowerCase()).length===1;
+ return YIELD_RESERVES.filter(b=>b.project.toLowerCase()===q.project?.trim().toLowerCase()&&b.symbol.toUpperCase()===q.symbol?.trim().toUpperCase()&&b.chain.toLowerCase()===q.chain?.trim().toLowerCase()).length===1;
 }
