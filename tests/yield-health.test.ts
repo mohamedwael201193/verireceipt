@@ -1,6 +1,6 @@
 import {afterEach,it,expect,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveAnswerCapture:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
 import {buildServer} from '../src/server';
 import {getUpstreamsSnapshot,resetUpstreamsForTests,recordUpstreamOkFromReceipt} from '../src/core/upstreams';
 const capture=JSON.parse(readFileSync('tests/fixtures/aave-yield/usdc-safe-20261125.json','utf8'));
