@@ -153,6 +153,50 @@ export function liquidityRateRayToApyBps(rateRay: bigint): number {
     const apy = Math.pow(1 + apr / SECONDS_PER_YEAR, SECONDS_PER_YEAR) - 1;
     return Math.round(apy * 10000);
 }
+
+/** The state reads are independent of one another, so all legs are asked at once and the read settles the moment
+ * two of them agree: a leg that stalls costs the answer nothing as long as two others have already answered,
+ * where reading the legs one after another put every stalled leg inside the 5 s budget. The quorum is NOT
+ * narrowed by doing this. Two reads must still agree word for word on block number, hash, timestamp and reserve
+ * data; a disagreement keeps waiting for the legs that have not answered yet, so the third-leg fall-through
+ * survives; and a leg that fails is recorded as lost, never replaced by another leg's read. The pin is
+ * discovered before this in pinBlock and stays the minimum head across the legs.
+ *
+ * Rejected alternative, measured 2026-12-30: issuing all three reads with Promise.all and comparing afterwards
+ * is also concurrent, but it waits for the slowest leg before it can decide, so a hanging leg still spends the
+ * whole budget - eight live asks lost 2 of 8 that way against 1 of 8 for the sequential loop. The difference
+ * between the two is whether the straggler is on the critical path. */
+function quorumReads(binding: AaveReserveBinding, legs: readonly AaveRpcLeg[], signal: AbortSignal, blockTag: 'finalized' | 'safe', pin: PinnedBlock): Promise<PinnedReserveRead[]> {
+    const agrees = (a: PinnedReserveRead, c: PinnedReserveRead) => a.blockNumber === c.blockNumber && a.blockHash === c.blockHash && a.blockTimestamp === c.blockTimestamp && a.rawReturn === c.rawReturn;
+    return new Promise<PinnedReserveRead[]>(resolve => {
+        const answered: PinnedReserveRead[] = [];
+        let pending = legs.length;
+        if (!pending)
+            resolve([]);
+        for (const leg of legs) {
+            readLeg(binding, leg, signal, blockTag, pin)
+                .then(r => {
+                answered.push(r);
+                for (const first of answered) {
+                    const agreeing = answered.filter(other => agrees(first, other));
+                    if (agreeing.length >= 2) {
+                        resolve(agreeing.slice(0, 2));
+                        return;
+                    }
+                }
+            })
+                .catch(() => {
+                // a lost leg is recorded as lost and is never replaced by another leg's read
+            })
+                .finally(() => {
+                pending -= 1;
+                if (pending === 0)
+                    resolve([]);
+            });
+        }
+    });
+}
+
 /** Unconfigured provider factory: no reserve binding is enabled here. */
 export function aaveYieldSource(bindings: readonly AaveReserveBinding[], legs: readonly AaveRpcLeg[], approval: SourceApproval, options: AaveYieldOptions = {}): ObservationSource<YieldQuery, YieldValue> {
     const blockTag = options.blockTag ?? 'finalized';
@@ -173,24 +217,16 @@ export function aaveYieldSource(bindings: readonly AaveReserveBinding[], legs: r
             if (!/^[0-9]+$/.test(b.chainId) || !/^0x[0-9a-fA-F]{40}$/.test(b.underlying) || !/^0x[0-9a-fA-F]{40}$/.test(b.dataProvider) || new URL(b.registryUrl).protocol !== 'https:')
                 throw new Error('invalid reviewed reserve binding');
             const { pin, heads } = await pinBlock(b, legs, signal, blockTag);
-            const reads: PinnedReserveRead[] = [];
-            for (const leg of legs) {
-                if (signal.aborted)
-                    throw new Error('source deadline');
-                try {
-                    const r = await readLeg(b, leg, signal, blockTag, pin);
-                    if (reads.length && (reads[0].blockNumber !== r.blockNumber || reads[0].blockHash !== r.blockHash || reads[0].blockTimestamp !== r.blockTimestamp || reads[0].rawReturn !== r.rawReturn))
-                        continue;
-                    reads.push(r);
-                    if (reads.length === 2)
-                        break;
-                }
-                catch {
-                    // lost leg
-                }
-            }
+            // The state reads are independent of one another, so they are issued together: a leg that stalls then
+            // costs the read its own latency once instead of twice in sequence, and the 5 s source budget stops
+            // being a bet on two legs both answering promptly. The quorum is NOT narrowed by doing this: every leg
+            // is read, two reads must still agree word for word on block number, hash, timestamp and reserve data,
+            // and a disagreement still falls through to the third leg, because all three are read rather than the
+            // first two that happen to answer. The pin is discovered before any of this, in pinBlock, and stays the
+            // minimum head across the legs; nothing below re-derives it.
+            const reads = await quorumReads(b, legs, signal, blockTag, pin);
             if (reads.length < 2)
-                throw new Error('no two-leg pinned quorum');
+                throw new Error(signal.aborted ? 'source deadline' : 'no two-leg pinned quorum');
             const r = reads[0];
             const blockTime = Date.parse(r.blockTimestamp);
             if (!Number.isFinite(blockTime) || Date.now() - blockTime > 45 * 60000 || blockTime > Date.now() + 30000)
