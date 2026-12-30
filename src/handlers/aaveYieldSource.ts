@@ -185,6 +185,14 @@ export function liquidityRateRayToApyBps(rateRay: bigint): number {
     return Math.round(apy * 10000);
 }
 
+/** KNOWN LIMIT, accepted 2026-12-30 and not fixed here: the third-leg fall-through does not survive across the
+ * head deadline. If the two fastest legs disagree on the reserve data and the third leg is slower than the head
+ * deadline on its own head, the tie-breaker is gone and the ask is refused at the deadline (measured 1502 ms)
+ * where main answers it at 1602 ms. Two conditions are needed together - a state disagreement between the two
+ * fastest legs at the pinned block, plus a third leg past the deadline - and no live drive on 2026-12-30 produced
+ * a state disagreement at all, so this is a narrow shape against a baseline that loses 11.7% of these asks. The
+ * follow-up that closes it keeps the excluded legs and their in-flight head promises and, when the quorum over
+ * the survivors is short, awaits the outstanding heads and reads those legs before refusing. */
 /** The state reads are independent of one another, so all legs are asked at once and the read settles the moment
  * two of them agree: a leg that stalls costs the answer nothing as long as two others have already answered,
  * where reading the legs one after another put every stalled leg inside the 5 s budget. The quorum is NOT
