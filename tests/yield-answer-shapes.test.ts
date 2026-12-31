@@ -14,7 +14,7 @@ const capture = JSON.parse(readFileSync(join(__dirname, 'fixtures/aave-yield/usd
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 /** The real captured Aave reads, replayed, so a reviewed reading really answers. */
 function stubCapture() {
-    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.captured_at));
+    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.replay_clock_at_safe));
     const f = vi.fn(async (url: unknown, init: RequestInit) => {
         const request = JSON.parse(String(init.body));
         const row = capture.rows.find((r: any) => r.endpoint === url && r.method === request.method && JSON.stringify(r.params) === JSON.stringify(request.params));
@@ -95,4 +95,17 @@ it('a reviewed pool whose own source fails answers the limitation instead of ref
     expect(out.receipt_stored).toBe(false);
     expect(out.sources_tried).toEqual(['synthetic failing reading:unavailable']);
     expect(saveReceipt).not.toHaveBeenCalled();
+});
+
+it('the replay clock chooses the side of the freshness boundary: 900 s answers, 901 s refuses', async () => {
+    const headRow = capture.rows.find((r: any) => r.method === 'eth_getBlockByNumber' && String(r.params[0]) === String(capture.pins.safe));
+    const blockMs = Number(JSON.parse(headRow.body).result.timestamp) * 1000;
+    stubCapture();
+    vi.setSystemTime(new Date(blockMs + 900 * 1000));
+    const at = await createWiredFinanceHandlers({}).yield({ project: 'aave-v3', symbol: 'USDC', chain: 'ethereum' });
+    expect(at.supply_apy).toBe(284);
+    vi.setSystemTime(new Date(blockMs + 901 * 1000));
+    const past = await createWiredFinanceHandlers({}).yield({ project: 'aave-v3', symbol: 'USDC', chain: 'ethereum' });
+    expect(past.supply_apy).toBeNull();
+    expect(String(past.reason_code)).toBe('NO_APPROVED_SOURCE_OBSERVATION');
 });

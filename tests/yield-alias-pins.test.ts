@@ -10,7 +10,7 @@ import { createWiredFinanceHandlers, AAVE_V3_RESERVES, resolveYieldChain, type A
 const capture = JSON.parse(readFileSync(join(__dirname, "fixtures/aave-yield/usdc-finalized-20261231.json"), "utf8"));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 function stubCapture() {
-    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.captured_at));
+    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.replay_clock_at_safe));
     vi.stubGlobal("fetch", vi.fn(async (url: unknown, init: RequestInit) => {
         const request = JSON.parse(String(init.body));
         const row = capture.rows.find((r: any) => r.endpoint === url && r.method === request.method && JSON.stringify(r.params) === JSON.stringify(request.params));
