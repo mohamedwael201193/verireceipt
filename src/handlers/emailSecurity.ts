@@ -168,10 +168,12 @@ export function parseEmailDnsStatus(raw: string, domain: string, type: string): 
  *  are never silently attributed to the name that was asked about. When the rendered list would pass MAX_RECORD_CHARS
  *  the omitted records are COUNTED and the whole set is in the records field and the receipt, so a reader is never
  *  shown a list that looks complete and is not. */
-// 3000 rather than 2000: npr.org publishes 31 TXT records and the 2000 cap forced one of them out of the
-// sentence, which is the one thing this sentence must not do quietly. The cap still exists, so a domain with
-// hundreds of records is still bounded and still says what it left out.
-const MAX_RECORD_CHARS = 3000;
+// 6000 rather than 3000: the 3000 cap still announced an omission on six of the thirteen ordinary domains driven
+// (adobe, amazon, microsoft, salesforce, zoom, shopify), and announcing that records were withheld is the fault this
+// sentence exists to remove. 6000 covers adobe.com's 76 records at 5,386 rendered characters, the widest ordinary
+// domain driven. The cap is kept rather than removed, so a set in the hundreds is still bounded and still says what
+// it left out: atlassian.com (98 records, 7,210 characters) still prints the count.
+const MAX_RECORD_CHARS = 6000;
 function recordSentence(subject: string, type: string, records: DnsRecord[], truncated: boolean, queriedName: string): string {
   if (!records.length) return "";
   const quoted: string[] = [];

@@ -205,21 +205,71 @@ describe("EMAIL_SECURITY_GENERAL reports the records it read", () => {
   });
   // A LONG SET STATES ITS COUNT AND WHAT DID NOT FIT. The list is capped at MAX_RECORD_CHARS, so a set larger than that
   // must say how many were left out and where the whole set is; a truncation that hides one is the defect this guards.
+  // THE SET IS SIZED AGAINST THE CAP, NOT AGAINST A ROUND NUMBER. At 40 records of 120 characters the built set was
+  // ~5,200 characters, which fits under the 6000 cap, so this test asserted an omission that no longer happens. The
+  // input's own length is asserted before the behaviour so a later cap change cannot make this pass by accident.
   it("states the count and the number left out, and keeps the whole set in the fields", async () => {
     const base = JSON.parse(fixture("dns-google-txt-uwaterloo.json"));
-    base.Answer = Array.from({ length: 40 }, (_, i) => ({ name: "uwaterloo.ca.", type: 16, TTL: 300, data: `record-${i}-${"x".repeat(120)}` }));
+    const built = Array.from({ length: 60 }, (_, i) => ({ name: "uwaterloo.ca.", type: 16, TTL: 300, data: `record-${i}-${"x".repeat(120)}` }));
+    const builtChars = built.reduce((n, r) => n + r.data.length + 3, 0);
+    expect(builtChars).toBeGreaterThan(6000);
+    base.Answer = built;
     const raw = JSON.stringify(base);
     twoBodies(raw, raw);
     const r: any = await handleEmailSecurity({ domain: "uwaterloo.ca", record_type: "TXT" });
-    expect(r.records.length).toBe(40);
+    expect(r.records.length).toBe(60);
     const a = String(r.answer);
-    expect(a).toContain("40 TXT records");
-    const omitted = Number(/(\d+) more of the 40 did not fit here/.exec(a)?.[1]);
+    expect(a).toContain("60 TXT records");
+    const omitted = Number(/(\d+) more of the 60 did not fit here/.exec(a)?.[1]);
     expect(Number.isInteger(omitted)).toBe(true);
     expect(omitted).toBeGreaterThan(0);
     const listed = (a.match(/record-\d+-x+/g) ?? []).length;
     expect(listed).toBeGreaterThan(0);
-    expect(listed + omitted).toBe(40);
-    expect(a).toContain("all 40 are in the records field and in the receipt");
+    expect(listed + omitted).toBe(60);
+    expect(a).toContain("all 60 are in the records field and in the receipt");
+  });
+  // THE CAP FROM BELOW, ON ARCHIVED DOMAINS. cloudflare.com (30 records, 3,060 characters) fitted at 3000 only just;
+  // adobe.com (76 records, 6,168 characters) did not fit at all and printed an omission clause. Both are the shape that
+  // fails when the cap is lowered: no clause, and the LAST record still present in the sentence.
+  const lastRecord = (file: string, name: string) => {
+    const d = JSON.parse(fixture(file));
+    const rows = (d.Answer as { type: number; name: string; data: string }[]).filter((r) => r.type === 16);
+    const last = rows[rows.length - 1];
+    return last.data.startsWith('"') ? last.data.slice(1, -1) : last.data;
+  };
+  it("lists a 30-record ordinary domain whole, with no omission clause", async () => {
+    twoBodies(fixture("dns-google-txt-cloudflare.json"), fixture("dns-cloudflare-txt-cloudflare.json"));
+    const r: any = await handleEmailSecurity({ domain: "cloudflare.com", record_type: "TXT" });
+    expect(r.record_count).toBe(30);
+    const a = String(r.answer);
+    expect(a.startsWith("The TXT query for cloudflare.com returned 30 TXT records")).toBe(true);
+    expect(a).not.toContain("did not fit here");
+    // measured 3,060 characters on this archived pair; the cap must sit above it
+    expect(a.length).toBeGreaterThan(3000);
+    expect(a).toContain(lastRecord("dns-google-txt-cloudflare.json", "cloudflare.com").slice(0, 40));
+  });
+  it("lists the widest ordinary domain driven whole: adobe.com, 76 records", async () => {
+    twoBodies(fixture("dns-google-txt-adobe.json"), fixture("dns-cloudflare-txt-adobe.json"));
+    const r: any = await handleEmailSecurity({ domain: "adobe.com", record_type: "TXT" });
+    expect(r.record_count).toBe(76);
+    const a = String(r.answer);
+    expect(a.startsWith("The TXT query for adobe.com returned 76 TXT records")).toBe(true);
+    expect(a).not.toContain("did not fit here");
+    // measured 6,168 characters on this archived pair: it announced 32 omitted records at the 3000 cap
+    expect(a.length).toBeGreaterThan(6000);
+    expect(a).toContain(lastRecord("dns-google-txt-adobe.json", "adobe.com").slice(0, 40));
+  });
+  // THE CAP FROM ABOVE, ON AN ARCHIVED DOMAIN. cisco.com publishes 91 TXT records (6,858 characters), so even at 6000
+  // it must still say what it left out rather than print a list that looks complete.
+  it("still names the records it left out on a set past the cap", async () => {
+    twoBodies(fixture("dns-google-txt-cisco.json"), fixture("dns-cloudflare-txt-cisco.json"));
+    const r: any = await handleEmailSecurity({ domain: "cisco.com", record_type: "TXT" });
+    expect(r.record_count).toBe(91);
+    const a = String(r.answer);
+    expect(a).toContain("91 TXT records");
+    const omitted = Number(/(\d+) more of the 91 did not fit here/.exec(a)?.[1]);
+    expect(Number.isInteger(omitted)).toBe(true);
+    expect(omitted).toBeGreaterThan(0);
+    expect(a).toContain("all 91 are in the records field and in the receipt");
   });
 });
