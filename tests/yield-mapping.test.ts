@@ -1,7 +1,7 @@
 import {afterEach,it,expect,vi} from 'vitest';
 import {readFileSync} from 'node:fs';
 import {load} from 'js-yaml';
-vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
+vi.mock('../src/core/storage',()=>({saveReceipt:vi.fn(async()=>{}),saveAnswerCapture:vi.fn(async()=>{}),storageBackend:()=> 'postgres'}));
 import {buildServer} from '../src/server';
 import {OUTPUT_MAPPING,FIELD_FORMAT,valueMatchesFormat,readPath,reconcileShaped} from '../src/core/shapedFields';
 const intent='CRYPTO_YIELD_RATE_GENERAL';

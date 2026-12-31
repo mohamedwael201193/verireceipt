@@ -31,6 +31,7 @@
   "pretest": "node scripts/parse-tests.mjs",
   "prebuild": "node scripts/check-policy-review.mjs",
   "test:live": "vitest run --config vitest.live.config.ts && bash scripts/deploy-survive-check.sh",
+ "test:yield": "vitest run tests/aave-yield-isolated.test.ts tests/finance-wired-isolated.test.ts tests/yield-alias-pins.test.ts tests/yield-answer-shapes.test.ts tests/yield-health.test.ts tests/yield-mapping.test.ts tests/sanctions-yield.test.ts tests/finance-observations-isolated.test.ts tests/yield-sparklend-isolated.test.ts",
   "test:window-record": "bash scripts/deploy-survive-check.sh"
  },
  "type": "commonjs",
