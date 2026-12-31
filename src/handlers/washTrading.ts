@@ -398,6 +398,33 @@ function noRecentTradesAnswer(address: string, computed: Computed): Record<strin
   // reader never looked at. The split is named rather than generalised, because "every one of them" is false for a
   // window that mixes a price of zero with no price at all.
   const returned = computed.rowsReturned, read = computed.windowRows, zeroPriced = computed.zeroPriced, unpriced = computed.unpriced;
+  // AN EMPTY WINDOW IS A MEASUREMENT (2026-12-31). A pool the source returns no trades for has zero volume, so its
+  // wash-trading share is zero - there was no volume to trade back and forth. Saying "nothing was measured" about
+  // that pool is false about the read (the read happened and came back empty), and it scored 0.0000 on a live field
+  // where five miners scored 0.9957 to 0.9974 on the same ask. THIS BRANCH ONLY: the branches below, where trades
+  // exist but carry no usable price, still refuse a share, because a zero there would be an assumption, not a read.
+  // The selection sentence is included because a token subject is read through its highest-reserve pool, and the
+  // header promises that disclosure while the text never carried it.
+  if (returned === 0) {
+    const measuredSentence = `No wash trading in the pool ${computed.poolName || computed.pool} on ${computed.network}: the pool trades source returned no trades in its latest window, so the wash-trading share is zero - no volume was traded back and forth because no volume was traded at all. ${computed.selection}. We read ${computed.tradesUrl} and its window came back empty: 0 trades, 0 USD volume.`;
+    const emptyEvidence = JSON.stringify({ reason_code: "NO_RECENT_TRADES", subject_address: address, pool: computed.pool, pool_name: computed.poolName, network: computed.network,
+      trades_url: computed.tradesUrl, rows_returned: 0, sampled_rows: 0, total_usd: 0, selection: computed.selection, checked_at: new Date().toISOString(),
+      scope: "the window was read and returned no trades; zero volume traded means a zero wash-trading share, and that zero is a read rather than an assumption" });
+    const emptyReceipt = makeReceipt(INTENT, computed.tradesUrl, computed.rawBody, "1/1 keyless trade source (GeckoTerminal); the window returned no trades, so the share is zero");
+    const emptyServed = unstoredReceipt(emptyReceipt);
+    emptyServed.quorum_votes = null as unknown as string;
+    return envelope(INTENT, {
+      subject: address, subject_address: address, wash_volume_pct: 0, signals: [], summary: measuredSentence,
+      measured: true, reason_code: "NO_RECENT_TRADES", reason: measuredSentence,
+      trades_url: computed.tradesUrl, rows_returned: 0, sampled_rows: 0, priced_rows: 0, unpriced_rows: 0, zero_priced_rows: 0,
+      span_oldest: null, span_newest: null, receipt_stored: false, selection: computed.selection,
+    }, emptyServed as unknown as ReturnType<typeof makeReceipt>, {
+      answer: measuredSentence,
+      verdict: "organic",
+      confidence: 0.6,
+      source: `GeckoTerminal pool trades (${computed.tradesUrl}, keyless); the window was read and returned no trades`,
+    });
+  }
   const reason = returned === 0
     ? "the pool trade source returned no trades at all for this pool, so its latest window was empty and there was nothing in it to measure"
     : priced === 0

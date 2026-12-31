@@ -45,10 +45,26 @@ async function limitation(trades: string) {
   return out;
 }
 
+/** An empty window is a measurement now: zero volume traded means a zero share, and the sentence says so. */
+async function measuredEmpty(trades: string) {
+  route(trades);
+  const out: any = await handleWashTrading({ subject: POOL });
+  expect(out.measured).toBe(true);
+  expect(out.reason_code).toBe("NO_RECENT_TRADES");
+  expect(out.wash_volume_pct).toBe(0);
+  expect(out.receipt_stored).toBe(false);
+  expect(out.verdict).toBe("organic");
+  expect(out.signals).toEqual([]);
+  expect(String(out.answer)).toMatch(/^No wash trading in the pool /);
+  expect(String(out.answer)).toContain("wash-trading share is zero");
+  expect(String(out.answer)).toContain("0 trades, 0 USD volume");
+  return out;
+}
+
 describe("a window with nothing measurable in it", () => {
-  it("an empty window says the window was empty, and never names a cause that did not happen", async () => {
-    const out = await limitation(synth([]));
-    expect(String(out.answer)).toContain("returned no trades at all for this pool, so its latest window was empty");
+  it("an empty window states the measured zero and never names a cause that did not happen", async () => {
+    const out = await measuredEmpty(synth([]));
+    expect(String(out.answer)).toContain("returned no trades in its latest window");
     expect(out.rows_returned).toBe(0);
     expect(out.sampled_rows).toBe(0);
     expect(out.priced_rows).toBe(0);
@@ -120,7 +136,7 @@ describe("a window with nothing measurable in it", () => {
   });
 
   it("the three causes produce three different sentences, so a constant cannot stand in for them", async () => {
-    const empty = String((await limitation(synth([]))).answer);
+    const empty = String((await measuredEmpty(synth([]))).answer);
     const unpriced = String((await limitation(synth([row(1, null)]))).answer);
     const zero = String((await limitation(synth([row(1, "0")]))).answer);
     expect(new Set([empty, unpriced, zero]).size).toBe(3);
@@ -133,10 +149,10 @@ describe("a window with nothing measurable in it", () => {
     const second: any = await handleWashTrading({ subject: POOL });
     expect(seen.filter((u) => u.endsWith("/trades"))).toHaveLength(2);
     for (const out of [first, second]) {
-      expect(out.measured).toBe(false);
+      expect(out.measured).toBe(true);
       expect(out.reason_code).toBe("NO_RECENT_TRADES");
-      expect(out.wash_volume_pct).toBeNull();
-      expect(String(out.answer)).toContain("returned no trades at all for this pool");
+      expect(out.wash_volume_pct).toBe(0);
+      expect(String(out.answer)).toContain("returned no trades in its latest window");
     }
     expect(String(second.answer)).toBe(String(first.answer));
   });
