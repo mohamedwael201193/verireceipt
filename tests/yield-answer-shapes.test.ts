@@ -10,17 +10,15 @@ import { createWiredFinanceHandlers, AAVE_V3_RESERVES, AAVE_V3_APPROVAL, ethereu
 import { aaveYieldSource } from '../src/handlers/aaveYieldSource';
 import { createFinanceObservationHandlers } from '../src/handlers/financeObservations';
 import type { ObservationSource } from '../src/core/observedSources';
-const capture = JSON.parse(readFileSync(join(__dirname, 'fixtures/aave-yield/usdc-finalized-20261123.json'), 'utf8'));
+const capture = JSON.parse(readFileSync(join(__dirname, 'fixtures/aave-yield/usdc-finalized-20261231.json'), 'utf8'));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 /** The real captured Aave reads, replayed, so a reviewed reading really answers. */
 function stubCapture() {
-    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.fetched_at));
+    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.captured_at));
     const f = vi.fn(async (url: unknown, init: RequestInit) => {
         const request = JSON.parse(String(init.body));
-        const leg = capture.evidence.find((l: any) => l.endpoint === url);
-        if (!leg) throw Error('unexpected endpoint');
-        const row = leg.raw.find((r: any) => r.method === request.method);
-        if (!row) throw Error('unexpected method');
+        const row = capture.rows.find((r: any) => r.endpoint === url && r.method === request.method && JSON.stringify(r.params) === JSON.stringify(request.params));
+        if (!row) throw Error('uncaptured request');
         return new Response(row.body, { status: row.http_status });
     });
     vi.stubGlobal('fetch', f);
@@ -29,7 +27,7 @@ function stubCapture() {
 it('the protocol name callers send is read as the reviewed name, and the answer says so', async () => {
     const f = stubCapture();
     const out: any = await createWiredFinanceHandlers({}).yield({ protocol: 'aave', asset: 'usdc', chain: 'ethereum' });
-    expect(out.supply_apy).toBe(267);
+    expect(out.supply_apy).toBe(284);
     expect(out.project).toBe('aave-v3');
     expect(out.requested_project).toBe('aave');
     expect(String(out.answer)).toContain('Protocol name "aave" was read as the reviewed name aave-v3.');
@@ -72,7 +70,7 @@ it('a free-text-only request answers with the missing field named, not a 400', a
 it('an absent chain is read from the single reviewed deployment of that pool', async () => {
     stubCapture();
     const out: any = await createWiredFinanceHandlers({}).yield({ project: 'aave-v3', symbol: 'USDC' });
-    expect(out.supply_apy).toBe(267);
+    expect(out.supply_apy).toBe(284);
     expect(out.chain).toBe('ethereum');
     expect(out.requested_project).toBeUndefined();
 });

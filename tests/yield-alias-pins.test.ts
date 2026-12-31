@@ -7,16 +7,14 @@ import { join } from "node:path";
 vi.mock("../src/core/storage", () => ({ saveReceipt: vi.fn(async () => { }) }));
 import { saveReceipt } from "../src/core/storage";
 import { createWiredFinanceHandlers, AAVE_V3_RESERVES, resolveYieldChain, type AaveReserveBinding } from "../src/handlers/financeWired";
-const capture = JSON.parse(readFileSync(join(__dirname, "fixtures/aave-yield/usdc-finalized-20261123.json"), "utf8"));
+const capture = JSON.parse(readFileSync(join(__dirname, "fixtures/aave-yield/usdc-finalized-20261231.json"), "utf8"));
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 function stubCapture() {
-    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.fetched_at));
+    vi.useFakeTimers(); vi.setSystemTime(new Date(capture.captured_at));
     vi.stubGlobal("fetch", vi.fn(async (url: unknown, init: RequestInit) => {
         const request = JSON.parse(String(init.body));
-        const leg = capture.evidence.find((l: any) => l.endpoint === url);
-        if (!leg) throw Error("unexpected endpoint");
-        const row = leg.raw.find((r: any) => r.method === request.method);
-        if (!row) throw Error("unexpected method");
+        const row = capture.rows.find((r: any) => r.endpoint === url && r.method === request.method && JSON.stringify(r.params) === JSON.stringify(request.params));
+        if (!row) throw Error("uncaptured request");
         return new Response(row.body, { status: row.http_status });
     }));
 }
@@ -27,7 +25,7 @@ it.each(SPELLINGS)("the protocol spelling %s is read as the reviewed name aave-v
     const out: any = await createWiredFinanceHandlers({}).yield({ project: spelling, symbol: "USDC", chain: "ethereum" });
     expect(out.project).toBe("aave-v3");
     expect(out.requested_project).toBe(spelling);
-    expect(out.supply_apy).toBe(267);
+    expect(out.supply_apy).toBe(284);
     expect(String(out.answer)).toContain(`Protocol name "${spelling}" was read as the reviewed name aave-v3.`);
     expect(saveReceipt).toHaveBeenCalledTimes(1);
 });
@@ -69,7 +67,7 @@ it("the reviewed binding list has no pool on two chains, so a chainless ask alwa
     for (const [key, chains] of seen) expect([key, chains.size]).toEqual([key, 1]);
     stubCapture();
     const out: any = await createWiredFinanceHandlers({}).yield({ project: "aave", symbol: "USDC" });
-    expect(out).toMatchObject({ project: "aave-v3", chain: "ethereum", supply_apy: 267 });
+    expect(out).toMatchObject({ project: "aave-v3", chain: "ethereum", supply_apy: 284 });
 });
 // Y2: the deployment count is a count, not a presence check. A duplicated row is two deployments, so the chain is
 // required rather than silently read from the first row.
