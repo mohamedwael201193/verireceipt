@@ -34,6 +34,23 @@ describe("EMAIL_SECURITY_GENERAL reports the records it read", () => {
   // THE TWO RESOLVERS WRAP TXT DIFFERENTLY. Cloudflare quotes the string, Google does not, and comparing the raw rdata
   // calls that a disagreement. The archived pair has 15 records each and zero overlap until one layer of quotes comes
   // off, so this asserts agreement is reached on content rather than on encoding.
+  // THE RECORDS LEAD (2026-12-31). The npr.org TXT ask answered 4,774 characters and opened with "The TXT query ...
+  // resolved (DNS Status 0, NOERROR); both resolvers agree on the status but returned different records" - process
+  // first, content afterwards. A reader asking what the domain publishes should meet the records in the first clause;
+  // the status sentence, the method sentence and the disagreement caveat follow the content rather than preceding it.
+  it("leads with the records and puts the status sentence after them", async () => {
+    twoBodies(fixture("dns-google-txt-uwaterloo.json"), fixture("dns-cloudflare-txt-uwaterloo.json"));
+    const r: any = await handleEmailSecurity({ domain: "uwaterloo.ca", record_type: "TXT" });
+    const a = String(r.answer);
+    expect(a.startsWith("The TXT query for uwaterloo.ca returned 15 TXT records")).toBe(true);
+    const recordsAt = a.indexOf("returned 15 TXT records");
+    const statusAt = a.indexOf("The TXT query for uwaterloo.ca resolved");
+    expect(recordsAt).toBeGreaterThanOrEqual(0);
+    expect(statusAt).toBeGreaterThan(recordsAt);
+    // the caveat and the disclaimer are still there, after the content
+    expect(a).toContain("both resolvers agree");
+    expect(a.indexOf("does not check whether mail is delivered")).toBeGreaterThan(statusAt);
+  });
   it("reaches agreement across the resolvers' different TXT quoting", async () => {
     twoBodies(fixture("dns-google-txt-uwaterloo.json"), fixture("dns-cloudflare-txt-uwaterloo.json"));
     const r: any = await handleEmailSecurity({ domain: "uwaterloo.ca", record_type: "TXT" });
