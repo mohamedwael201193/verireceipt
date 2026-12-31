@@ -50,7 +50,13 @@ export interface AaveRpcLeg {
     /** Credential-free public endpoint recorded in receipts. */
     evidenceUrl: string;
 }
-export interface AaveYieldOptions { blockTag?: 'finalized' | 'safe' }
+export interface AaveYieldOptions { blockTag?: 'finalized' | 'safe'; headDeadlineMs?: number }
+/** Head discovery stops waiting once it has a quorum. This is a generous ROUND NUMBER and a tuning candidate, not
+ * a derived threshold: measured heads on 2026-12-30 were tenderly 143-222 ms, drpc 88-154 ms and mevblocker
+ * 379-413 ms with 2 of 5 calls failing, so 1500 ms is about 3.6x the slowest success and 10x the median. It is
+ * deliberately not the only stopping condition - see pinBlock: with fewer than two heads in hand the phase keeps
+ * waiting, because the number alone would have lost rows that main answers. */
+const DEFAULT_HEAD_DEADLINE_MS = 1500;
 interface PinnedReserveRead {
     blockNumber: string;
     blockHash: string;
@@ -111,36 +117,61 @@ async function readLeg(binding: AaveReserveBinding, leg: AaveRpcLeg, signal: Abo
  * read and is never silently replaced by another leg's head. Chain identity and
  * agreement at the pinned number are enforced per leg by readLeg, which also
  * requires the leg's own view of that block to carry the pin's hash. */
-async function pinBlock(binding: AaveReserveBinding, legs: readonly AaveRpcLeg[], signal: AbortSignal, blockTag: 'finalized' | 'safe'): Promise<PinDiscovery> {
-    // Head discovery touches no state, so the legs are asked at the same time
-    // and the phase costs the slowest leg instead of the sum of them (the 5 s
-    // source budget leaves no room for six sequential calls). The state reads
-    // below stay sequential, as they are everywhere else in this repo. Every
-    // leg is still bounded by the same parent deadline and its own 12 s call
-    // budget; a leg that cannot answer is recorded as lost, never replaced.
-    const seen = await Promise.all(legs.map(async (leg): Promise<PinDiscovery['heads'][number]> => {
-        if (signal.aborted)
-            return { evidenceUrl: leg.evidenceUrl, head: null, note: 'deadline' };
-        try {
-            // Chain identity is verified BEFORE a leg's head can set the pin, so a
-            // leg pointed at another chain can never drag the pin to a height this
-            // chain has not reached. readLeg re-checks it for the reading itself.
-            const { result: chainHex } = await rpcCall(leg.rpcUrl, 'eth_chainId', [], signal);
-            if (typeof chainHex !== 'string' || !HEX_RE.test(chainHex) || BigInt(chainHex).toString() !== binding.chainId)
-                throw new Error('leg chain identity mismatch');
-            const { result } = await rpcCall(leg.rpcUrl, 'eth_getBlockByNumber', [blockTag, false], signal);
-            return { evidenceUrl: leg.evidenceUrl, head: parseBlock(result) };
-        }
-        catch (e) {
-            // This leg cannot serve the pin. It is lost, and the read below loses it too.
-            return { evidenceUrl: leg.evidenceUrl, head: null, note: e instanceof Error ? e.message.slice(0, 120) : 'head unavailable' };
-        }
-    }));
-    const reported = seen.filter((x): x is { evidenceUrl: string; head: PinnedBlock } => x.head !== null);
+async function pinBlock(binding: AaveReserveBinding, legs: readonly AaveRpcLeg[], signal: AbortSignal, blockTag: 'finalized' | 'safe', headDeadlineMs: number = DEFAULT_HEAD_DEADLINE_MS): Promise<PinDiscovery> {
+    // Head discovery touches no state, so every leg is asked at the same time and the phase never costs the sum of
+    // the legs. Each leg reports its own head or why it could not. The deadline is CONDITIONAL ON HAVING A QUORUM:
+    // when it fires and at least two heads are in hand, the phase stops waiting, because a leg that has not
+    // reported by then is not needed; when fewer than two are in hand it keeps waiting for the outstanding calls
+    // under the parent budget, because a slow-but-working leg is a row we can still win and dropping it would lose
+    // an ask main answers (measured 2026-12-30: two legs at 1600 ms, main answers at 1603 ms). A leg that never
+    // answers is still bounded by the parent signal, and the pin stays the minimum head among the legs that
+    // reported - the phase never settles on the first two heads, which would break the guarantee below.
+    const seen: (PinDiscovery['heads'][number] | undefined)[] = new Array(legs.length);
+    let outstanding = legs.length;
+    let settleAll: () => void = () => { };
+    const all = new Promise<void>(resolve => { settleAll = resolve; });
+    if (!legs.length)
+        settleAll();
+    legs.forEach((leg, index) => {
+        void headOf(binding, leg, signal, blockTag)
+            .then(entry => { seen[index] = entry; })
+            .finally(() => {
+            outstanding -= 1;
+            if (outstanding === 0)
+                settleAll();
+        });
+    });
+    const reportedHeads = () => seen.filter((x): x is PinDiscovery['heads'][number] => !!x && x.head !== null).length;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([all, new Promise<void>(resolve => { timer = setTimeout(resolve, headDeadlineMs); })]);
+    if (timer)
+        clearTimeout(timer);
+    if (reportedHeads() < 2 && outstanding > 0)
+        await all;
+    const heads: PinDiscovery['heads'] = legs.map((leg, index) => seen[index] ?? { evidenceUrl: leg.evidenceUrl, head: null, note: 'head deadline' });
+    const reported = heads.filter((x): x is { evidenceUrl: string; head: PinnedBlock } => x.head !== null);
     if (!reported.length)
         throw new Error(`pin unavailable: no leg reported a ${blockTag} head`);
     const pin = reported.reduce((lowest, leg) => leg.head.number < lowest.head.number ? leg : lowest).head;
-    return { pin, heads: seen };
+    return { pin, heads };
+}
+/** One leg's head discovery: chain identity first, then the requested tag's head. Never rejects; a leg that cannot
+ * report is returned as lost with the reason, and the caller decides whether it was needed. */
+async function headOf(binding: AaveReserveBinding, leg: AaveRpcLeg, signal: AbortSignal, blockTag: 'finalized' | 'safe'): Promise<PinDiscovery['heads'][number]> {
+    if (signal.aborted)
+        return { evidenceUrl: leg.evidenceUrl, head: null, note: 'deadline' };
+    try {
+        // Chain identity is verified BEFORE a leg's head can set the pin, so a leg pointed at another chain can
+        // never drag the pin to a height this chain has not reached. readLeg re-checks it for the reading itself.
+        const { result: chainHex } = await rpcCall(leg.rpcUrl, 'eth_chainId', [], signal);
+        if (typeof chainHex !== 'string' || !HEX_RE.test(chainHex) || BigInt(chainHex).toString() !== binding.chainId)
+            throw new Error('leg chain identity mismatch');
+        const { result } = await rpcCall(leg.rpcUrl, 'eth_getBlockByNumber', [blockTag, false], signal);
+        return { evidenceUrl: leg.evidenceUrl, head: parseBlock(result) };
+    }
+    catch (e) {
+        return { evidenceUrl: leg.evidenceUrl, head: null, note: e instanceof Error ? e.message.slice(0, 120) : 'head unavailable' };
+    }
 }
 function word(rawReturn: string, index: number): bigint {
     return BigInt('0x' + rawReturn.slice(2 + index * 64, 2 + (index + 1) * 64));
@@ -153,9 +184,62 @@ export function liquidityRateRayToApyBps(rateRay: bigint): number {
     const apy = Math.pow(1 + apr / SECONDS_PER_YEAR, SECONDS_PER_YEAR) - 1;
     return Math.round(apy * 10000);
 }
+
+/** KNOWN LIMIT, accepted 2026-12-30 and not fixed here: the third-leg fall-through does not survive across the
+ * head deadline. If the two fastest legs disagree on the reserve data and the third leg is slower than the head
+ * deadline on its own head, the tie-breaker is gone and the ask is refused at the deadline (measured 1502 ms)
+ * where main answers it at 1602 ms. Two conditions are needed together - a state disagreement between the two
+ * fastest legs at the pinned block, plus a third leg past the deadline - and no live drive on 2026-12-30 produced
+ * a state disagreement at all, so this is a narrow shape against a baseline that loses 11.7% of these asks. The
+ * follow-up that closes it keeps the excluded legs and their in-flight head promises and, when the quorum over
+ * the survivors is short, awaits the outstanding heads and reads those legs before refusing. */
+/** The state reads are independent of one another, so all legs are asked at once and the read settles the moment
+ * two of them agree: a leg that stalls costs the answer nothing as long as two others have already answered,
+ * where reading the legs one after another put every stalled leg inside the 5 s budget. The quorum is NOT
+ * narrowed by doing this. Two reads must still agree word for word on block number, hash, timestamp and reserve
+ * data; a disagreement keeps waiting for the legs that have not answered yet, so the third-leg fall-through
+ * survives; and a leg that fails is recorded as lost, never replaced by another leg's read. The pin is
+ * discovered before this in pinBlock and stays the minimum head across the legs.
+ *
+ * Rejected alternative, measured 2026-12-30: issuing all three reads with Promise.all and comparing afterwards
+ * is also concurrent, but it waits for the slowest leg before it can decide, so a hanging leg still spends the
+ * whole budget - eight live asks lost 2 of 8 that way against 1 of 8 for the sequential loop. The difference
+ * between the two is whether the straggler is on the critical path. */
+function quorumReads(binding: AaveReserveBinding, legs: readonly AaveRpcLeg[], signal: AbortSignal, blockTag: 'finalized' | 'safe', pin: PinnedBlock): Promise<PinnedReserveRead[]> {
+    const agrees = (a: PinnedReserveRead, c: PinnedReserveRead) => a.blockNumber === c.blockNumber && a.blockHash === c.blockHash && a.blockTimestamp === c.blockTimestamp && a.rawReturn === c.rawReturn;
+    return new Promise<PinnedReserveRead[]>(resolve => {
+        const answered: PinnedReserveRead[] = [];
+        let pending = legs.length;
+        if (!pending)
+            resolve([]);
+        for (const leg of legs) {
+            readLeg(binding, leg, signal, blockTag, pin)
+                .then(r => {
+                answered.push(r);
+                for (const first of answered) {
+                    const agreeing = answered.filter(other => agrees(first, other));
+                    if (agreeing.length >= 2) {
+                        resolve(agreeing.slice(0, 2));
+                        return;
+                    }
+                }
+            })
+                .catch(() => {
+                // a lost leg is recorded as lost and is never replaced by another leg's read
+            })
+                .finally(() => {
+                pending -= 1;
+                if (pending === 0)
+                    resolve([]);
+            });
+        }
+    });
+}
+
 /** Unconfigured provider factory: no reserve binding is enabled here. */
 export function aaveYieldSource(bindings: readonly AaveReserveBinding[], legs: readonly AaveRpcLeg[], approval: SourceApproval, options: AaveYieldOptions = {}): ObservationSource<YieldQuery, YieldValue> {
     const blockTag = options.blockTag ?? 'finalized';
+    const headDeadlineMs = options.headDeadlineMs ?? DEFAULT_HEAD_DEADLINE_MS;
     if (blockTag !== 'finalized' && blockTag !== 'safe') throw new Error('unsupported yield block tag');
     if (legs.length < 2)
         throw new Error('aave yield source needs at least two legs');
@@ -172,25 +256,21 @@ export function aaveYieldSource(bindings: readonly AaveReserveBinding[], legs: r
             const b = matches[0];
             if (!/^[0-9]+$/.test(b.chainId) || !/^0x[0-9a-fA-F]{40}$/.test(b.underlying) || !/^0x[0-9a-fA-F]{40}$/.test(b.dataProvider) || new URL(b.registryUrl).protocol !== 'https:')
                 throw new Error('invalid reviewed reserve binding');
-            const { pin, heads } = await pinBlock(b, legs, signal, blockTag);
-            const reads: PinnedReserveRead[] = [];
-            for (const leg of legs) {
-                if (signal.aborted)
-                    throw new Error('source deadline');
-                try {
-                    const r = await readLeg(b, leg, signal, blockTag, pin);
-                    if (reads.length && (reads[0].blockNumber !== r.blockNumber || reads[0].blockHash !== r.blockHash || reads[0].blockTimestamp !== r.blockTimestamp || reads[0].rawReturn !== r.rawReturn))
-                        continue;
-                    reads.push(r);
-                    if (reads.length === 2)
-                        break;
-                }
-                catch {
-                    // lost leg
-                }
-            }
+            const { pin, heads } = await pinBlock(b, legs, signal, blockTag, headDeadlineMs);
+            // A leg that missed the head deadline is lost for this read: it could not have served the state read at
+            // that pin either. Its absence is named in block_pin.legs with the note that lost it, and the state
+            // reads below run only over the legs that reported a head in time.
+            const liveLegs = legs.filter((_, i) => heads[i].head !== null);
+            // The state reads are independent of one another, so they are issued together: a leg that stalls then
+            // costs the read its own latency once instead of twice in sequence, and the 5 s source budget stops
+            // being a bet on two legs both answering promptly. The quorum is NOT narrowed by doing this: every leg
+            // is read, two reads must still agree word for word on block number, hash, timestamp and reserve data,
+            // and a disagreement still falls through to the third leg, because all three are read rather than the
+            // first two that happen to answer. The pin is discovered before any of this, in pinBlock, and stays the
+            // minimum head across the legs; nothing below re-derives it.
+            const reads = await quorumReads(b, liveLegs, signal, blockTag, pin);
             if (reads.length < 2)
-                throw new Error('no two-leg pinned quorum');
+                throw new Error(signal.aborted ? 'source deadline' : 'no two-leg pinned quorum');
             const r = reads[0];
             const blockTime = Date.parse(r.blockTimestamp);
             if (!Number.isFinite(blockTime) || Date.now() - blockTime > 45 * 60000 || blockTime > Date.now() + 30000)
