@@ -204,8 +204,13 @@ describe("handleWashTrading", () => {
     await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
     route({ search: "{}", trades: T_ORGANIC });
     await limitation(handleWashTrading({ subject: POOL }), "INVALID_SOURCE_BODY");
+    // An empty window is a measurement of zero, not a limitation: it is asserted where the empty-window suite lives,
+    // and here only the code is checked so this test stays about source failures and bad bodies.
     route({ search: S_POOL, trades: synth([]) });
-    await limitation(handleWashTrading({ subject: POOL }), "NO_RECENT_TRADES");
+    const empty: any = await handleWashTrading({ subject: POOL });
+    expect(empty.reason_code).toBe("NO_RECENT_TRADES");
+    expect(empty.measured).toBe(true);
+    expect(empty.wash_volume_pct).toBe(0);
   });
   it("a search row whose id ends with the subject but whose pool address differs is not an exact match", async () => {
     const row = JSON.parse(S_POOL).data[0]; row.attributes.address = "0x" + "cd".repeat(20);
