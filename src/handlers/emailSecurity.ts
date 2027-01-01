@@ -168,7 +168,12 @@ export function parseEmailDnsStatus(raw: string, domain: string, type: string): 
  *  are never silently attributed to the name that was asked about. When the rendered list would pass MAX_RECORD_CHARS
  *  the omitted records are COUNTED and the whole set is in the records field and the receipt, so a reader is never
  *  shown a list that looks complete and is not. */
-const MAX_RECORD_CHARS = 2000;
+// 6000 rather than 3000: the 3000 cap still announced an omission on six of the thirteen ordinary domains driven
+// (adobe, amazon, microsoft, salesforce, zoom, shopify), and announcing that records were withheld is the fault this
+// sentence exists to remove. 6000 covers adobe.com's 76 records at 5,386 rendered characters, the widest ordinary
+// domain driven. The cap is kept rather than removed, so a set in the hundreds is still bounded and still says what
+// it left out: atlassian.com (98 records, 7,210 characters) still prints the count.
+const MAX_RECORD_CHARS = 6000;
 function recordSentence(subject: string, type: string, records: DnsRecord[], truncated: boolean, queriedName: string): string {
   if (!records.length) return "";
   const quoted: string[] = [];
@@ -397,11 +402,15 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
         ? ` The answer section also carries ${chained.length} record${chained.length === 1 ? "" : "s"} of another type (${[...new Set(chained.map((row) => row.type))].join(", ")}): [${chained.map((row) => row.data).join(" | ")}].`
         : "";
   const emptySubject = observations.length > 1 ? "Both resolvers returned an empty answer section" : `${observations[0].resolver} returned an empty answer section`;
+  // WHEN THE RECORDS LEAD, THE SENTENCE NAMES THE QUERY ITSELF. "It returned 15 TXT records" only works when the
+  // sentence before it says what "it" is; leading with records means the subject has to stand alone.
+  const recordsLead = lookupOk && (agreedRecords ? queriedRecords.length > 0 : observations.some((row) => row.records.length > 0));
+  const recordSubject = recordsLead ? `The ${type} query for ${name}` : "It";
   const recordClause = !lookupOk
     ? "No record content is claimed: the lookup did not return a positive answer."
     : agreedRecords
       ? (queriedRecords.length
-          ? `${recordSentence("It", type, queriedRecords, observations[0].truncated, name)}${observations.length > 1 ? " Both resolvers returned the same records." : ""}`
+          ? `${recordSentence(recordSubject, type, queriedRecords, observations[0].truncated, name)}${observations.length > 1 ? " Both resolvers returned the same records." : ""}`
           : (chained.length ? "" : `${emptySubject}: the name ${name} exists (DNS Status 0, NOERROR) and publishes no ${type} record, which is an absence of records at that name rather than a failed lookup.`))
       : observations.map((row) => (row.records.length
           ? recordSentence(row.resolver, type, row.records, row.truncated, name)
@@ -414,8 +423,22 @@ export async function handleEmailSecurity(query: Record<string, string | undefin
   const contentNotice = lookupOk
     ? `The records above are quoted from the resolver responses without modification. This reports DNS lookup status and the record content returned for the queried type only: it does not check whether mail is delivered, whether a message is authentic, whether an SPF, DKIM or DMARC policy passes, or whether the domain is safe to deal with.`
     : `This reports DNS lookup status only: no positive answer was returned, so no record content is claimed.`;
+  // THE RECORDS LEAD WHEN THERE ARE RECORDS (2026-12-31). The npr.org TXT ask answered 4,774 characters and led
+  // with "The TXT query ... resolved (DNS Status 0, NOERROR); both resolvers agree on the status but returned
+  // different records" - process first, content afterwards, and a self-truncation notice in the middle. A reader
+  // asking what npr.org publishes should meet the records in the first clause. The status sentence, the method
+  // sentence and the resolver-disagreement caveat all stay: they follow the content instead of preceding it. A
+  // lookup with no records to show (a CNAME with no record of the queried type, a NODATA, a failed lookup) keeps
+  // the old order, because there the status IS the answer.
+  const hasRecords = recordsLead;
+  const statusSentence = `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : (agreedRecords || !lookupOk ? "both resolvers agree" : "both resolvers agree on the status but returned different records")}.`;
+  const methodSentence = `${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""}`;
+  const contentGroup = [recordClause, aliasClause, quotingNote].map((clause) => clause.trim()).filter(Boolean).join(" ");
+  const ordered = hasRecords
+    ? `${contentGroup} ${statusSentence} ${methodSentence} ${contentNotice}`
+    : `${statusSentence} ${methodSentence} ${contentGroup} ${contentNotice}`;
   return envelope(INTENT, { domain, record_type: type, lookup_ok: lookupOk, ...(agreedRecords ? { records: queriedRecords, record_count: queriedRecords.length, nodata: lookupOk && queriedRecords.length === 0 && chained.length === 0, ...(chained.length ? { chained } : {}) } : { records_by_resolver: observations.map((row) => ({ resolver: row.resolver, records: row.records, chained: row.chained })) }), ...(domainNote ? { domain_input: boundedDomainInput(query.domain), domain_note: domainNote } : {}), ...(ignoredParameters.length ? { ignored_parameters: ignoredParameters, ...(ignoredRemaining ? { ignored_parameter_count: ignoredKeys.length } : {}) } : {}), dns_statuses: observations.map((row) => ({ resolver: row.resolver, status: row.status, truncated: row.truncated })) }, receipt, {
-    answer: `${nxdomain ? nxdomainAnswer : `${lookupOk ? `The ${type} query for ${name} resolved (DNS Status 0, NOERROR)` : `The ${type} query for ${name} did not resolve (DNS Status ${observations[0].status})`}; ${unavailable.length ? "Only one resolver answered, so there is no resolver agreement to claim" : (agreedRecords || !lookupOk ? "both resolvers agree" : "both resolvers agree on the status but returned different records")}. ${details}. ${mapping}.${domainNote ? ` ${domainNote[0].toUpperCase()}${domainNote.slice(1)}.` : ""}${ignoredParameters.length ? ` Parameters not used by this intent: ${ignoredParameters.join(", ")}${ignoredRemaining ? ` and ${ignoredRemaining} more` : ""}.` : ""} ${[recordClause, aliasClause, quotingNote].map((clause) => clause.trim()).filter(Boolean).join(" ")} ${contentNotice}${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`}`,
+    answer: `${nxdomain ? nxdomainAnswer : `${ordered}${unavailable.length ? " Only one resolver returned usable evidence; coverage is degraded." : ""}`}`,
     verdict: lookupOk ? "verified" : "lookup_failed",
     confidence: unavailable.length ? 0.9 : 1,
     source: `Public DNS-over-HTTPS; exact source responses and query binding are in the receipt. No model or threat-safety inference.`,
